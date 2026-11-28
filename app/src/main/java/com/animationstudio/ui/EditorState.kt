@@ -105,16 +105,16 @@ internal class EditorState(initial: Project) {
 
     fun kindOf(t: Tool): BrushKind = if (t == Tool.ERASER) BrushKind.ERASER else BrushKind.BRUSH
 
-    /** Escolhe uma predefinição e adota o tamanho e a opacidade que ela recomenda. */
+    /** Escolhe uma predefinição e adota o tamanho que ela recomenda. A opacidade fica sempre em 100%. */
     fun applyPreset(p: BrushPreset) {
         if (p.kind == BrushKind.ERASER) {
             eraserPresetId = p.id
             eraserSize = p.defaultSize
-            eraserOpacity = p.defaultOpacity
+            eraserOpacity = 1f
         } else {
             brushPresetId = p.id
             brushSize = p.defaultSize
-            brushOpacity = p.defaultOpacity
+            brushOpacity = 1f
             drawMode = 0
         }
     }
