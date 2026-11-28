@@ -11,6 +11,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "studio_brush.hpp"
+#include "studio_dabs.hpp"
 #include "studio_fill.hpp"
 #include "studio_hold.hpp"
 #include "studio_ink.hpp"
@@ -346,4 +348,72 @@ FN(jfloatArray, nRopeFinish)(JNIEnv* env, jclass, jfloatArray state, jfloat x, j
     jfloatArray r = env->NewFloatArray(static_cast<jsize>(o.size()));
     if (!o.empty()) env->SetFloatArrayRegion(r, 0, static_cast<jsize>(o.size()), o.data());
     return r;
+}
+
+// ---- toques de pincel: uma imagem de opacidade (ver studio_dabs.hpp) ----
+/** [dabs]: x, y, tamanho, rotação, opacidade por toque. [plan] (saída): x0, y0, w, h, resolução. Falso se não há o que desenhar. */
+FN(jboolean, nDabPlan)(JNIEnv* env, jclass, jfloatArray dabs, jint n, jboolean live, jfloatArray plan) {
+    if (dabs == nullptr || plan == nullptr || n <= 0 || env->GetArrayLength(dabs) < n * studio::dabs::kStride || env->GetArrayLength(plan) < 5) return JNI_FALSE;
+    std::vector<jfloat> d(static_cast<size_t>(n) * studio::dabs::kStride);
+    env->GetFloatArrayRegion(dabs, 0, n * studio::dabs::kStride, d.data());
+    const studio::dabs::Plan p = studio::dabs::plan(d.data(), n, live ? studio::dabs::kLiveBudget : studio::dabs::kBudget);
+    if (!p.ok) return JNI_FALSE;
+    const jfloat v[5] = {p.x0, p.y0, static_cast<jfloat>(p.w), static_cast<jfloat>(p.h), p.res};
+    env->SetFloatArrayRegion(plan, 0, 5, v);
+    return JNI_TRUE;
+}
+
+/** Desenha os toques em [out] (ARGB, w*h, do [plan] de nDabPlan). [tex]: textura 256x256 ou nulo. */
+FN(void, nDabRender)(JNIEnv* env, jclass, jfloatArray dabs, jint n, jfloatArray plan, jint kind, jfloat hardness, jfloat flow, jfloat bristle,
+                     jint variant, jfloat grain, jfloatArray tex, jintArray out) {
+    if (dabs == nullptr || plan == nullptr || out == nullptr || n <= 0) return;
+    jfloat pv[5];
+    env->GetFloatArrayRegion(plan, 0, 5, pv);
+    studio::dabs::Plan p;
+    p.x0 = pv[0]; p.y0 = pv[1]; p.w = static_cast<int>(pv[2]); p.h = static_cast<int>(pv[3]); p.res = pv[4]; p.ok = p.w > 0 && p.h > 0;
+    if (!p.ok || env->GetArrayLength(out) < p.w * p.h || env->GetArrayLength(dabs) < n * studio::dabs::kStride) return;
+    std::vector<jfloat> d(static_cast<size_t>(n) * studio::dabs::kStride);
+    env->GetFloatArrayRegion(dabs, 0, n * studio::dabs::kStride, d.data());
+    std::vector<jfloat> t;
+    if (tex != nullptr && env->GetArrayLength(tex) >= 65536) {
+        t.resize(65536);
+        env->GetFloatArrayRegion(tex, 0, 65536, t.data());
+    }
+    std::vector<uint32_t> o(static_cast<size_t>(p.w) * p.h);
+    studio::dabs::render(d.data(), n, p, kind, hardness, flow, bristle, variant, grain, t.empty() ? nullptr : t.data(), o.data());
+    env->SetIntArrayRegion(out, 0, p.w * p.h, reinterpret_cast<const jint*>(o.data()));
+}
+
+// ---- geração dos toques e das linhas dos pincéis (ver studio_brush.hpp) ----
+namespace {
+std::vector<studio::brush::P2> readPoints(JNIEnv* env, jfloatArray xy, jint n) {
+    std::vector<studio::brush::P2> v;
+    if (xy == nullptr || n <= 0 || env->GetArrayLength(xy) < n * 2) return v;
+    std::vector<jfloat> a(static_cast<size_t>(n) * 2);
+    env->GetFloatArrayRegion(xy, 0, n * 2, a.data());
+    v.reserve(static_cast<size_t>(n));
+    for (jint i = 0; i < n; ++i) v.push_back({a[2 * i], a[2 * i + 1]});
+    return v;
+}
+jfloatArray floats(JNIEnv* env, const std::vector<float>& o) {
+    jfloatArray r = env->NewFloatArray(static_cast<jsize>(o.size()));
+    if (!o.empty()) env->SetFloatArrayRegion(r, 0, static_cast<jsize>(o.size()), o.data());
+    return r;
+}
+}  // namespace
+
+/** Toques redondos (aerógrafo, cerdas): x, y, tamanho, rotação, opacidade por toque. */
+FN(jfloatArray, nGenDabs)(JNIEnv* env, jclass, jfloatArray xy, jint n, jfloat width, jfloat taper, jfloat spacing) {
+    return floats(env, studio::brush::dabs(readPoints(env, xy, n), width, taper, spacing));
+}
+FN(jfloatArray, nGenPenDabs)(JNIEnv* env, jclass, jfloatArray xy, jint n, jfloat width, jfloat spacing, jfloat fade, jfloat minAlpha,
+                             jfloat jitter, jint seed) {
+    return floats(env, studio::brush::penDabs(readPoints(env, xy, n), width, spacing, fade, minAlpha, jitter, seed));
+}
+FN(jfloatArray, nGenStamps)(JNIEnv* env, jclass, jfloatArray xy, jint n, jfloat width, jint kind, jint density, jfloat scatter,
+                            jfloat spacing, jfloat sizeJitter, jint seed) {
+    return floats(env, studio::brush::stamps(readPoints(env, xy, n), width, kind, density, scatter, spacing, sizeJitter, seed));
+}
+FN(jfloatArray, nGenParallel)(JNIEnv* env, jclass, jfloatArray xy, jint n, jfloat width, jint lines) {
+    return floats(env, studio::brush::parallel(readPoints(env, xy, n), width, lines));
 }
