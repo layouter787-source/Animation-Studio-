@@ -103,7 +103,16 @@ private class InkRender(
     val strip: TexStrip? = null,
     /** Toques calculados pelo libmypaint (11 valores por toque). */
     val myDabs: FloatArray? = null,
-)
+) {
+    /** Verdadeiro quando os toques foram desenhados pelo C++ já com a textura: não se aplica a textura outra vez. */
+    @Volatile var grainBaked = false
+}
+
+/** Marca o traço em curso (por fio de execução): a ponta do fim só se forma quando a caneta levanta. */
+private object LiveInk {
+    val on = ThreadLocal<Boolean>()
+    fun isOn() = on.get() == true
+}
 
 private val dabCache = ConcurrentHashMap<Int, ImageBitmap>()
 private val bristleCache = ConcurrentHashMap<Int, ImageBitmap>()
@@ -240,9 +249,9 @@ private fun polyline(pts: List<Point>): Path {
 }
 
 /** Caminho (preencher com a regra não-zero) do contorno do traço, ou null se o motor nativo não está disponível. */
-private fun inkPolygons(pts: List<Point>, width: Float, taper: Float): Path? {
+private fun inkPolygons(pts: List<Point>, width: Float, taper: Float, endTaper: Float): Path? {
     val f = try {
-        InkOutline.polygons(pts, width, taper)
+        InkOutline.polygons(pts, width, taper, endTaper)
     } catch (e: UnsatisfiedLinkError) {
         return null
     }
@@ -266,7 +275,8 @@ private fun buildPass(s: BrushStroke, width: Float, alpha: Float): InkPass {
     // Contorno calculado no C++ (InkOutline): espessura cheia, juntas redondas e, com as pontas afinadas ligadas, pontas que
     // dependem da velocidade do traço (rápido = ponta longa e fina; lento = ponta curta e mais grossa).
     val taper = if (StudioRender.taperEnds) (s.taper / 0.6f).coerceIn(0f, 1.5f) else 0f
-    val polys = inkPolygons(pts, width, taper)
+    // Em curso, a ponta do fim não se desenha: ficava a mexer-se (e a afinar) debaixo do dedo. Ao levantar a caneta nasce.
+    val polys = inkPolygons(pts, width, taper, if (LiveInk.isOn()) 0f else taper)
     if (polys != null) return InkPass(width, alpha, null, listOf(polys), emptyList())
     val shape = StrokeGeometry.buildNatural(pts, width, if (StudioRender.taperEnds) s.taper else 0f)
     var body: Path? = null
@@ -1076,6 +1086,29 @@ private fun DrawScope.drawDabSet(r: InkRender, dabs: List<Stamp>, rgb: Color, bl
     else drawDabs(dabs, r.dabHardness, r.dabFlow, rgb, blend)
 }
 
+/**
+ * Toques desenhados no C++ numa só imagem (ver [DabRaster]): custo limitado, por isso pincéis grandes ou com textura não
+ * travam. Devolve falso se o motor nativo não está disponível (então desenha-se toque a toque, como antes).
+ */
+private fun DrawScope.drawDabsNative(r: InkRender, dabs: List<Stamp>, rgb: Color, blend: BlendMode): Boolean {
+    if (dabs.isEmpty()) return true
+    val live = LiveInk.isOn()
+    val tex = if (r.grain > 0f) textureData(r.grainKind) else null
+    val img = DabRaster.render(
+        if (live) null else r, dabs, if (r.bristle > 0f) 1 else 0, r.dabHardness, r.dabFlow, r.bristle, r.bristleVariant, r.grain, tex, live,
+    ) ?: return false
+    r.grainBaked = true
+    val filter = ColorFilter.tint(rgb, BlendMode.SrcIn)
+    val size = IntSize(img.w, img.h)
+    withTransform({ translate(img.x0, img.y0); scale(1f / img.res, 1f / img.res, Offset.Zero) }) {
+        drawImage(
+            img.bmp, srcOffset = IntOffset.Zero, srcSize = size, dstOffset = IntOffset.Zero, dstSize = size,
+            colorFilter = filter, blendMode = blend, filterQuality = FilterQuality.Medium,
+        )
+    }
+    return true
+}
+
 /** Tom da cor: negativo escurece (mistura com preto), positivo clareia (mistura com branco). */
 private fun shaded(c: Color, f: Float): Color = if (f < 0f) lerp(c, Color.Black, -f) else lerp(c, Color.White, f * 0.8f)
 
@@ -1094,7 +1127,7 @@ private fun DrawScope.drawRender(r: InkRender, rgb: Color, blend: BlendMode, mon
             fillPath(b.path, col.copy(alpha = b.alpha), blend)
         }
     } else if (dabs != null) {
-        drawDabSet(r, dabs, rgb, blend)
+        if (!drawDabsNative(r, dabs, rgb, blend)) drawDabSet(r, dabs, rgb, blend)
     } else if (lines != null) {
         for (l in lines) strokePath(l.path, rgb.copy(alpha = l.alpha), l.width, blend)
     } else if (buckets != null) {
@@ -1152,7 +1185,7 @@ internal fun DrawScope.drawInk(s: BrushStroke, tint: Color?, useCache: Boolean) 
     paint.blendMode = layerBlend
     drawContext.canvas.saveLayer(rect, paint)
     drawRender(render, rgb, BlendMode.SrcOver, mono)
-    if (render.grain > 0f) drawGrain(render.grain, render.grainKind, rect)
+    if (render.grain > 0f && !render.grainBaked) drawGrain(render.grain, render.grainKind, rect)
     drawContext.canvas.restore()
 }
 
@@ -1178,6 +1211,16 @@ private var liveStamped = 0
  * ecrã só se junta essa imagem mais os poucos toques novos da ponta. O resultado é o mesmo de quando o dedo
  * levanta. Com zoom (desenho vetorial) o traço tem poucos toques e desenha-se direto.
  */
+/** Desenha o traço em curso: igual ao acabado, mas sem a ponta do fim (nasce ao levantar a caneta). */
+private fun DrawScope.drawLiveElement(s: BrushStroke, tint: Color?) {
+    LiveInk.on.set(true)
+    try {
+        drawElement(s, tint, false)
+    } finally {
+        LiveInk.on.set(false)
+    }
+}
+
 private fun DrawScope.drawLiveStroke(s: BrushStroke, tint: Color?, incremental: Boolean, sw: Int, sh: Int, layerId: Long) {
     // Pincel da AnimBrush: o motor C++ pinta o traço ao vivo, amostra a amostra (ver AnimBrushLive); aqui só se mostra
     // o resultado dele, nunca uma linha provisória.
@@ -1191,13 +1234,18 @@ private fun DrawScope.drawLiveStroke(s: BrushStroke, tint: Color?, incremental: 
             (preset.soft && preset.stamp == StampShape.NONE)
         )
     if (!incremental || !dabBrush || s.points.size < 2 || s.image != null || s.fill != null) {
-        drawElement(s, tint, false)
+        drawLiveElement(s, tint)
+        return
+    }
+    // Toques no C++ (ver DabRaster): uma imagem por imagem do ecrã, com custo limitado, em vez de milhares de toques no ecrã.
+    if (dabBrush && DabRaster.available && s.points.size >= 2 && s.image == null && s.fill == null) {
+        drawLiveElement(s, tint)
         return
     }
     val render = buildInk(s)
     val dabs = render.dabs
     if (dabs == null || dabs.size < 80) {
-        drawElement(s, tint, false)
+        drawLiveElement(s, tint)
         return
     }
     val source = tint ?: Color(s.colorArgb)
