@@ -81,4 +81,20 @@ object NativeStudio {
     @JvmStatic external fun nRopeStart(state: FloatArray, x: Float, y: Float)
     @JvmStatic external fun nRopeNext(state: FloatArray, x: Float, y: Float, ropePx: Float)
     @JvmStatic external fun nRopeFinish(state: FloatArray, x: Float, y: Float, ropePx: Float): FloatArray
+
+    /** Toques de pincel numa só imagem (ver studio_dabs.hpp): primeiro o plano [x0, y0, w, h, resolução], depois as imagens. */
+    @JvmStatic external fun nDabPlan(dabs: FloatArray, n: Int, live: Boolean, plan: FloatArray): Boolean
+    @JvmStatic external fun nDabRender(
+        dabs: FloatArray, n: Int, plan: FloatArray, kind: Int, hardness: Float, flow: Float, bristle: Float, variant: Int, grain: Float,
+        tex: FloatArray?, out: IntArray,
+    )
+
+    // ---- geração dos toques e das linhas dos pincéis (studio_brush.hpp) ----
+    /** Toques redondos: x, y, tamanho, rotação, opacidade por toque. */
+    @JvmStatic external fun nGenDabs(xy: FloatArray, n: Int, width: Float, taper: Float, spacing: Float): FloatArray
+    @JvmStatic external fun nGenPenDabs(xy: FloatArray, n: Int, width: Float, spacing: Float, fade: Float, minAlpha: Float, jitter: Float, seed: Int): FloatArray
+    @JvmStatic external fun nGenStamps(xy: FloatArray, n: Int, width: Float, kind: Int, density: Int, scatter: Float, spacing: Float, sizeJitter: Float, seed: Int): FloatArray
+
+    /** [espessura da linha, pontos por linha, nº de linhas, depois as linhas: x0, y0, x1, y1, ...]. */
+    @JvmStatic external fun nGenParallel(xy: FloatArray, n: Int, width: Float, lines: Int): FloatArray
 }

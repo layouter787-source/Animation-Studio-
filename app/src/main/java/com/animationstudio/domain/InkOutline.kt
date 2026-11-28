@@ -10,9 +10,10 @@ object InkOutline {
 
     /**
      * Polígonos [n, x0, y0, ..., x(n-1), y(n-1)]* do traço; preencher com a regra não-zero.
-     * [taper] = 0 desliga as pontas (espessura cheia, pontas redondas); 1 = pontas normais.
+     * [taper] = 0 desliga as pontas (espessura cheia, pontas redondas); 1 = pontas normais. [endTaper] é a da ponta do fim
+     * (0 no traço em curso: a ponta do fim só nasce quando se levanta a caneta).
      */
-    fun polygons(points: List<Point>, width: Float, taper: Float): FloatArray {
+    fun polygons(points: List<Point>, width: Float, taper: Float, endTaper: Float = taper): FloatArray {
         val n = points.size
         val xy = FloatArray(n * 2)
         val p = FloatArray(n)
@@ -25,8 +26,9 @@ object InkOutline {
             t[i] = q.t
         }
         val tp = taper.coerceIn(0f, 1.5f)
+        val te = endTaper.coerceIn(0f, 1.5f)
         // largura, fração mínima, pressão, velocidade, ponta inicial, ponta final, tamanho das pontas, ms, alisamento, escala
-        val params = floatArrayOf(width, 0.01f, 0f, 0f, tp, tp, 1f, TAPER_MS, 0.5f, 1f)
+        val params = floatArrayOf(width, 0.01f, 0f, 0f, tp, te, 1f, TAPER_MS, 0.5f, 1f)
         return NativeStudio.nInkOutline(xy, p, t, params)
     }
 }
