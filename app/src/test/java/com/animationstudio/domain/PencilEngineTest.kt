@@ -19,7 +19,9 @@ class PencilEngineTest {
 
     @Test fun penDabsKeepThicknessAndFollowTheLine() {
         val d = StampGeometry.penDabs(line, 8f, 0.07f, 3f, 0.25f, 0f, 1)
-        assertTrue(d.all { abs(it.size - 8f) < 1e-3f })
+        assertTrue(d.all { it.size <= 8f + 1e-3f })           // as pontas afinam, o corpo nunca passa da espessura
+        assertEquals(8f, d[d.size / 2].size, 1e-3f)
+        assertTrue(d.first().size < 8f * 0.5f && d.last().size < 8f * 0.6f)
         assertTrue(d.all { abs(it.y) < 1e-3f && abs(it.rotation) < 1e-3f })
     }
 
@@ -28,7 +30,8 @@ class PencilEngineTest {
         val b = StampGeometry.penDabs(line, 10f, 0.07f, 3f, 0.25f, 0.05f, 7)
         assertEquals(a.size, b.size)
         assertTrue(a.indices.all { a[it].x == b[it].x && a[it].y == b[it].y && a[it].size == b[it].size })
-        assertTrue(a.all { abs(it.y) <= 0.05f * 10f * 0.5f + 1e-3f && it.size in 9.4f..10.6f })
+        assertTrue(a.all { abs(it.y) <= 0.05f * 10f * 0.5f + 1e-3f && it.size <= 10.6f })
+        assertTrue(a[a.size / 2].size in 9.4f..10.6f)
         assertTrue(a.any { it.y != 0f })
     }
 
