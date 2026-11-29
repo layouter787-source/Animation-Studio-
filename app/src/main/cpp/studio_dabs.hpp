@@ -117,7 +117,8 @@ inline std::vector<float> tooth(const float* tex) {
 
 /** Grafite que fica no papel: cobertura [c] (0..1, acumulada) num ponto de altura [t] (0 vale .. 1 pico), grão [g]. Só passa onde a pressão vence o vale. */
 inline float deposit(float c, float g, float t) {
-    const float x = (0.8f * c + t - 0.45f - 0.55f * g) / 0.45f;
+    const float ge = g * (0.2f + 0.8f * (1.f - c));  // miolo (cobertura cheia) quase sem grão; o grão aparece nas bordas
+    const float x = (0.8f * c + t - 0.45f - 0.55f * ge) / 0.45f;
     return std::min(1.f, (0.35f + 0.65f * c) * smooth(x));
 }
 
