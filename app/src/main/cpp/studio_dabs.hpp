@@ -47,8 +47,8 @@ inline Plan plan(const float* d, int n, double budget = kBudget) {
     }
     if (minX > maxX || minY > maxY) return p;
     const float bw = maxX - minX, bh = maxY - minY;
-    // 2 píxeis por unidade para toques pequenos (traço nítido ao ampliar um pouco), 1 para os normais.
-    float res = maxSize < 24.f ? 2.f : 1.f;
+    // 1,25 píxeis por unidade para toques pequenos (um pouco mais suave, mais natural), 1 para os normais.
+    float res = maxSize < 24.f ? 1.25f : 1.f;
     res = std::min(res, static_cast<float>(kMaxSide) / std::max(bw, bh));
     if (area > 0.0) res = std::min(res, static_cast<float>(std::sqrt(budget / area)));
     res = std::max(res, 0.02f);
