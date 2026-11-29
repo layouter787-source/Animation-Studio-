@@ -5,8 +5,9 @@
 //  - o trabalho total (soma das áreas dos toques, em píxeis da imagem) nunca passa de kBudget: se o pincel é enorme a
 //    resolução da imagem desce (o traço fica um pouco mais suave, mas nunca trava);
 //  - cada toque só toca nos píxeis da sua caixa.
-// A composição é a do desenho por toques: a' = a + (1 - a) * (fluxo * opacidade do toque * máscara). O grão do papel
-// (textura fixa na folha) multiplica no fim. Só C++ padrão; sem dependências.
+// A composição é a do desenho por toques: a' = a + (1 - a) * (fluxo * opacidade do toque * máscara). Com grão, cada toque
+// deposita mais nos "picos" do papel do que nos "vales" (textura fixa na folha), como o grafite no papel. Só C++ padrão; sem
+// dependências.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -88,18 +89,55 @@ inline std::vector<float> strands(int variant, float amount) {
     return out;
 }
 
+/**
+ * "Dentes" do papel: a textura [tex] (256x256) misturada com grão fino por píxel e equalizada (valores uniformes em 0..1), para o
+ * grão ter sempre contraste: 0 = vale (não recebe grafite), 1 = pico (recebe primeiro).
+ */
+inline std::vector<float> tooth(const float* tex) {
+    const int n = 256 * 256;
+    std::vector<float> v(static_cast<size_t>(n));
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < n; ++i) {
+        h ^= static_cast<uint32_t>(i); h *= 16777619u; h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+        const float fine = static_cast<float>(h & 0xFFFF) / 65535.f;
+        v[static_cast<size_t>(i)] = 0.7f * tex[i] + 0.3f * fine;
+    }
+    float lo = 1e30f, hi = -1e30f;
+    for (float x : v) { lo = std::min(lo, x); hi = std::max(hi, x); }
+    const float span = std::max(1e-6f, hi - lo);
+    const int B = 1024;
+    std::vector<int> hist(B, 0);
+    for (float x : v) ++hist[std::min(B - 1, static_cast<int>((x - lo) / span * B))];
+    std::vector<float> cdf(B);
+    int acc = 0;
+    for (int b = 0; b < B; ++b) { acc += hist[b]; cdf[b] = static_cast<float>(acc) / static_cast<float>(n); }
+    for (float& x : v) x = cdf[std::min(B - 1, static_cast<int>((x - lo) / span * B))];
+    return v;
+}
+
+/** Quanto do toque de força [s] fica no papel num ponto de altura [t] (0 vale .. 1 pico), com grão [g]: só os picos recebem, e mais com mais força. */
+inline float deposit(float s, float g, float t) {
+    const float x = (t + 0.8f * s - 0.75f * g) / 0.55f;
+    const float c = smooth(x);
+    return std::min(1.f, s * (0.08f + 0.6f * c));
+}
+
 }  // namespace detail
 
 /**
  * Desenha os toques em [out] (ARGB, branco com a opacidade acumulada: 0x00FFFFFF .. 0xFFFFFFFF), w*h valores.
  * [kind]: 0 = toque redondo com dureza [hardness]; 1 = cerdas ([bristle] = contraste, [variant] = disposição).
- * [grain] > 0 aplica a textura [tex] (256x256, valores 0..1) fixa na folha: opacidade *= 1 - grain * tex.
+ * [grain] > 0 aplica a textura [tex] (256x256, valores 0..1) fixa na folha: so os picos do papel recebem tinta.
  */
 inline void render(const float* d, int n, const Plan& P, int kind, float hardness, float flow, float bristle, int variant, float grain,
                    const float* tex, uint32_t* out) {
     const int W = P.w, H = P.h;
     std::vector<float> acc(static_cast<size_t>(W) * H, 0.f);
     const float hd = std::min(1.f, std::max(0.f, std::round(hardness * 20.f) / 20.f));
+    const float g = std::min(1.f, std::max(0.f, std::round(grain * 20.f) / 20.f));
+    std::vector<float> tt;
+    if (g > 0.f && tex != nullptr) tt = detail::tooth(tex);
+    const bool useTooth = !tt.empty();
     std::vector<float> strand;
     if (kind == 1) strand = detail::strands(variant, std::round(bristle * 20.f) / 20.f);
     for (int i = 0; i < n; ++i) {
@@ -137,19 +175,18 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
                     else mask = detail::smooth((1.f - u) / (1.f - hd));
                     a = flow * alpha * mask * edge;
                 }
+                if (a > 0.f && useTooth) {
+                    const long tx = static_cast<long>(std::floor(P.x0 + (px + 0.5f) / P.res));
+                    const long ty = static_cast<long>(std::floor(P.y0 + (py + 0.5f) / P.res));
+                    a = detail::deposit(a, g, 1.f - tt[(((ty % 256) + 256) % 256) * 256 + (((tx % 256) + 256) % 256)]);
+                }
                 if (a > 0.f) row[px] += (1.f - row[px]) * a;
             }
         }
     }
-    const float g = std::min(1.f, std::max(0.f, std::round(grain * 20.f) / 20.f));
     for (int py = 0; py < H; ++py) {
         for (int px = 0; px < W; ++px) {
-            float a = acc[static_cast<size_t>(py) * W + px];
-            if (g > 0.f && tex != nullptr && a > 0.f) {
-                const long tx = static_cast<long>(std::floor(P.x0 + (px + 0.5f) / P.res));
-                const long ty = static_cast<long>(std::floor(P.y0 + (py + 0.5f) / P.res));
-                a *= 1.f - g * tex[(((ty % 256) + 256) % 256) * 256 + (((tx % 256) + 256) % 256)];
-            }
+            const float a = acc[static_cast<size_t>(py) * W + px];
             const int v = static_cast<int>(std::lround(std::min(1.f, std::max(0.f, a)) * 255.f));
             out[static_cast<size_t>(py) * W + px] = (static_cast<uint32_t>(v) << 24) | 0x00FFFFFFu;
         }

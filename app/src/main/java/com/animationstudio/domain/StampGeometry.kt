@@ -56,18 +56,39 @@ object StampGeometry {
     }
 
     /**
-     * Toques redondos ao longo do traço (aerógrafo, aguarela, brilho, cerdas). [spacingFrac] é a distância entre
-     * toques como fração do diâmetro; com [taper] > 0 o tamanho diminui nas pontas. A rotação de cada toque
-     * é a direção do traço (usada pelos pincéis de cerdas).
+     * Toques com pontas naturais (C++: studio_nib.hpp). A espessura e a opacidade das pontas dependem da distância às pontas; o
+     * comprimento da ponta, da velocidade do traço (o tempo de cada ponto): rápido = ponta longa e fina; lento = ponta curta.
+     * O corpo do traço não varia com a velocidade (a velocidade bruta da mão faria a espessura ondular).
+     * [minSize] = tamanho da ponta (fração da espessura), [minAlpha] = opacidade na ponta, [tipMin] = comprimento mínimo da ponta
+     * em espessuras.
      */
-    fun dabs(points: List<Point>, width: Float, taper: Float, spacingFrac: Float): List<Stamp> {
-        if (points.isEmpty()) return emptyList()
-        return stamps(NativeStudio.nGenDabs(xy(points), points.size, width, taper, spacingFrac))
+    private fun nib(
+        points: List<Point>, width: Float, spacing: Float, jitter: Float, minSize: Float, minAlpha: Float, tipMin: Float,
+        speedSize: Float, speedAlpha: Float, seed: Int,
+    ): List<Stamp> {
+        val n = points.size
+        val pr = FloatArray(n) { points[it].p }
+        val tm = FloatArray(n) { points[it].t }
+        val params = floatArrayOf(width, spacing, jitter, minSize, minAlpha, 1f, 1f, 90f, tipMin, 9f, speedSize, speedAlpha, 1f, seed.toFloat())
+        return stamps(NativeNib.nGenNib(xy(points), pr, tm, n, params))
     }
 
     /**
-     * Toques de um lápis realista: posição e tamanho ligeiramente irregulares ([jitter]) e opacidade que sobe nas pontas
-     * ([fadeFactor] em espessuras, [minAlpha] na ponta), sem afinar a espessura. Determinístico para a mesma [seed].
+     * Toques redondos ao longo do traço (aerógrafo, aguarela, brilho, cerdas). [spacingFrac] é a distância entre
+     * toques como fração do diâmetro; com [taper] > 0 o tamanho diminui nas pontas (mais com a mão rápida). A rotação de cada
+     * toque é a direção do traço (usada pelos pincéis de cerdas).
+     */
+    fun dabs(points: List<Point>, width: Float, taper: Float, spacingFrac: Float): List<Stamp> {
+        if (points.isEmpty()) return emptyList()
+        val t = taper.coerceIn(0f, 1f)
+        if (t < 0.05f) return stamps(NativeStudio.nGenDabs(xy(points), points.size, width, 0f, spacingFrac))
+        return nib(points, width, spacingFrac, 0f, (1f - 0.9f * t).coerceAtLeast(0.08f), 1f, 1.2f, 0f, 0f, 0)
+    }
+
+    /**
+     * Toques de um lápis ou carvão: posição e tamanho ligeiramente irregulares ([jitter]); o traço começa e acaba em ponta
+     * ([minAlpha] = opacidade na ponta; [fadeFactor] = comprimento mínimo da ponta, em espessuras / 2), mais curta ou mais
+     * longa conforme a velocidade da mão. Determinístico para a mesma [seed].
      */
     fun penDabs(
         points: List<Point>,
@@ -79,6 +100,6 @@ object StampGeometry {
         seed: Int,
     ): List<Stamp> {
         if (points.isEmpty()) return emptyList()
-        return stamps(NativeStudio.nGenPenDabs(xy(points), points.size, width, spacingFrac, fadeFactor, minAlpha, jitter, seed))
+        return nib(points, width, spacingFrac, jitter, 0.15f, minAlpha, (fadeFactor * 0.5f).coerceAtLeast(1f), 0f, 0f, seed)
     }
 }

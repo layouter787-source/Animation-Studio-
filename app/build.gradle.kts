@@ -208,13 +208,13 @@ val buildHostStudio by tasks.registering(Exec::class) {
     val src = file("src/main/cpp")
     val out = layout.buildDirectory.file("host/libstudio_host.so")
     val javaHome = System.getProperty("java.home")
-    inputs.files(fileTree(src) { include("studio_*.hpp", "studio_jni.cpp") })
+    inputs.files(fileTree(src) { include("studio_*.hpp", "studio_jni.cpp", "studio_guides_jni.cpp") })
     outputs.file(out)
     doFirst { out.get().asFile.parentFile.mkdirs() }
     commandLine(
         "g++", "-std=c++17", "-O1", "-shared", "-fPIC",
         "-I$javaHome/include", "-I$javaHome/include/linux", "-I${src.absolutePath}",
-        "${src.absolutePath}/studio_jni.cpp", "-o", out.get().asFile.absolutePath,
+        "${src.absolutePath}/studio_jni.cpp", "${src.absolutePath}/studio_guides_jni.cpp", "-o", out.get().asFile.absolutePath,
     )
 }
 

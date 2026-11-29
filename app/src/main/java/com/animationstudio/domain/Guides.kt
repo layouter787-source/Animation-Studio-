@@ -43,3 +43,13 @@ object NativeGuides {
     @JvmStatic external fun nGuideMirror(params: FloatArray, xy: FloatArray, n: Int): FloatArray
     @JvmStatic external fun nShapeFromDrag(kind: Int, x0: Float, y0: Float, x1: Float, y1: Float, step: Float): FloatArray
 }
+
+/** Ponte JNI dos toques com pontas naturais (studio_nib.hpp). */
+object NativeNib {
+    init {
+        val path = System.getProperty("studio.native.path")
+        if (path != null) System.load(path) else System.loadLibrary("animation_engine")
+    }
+
+    @JvmStatic external fun nGenNib(xy: FloatArray, pr: FloatArray, tm: FloatArray, n: Int, params: FloatArray): FloatArray
+}
