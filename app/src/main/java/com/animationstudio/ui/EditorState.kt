@@ -99,6 +99,7 @@ internal class EditorState(initial: Project) {
     /** Régua de simetria (eixo ou radial), em coordenadas da folha; as cópias espelhadas são criadas ao levantar a caneta. */
     var mirrorGuide by mutableStateOf<Guide?>(null)
     private var assistStart: Point? = null
+    private var liveT0 = 0L
     private val assistActive: Boolean get() = assistShape != null && isInkTool
     var busyFill by mutableStateOf(false)
 
@@ -175,6 +176,7 @@ internal class EditorState(initial: Project) {
         val p = snapToGuide(p0)
         if (p !== p0 && activePoints.isNotEmpty()) activePoints[0] = p
         assistStart = p
+        liveT0 = tMs
         if (assistActive) return  // a forma é gerada na hora a partir do arrasto: sem o motor ao vivo
         val abId = AnimBrushes.find(presetIdOf(tool)) ?: return
         AnimBrushLive.begin(
@@ -195,7 +197,9 @@ internal class EditorState(initial: Project) {
             activePoints.addAll(List(o.size / 2) { Point(o[2 * it], o[2 * it + 1], pr) })
             return
         }
-        val p = snapToGuide(p0)
+        var p = snapToGuide(p0)
+        // Sem estabilizador os pontos chegam sem tempo: a velocidade (que decide o comprimento das pontas) vem do instante do evento.
+        if (p.t == 0f && tMs > liveT0) p = p.copy(t = (tMs - liveT0).toFloat())
         if (p !== p0 && activePoints.isNotEmpty()) activePoints[activePoints.size - 1] = p
         if (AnimBrushLive.isActive) AnimBrushLive.move(p.x, p.y, p.p, tMs)
     }
