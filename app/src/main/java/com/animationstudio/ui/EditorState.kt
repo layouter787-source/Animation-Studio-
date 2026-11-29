@@ -11,10 +11,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.animationstudio.domain.Affine
+import com.animationstudio.domain.AssistShape
+import com.animationstudio.domain.AssistShapes
 import com.animationstudio.domain.BrushKind
 import com.animationstudio.domain.BrushLibrary
 import com.animationstudio.domain.BrushPreset
 import com.animationstudio.domain.BrushStroke
+import com.animationstudio.domain.Guide
+import com.animationstudio.domain.GuideKind
 import com.animationstudio.domain.History
 import com.animationstudio.domain.ImageData
 import com.animationstudio.domain.LayerKind
@@ -84,6 +88,18 @@ internal class EditorState(initial: Project) {
     var playMode by mutableStateOf(PlayMode.LOOP)
     var clip by mutableStateOf<Map<Long, List<BrushStroke>>?>(null)
     val activePoints = mutableStateListOf<Point>()
+
+    // ---- réguas e ferramentas de apoio (geometria em C++: ver studio_guides.hpp) ----
+    /** Ferramenta de apoio ativa (linha, retângulo, quadrado, elipse, círculo); null = traço livre. O arrasto gera a forma. */
+    var assistShape by mutableStateOf<AssistShape?>(null)
+    /** Régua de guia (reta, elipse ou retângulo), em coordenadas da folha; null = sem régua. */
+    var guide by mutableStateOf<Guide?>(null)
+    /** Com régua: o traço segue o contorno dela; desligado (bloqueio) o traço é livre. */
+    var guideSnap by mutableStateOf(true)
+    /** Régua de simetria (eixo ou radial), em coordenadas da folha; as cópias espelhadas são criadas ao levantar a caneta. */
+    var mirrorGuide by mutableStateOf<Guide?>(null)
+    private var assistStart: Point? = null
+    private val assistActive: Boolean get() = assistShape != null && isInkTool
     var busyFill by mutableStateOf(false)
 
     // ---- laço: seleção flutuante em píxeis ----
@@ -105,16 +121,16 @@ internal class EditorState(initial: Project) {
 
     fun kindOf(t: Tool): BrushKind = if (t == Tool.ERASER) BrushKind.ERASER else BrushKind.BRUSH
 
-    /** Escolhe uma predefinição e adota o tamanho que ela recomenda. A opacidade fica sempre em 100%. */
+    /** Escolhe uma predefinição e adota o tamanho e a opacidade que ela recomenda. */
     fun applyPreset(p: BrushPreset) {
         if (p.kind == BrushKind.ERASER) {
             eraserPresetId = p.id
             eraserSize = p.defaultSize
-            eraserOpacity = 1f
+            eraserOpacity = p.defaultOpacity
         } else {
             brushPresetId = p.id
             brushSize = p.defaultSize
-            brushOpacity = 1f
+            brushOpacity = p.defaultOpacity
             drawMode = 0
         }
     }
@@ -129,7 +145,7 @@ internal class EditorState(initial: Project) {
         val erase = tool == Tool.ERASER
         // Pincéis da AnimBrush: o motor já pintou ao vivo exatamente estes pontos; sem suavização a posteriori o traço
         // final fica igual ao que se viu (a estabilização, que é causal, continua a valer).
-        val smooth = if (AnimBrushes.find(p.id) != null) points else StrokeSmoothing.smooth(points, smoothing)
+        val smooth = if (assistActive || AnimBrushes.find(p.id) != null) points else StrokeSmoothing.smooth(points, smoothing)
         return BrushStroke(smooth, strokeColorArgb(), currentSize, erase, null, p.taper, p.hardness, p.id, if (erase) 0 else drawMode)
     }
 
@@ -154,8 +170,12 @@ internal class EditorState(initial: Project) {
     // ---- traço ao vivo do motor C++ (pincéis da AnimBrush) ----
 
     /** Primeiro ponto do traço: abre a sessão do motor, se o pincel atual é da AnimBrush. [sw] x [sh] = tamanho da folha. */
-    fun liveBegin(p: Point, tMs: Long, sw: Float, sh: Float) {
+    fun liveBegin(p0: Point, tMs: Long, sw: Float, sh: Float) {
         if (!isInkTool) return
+        val p = snapToGuide(p0)
+        if (p !== p0 && activePoints.isNotEmpty()) activePoints[0] = p
+        assistStart = p
+        if (assistActive) return  // a forma é gerada na hora a partir do arrasto: sem o motor ao vivo
         val abId = AnimBrushes.find(presetIdOf(tool)) ?: return
         AnimBrushLive.begin(
             abId, sw, sh, kotlin.math.max(0.3f, currentSize / 2f), strokeColorArgb(), p.x.toBits() * 31 + p.y.toBits(),
@@ -164,8 +184,28 @@ internal class EditorState(initial: Project) {
     }
 
     /** Ponto novo do traço, com o instante real do evento da caneta. */
-    fun liveMove(p: Point, tMs: Long) {
+    fun liveMove(p0: Point, tMs: Long) {
+        val start = assistStart
+        val shape = assistShape
+        if (assistActive && start != null && shape != null) {
+            // Ferramenta de apoio: o traço é o contorno da forma entre o ponto inicial e o atual.
+            val o = AssistShapes.outline(shape, start.x, start.y, p0.x, p0.y, 3f / view.scale)
+            val pr = p0.p
+            activePoints.clear()
+            activePoints.addAll(List(o.size / 2) { Point(o[2 * it], o[2 * it + 1], pr) })
+            return
+        }
+        val p = snapToGuide(p0)
+        if (p !== p0 && activePoints.isNotEmpty()) activePoints[activePoints.size - 1] = p
         if (AnimBrushLive.isActive) AnimBrushLive.move(p.x, p.y, p.p, tMs)
+    }
+
+    /** Com régua e o traço a segui-la: ponto mais próximo do contorno dela (C++). */
+    private fun snapToGuide(p: Point): Point {
+        val g = guide ?: return p
+        if (!guideSnap || assistShape != null) return p
+        val r = g.snap(p.x, p.y)
+        return p.copy(x = r[0], y = r[1])
     }
 
     fun liveCancel() = AnimBrushLive.cancel()
@@ -183,7 +223,20 @@ internal class EditorState(initial: Project) {
             val abId = AnimBrushes.find(stroke.brush)
             if (abId != null) attachAbRender(stroke, MyPaintBrushes.dabsWithImage(abId, stroke, liveImg))
         }
-        edit { it.addStroke(activeLayerId, stroke) }
+        // Simetria: cópias espelhadas do traço já pronto (mesma largura, cor e pincel), na mesma edição (um só desfazer).
+        val mg = mirrorGuide
+        val copies = if (mg != null && mg.kind == GuideKind.MIRROR) mirrorStrokes(mg, stroke) else emptyList()
+        edit { pr -> copies.fold(pr.addStroke(activeLayerId, stroke)) { acc, c -> acc.addStroke(activeLayerId, c) } }
+    }
+
+    private fun mirrorStrokes(mg: Guide, s: BrushStroke): List<BrushStroke> {
+        val n = s.points.size
+        if (n == 0) return emptyList()
+        val xy = FloatArray(n * 2)
+        for (i in 0 until n) { xy[2 * i] = s.points[i].x; xy[2 * i + 1] = s.points[i].y }
+        val m = mg.mirror(xy, n)
+        val copies = m.size / (2 * n)
+        return List(copies) { k -> s.copy(points = List(n) { i -> s.points[i].copy(x = m[(k * n + i) * 2], y = m[(k * n + i) * 2 + 1]) }) }
     }
 
     // ---- seleção flutuante ----
