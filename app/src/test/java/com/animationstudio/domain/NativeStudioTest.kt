@@ -94,4 +94,44 @@ class NativeStudioTest {
         assertEquals(1, m[20 * w + 30].toInt())   // debaixo da linha também há cor (sem vão)
         assertEquals(0, m[20 * w + 50].toInt())   // do outro lado não passa
     }
+
+    @Test fun dabRasterDrawsAHardLineAndKeepsTheCostBounded() {
+        // 40 toques duros de 12 px ao longo de uma reta: opacidade cheia no meio, vazia fora.
+        val n = 40
+        val dabs = FloatArray(n * 5)
+        for (i in 0 until n) {
+            dabs[5 * i] = 10f + 4f * i; dabs[5 * i + 1] = 30f; dabs[5 * i + 2] = 12f; dabs[5 * i + 3] = 0f; dabs[5 * i + 4] = 1f
+        }
+        val plan = FloatArray(5)
+        assertTrue(NativeStudio.nDabPlan(dabs, n, false, plan))
+        val w = plan[2].toInt()
+        val h = plan[3].toInt()
+        val out = IntArray(w * h)
+        NativeStudio.nDabRender(dabs, n, plan, 0, 1f, 1f, 0f, 0, 0f, null, out)
+        val midX = ((60f - plan[0]) * plan[4]).toInt()
+        val midY = ((30f - plan[1]) * plan[4]).toInt()
+        assertEquals(255, out[midY * w + midX] ushr 24)
+        assertEquals(0, out[0] ushr 24)
+        // Um pincel enorme: a resolução desce e a imagem não passa do limite.
+        val big = floatArrayOf(0f, 0f, 900f, 0f, 1f, 8000f, 6000f, 900f, 0f, 1f)
+        assertTrue(NativeStudio.nDabPlan(big, 2, true, plan))
+        assertTrue(plan[4] < 1f)
+        assertTrue(plan[2] <= 2401f && plan[3] <= 2401f)
+        assertTrue(!NativeStudio.nDabPlan(FloatArray(0), 0, false, plan))
+    }
+
+    @Test fun brushGenerationRunsInCppAndIsDeterministic() {
+        val pts = List(40) { Point(10f + it * 5f, 50f + 8f * Math.sin(it / 4.0).toFloat()) }
+        val a = StampGeometry.penDabs(pts, 8f, 0.07f, 3f, 0.25f, 0.05f, 7)
+        val b = StampGeometry.penDabs(pts, 8f, 0.07f, 3f, 0.25f, 0.05f, 7)
+        assertTrue(a.size > 100 && a.size <= StampGeometry.MAX_STAMPS)
+        assertEquals(a.size, b.size)
+        for (i in a.indices) { assertEquals(a[i].x, b[i].x, 0f); assertEquals(a[i].alpha, b[i].alpha, 0f) }
+        assertTrue(a.first().alpha < 0.5f)                 // começa esbatido
+        val soft = StampGeometry.dabs(pts, 10f, 0.4f, 0.08f)
+        assertTrue(soft.first().size < 10f && soft[soft.size / 2].size == 10f)
+        val pl = StrokeGeometry.parallel(pts, 20f, 3)
+        assertEquals(3, pl.lines.size)
+        assertTrue(Math.abs(pl.lines[0][5].y - pl.lines[2][5].y) > 5f)
+    }
 }

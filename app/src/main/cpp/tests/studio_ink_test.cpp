@@ -76,9 +76,11 @@ int main() {
         // no meio, os dois têm a espessura cheia
         CHECK(std::fabs(halfWidthAt(fast, 250.f) - 2.f) < 0.2f);
         CHECK(std::fabs(halfWidthAt(slow, 250.f) - 2.f) < 0.2f);
-        // a rápida ainda está fina a 40 px do fim; a lenta já engrossou
-        CHECK(halfWidthAt(fast, maxX(fast) - 40.f) < 1.6f);
-        CHECK(halfWidthAt(slow, maxX(slow) - 40.f) > 1.9f);
+        // a rápida ainda está afinada a 20 px do fim (a ponta mede ~8 espessuras); a lenta já engrossou até ao corpo
+        CHECK(halfWidthAt(fast, maxX(fast) - 20.f) < 1.85f);
+        CHECK(halfWidthAt(slow, maxX(slow) - 20.f) > 1.95f);
+        // e a ponta rápida não passa de ~8 espessuras: a 60 px do fim já é o corpo inteiro
+        CHECK(std::fabs(halfWidthAt(fast, maxX(fast) - 60.f) - 2.f) < 0.2f);
     }
     {  // a ponta nunca desaparece: raio mínimo
         auto o = outline(line(300.f, 150.f), P);

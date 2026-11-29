@@ -43,10 +43,19 @@ class InkOutlineTest {
         val fast = InkOutline.polygons(line(300f, 150f), 4f, 1f)
         val slow = InkOutline.polygons(line(300f, 3000f), 4f, 1f)
         assertTrue(fast.isNotEmpty() && slow.isNotEmpty())
-        assertTrue(halfWidthAt(fast, 360f) < halfWidthAt(slow, 360f))
-        assertTrue(halfWidthAt(fast, 360f) < 1.6f)
-        assertTrue(halfWidthAt(slow, 360f) > 1.9f)
+        // A ponta rápida mede ~8 espessuras (32 px aqui); a lenta é curta. A 20 px do fim a rápida ainda afina, a lenta já é corpo.
+        assertTrue(halfWidthAt(fast, 380f) < halfWidthAt(slow, 380f))
+        assertTrue(halfWidthAt(fast, 380f) < 1.85f)
+        assertTrue(halfWidthAt(slow, 380f) > 1.95f)
+        assertEquals(2f, halfWidthAt(fast, 340f), 0.2f)
         assertEquals(2f, halfWidthAt(fast, 250f), 0.25f)
+    }
+
+    @Test fun theEndTaperCanBeLeftOutWhileTheStrokeIsStillBeingDrawn() {
+        val live = InkOutline.polygons(line(300f, 150f), 4f, 1f, 0f)
+        val done = InkOutline.polygons(line(300f, 150f), 4f, 1f)
+        assertTrue(halfWidthAt(live, 386f) > 1.8f)    // em curso: espessura cheia até à cabeça
+        assertTrue(halfWidthAt(done, 386f) < 1.0f)    // acabado: a ponta nasceu
     }
 
     @Test fun withoutTaperTheStrokeKeepsFullWidthToTheEnd() {
