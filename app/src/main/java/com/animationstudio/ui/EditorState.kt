@@ -103,6 +103,15 @@ internal class EditorState(initial: Project) {
     private val assistActive: Boolean get() = assistShape != null && isInkTool
     var busyFill by mutableStateOf(false)
 
+    // ---- traço ao vivo na GPU (studio_gl.cpp; ver GpuInk.kt) ----
+    /** Interruptor (menu): desenhar o traço ao vivo na GPU. Desligado, tudo volta ao caminho antigo. */
+    var gpuInk by mutableStateOf(true)
+    /** Verdadeiro enquanto a GPU mostra o traço em curso: o Compose não o desenha (nem se redesenha a cada ponto). */
+    var gpuLiveOn by mutableStateOf(false)
+    /** A caneta levantou: a camada da GPU limpa-se quando o Compose já desenhou o traço acabado. */
+    var gpuEndPending by mutableStateOf(false)
+    internal val gpu = GpuLive(this)
+
     // ---- laço: seleção flutuante em píxeis ----
     var lassoShape by mutableStateOf(LassoShape.FREE)
     var floating by mutableStateOf<ImageData?>(null)
@@ -177,6 +186,7 @@ internal class EditorState(initial: Project) {
         if (p !== p0 && activePoints.isNotEmpty()) activePoints[0] = p
         assistStart = p
         liveT0 = tMs
+        gpu.begin(sw, sh)
         if (assistActive) return  // a forma é gerada na hora a partir do arrasto: sem o motor ao vivo
         val abId = AnimBrushes.find(presetIdOf(tool)) ?: return
         AnimBrushLive.begin(
@@ -195,6 +205,7 @@ internal class EditorState(initial: Project) {
             val pr = p0.p
             activePoints.clear()
             activePoints.addAll(List(o.size / 2) { Point(o[2 * it], o[2 * it + 1], pr) })
+            gpu.moved()
             return
         }
         var p = snapToGuide(p0)
@@ -202,6 +213,7 @@ internal class EditorState(initial: Project) {
         if (p.t == 0f && tMs > liveT0) p = p.copy(t = (tMs - liveT0).toFloat())
         if (p !== p0 && activePoints.isNotEmpty()) activePoints[activePoints.size - 1] = p
         if (AnimBrushLive.isActive) AnimBrushLive.move(p.x, p.y, p.p, tMs)
+        gpu.moved()
     }
 
     /** Com régua e o traço a segui-la: ponto mais próximo do contorno dela (C++). */
@@ -212,9 +224,13 @@ internal class EditorState(initial: Project) {
         return p.copy(x = r[0], y = r[1])
     }
 
-    fun liveCancel() = AnimBrushLive.cancel()
+    fun liveCancel() {
+        AnimBrushLive.cancel()
+        gpu.cancel()
+    }
 
     fun commitStroke() {
+        gpu.commit()
         val pts = activePoints.toList()
         activePoints.clear()
         val liveImg = AnimBrushLive.end()
