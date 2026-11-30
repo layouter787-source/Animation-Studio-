@@ -139,6 +139,7 @@ private sealed interface EditorDialog {
     data object Grid : EditorDialog
     data object Resolution : EditorDialog
     data object Organize : EditorDialog
+    data object Ruler : EditorDialog
 }
 
 /** Painel de ferramenta aberto no lugar da barra de ferramentas (a barra fecha e o painel abre). */
@@ -939,6 +940,15 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                             }
                         }
                     )
+                    // Régua e ferramentas de apoio: desenho das réguas com as pegas, e o botão (do lado oposto ao das ferramentas).
+                    if (!cameraMode) {
+                        RulerOverlay(st)
+                        RulerControls(
+                            st, onOpen = { dialog = EditorDialog.Ruler },
+                            modifier = Modifier.align(if (st.toolsRight && !tablet) Alignment.BottomStart else Alignment.BottomEnd)
+                                .padding(horizontal = 8.dp, vertical = 10.dp + (if (barBottom) barDp else 0.dp)),
+                        )
+                    }
                     // Câmara: painel por cima da folha, fora das barras.
                     if (cameraMode) {
                         val curKey = camera.keys[st.project.currentFrameId]
@@ -1110,6 +1120,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
 
     when (val d = dialog) {
         null -> {}
+        EditorDialog.Ruler -> RulerPicker(st, canvasSize) { dialog = null }
         EditorDialog.Menu -> MainMenu(
             penOnly = st.penOnly, palmReject = st.palmReject,
             onPenOnly = { st.penOnly = it; prefs.penOnly = it },
