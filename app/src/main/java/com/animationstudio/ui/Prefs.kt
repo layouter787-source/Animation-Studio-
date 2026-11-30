@@ -28,6 +28,11 @@ internal class Prefs(context: Context) {
         get() = sp.getBoolean("palmReject", true)
         set(v) { sp.edit().putBoolean("palmReject", v).apply() }
 
+    /** Traço ao vivo na GPU (rápido). Desligar volta ao desenho antigo. */
+    var gpuInk: Boolean
+        get() = sp.getBoolean("gpuInk", true)
+        set(v) { sp.edit().putBoolean("gpuInk", v).apply() }
+
     var timelineBottom: Boolean
         get() = sp.getBoolean("timelineBottom", false)
         set(v) { sp.edit().putBoolean("timelineBottom", v).apply() }

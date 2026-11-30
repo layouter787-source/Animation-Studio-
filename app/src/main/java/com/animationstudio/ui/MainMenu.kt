@@ -51,6 +51,8 @@ internal fun MainMenu(
     palmReject: Boolean,
     onPenOnly: (Boolean) -> Unit,
     onPalm: (Boolean) -> Unit,
+    gpuInk: Boolean = true,
+    onGpuInk: (Boolean) -> Unit = {},
     onGrid: () -> Unit,
     onResolution: () -> Unit,
     onOrganize: () -> Unit,
@@ -93,6 +95,11 @@ internal fun MainMenu(
                     "Rejeição de palma",
                     trailing = { Switch(checked = palmReject, onCheckedChange = onPalm, colors = SwitchDefaults.colors(checkedTrackColor = StudioColors.Accent)) },
                 ) { onPalm(!palmReject) }
+                MmSection("DESENHO")
+                MmRow(
+                    "Traço na GPU (mais rápido)",
+                    trailing = { Switch(checked = gpuInk, onCheckedChange = onGpuInk, colors = SwitchDefaults.colors(checkedTrackColor = StudioColors.Accent)) },
+                ) { onGpuInk(!gpuInk) }
                 MmRow("Voltar aos projetos") { onBack() }
             }
         }
