@@ -267,6 +267,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             it.toolsRight = prefs.toolsRight
             it.stabilizer = prefs.stabilizer
             it.smoothing = prefs.smoothing
+            it.gpuInk = prefs.gpuInk
         }
     }
     var fps by remember { mutableIntStateOf(meta.fps) }
@@ -596,7 +597,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                         val v = st.view
                         val proj = st.project
                         val fid = proj.currentFrameId
-                        val live = if (st.isInkTool && st.activePoints.isNotEmpty()) st.makeStroke(st.activePoints.toList()) else null
+                        val live = if (!st.gpuLiveOn && st.isInkTool && st.activePoints.isNotEmpty()) st.makeStroke(st.activePoints.toList()) else null
                         val fl = st.floating
                         val qd = st.quad
                         val dash = PathEffect.dashPathEffect(floatArrayOf(10f / v.scale, 6f / v.scale))
@@ -712,6 +713,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                             }
                         }
                     }
+                    // Traço ao vivo na GPU: camada transparente por cima da folha e por baixo da camada de toque.
+                    if (st.gpuInk) GpuInkLayer(st, Modifier.fillMaxSize())
                     // Entrada: 1 dedo/caneta usa a ferramenta; 2 dedos navegam (ou transformam a seleção flutuante).
                     Box(
                         Modifier.fillMaxSize().pointerInput(Unit) {
@@ -1125,6 +1128,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             penOnly = st.penOnly, palmReject = st.palmReject,
             onPenOnly = { st.penOnly = it; prefs.penOnly = it },
             onPalm = { st.palmReject = it; prefs.palmReject = it },
+            gpuInk = st.gpuInk,
+            onGpuInk = { st.gpuInk = it; prefs.gpuInk = it; if (!it) st.gpu.cancel() },
             onGrid = { dialog = EditorDialog.Grid },
             onResolution = { dialog = EditorDialog.Resolution },
             onOrganize = { if (tablet) { dialog = null; toast("No tablet a barra fica sempre em baixo") } else dialog = EditorDialog.Organize },
