@@ -14,6 +14,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.animationstudio.domain.BrushDynamics
 import com.animationstudio.domain.BrushLibrary
 import com.animationstudio.domain.BrushStroke
+import com.animationstudio.domain.GuideKind
 import com.animationstudio.domain.Stamp
 import com.animationstudio.domain.StampGeometry
 import com.animationstudio.domain.StampShape
@@ -140,18 +141,16 @@ internal object GpuInk {
         } catch (e: Throwable) { broken = true }
     }
 
-    /** Toques estáveis [from, stable) a acrescentar, e os da ponta [stable, size), que se refazem a cada vez. */
-    fun dabs(all: List<Stamp>, from: Int, stable: Int) {
+    /** Toques novos que ficam assentes ([stable]) e os da ponta ([tail]), que se refazem a cada vez. Servem várias linhas (simetria). */
+    fun dabs(stable: List<Stamp>, tail: List<Stamp>) {
         val x = handle()
         if (x == 0L) return
         try {
-            val ns = (stable - from).coerceAtLeast(0)
-            val nt = (all.size - stable).coerceAtLeast(0)
-            val sArr = FloatArray(ns * 5)
-            for (i in 0 until ns) put(sArr, i, all[from + i])
-            val tArr = FloatArray(nt * 5)
-            for (i in 0 until nt) put(tArr, i, all[stable + i])
-            GpuInkNative.nDabs(x, sArr, ns, tArr, nt)
+            val sArr = FloatArray(stable.size * 5)
+            for (i in stable.indices) put(sArr, i, stable[i])
+            val tArr = FloatArray(tail.size * 5)
+            for (i in tail.indices) put(tArr, i, tail[i])
+            GpuInkNative.nDabs(x, sArr, stable.size, tArr, tail.size)
         } catch (e: Throwable) { broken = true }
     }
 
@@ -232,8 +231,9 @@ internal class GpuLive(private val st: EditorState) {
     private var sw = 0f
     private var sh = 0f
     private var stroking = false
-    private var prev: List<Stamp>? = null
-    private var stamped = 0
+    // Uma "linha" por traço: o original e, com simetria, cada cópia espelhada. Todas pintam na mesma textura da GPU, ao vivo.
+    private var prev: List<List<Stamp>> = emptyList()
+    private var stamped = IntArray(0)
     private var scheduled = false
     private val frame = Choreographer.FrameCallback { scheduled = false; update() }
 
@@ -241,8 +241,8 @@ internal class GpuLive(private val st: EditorState) {
         sw = w
         sh = h
         stroking = false
-        prev = null
-        stamped = 0
+        prev = emptyList()
+        stamped = IntArray(0)
     }
 
     fun moved() {
@@ -257,7 +257,8 @@ internal class GpuLive(private val st: EditorState) {
         if (st.gpuLiveOn) { GpuInk.end(); st.gpuLiveOn = false }
         st.gpuEndPending = false
         stroking = false
-        prev = null
+        prev = emptyList()
+        stamped = IntArray(0)
     }
 
     /** A caneta levantou: última atualização com os pontos todos; a camada só se limpa depois de o Compose desenhar o traço acabado. */
@@ -266,10 +267,24 @@ internal class GpuLive(private val st: EditorState) {
         if (st.gpuInk) update()
         if (st.gpuLiveOn) st.gpuEndPending = true
         stroking = false
-        prev = null
+        prev = emptyList()
+        stamped = IntArray(0)
     }
 
     private fun same(a: Stamp, b: Stamp) = a.x == b.x && a.y == b.y && a.size == b.size && a.rotation == b.rotation && a.alpha == b.alpha
+
+    /** Cópias espelhadas (simetria/radial) do traço, calculadas no C++ pela régua de simetria. */
+    private fun mirrored(s: BrushStroke): List<BrushStroke> {
+        val mg = st.mirrorGuide ?: return emptyList()
+        if (mg.kind != GuideKind.MIRROR) return emptyList()
+        val n = s.points.size
+        if (n == 0) return emptyList()
+        val xy = FloatArray(n * 2)
+        for (i in 0 until n) { xy[2 * i] = s.points[i].x; xy[2 * i + 1] = s.points[i].y }
+        val m = mg.mirror(xy, n)
+        val copies = m.size / (2 * n)
+        return List(copies) { k -> s.copy(points = List(n) { i -> s.points[i].copy(x = m[(k * n + i) * 2], y = m[(k * n + i) * 2 + 1]) }) }
+    }
 
     private fun update() {
         if (!st.gpuInk || st.playing || !st.isInkTool) return
@@ -285,31 +300,57 @@ internal class GpuLive(private val st: EditorState) {
             stroking = false
             return
         }
-        val dabs = spec.dabs
+        val strokes = ArrayList<BrushStroke>()
+        strokes.add(stroke)
+        strokes.addAll(mirrored(stroke))
+        val lanes = ArrayList<List<Stamp>>()
+        for (k in strokes.indices) {
+            val d = if (k == 0) spec.dabs else gpuSpec(strokes[k])?.dabs
+            if (d != null) lanes.add(d)
+        }
+        var restart = false
+        var cleared = false
         if (!stroking) {
             GpuInk.begin(spec, st.view, sw, sh)
             stroking = true
-            stamped = 0
-            prev = null
             st.gpuEndPending = false
+            restart = true
+            cleared = true
         }
         st.gpuLiveOn = true
-        val p = prev
-        var k = 0
-        if (p != null) {
-            val m = min(p.size, dabs.size)
-            while (k < m && same(dabs[k], p[k])) k++
+        if (lanes.size != prev.size) restart = true
+        // Por linha: quantos toques são iguais aos da vez anterior (já assentes) e quantos ficam na ponta.
+        val stable = IntArray(lanes.size)
+        for (i in lanes.indices) {
+            val dabs = lanes[i]
+            val p = if (!restart && i < prev.size) prev[i] else null
+            var k = 0
+            if (p != null) {
+                val m = min(p.size, dabs.size)
+                while (k < m && same(dabs[k], p[k])) k++
+            }
+            val spacing = if (dabs.size > 1) max(0.3f, hypot(dabs.last().x - dabs.first().x, dabs.last().y - dabs.first().y) / (dabs.size - 1)) else 1f
+            val tail = ceil((6f * stroke.width + 40f) / spacing).toInt().coerceIn(8, 600)
+            stable[i] = min(max(0, dabs.size - tail), k)
+            if (!restart && i < stamped.size && stable[i] < stamped[i]) restart = true
         }
-        val spacing = if (dabs.size > 1) max(0.3f, hypot(dabs.last().x - dabs.first().x, dabs.last().y - dabs.first().y) / (dabs.size - 1)) else 1f
-        val tail = ceil((6f * stroke.width + 40f) / spacing).toInt().coerceIn(8, 600)
-        val stable = min(max(0, dabs.size - tail), k)
-        if (stable < stamped) {
-            // Os toques já assentes mudaram (suavização que alterou o início): recomeça o traço na GPU.
-            GpuInk.begin(spec, st.view, sw, sh)
-            stamped = 0
+        if (restart) {
+            // Os toques já assentes mudaram (suavização que alterou o início, ou mudou o número de linhas): recomeça na GPU.
+            if (!cleared) GpuInk.begin(spec, st.view, sw, sh)
+            stamped = IntArray(lanes.size)
+        } else if (stamped.size != lanes.size) {
+            stamped = IntArray(lanes.size)
         }
-        GpuInk.dabs(dabs, stamped, stable)
-        stamped = stable
-        prev = dabs
+        val stableAll = ArrayList<Stamp>()
+        val tailAll = ArrayList<Stamp>()
+        for (i in lanes.indices) {
+            val dabs = lanes[i]
+            val from = if (restart) 0 else stamped[i]
+            for (j in from until stable[i]) stableAll.add(dabs[j])
+            for (j in stable[i] until dabs.size) tailAll.add(dabs[j])
+            stamped[i] = stable[i]
+        }
+        GpuInk.dabs(stableAll, tailAll)
+        prev = lanes
     }
 }
