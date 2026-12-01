@@ -191,7 +191,7 @@ private fun TopBarLayers(
 ) {
     val all = st.project.layers.asReversed()
     val rows = if (expanded) all else all.take(2)
-    val cellH = StudioDims.Cell
+    val cellH = StudioDims.TimelineCell
     val gap = StudioDims.Gap
     val rowH = cellH + gap
     val rowPx = with(LocalDensity.current) { rowH.toPx() }
@@ -446,33 +446,33 @@ internal fun ToolPanel(
             Modifier.studioGlow(14.dp).padding(4.dp),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
-            Box(Modifier.size(width = StudioDims.Cell * 2 + gap, height = StudioDims.Cell), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(width = StudioDims.PanelCell * 2 + gap, height = StudioDims.Cell), contentAlignment = Alignment.Center) {
                 ColorSwatch(st, onColor, onSwatchDrag, onSwatchDrop, onSwatchCancel)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 ToolCell(
-                    selected = st.tool == Tool.BRUSH, onLongClick = { onToolLibrary(Tool.BRUSH) },
+                    width = StudioDims.PanelCell, selected = st.tool == Tool.BRUSH, onLongClick = { onToolLibrary(Tool.BRUSH) },
                     onDoubleClick = { onToolSettings(Tool.BRUSH) }, onClick = { onToolTap(Tool.BRUSH) },
                 ) { Icon(Icons.Default.Brush, "Pincel", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
                 ToolCell(
-                    selected = st.tool == Tool.ERASER, onLongClick = { onToolLibrary(Tool.ERASER) },
+                    width = StudioDims.PanelCell, selected = st.tool == Tool.ERASER, onLongClick = { onToolLibrary(Tool.ERASER) },
                     onDoubleClick = { onToolSettings(Tool.ERASER) }, onClick = { onToolTap(Tool.ERASER) },
                 ) { EraserGlyph(it, Modifier.size(StudioDims.Icon)) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                ToolCell(selected = st.tool == Tool.LASSO, onClick = { onToolTap(Tool.LASSO) }) { LassoGlyph(it, Modifier.size(StudioDims.Icon)) }
-                ToolCell(onClick = onAddFrame) { Icon(Icons.Default.Add, "Novo frame", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
+                ToolCell(width = StudioDims.PanelCell, selected = st.tool == Tool.LASSO, onClick = { onToolTap(Tool.LASSO) }) { LassoGlyph(it, Modifier.size(StudioDims.Icon)) }
+                ToolCell(width = StudioDims.PanelCell, onClick = onAddFrame) { Icon(Icons.Default.Add, "Novo frame", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                ToolCell(enabled = st.history.canUndo && !st.playing, onClick = { st.undo() }) { Icon(Icons.Default.Undo, "Desfazer", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
-                ToolCell(enabled = st.history.canRedo && !st.playing, onClick = { st.redo() }) { Icon(Icons.Default.Redo, "Refazer", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
+                ToolCell(width = StudioDims.PanelCell, enabled = st.history.canUndo && !st.playing, onClick = { st.undo() }) { Icon(Icons.Default.Undo, "Desfazer", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
+                ToolCell(width = StudioDims.PanelCell, enabled = st.history.canRedo && !st.playing, onClick = { st.redo() }) { Icon(Icons.Default.Redo, "Refazer", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
             }
-            ToolCell(width = StudioDims.Cell * 2 + gap, selected = st.playing, onLongClick = onPlayLong, onClick = { st.togglePlay() }) {
+            ToolCell(width = StudioDims.PanelCell * 2 + gap, selected = st.playing, onLongClick = onPlayLong, onClick = { st.togglePlay() }) {
                 Icon(if (st.playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (st.playing) "Parar" else "Reproduzir", tint = it, modifier = Modifier.size(StudioDims.Icon))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                ToolCell(enabled = st.project.currentFrame > 0 && !st.playing, onClick = { st.go(-1) }) { TriangleGlyph(it, true, Modifier.size(StudioDims.Icon)) }
-                ToolCell(enabled = st.project.currentFrame < st.project.frameCount - 1 && !st.playing, onClick = { st.go(1) }) { TriangleGlyph(it, false, Modifier.size(StudioDims.Icon)) }
+                ToolCell(width = StudioDims.PanelCell, enabled = st.project.currentFrame > 0 && !st.playing, onClick = { st.go(-1) }) { TriangleGlyph(it, true, Modifier.size(StudioDims.Icon)) }
+                ToolCell(width = StudioDims.PanelCell, enabled = st.project.currentFrame < st.project.frameCount - 1 && !st.playing, onClick = { st.go(1) }) { TriangleGlyph(it, false, Modifier.size(StudioDims.Icon)) }
             }
         }
     }
