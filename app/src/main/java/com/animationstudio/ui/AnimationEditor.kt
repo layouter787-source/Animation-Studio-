@@ -289,6 +289,10 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     var camera by remember { mutableStateOf(store.loadCamera(meta.id)) }
     var cameraMode by remember { mutableStateOf(false) }
     var camView by remember { mutableStateOf(false) }
+    // Gravação da câmera (modo Perform): enquanto a animação toca, cada frame recebe o enquadramento que o dedo deixou.
+    var camRec by remember { mutableStateOf(false) }
+    var camRecFrom by remember { mutableStateOf(0L) }
+    var camRecKey by remember { mutableStateOf<CameraKey?>(null) }
     val scope = rememberCoroutineScope()
     // Mover as barras (só no telemóvel): acompanham o dedo e assentam com animação no bordo mais próximo.
     val tlMove = remember { EdgeMove(scope) }
@@ -332,14 +336,45 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     fun editCamera(dx: Float, dy: Float, zoomF: Float, rotRad: Float) {
         val ids = st.project.frameIds
         val fid = st.project.currentFrameId
-        val cur = camera.keys[fid] ?: CameraMath.at(ids, camera, st.project.currentFrame.toFloat(), sheetW.toFloat(), sheetH.toFloat())
+        val cur = (if (camRec) camRecKey else null) ?: camera.keys[fid]
+            ?: CameraMath.at(ids, camera, st.project.currentFrame.toFloat(), sheetW.toFloat(), sheetH.toFloat())
         val nk = cur.copy(
             cx = cur.cx + dx, cy = cur.cy + dy,
             zoom = (cur.zoom / zoomF.coerceIn(0.5f, 2f)).coerceIn(0.1f, 20f),
             rotation = cur.rotation + rotRad,
         )
-        camera = camera.withKey(fid, nk)
+        camera = CameraMath.withKeyAtStart(ids, camera, fid, nk, sheetW.toFloat(), sheetH.toFloat())
+        if (camRec) camRecKey = nk
     }
+
+    /** Pára a gravação: suaviza e simplifica o que foi gravado em keyframes editáveis. */
+    fun stopCamRecord() {
+        if (!camRec) return
+        camRec = false
+        camRecKey = null
+        st.playing = false
+        camera = CameraMath.finishRecording(st.project.frameIds, camera, camRecFrom, st.project.currentFrameId, 2, sheetW.toFloat(), sheetH.toFloat())
+    }
+
+    fun startCamRecord() {
+        if (st.project.frameCount < 2) { toast("Precisa de pelo menos 2 frames"); return }
+        camView = false
+        if (!st.playing) st.togglePlay()
+        if (!st.playing) return
+        val ids = st.project.frameIds
+        val fid = st.project.currentFrameId
+        val cur = camera.keys[fid] ?: CameraMath.at(ids, camera, st.project.currentFrame.toFloat(), sheetW.toFloat(), sheetH.toFloat())
+        camera = CameraMath.withKeyAtStart(ids, camera, fid, cur, sheetW.toFloat(), sheetH.toFloat())
+        camRecKey = cur
+        camRecFrom = fid
+        camRec = true
+    }
+
+    // Durante a gravação, cada frame que passa guarda o enquadramento atual; ao parar a reprodução a gravação acaba.
+    LaunchedEffect(st.project.currentFrameId, camRec) {
+        if (camRec && st.playing) camRecKey?.let { k -> camera = camera.withKey(st.project.currentFrameId, k) }
+    }
+    LaunchedEffect(st.playing) { if (!st.playing && camRec) stopCamRecord() }
 
     fun requestFill(p: Point) {
         if (st.busyFill) return
@@ -505,6 +540,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     // Ações comuns às duas interfaces.
     val toggleCamera: () -> Unit = {
         st.commitFloating()
+        if (camRec) stopCamRecord()
         cameraMode = !cameraMode
         if (!cameraMode) camView = false
     }
@@ -571,7 +607,11 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
 
     // Câmara do frame atual (para o enquadramento de edição) e a que se vê ao reproduzir ou em "ver pela câmara".
     val camKey = CameraMath.at(st.project.frameIds, camera, st.project.currentFrame.toFloat(), sw, sh)
-    val previewMatrix = if ((camView || st.playing) && !camera.isEmpty) affineMatrix(camKey.outputAffine(sw, sh)) else null
+    val previewMatrix = if ((camView || (st.playing && !camRec)) && !camera.isEmpty) affineMatrix(camKey.outputAffine(sw, sh)) else null
+    // Trajetoria do centro da câmera entre keyframes (calculada no C++), só no modo câmera.
+    val camPath = remember(cameraMode, camera, st.project.frameIds) {
+        if (cameraMode) CameraMath.pathPoints(st.project.frameIds, camera) else FloatArray(0)
+    }
 
     // Altura ocupada pela barra (com a margem), em dp: o resto do ecrã é espaço de trabalho.
     val barDp = with(density) { topBarHeightPx.toDp() } + barPad * 2
@@ -628,7 +668,20 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                     drawGridOverlay(st.gridType, st.gridCell, sw, sh, Color(0xFF3DA5FF).copy(alpha = 0.55f), 1f / v.scale)
                                 }
                             }
+                            if (cameraMode && previewMatrix == null && camPath.size >= 4) {
+                                val line = Path()
+                                line.moveTo(camPath[0], camPath[1])
+                                var pi = 2
+                                while (pi + 1 < camPath.size) { line.lineTo(camPath[pi], camPath[pi + 1]); pi += 2 }
+                                drawPath(line, StudioColors.Amber.copy(alpha = 0.85f), style = Stroke(width = 2f / v.scale, pathEffect = dash))
+                            }
                             if (cameraMode && previewMatrix == null) {
+                                for ((kid, k) in camera.keys) {
+                                    val here = kid == st.project.currentFrameId
+                                    val r = (if (here) 7f else 5f) / v.scale
+                                    drawCircle(if (here) StudioColors.Amber else Color.White, r, Offset(k.cx, k.cy))
+                                    drawCircle(StudioColors.Amber, r, Offset(k.cx, k.cy), style = Stroke(width = 2f / v.scale))
+                                }
                                 val rect = camKey.rect(sw, sh)
                                 if (rect.size == 4) {
                                     val dim = Path()
@@ -720,7 +773,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                         Modifier.fillMaxSize().pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                if (st.playing) {
+                                if (st.playing && !(camRec && cameraMode)) {
                                     do { val e = awaitPointerEvent() } while (e.changes.any { it.pressed })
                                     return@awaitEachGesture
                                 }
@@ -857,7 +910,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                             if ((ch.position - downPos).getDistance() > 24f) moved = true
                                             if (drawing && !multi) {
                                                 if (stab != null) {
-                                                    // Estabiliza em pixels de ecrã e só depois converte para a folha.
+                                                    // Estabiliza em píxeis de ecrã e só depois converte para a folha.
                                                     val newP = ch.pressure.coerceIn(0f, 1f)
                                                     val hist = ch.historical
                                                     for ((hi, h) in hist.withIndex()) {
@@ -959,10 +1012,24 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                             hasKey = curKey != null,
                             zoomPercent = (camKey.zoom * 100f).roundToInt(),
                             viewThroughCamera = camView,
-                            onAddKey = { camera = camera.withKey(st.project.currentFrameId, camera.keys[st.project.currentFrameId] ?: camKey) },
+                            ease = curKey?.ease ?: 0,
+                            smooth = curKey?.smooth ?: false,
+                            turns = curKey?.turns ?: 0,
+                            shakeLevel = CameraMath.shakeLevel(camera, st.project.currentFrameId),
+                            recording = camRec,
+                            onAddKey = {
+                                val fid = st.project.currentFrameId
+                                camera = CameraMath.withKeyAtStart(st.project.frameIds, camera, fid, camera.keys[fid] ?: camKey, sw, sh)
+                            },
                             onDeleteKey = { camera = camera.withoutKey(st.project.currentFrameId) },
                             onToggleView = { camView = !camView },
-                            onClose = { cameraMode = false; camView = false },
+                            onEase = { e -> camera = camera.updateKey(st.project.currentFrameId) { it.copy(ease = e) } },
+                            onSmooth = { camera = camera.updateKey(st.project.currentFrameId) { it.copy(smooth = !it.smooth) } },
+                            onTurns = { d -> camera = camera.updateKey(st.project.currentFrameId) { it.copy(turns = (it.turns + d).coerceIn(-8, 8)) } },
+                            onShake = { camera = CameraMath.cycleShake(st.project.frameIds, camera, st.project.currentFrameId) },
+                            onReset = { camera = camera.updateKey(st.project.currentFrameId) { it.copy(cx = sw / 2f, cy = sh / 2f, zoom = 1f, rotation = 0f) } },
+                            onRecord = { if (camRec) stopCamRecord() else startCamRecord() },
+                            onClose = { stopCamRecord(); cameraMode = false; camView = false },
                             modifier = Modifier.align(Alignment.TopCenter)
                                 .padding(top = if (tablet) 64.dp else 8.dp + (if (!barBottom) barDp else 0.dp)),
                         )
