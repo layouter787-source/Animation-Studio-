@@ -1,5 +1,4 @@
-// Ponte JNI das réguas (objeto Kotlin NativeGuides) e dos toques com pontas naturais (NativeNib).
-// A geometria está em studio_guides.hpp e studio_nib.hpp.
+// Ponte JNI das réguas (objeto Kotlin NativeGuides). A geometria está em studio_guides.hpp.
 #include <jni.h>
 
 #include <vector>
@@ -69,3 +68,6 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
     for (jint i = 0; i < n; ++i) in[static_cast<size_t>(i)] = {a[2 * i], a[2 * i + 1], p[i], t[i]};
     return floats(env, studio::nib::dabs(in, P));
 }
+
+// ---- câmera completa (objeto Kotlin NativeCamera; ver studio_camera.hpp) ----
+#include "studio_camera_jni.hpp"
