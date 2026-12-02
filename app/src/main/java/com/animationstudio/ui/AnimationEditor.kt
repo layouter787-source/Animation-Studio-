@@ -108,6 +108,7 @@ import com.animationstudio.domain.PlayMode
 import com.animationstudio.domain.Point
 import com.animationstudio.domain.Project
 import com.animationstudio.domain.QuadTransform
+import com.animationstudio.domain.SelOp
 import com.animationstudio.domain.StrokeStabilizer
 import com.animationstudio.domain.ViewTransform
 import com.animationstudio.domain.addFill
@@ -293,6 +294,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     var camRec by remember { mutableStateOf(false) }
     var camRecFrom by remember { mutableStateOf(0L) }
     var camRecKey by remember { mutableStateOf<CameraKey?>(null) }
+    // Seleção por máscara (laço, retângulo, elipse, varinha): contorno até ser levantada (ver Selection.kt).
+    val sel = remember { SelectionState() }
     val scope = rememberCoroutineScope()
     // Mover as barras (só no telemóvel): acompanham o dedo e assentam com animação no bordo mais próximo.
     val tlMove = remember { EdgeMove(scope) }
@@ -429,6 +432,106 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         }
     }
 
+    /** Faz uma nova seleção (forma ou varinha) e junta-a à atual conforme o modo (nova, somar, subtrair). */
+    fun requestSelect(pts: List<Point>) {
+        if (st.busyLift) return
+        val snapshot = st.project
+        val layerId = st.activeLayerId
+        val layer = snapshot.layers.firstOrNull { it.id == layerId }
+        if (sel.mode == SelMode.WAND && (layer == null || !layer.visible)) {
+            toast("Escolha uma camada visível para a varinha")
+            return
+        }
+        st.busyLift = true
+        scope.launch {
+            val ok = try {
+                withContext(Dispatchers.Default) {
+                    if (sel.mode == SelMode.WAND) sel.applyWand(snapshot, layerId, sheetW, sheetH, pts[0])
+                    else sel.applyShape(sheetW, sheetH, pts)
+                }
+            } catch (e: CancellationException) {
+                st.busyLift = false
+                throw e
+            } catch (e: Throwable) {
+                false
+            }
+            st.busyLift = false
+            if (!ok) toast("Nada selecionado")
+        }
+    }
+
+    /** Operação na máscara (selecionar tudo, inverter, expandir, contrair, suavizar), fora da thread principal. */
+    fun requestSelOp(action: SelectionState.() -> Boolean) {
+        if (st.busyLift) return
+        st.busyLift = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.Default) { sel.action() }
+            } catch (e: CancellationException) {
+                st.busyLift = false
+                throw e
+            } catch (e: Throwable) {
+                // a máscara fica como estava
+            }
+            st.busyLift = false
+        }
+    }
+
+    /** Levanta a seleção por máscara: passa a imagem flutuante e a região original é apagada. */
+    fun requestLiftMarquee() {
+        if (st.busyLift || sel.mask == null) return
+        val layer = st.project.layers.firstOrNull { it.id == st.activeLayerId }
+        if (layer == null || !layer.visible) {
+            toast("Escolha uma camada visível para selecionar")
+            return
+        }
+        val snapshot = st.project
+        val layerId = st.activeLayerId
+        st.busyLift = true
+        scope.launch {
+            val res = try {
+                withContext(Dispatchers.Default) { sel.lift(snapshot, layerId, sheetW, sheetH) }
+            } catch (e: CancellationException) {
+                st.busyLift = false
+                throw e
+            } catch (e: Throwable) {
+                null
+            }
+            st.busyLift = false
+            if (res == null) {
+                toast("Nada para levantar nessa área da camada ativa")
+            } else if (st.project.currentFrameId == snapshot.currentFrameId) {
+                st.edit { it.addStroke(layerId, res.eraser) }
+                st.beginFloating(res.image, layerId)
+                sel.clear()
+            }
+        }
+    }
+
+    /** Apaga da camada ativa o que a seleção cobre. */
+    fun deleteInsideMarquee() {
+        if (st.busyLift || sel.mask == null) return
+        val layer = st.project.layers.firstOrNull { it.id == st.activeLayerId }
+        if (layer == null || !layer.visible) {
+            toast("Escolha uma camada visível para apagar")
+            return
+        }
+        val layerId = st.activeLayerId
+        st.busyLift = true
+        scope.launch {
+            val e = try {
+                withContext(Dispatchers.Default) { sel.eraser() }
+            } catch (ex: CancellationException) {
+                st.busyLift = false
+                throw ex
+            } catch (ex: Throwable) {
+                null
+            }
+            st.busyLift = false
+            if (e != null) st.edit { it.addStroke(layerId, e) }
+        }
+    }
+
     val pngLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
         if (uri != null) scope.launch {
             val ok = Exporter.exportPng(context, uri, st.project, st.project.currentFrame, sheetW, sheetH, camera)
@@ -550,7 +653,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             t == Tool.LASSO -> { st.selectTool(Tool.LASSO); sidePanel = SidePanel.LASSO }
             // Outra ferramenta: o painel da seleção sai (suavemente) e a seleção em curso fica fixa.
             t == st.tool && (t == Tool.BRUSH || t == Tool.ERASER) -> { sidePanel = null; dialog = EditorDialog.BrushLibrary(t) }
-            else -> { sidePanel = null; st.commitFloating(); st.selectTool(t) }
+            else -> { sidePanel = null; sel.clear(); st.commitFloating(); st.selectTool(t) }
         }
     }
     val onToolLibrary: (Tool) -> Unit = { t ->
@@ -573,21 +676,25 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     var hadFloating by remember { mutableStateOf(false) }
     LaunchedEffect(st.floating != null) {
         if (st.floating != null) hadFloating = true
-        else if (hadFloating) { hadFloating = false; sidePanel = null }
+        else if (hadFloating) { hadFloating = false; if (sel.mask == null) sidePanel = null }
     }
     val selectionPanel: @Composable () -> Unit = {
         SelectionPanel(
-            hasSelection = st.floating != null,
+            sel = sel,
+            hasFloating = st.floating != null,
             canPaste = st.clipImage != null,
             perspectiveOn = st.quad != null,
             busy = st.busyLift,
             // Tocar no ícone do laço fixa a seleção, fecha o painel e volta à barra de ferramentas.
-            onClose = { st.commitFloating(); sidePanel = null; st.selectTool(Tool.BRUSH) },
-            onSelectAll = {
-                st.commitFloating()
-                requestLift(listOf(Point(0f, 0f), Point(sw, 0f), Point(sw, sh), Point(0f, sh)))
-            },
-            onSelectNone = { st.commitFloating() },
+            onClose = { st.commitFloating(); sel.clear(); sidePanel = null; st.selectTool(Tool.BRUSH) },
+            onSelectAll = { st.commitFloating(); requestSelOp { selectAll(sheetW, sheetH) } },
+            onSelectNone = { st.commitFloating(); sel.clear() },
+            onLift = { requestLiftMarquee() },
+            onDeleteInside = { deleteInsideMarquee() },
+            onInvert = { requestSelOp { invert() } },
+            onGrow = { requestSelOp { resize(2) } },
+            onShrink = { requestSelOp { resize(-2) } },
+            onSmooth = { requestSelOp { smooth(2) } },
             onCopy = { st.copyFloating(); toast("Copiado") },
             onPaste = { st.pasteClip(st.view.screenToProject(Point(canvasSize.width / 2f, canvasSize.height / 2f))) },
             onFlipH = { st.flipFloatingH() },
@@ -608,9 +715,18 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     // Câmara do frame atual (para o enquadramento de edição) e a que se vê ao reproduzir ou em "ver pela câmara".
     val camKey = CameraMath.at(st.project.frameIds, camera, st.project.currentFrame.toFloat(), sw, sh)
     val previewMatrix = if ((camView || (st.playing && !camRec)) && !camera.isEmpty) affineMatrix(camKey.outputAffine(sw, sh)) else null
-    // Trajetoria do centro da câmera entre keyframes (calculada no C++), só no modo câmera.
+    // Trajetória do centro da câmera entre keyframes (calculada no C++), só no modo câmera.
     val camPath = remember(cameraMode, camera, st.project.frameIds) {
         if (cameraMode) CameraMath.pathPoints(st.project.frameIds, camera) else FloatArray(0)
+    }
+
+    // Contorno da seleção por máscara como um só caminho (reconstruído só quando a máscara muda).
+    val selPath = remember(sel.outline) {
+        val ol = sel.outline
+        val p = Path()
+        var i = 0
+        while (i + 3 < ol.size) { p.moveTo(ol[i], ol[i + 1]); p.lineTo(ol[i + 2], ol[i + 3]); i += 4 }
+        p
     }
 
     // Altura ocupada pela barra (com a margem), em dp: o resto do ecrã é espaço de trabalho.
@@ -756,12 +872,23 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 drawCircle(Color.White, hr, Offset(rh.x, rh.y))
                                 drawCircle(StudioColors.Accent, hr, Offset(rh.x, rh.y), style = Stroke(width = 2f / v.scale))
                             }
-                            if (st.tool == Tool.LASSO && st.activePoints.size > 1) {
-                                val path = Path()
+                            if (previewMatrix == null && sel.mask != null) {
+                                drawPath(selPath, Color.Black, style = Stroke(width = 2.5f / v.scale))
+                                drawPath(selPath, Color.White, style = Stroke(width = 1.2f / v.scale, pathEffect = dash))
+                            }
+                            if (st.tool == Tool.LASSO && st.activePoints.size > 1 && sel.mode != SelMode.WAND) {
                                 val pts = st.activePoints.toList()
-                                path.moveTo(pts[0].x, pts[0].y)
-                                for (i in 1 until pts.size) path.lineTo(pts[i].x, pts[i].y)
-                                path.close()
+                                val path = Path()
+                                if (sel.mode == SelMode.LASSO) {
+                                    path.moveTo(pts[0].x, pts[0].y)
+                                    for (i in 1 until pts.size) path.lineTo(pts[i].x, pts[i].y)
+                                    path.close()
+                                } else {
+                                    val a = pts.first()
+                                    val b = pts.last()
+                                    val r = Rect(minOf(a.x, b.x), minOf(a.y, b.y), maxOf(a.x, b.x), maxOf(a.y, b.y))
+                                    if (sel.mode == SelMode.ELLIPSE) path.addOval(r) else path.addRect(r)
+                                }
                                 drawPath(path, StudioColors.Accent, style = Stroke(width = 2f / v.scale, pathEffect = dash))
                             }
                         }
@@ -825,6 +952,15 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                         }
                                         if (floatMode == 0) st.commitFloating()
                                     }
+                                }
+                                // Seleção por máscara (só contorno): tocar dentro dela levanta-a, para depois a arrastar.
+                                if (tool == Tool.LASSO && !navOnly && st.floating == null && sel.mask != null && sel.op == SelOp.REPLACE &&
+                                    sel.contains(st.view.screenToProject(Point(down.position.x, down.position.y)))
+                                ) {
+                                    requestLiftMarquee()
+                                    down.consume()
+                                    do { val e = awaitPointerEvent() } while (e.changes.any { it.pressed })
+                                    return@awaitEachGesture
                                 }
                                 val lassoDraw = tool == Tool.LASSO && st.floating == null && !navOnly
                                 val stab = if (inkTool && !navOnly) StrokeStabilizer(st.stabilizer) else null
@@ -910,7 +1046,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                             if ((ch.position - downPos).getDistance() > 24f) moved = true
                                             if (drawing && !multi) {
                                                 if (stab != null) {
-                                                    // Estabiliza em píxeis de ecrã e só depois converte para a folha.
+                                                    // Estabiliza em pixels de ecrã e só depois converte para a folha.
                                                     val newP = ch.pressure.coerceIn(0f, 1f)
                                                     val hist = ch.historical
                                                     for ((hi, h) in hist.withIndex()) {
@@ -986,7 +1122,11 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 } else if (drawing && lassoDraw) {
                                     val poly = st.activePoints.toList()
                                     st.activePoints.clear()
-                                    if (poly.size >= 3) requestLift(poly)
+                                    if (sel.mode == SelMode.WAND) {
+                                        if (!moved) requestSelect(listOf(startProj))
+                                    } else if (poly.size >= (if (sel.mode == SelMode.LASSO) 3 else 2)) {
+                                        requestSelect(poly)
+                                    }
                                 } else if (tool == Tool.BUCKET && !multi && !moved && !rejected && !navOnly) {
                                     requestFill(startProj)
                                 } else {
@@ -1308,6 +1448,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             onApply = { w, h ->
                 sheetW = w
                 sheetH = h
+                sel.clear()
                 st.view = fitFree(w.toFloat(), h.toFloat())
                 dialog = null
             },
@@ -1335,10 +1476,10 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                 )
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for ((label, m) in listOf("Uma vez" to PlayMode.ONCE, "Loop" to PlayMode.LOOP, "Ping-pong" to PlayMode.PING_PONG)) {
-                        val sel = st.playMode == m
+                        val picked = st.playMode == m
                         Box(
                             Modifier.weight(1f).clip(RoundedCornerShape(9.dp))
-                                .background(if (sel) StudioColors.Accent else StudioColors.Surface2)
+                                .background(if (picked) StudioColors.Accent else StudioColors.Surface2)
                                 .clickable { st.playMode = m }.padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) { Text(label, style = StudioType.Label.copy(fontSize = 11.sp)) }
