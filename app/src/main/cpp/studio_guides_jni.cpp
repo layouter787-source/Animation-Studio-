@@ -71,3 +71,6 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
 
 // ---- câmera completa (objeto Kotlin NativeCamera; ver studio_camera.hpp) ----
 #include "studio_camera_jni.hpp"
+
+// ---- seleção por máscara (objeto Kotlin NativeSelect; ver studio_select.hpp) ----
+#include "studio_select_jni.hpp"
