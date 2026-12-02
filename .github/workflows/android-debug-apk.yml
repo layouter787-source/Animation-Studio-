@@ -149,6 +149,27 @@ jobs:
       - name: Build signed release APK and AAB
         run: gradle --no-daemon assembleRelease bundleRelease
 
+      # Verifica o APK assinado antes de o publicar: zip integro, assinatura valida, manifesto legivel.
+      # Se isto passar e o telemovel ainda disser "problema ao analisar o pacote", o problema esta na descarga/extracao.
+      - name: Verify signed APK
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          APK=app/build/outputs/apk/release/app-release.apk
+          ls -l "$APK"
+          sha256sum "$APK"
+          unzip -tq "$APK"
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          "$BT/aapt2" dump badging "$APK" | grep -E "^package:|^sdkVersion|^targetSdkVersion|^native-code"
+          {
+            echo "### APK assinado verificado"
+            echo '```'
+            sha256sum "$APK"
+            ls -l "$APK"
+            "$BT/apksigner" verify --verbose "$APK" 2>&1 | head -8
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload signed release APK
         uses: actions/upload-artifact@v4
         with:
