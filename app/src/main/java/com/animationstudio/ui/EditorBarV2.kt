@@ -390,7 +390,8 @@ private fun FrameRow2(
                     .background(if (strokes != null) Color.White else StudioColors.Surface2)
                     .border(if (isCurrent) 2.dp else 1.dp, if (isCurrent) StudioColors.Accent else StudioColors.Outline, shape)
                     .clickable {
-                        if (isCurrent && st.activeLayerId == l.id) {
+                        if (isCurrent) {
+                            st.activeLayerId = l.id
                             onFrameOptions(i)
                         } else {
                             st.activeLayerId = l.id
@@ -401,14 +402,6 @@ private fun FrameRow2(
                 if (strokes != null) {
                     Canvas(Modifier.fillMaxSize()) { drawThumbnail(strokes, sw.toFloat(), sh.toFloat()) }
                 }
-                Text(
-                    "${i + 1}",
-                    style = StudioType.Label.copy(
-                        fontSize = 11.sp,
-                        color = if (strokes != null) Color(0xFF30384F) else StudioColors.Ink,
-                    ),
-                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 7.dp),
-                )
                 if (fid in cameraKeys) {
                     Box(
                         Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = 3.dp)

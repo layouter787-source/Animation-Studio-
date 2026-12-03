@@ -366,7 +366,7 @@ private fun TopBarLayers(
                             .shadow(10.dp, shape).size(width = FrameW, height = cellH).clip(shape).background(Color.White)
                             .border(2.dp, StudioColors.Accent, shape),
                         contentAlignment = Alignment.Center,
-                    ) { Text("${dragFrom + 1}", style = StudioType.Label.copy(fontSize = 11.sp, color = Color(0xFF30384F))) }
+                    ) {}
                 }
             }
         }
@@ -427,14 +427,6 @@ private fun FrameRow(
                 if (strokes != null) {
                     Canvas(Modifier.fillMaxSize()) { drawThumbnail(strokes, sw.toFloat(), sh.toFloat()) }
                 }
-                Text(
-                    "${i + 1}",
-                    style = StudioType.Label.copy(
-                        fontSize = 11.sp,
-                        color = if (strokes != null) Color(0xFF30384F) else StudioColors.Ink,
-                    ),
-                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 7.dp),
-                )
                 if (fid in cameraKeys) {
                     Box(
                         Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = 3.dp)
