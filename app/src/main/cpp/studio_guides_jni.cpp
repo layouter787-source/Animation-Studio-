@@ -77,3 +77,6 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
 
 // ---- geometria do editor (objeto Kotlin NativeEdit; ver studio_edit.hpp) ----
 #include "studio_edit_jni.hpp"
+
+// ---- traço: suavização (objeto Kotlin NativeStroke; ver studio_smooth.hpp) ----
+#include "studio_stroke_jni.hpp"
