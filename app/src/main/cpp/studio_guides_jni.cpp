@@ -80,3 +80,6 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
 
 // ---- traço: suavização (objeto Kotlin NativeStroke; ver studio_smooth.hpp) ----
 #include "studio_stroke_jni.hpp"
+
+// ---- motor do canvas (objeto Kotlin NativeCanvas; ver studio_canvas.hpp e studio_session.hpp) ----
+#include "studio_canvas_jni.hpp"
