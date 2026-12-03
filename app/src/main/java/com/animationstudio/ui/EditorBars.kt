@@ -236,7 +236,7 @@ private fun TopBarLayers(
     var dragFrom by remember { mutableIntStateOf(-1) }
     var dragRow by remember { mutableIntStateOf(0) }
     var fingerView by remember { mutableFloatStateOf(0f) }   // posição do dedo na janela da timeline (não no conteúdo)
-    // Cursor de reprodução: posição em frames (inteiro + fração). Parado fica no meio do frame atual.
+    // Posição da reprodução em frames (inteiro + fração), só para a fita deslizar; já não há linha desenhada.
     var playPos by remember { mutableFloatStateOf(curFrame + 0.5f) }
     var lastT by remember { mutableLongStateOf(0L) }
     var period by remember { mutableIntStateOf(83) }
@@ -249,7 +249,7 @@ private fun TopBarLayers(
         if (left < v) hScroll.animateScrollTo(left.toInt().coerceAtLeast(0))
         else if (viewport > 0 && right > v + viewport) hScroll.animateScrollTo((right - viewport).toInt().coerceAtLeast(0))
     }
-    // A reproduzir: o cursor fica parado a ~30% da janela e a fita de frames desliza por baixo, ao ritmo real dos frames.
+    // A reproduzir: a fita de frames desliza ao ritmo real dos frames, com o frame atual a ~30% da janela.
     LaunchedEffect(st.playing, curFrame) {
         if (!st.playing) { lastT = 0L; return@LaunchedEffect }
         val now = System.nanoTime()
@@ -369,13 +369,6 @@ private fun TopBarLayers(
                     ) { Text("${dragFrom + 1}", style = StudioType.Label.copy(fontSize = 11.sp, color = Color(0xFF30384F))) }
                 }
             }
-            // Cursor de reprodução: linha fina por cima de todas as linhas; durante o play fica parada e os frames passam por ela.
-            Box(Modifier.matchParentSize()) {
-                Box(
-                    Modifier.offset { IntOffset((playPos * stepPx - hScroll.value).roundToInt(), 0) }
-                        .width(2.dp).fillMaxHeight().background(Color.White.copy(alpha = if (st.playing) 0.85f else 0.45f)),
-                )
-            }
         }
     }
 }
@@ -410,9 +403,11 @@ private fun FrameRow(
                     .graphicsLayer { alpha = if (lifted) 0.3f else 1f }
                     .background(if (strokes != null) Color.White else StudioColors.Surface2)
                     .border(if (isCurrent) 2.dp else 1.dp, if (isCurrent) StudioColors.Accent else StudioColors.Outline, shape)
-                    .pointerInput(i, l.id) {
+                    // isCurrent entra na chave: sem isso o toque lia o valor de quando o frame foi criado e as opções nunca abriam.
+                    .pointerInput(i, l.id, isCurrent) {
                         detectTapGestures(onTap = {
-                            if (isCurrent && st.activeLayerId == l.id) {
+                            if (isCurrent) {
+                                st.activeLayerId = l.id
                                 onFrameOptions(i)
                             } else {
                                 st.activeLayerId = l.id
