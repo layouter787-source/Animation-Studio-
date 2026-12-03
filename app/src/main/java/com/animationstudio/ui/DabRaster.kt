@@ -23,6 +23,7 @@ internal object DabRaster {
 
     private const val MAX_BYTES = 96L * 1024L * 1024L
     private const val LIVE_SLOTS = 3
+    private const val MARGIN = 4
 
     private val cache = LinkedHashMap<Any, DabImage>(16, 0.75f, true)
     private var cacheBytes = 0L
@@ -108,19 +109,20 @@ internal object DabRaster {
         val slot = liveNext
         liveNext = (liveNext + 1) % LIVE_SLOTS
         var bmp = liveBmps[slot]
-        if (bmp == null || bmp.width < w + 1 || bmp.height < h + 1) {
-            // Cresce em degraus de 128 px para não realocar a cada imagem do ecrã (+1: sobra sempre uma linha/coluna vazia).
-            val bw = (w + 1 + 127) / 128 * 128
-            val bh = (h + 1 + 127) / 128 * 128
+        if (bmp == null || bmp.width < w + MARGIN || bmp.height < h + MARGIN) {
+            // Cresce em degraus de 128 px para não realocar a cada imagem do ecrã (+MARGIN: sobra sempre uma faixa vazia).
+            val bw = (w + MARGIN + 127) / 128 * 128
+            val bh = (h + MARGIN + 127) / 128 * 128
             bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
             liveBmps[slot] = bmp
         }
         bmp.setPixels(liveBuf, 0, w, 0, 0, w, h)
-        // O bitmap é reutilizado: fora de w*h ficam píxeis de traços antigos, e o filtro do ecrã lê um píxel além do bordo da
-        // imagem, o que desenhava uma linha a contornar o traço (a "caixa"). Limpa a coluna e a linha logo a seguir.
-        if (edgeClear.size < maxOf(w, h) + 1) edgeClear = IntArray(maxOf(w, h) + 1)
-        bmp.setPixels(edgeClear, 0, 1, w, 0, 1, h + 1)
-        bmp.setPixels(edgeClear, 0, w, 0, h, w, 1)
+        // O bitmap é reutilizado: fora de w*h ficam píxeis de traços antigos. O filtro do ecrã (com mipmaps) lê vários píxeis
+        // além do bordo da imagem, o que desenhava um retângulo ténue a contornar o traço (a "caixa"), sobretudo nos lápis
+        // e carvões (muita textura). Limpa uma faixa de MARGIN píxeis à direita e em baixo, e a linha de fundo inteira.
+        if (edgeClear.size < (maxOf(w, h) + MARGIN) * MARGIN) edgeClear = IntArray((maxOf(w, h) + MARGIN) * MARGIN)
+        bmp.setPixels(edgeClear, 0, MARGIN, w, 0, MARGIN, h + MARGIN)
+        bmp.setPixels(edgeClear, 0, w, 0, h, w, MARGIN)
         return DabImage(bmp.asImageBitmap(), w, h, plan[0], plan[1], plan[4])
     }
 }
