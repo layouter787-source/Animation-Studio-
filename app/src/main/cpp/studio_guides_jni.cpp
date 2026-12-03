@@ -74,3 +74,6 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
 
 // ---- seleção por máscara (objeto Kotlin NativeSelect; ver studio_select.hpp) ----
 #include "studio_select_jni.hpp"
+
+// ---- geometria do editor (objeto Kotlin NativeEdit; ver studio_edit.hpp) ----
+#include "studio_edit_jni.hpp"

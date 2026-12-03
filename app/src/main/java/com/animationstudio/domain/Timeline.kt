@@ -40,19 +40,10 @@ enum class PlayMode { ONCE, LOOP, PING_PONG }
 
 data class PlaybackStep(val index: Int, val direction: Int, val finished: Boolean)
 
-/** Próximo frame da reprodução. Em PING_PONG os extremos não são repetidos. */
-fun nextPlaybackStep(index: Int, count: Int, mode: PlayMode, direction: Int): PlaybackStep = when (mode) {
-    PlayMode.ONCE -> {
-        val n = index + 1
-        if (n >= count) PlaybackStep(index, 1, true) else PlaybackStep(n, 1, false)
-    }
-    PlayMode.LOOP -> PlaybackStep((index + 1) % count, 1, false)
-    PlayMode.PING_PONG -> {
-        var d = if (direction >= 0) 1 else -1
-        var n = index + d
-        if (n >= count) { d = -1; n = index - 1 } else if (n < 0) { d = 1; n = index + 1 }
-        PlaybackStep(n.coerceIn(0, count - 1), d, false)
-    }
+/** Próximo frame da reprodução. Em PING_PONG os extremos não são repetidos (C++: studio_edit.hpp). */
+fun nextPlaybackStep(index: Int, count: Int, mode: PlayMode, direction: Int): PlaybackStep {
+    val r = NativeEdit.nPlaybackStep(index, count, mode.ordinal, direction)
+    return PlaybackStep(r[0], r[1], r[2] != 0)
 }
 
 /** Sequência imutável de frames. Mudar de frame nunca altera o conteúdo de outro frame. */
