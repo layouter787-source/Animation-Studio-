@@ -157,14 +157,16 @@ private fun renderRaster(strokes: List<BrushStroke>, sw: Int, sh: Int, base: Lay
     val k = min(1f, RASTER_MAX_SIDE / max(sw, sh).toFloat())
     val rw = max(1, (sw * k).roundToInt())
     val rh = max(1, (sh * k).roundToInt())
-    val bmp = ImageBitmap(rw, rh)
+    // Ao acrescentar um traço, desenha-se direto na imagem anterior (sem criar outra de ~8 MB e copiar a antiga a cada traço:
+    // isso enchia a memória e fazia o GC engasgar o app depois de algum tempo de uso). A imagem antiga deixa de ser usada
+    // porque a cache passa a guardar esta.
+    val reuse = base != null && base.bmp.width == rw && base.bmp.height == rh
+    val bmp = if (reuse) base!!.bmp else ImageBitmap(rw, rh)
     val canvas = GfxCanvas(bmp)
     // A escala real desta imagem decide que versão reduzida das imagens (seleções do laço) se usa ao desenhá-las.
     ImageScale.with(rw / sw.toFloat()) {
         CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, canvas, Size(rw.toFloat(), rh.toFloat())) {
-            if (base != null) {
-                // Cria a imagem nova a partir da anterior e acrescenta só o último traço.
-                drawImage(base.bmp, blendMode = BlendMode.Src)
+            if (reuse) {
                 withTransform({ scale(rw / sw.toFloat(), rh / sh.toFloat(), Offset.Zero) }) {
                     clipRect(0f, 0f, sw.toFloat(), sh.toFloat()) { drawElement(strokes.last(), null, true) }
                 }
@@ -175,7 +177,17 @@ private fun renderRaster(strokes: List<BrushStroke>, sw: Int, sh: Int, base: Lay
             }
         }
     }
+    // O resultado já está na imagem da camada: os dados de desenho de cada traço (milhares de toques por traço de lápis)
+    // não precisam de ficar na memória. Se a camada for refeita (desfazer…), reconstroem-se.
+    if (reuse) releaseInk(strokes.last()) else for (s in strokes) releaseInk(s)
     return LayerRaster(strokes, sw, sh, bmp)
+}
+
+private fun releaseInk(s: BrushStroke) {
+    val c = s.renderCache as? InkRender ?: return
+    if (c.myDabs != null) return  // AnimBrush: guarda o seu próprio estado
+    s.renderCache = null
+    DabRaster.release(c)
 }
 
 /**
