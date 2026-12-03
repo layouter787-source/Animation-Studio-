@@ -33,6 +33,14 @@ internal object DabRaster {
     private var liveBuf = IntArray(0)
     private var edgeClear = IntArray(0)
 
+    /** Esquece a imagem em cache de um traço (já está na imagem da camada): liberta a memória e a referência ao traço. */
+    fun release(owner: Any) {
+        synchronized(this) {
+            val img = cache.remove(owner) ?: return
+            cacheBytes -= bytes(img)
+        }
+    }
+
     private fun bytes(i: DabImage) = i.w.toLong() * i.h.toLong() * 4L
 
     /**
