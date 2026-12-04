@@ -64,6 +64,12 @@ data class BrushPreset(
     val lines: Int = 1,
     val lineJitter: Float = 0f,
     val texture: GrainKind = GrainKind.PAPER,
+    /** Carimbo procedural do C++ (ver [NativeStamps]); -1 = nenhum. Pinta sempre com a cor atual. */
+    val proc: Int = -1,
+    /** Variação de rotação do carimbo procedural, em radianos (6,28 = livre). */
+    val rotJitter: Float = 0f,
+    /** O carimbo procedural roda com a direção do traço. */
+    val follow: Boolean = false,
 )
 
 object BrushLimits {
@@ -266,7 +272,7 @@ object BrushLibrary {
     val all: List<BrushPreset> = (core + BrushCatalog.presets).filterNot {
         it.stamp != StampShape.NONE ||
             (it.kind == BrushKind.BRUSH && it.lines > 1 && BrushDynamics.bristle(it) == 0f)
-    }
+    } + ProcBrushes.presets
 
     /** Só as categorias que ainda têm pincéis. */
     val brushCategories: List<String> = allCategories.filter { c -> all.any { it.kind == BrushKind.BRUSH && it.category == c } }
