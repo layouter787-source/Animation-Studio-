@@ -19,8 +19,8 @@ internal object MyPaintBrushes {
     /** Chaves fracas: quando o traço sai da cache, a entrada desaparece. */
     internal val lazy: MutableMap<FloatArray, LazyAnimBrush> = Collections.synchronizedMap(WeakHashMap())
 
-    /** O id do pincel na AnimBrush, ou null se [id] não é um pincel dela. */
-    fun find(id: String): String? = AnimBrushes.find(id)
+    /** O id do pincel na AnimBrush (ou o carimbo procedural, ver ProcStamps), ou null se [id] não é de nenhum deles. */
+    fun find(id: String): String? = AnimBrushes.find(id) ?: ProcStamps.find(id)
 
     /** Chave do traço [s] com o pincel [abId]; a imagem só se calcula ao desenhar. */
     fun dabs(abId: String, s: BrushStroke): FloatArray? {
@@ -41,7 +41,7 @@ internal object MyPaintBrushes {
     fun image(lz: LazyAnimBrush): AnimBrushImage? {
         lz.image?.let { return it }
         if (lz.failed) return null
-        val img = AnimBrushes.render(lz.abId, lz.stroke)
+        val img = if (lz.abId.startsWith(ProcStamps.PREFIX)) ProcStamps.render(lz.abId, lz.stroke) else AnimBrushes.render(lz.abId, lz.stroke)
         if (img == null) lz.failed = true else lz.image = img
         return img
     }

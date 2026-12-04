@@ -28,6 +28,9 @@ object NativeStamps {
     /** Máscara de alfa quadrada [size]x[size] (bytes 0..255) da forma [kind]. */
     @JvmStatic external fun nGenerate(kind: Int, size: Int, seed: Int): ByteArray
 
-    /** [params]: kind, tamanho, espaçamento, variação de tamanho, variação de rotação, dispersão, alfa, seguir caminho (0/1), semente. */
+    /** Traço inteiro numa imagem de alfa: [largura, altura, bits(x), bits(y), bits(escala), ARGB...]; vazio se nada. Mesmos params de nPlace. */
+    @JvmStatic external fun nRaster(pts: FloatArray, n: Int, params: FloatArray): IntArray
+
+    /** params: kind, tamanho, espaçamento, variação de tamanho, variação de rotação, dispersão, alfa, seguir caminho (0/1), semente. */
     @JvmStatic external fun nPlace(pts: FloatArray, n: Int, params: FloatArray): FloatArray
 }

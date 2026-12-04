@@ -12,5 +12,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 internal fun DrawScope.drawMyPaintDabs(dabs: FloatArray, rgb: Color, mono: Boolean, blend: BlendMode) {
     val lz = MyPaintBrushes.lazy[dabs] ?: return
     val img = MyPaintBrushes.image(lz) ?: return // o motor não pintou nada (por exemplo, borracha fora de qualquer tinta)
-    drawAnimBrush(img, rgb, mono, blend)
+    // Carimbos procedurais (ProcStamps): imagem branca com alfa, tingida sempre com a cor atual.
+    drawAnimBrush(img, rgb, mono || lz.abId.startsWith(ProcStamps.PREFIX), blend)
 }
