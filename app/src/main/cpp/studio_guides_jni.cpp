@@ -83,3 +83,6 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
 
 // ---- motor do canvas (objeto Kotlin NativeCanvas; ver studio_canvas.hpp e studio_session.hpp) ----
 #include "studio_canvas_jni.hpp"
+
+// ---- carimbos procedurais (objeto Kotlin NativeStamps; ver studio_stamps.hpp) ----
+#include "studio_stamps_jni.hpp"
