@@ -86,3 +86,6 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
 
 // ---- carimbos procedurais (objeto Kotlin NativeStamps; ver studio_stamps.hpp) ----
 #include "studio_stamps_jni.hpp"
+
+// ---- motor híbrido Traditional/Rigged/Hybrid (objeto Kotlin NativeRig; ver studio_rig.hpp) ----
+#include "studio_rig_jni.hpp"

@@ -1,0 +1,194 @@
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include "../studio_rig.hpp"
+using namespace studio::rig;
+
+static int bone(LayerRig& l, const char* name = "b", const char* region = "") { return l.addBone(-1, name, region, 0, 0, 0, 10); }
+
+int main() {
+    // 3.3 / 3.4: sem bones = Traditional
+    {
+        LayerRig l; l.setFrameCount(24);
+        assert(l.detect().mode == Mode::Traditional && !l.detect().hasBones);
+    }
+    // bones sem nenhum keyframe = Traditional (3.4)
+    {
+        LayerRig l; l.setFrameCount(24); bone(l);
+        const auto& d = l.detect();
+        assert(d.hasBones && d.mode == Mode::Traditional && d.usageRatio == 0.f);
+    }
+    // uso >= 85% = Rigged; keyframes só nas pontas valem pelo intervalo interpolado
+    {
+        LayerRig l; l.setFrameCount(20);
+        int b = bone(l);
+        l.setKey(b, 0, {}); l.setKey(b, 17, {});  // 18/20 = 0.90
+        const auto& d = l.detect();
+        assert(d.mode == Mode::Rigged && d.framesWithBones == 18 && d.usageRatio > 0.89f);
+    }
+    // limite exato 0.85 (17 de 20) = Rigged; 16 de 20 (0.80) = Hybrid
+    {
+        LayerRig l; l.setFrameCount(20);
+        int b = bone(l);
+        l.setKey(b, 0, {}); l.setKey(b, 16, {});
+        assert(l.detect().mode == Mode::Rigged);
+        l.removeKey(b, 16); l.setKey(b, 15, {});
+        assert(l.detect().mode == Mode::Hybrid);
+    }
+    // 0.01..0.84 = Hybrid (também um só keyframe num layer longo)
+    {
+        LayerRig l; l.setFrameCount(200);
+        int b = bone(l); l.setKey(b, 5, {});
+        const auto& d = l.detect();
+        assert(d.mode == Mode::Hybrid && d.framesWithBones == 1);
+    }
+    // bones só numa região (cobertura baixa) = Hybrid, mesmo com uso total
+    {
+        LayerRig l; l.setFrameCount(10);
+        int b = bone(l, "arm", "arm_l");
+        l.setKey(b, 0, {}); l.setKey(b, 9, {});
+        const auto& d = l.detect();
+        assert(d.partial && d.mode == Mode::Hybrid);
+        assert(d.regions.size() == 1 && d.regions[0] == "arm_l");
+        l.setCoverage(1.f);                       // o chamador diz que cobre o desenho todo
+        assert(l.detect().mode == Mode::Rigged);
+        l.setCoverage(0.3f);
+        assert(l.detect().mode == Mode::Hybrid);
+    }
+    // frame desenhado à mão depois dos bones = Hybrid (forçado)
+    {
+        LayerRig l; l.setFrameCount(10);
+        int b = bone(l);
+        l.setKey(b, 0, {}); l.setKey(b, 8, {});   // frames 0..8 com pose, 9 sem
+        assert(l.detect().mode == Mode::Rigged);
+        l.markDrawn(9, true);
+        const auto& d = l.detect();
+        assert(d.drawnAfterBones && d.mode == Mode::Hybrid);
+    }
+    // marcar desenho sem bones não conta
+    {
+        LayerRig l; l.setFrameCount(5);
+        assert(l.markDrawn(2, true));
+        int b = bone(l); l.setKey(b, 0, {}); l.setKey(b, 4, {});
+        assert(!l.detect().drawnAfterBones && l.detect().mode == Mode::Rigged);
+    }
+    // apagar todos os bones = Traditional; e as marcas de desenho saem
+    {
+        LayerRig l; l.setFrameCount(10);
+        int a = bone(l), c = l.addBone(a, "child", "", 0, 0, 0, 5);
+        assert(c > 0);
+        l.setKey(c, 0, {}); l.setKey(c, 9, {});
+        assert(l.detect().mode == Mode::Rigged);
+        l.removeBone(a);                          // apaga o filho também
+        const auto& d = l.detect();
+        assert(!d.hasBones && d.mode == Mode::Traditional && l.keyCount() == 0);
+        assert(d.changed && d.previous == Mode::Rigged);
+    }
+    // malha conta como pose
+    {
+        LayerRig l; l.setFrameCount(4);
+        bone(l);
+        for (int f = 0; f < 4; ++f) l.setMesh(f, true);
+        assert(l.detect().mode == Mode::Rigged);
+    }
+    // override manual (3.8) e volta ao automático
+    {
+        LayerRig l; l.setFrameCount(10);
+        int b = bone(l); l.setKey(b, 0, {}); l.setKey(b, 9, {});
+        l.setOverride(0);
+        auto d = l.detect();
+        assert(d.manual && d.mode == Mode::Traditional && d.autoMode == Mode::Rigged);
+        l.setOverride(2);
+        assert(l.detect().mode == Mode::Hybrid);
+        l.setOverride(-1);
+        d = l.detect();
+        assert(!d.manual && d.mode == Mode::Rigged);
+    }
+    // transições e feedback (3.7)
+    {
+        LayerRig l; l.setFrameCount(100);
+        int b = bone(l);
+        l.detect();
+        l.setKey(b, 0, {}); l.setKey(b, 10, {});
+        const auto d = l.detect();
+        assert(d.changed && d.previous == Mode::Traditional && d.mode == Mode::Hybrid);
+        assert(wantsMicroAnimation(d.previous, d.mode) && !wantsMicroAnimation(Mode::Hybrid, Mode::Rigged));
+        assert(badgeColor(Mode::Traditional) == 0xFF4CAF50u && badgeColor(Mode::Hybrid) == 0xFF2196F3u && badgeColor(Mode::Rigged) == 0xFF9C27B0u);
+        assert(!l.detect().changed);              // sem alterações: cache, sem "mudança"
+    }
+    // cache: sem alterações não recalcula (o tempo de cálculo fica igual)
+    {
+        LayerRig l; l.setFrameCount(50);
+        int b = bone(l); l.setKey(b, 0, {}); l.setKey(b, 10, {});
+        const int64_t t = l.detect(1000).calculatedAtMs;
+        assert(t == 1000 && l.detect(2000).calculatedAtMs == 1000);
+        l.onEvent(Event::FrameChanged);           // só se for preciso: já está calculado
+        assert(l.detect(3000).calculatedAtMs == 1000);
+        l.onEvent(Event::Paste);
+        assert(l.detect(4000).calculatedAtMs == 4000);
+    }
+    // reduzir frames apaga keyframes que saem
+    {
+        LayerRig l; l.setFrameCount(10);
+        int b = bone(l); l.setKey(b, 2, {}); l.setKey(b, 8, {});
+        l.setFrameCount(5);
+        assert(l.keyCount() == 1 && l.detect().totalFrames == 5);
+    }
+    // limites e validações
+    {
+        LayerRig l; l.setFrameCount(3);
+        assert(l.addBone(99, "x", "", 0, 0, 0, 1) == -1);
+        int b = bone(l);
+        assert(!l.setKey(b, 3, {}) && !l.setKey(77, 0, {}) && !l.setMesh(-1, true) && !l.removeBone(123));
+        LayerRig z; assert(z.detect().usageRatio == 0.f && z.detect().mode == Mode::Traditional);  // 0 frames
+    }
+    // persistência: ida e volta, com nomes difíceis; texto inválido é recusado
+    {
+        LayerRig l; l.setFrameCount(30);
+        int a = l.addBone(-1, "braço esquerdo|1", "arm_l", 1.5f, 2.5f, 0.25f, 12);
+        int c = l.addBone(a, "mão", "", 0, 0, 0, 3);
+        l.setKey(a, 0, {0.5f, 1, 2}); l.setKey(a, 20, {1.5f, 3, 4}); l.setKey(c, 5, {});
+        l.setMesh(7, true); l.markDrawn(25, true); l.setOverride(2); l.setCoverage(0.5f);
+        const std::string t = l.toText();
+        LayerRig r;
+        assert(r.fromText(t));
+        assert(r.toText() == t);
+        assert(r.bones().size() == 2 && r.bones()[0].name == "braço esquerdo|1" && r.bones()[0].region == "arm_l");
+        assert(r.detect().mode == l.detect().mode && r.detect().framesWithBones == l.detect().framesWithBones);
+        LayerRig bad;
+        assert(!bad.fromText("lixo") && !bad.fromText("RIG1\nF 5\nK 9 0 0 0 0\n") && !bad.hasBones());
+    }
+    // vários layers: só o ativo e os visíveis (3.6)
+    {
+        Rig rig;
+        for (int64_t id = 1; id <= 5; ++id) { auto* l = rig.layer(id); l->setFrameCount(10); }
+        auto r = rig.detectVisible(2, {1, 3});
+        assert(r.size() == 3);
+        auto none = rig.detectVisible(99, {});
+        assert(none.empty());
+    }
+    // desempenho (3.6 / 3.10): projeto grande, detecção completa < 8 ms; cache é quase instantânea
+    {
+        LayerRig l; l.setFrameCount(2000);
+        for (int i = 0; i < 40; ++i) {
+            int b = bone(l);
+            for (int f = i; f < 2000; f += 37) l.setKey(b, f, {});
+        }
+        using clk = std::chrono::steady_clock;
+        double worst = 0;
+        for (int rep = 0; rep < 50; ++rep) {
+            l.setKey(1, rep, {});                 // alteração -> recalcula
+            const auto t0 = clk::now();
+            l.detect();
+            worst = std::max(worst, std::chrono::duration<double, std::milli>(clk::now() - t0).count());
+        }
+        std::printf("pior detecção (2000 frames, 40 bones, %d keyframes): %.3f ms\n", l.keyCount(), worst);
+        assert(worst < 8.0);
+        const auto t0 = clk::now();
+        for (int i = 0; i < 100000; ++i) l.detect();
+        const double per = std::chrono::duration<double, std::micro>(clk::now() - t0).count() / 100000;
+        std::printf("com cache: %.4f us por chamada\n", per);
+        assert(per < 20.0);
+    }
+    std::puts("rig ok");
+}
