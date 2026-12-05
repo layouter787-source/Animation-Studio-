@@ -292,7 +292,7 @@ internal class EditorState(initial: Project) {
 
     /** Fixa a seleção na camada de onde saiu (um passo no histórico). */
     fun commitFloating() {
-        val f = bakedFloating() ?: return
+        val f = ensurePng(bakedFloating() ?: return)
         val lid = floatLayerId
         floating = null
         floatOrigin = null
