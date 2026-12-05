@@ -296,6 +296,9 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     var camRecKey by remember { mutableStateOf<CameraKey?>(null) }
     // Seleção por máscara (laço, retângulo, elipse, varinha): contorno até ser levantada (ver Selection.kt).
     val sel = remember { SelectionState() }
+    val mesh = remember { MeshSession() }
+    val rigUi = rememberRigUi(st)
+    val rig = remember { RigSession() }
     val scope = rememberCoroutineScope()
     // Mover as barras (só no telemóvel): acompanham o dedo e assentam com animação no bordo mais próximo.
     val tlMove = remember { EdgeMove(scope) }
@@ -608,7 +611,16 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         }
     }
 
-    BackHandler { close() }
+    BackHandler { if (mesh.active) mesh.cancel() else if (rig.active) rig.close() else close() }
+    LaunchedEffect(st.activeLayerId) { if (rig.active && rig.layer != st.activeLayerId) rig.close() }
+
+    // Se o frame muda com a malha aberta, a deformação fica fixa no frame onde começou e a malha fecha.
+    LaunchedEffect(st.project.currentFrame) {
+        if (mesh.active && st.project.currentFrame != mesh.frameIndex) {
+            mesh.frameChanged()
+            toast("Malha aplicada ao frame onde começou")
+        }
+    }
 
     LaunchedEffect(st.project, fps, sheetW, sheetH) {
         delay(400)
@@ -649,6 +661,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     }
     val onToolTap: (Tool) -> Unit = { t ->
         when {
+            mesh.active -> toast("Termine a malha: Aplicar ou Cancelar")
+            rig.active -> toast("Feche o rigging primeiro")
             // Laço: abre o painel da seleção.
             t == Tool.LASSO -> { st.selectTool(Tool.LASSO); sidePanel = SidePanel.LASSO }
             // Outra ferramenta: o painel da seleção sai (suavemente) e a seleção em curso fica fixa.
@@ -700,7 +714,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             onFlipH = { st.flipFloatingH() },
             onFlipV = { st.flipFloatingV() },
             onPerspective = { st.togglePerspective() },
-            onMesh = { toast("Malha: em breve") },
+            onMesh = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH) { toast(it) } },
         )
     }
     val selAnim: @Composable () -> Unit = {
@@ -872,6 +886,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 drawCircle(Color.White, hr, Offset(rh.x, rh.y))
                                 drawCircle(StudioColors.Accent, hr, Offset(rh.x, rh.y), style = Stroke(width = 2f / v.scale))
                             }
+                            if (previewMatrix == null && mesh.active) drawMeshOverlay(mesh, v.scale)
+                            if (previewMatrix == null && rig.active) drawRigOverlay(rig, v.scale, st.project.currentFrame)
                             if (previewMatrix == null && sel.mask != null) {
                                 drawPath(selPath, Color.Black, style = Stroke(width = 2.5f / v.scale))
                                 drawPath(selPath, Color.White, style = Stroke(width = 1.2f / v.scale, pathEffect = dash))
@@ -900,6 +916,14 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                         Modifier.fillMaxSize().pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
+                                if (rig.active && !cameraMode && !st.playing) {
+                                    rigGesture(down, rig, st, rigUi) { toast(it) }
+                                    return@awaitEachGesture
+                                }
+                                if (mesh.active && !cameraMode && !st.playing) {
+                                    meshGesture(down, mesh, st)
+                                    return@awaitEachGesture
+                                }
                                 if (st.playing && !(camRec && cameraMode)) {
                                     do { val e = awaitPointerEvent() } while (e.changes.any { it.pressed })
                                     return@awaitEachGesture
@@ -1145,6 +1169,18 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 .padding(horizontal = 8.dp, vertical = 10.dp + (if (barBottom) barDp else 0.dp)),
                         )
                     }
+                    // Telemóvel: botão único de Malha/Rigging num canto livre (o oposto ao das ferramentas), longe da régua.
+                    if (!tablet && !cameraMode) {
+                        MeshRigButton(
+                            meshActive = mesh.active, rigActive = rig.active, rigLabel = rigUi.label(), rigColor = Color(rigUi.color),
+                            onMesh = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH) { toast(it) } },
+                            onRig = { sel.clear(); sidePanel = null; rig.open(st, rigUi) },
+                            onExit = { if (mesh.active) mesh.cancel() else rig.close() },
+                            modifier = Modifier.align(if (st.toolsRight) Alignment.TopStart else Alignment.TopEnd)
+                                .padding(horizontal = 8.dp, vertical = 8.dp + (if (!barBottom) barDp else 0.dp)),
+                            menuAlignEnd = !st.toolsRight,
+                        )
+                    }
                     // Câmara: painel por cima da folha, fora das barras.
                     if (cameraMode) {
                         val curKey = camera.keys[st.project.currentFrameId]
@@ -1186,22 +1222,40 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                 }
             }
         }
+        if (mesh.active) {
+            // Painel da malha: flutua à esquerda, por cima da folha e acima da barra de baixo.
+            Box(
+                Modifier.fillMaxSize().padding(top = 64.dp, bottom = barDp),
+                contentAlignment = Alignment.CenterStart,
+            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { MeshPanel(mesh) } }
+        }
+        if (rig.active) {
+            // Painel do rigging: no mesmo sítio que o da malha.
+            Box(
+                Modifier.fillMaxSize().padding(top = 64.dp, bottom = barDp),
+                contentAlignment = Alignment.CenterStart,
+            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st) { toast(it) } } }
+        }
         if (tablet) {
             // Painel da seleção (laço): flutua à esquerda, por cima da folha e acima da barra de baixo; entra e sai suavemente.
             Box(
                 Modifier.fillMaxSize().padding(top = 64.dp, bottom = barDp),
                 contentAlignment = Alignment.CenterStart,
             ) { selAnim() }
-            // Botões soltos nos cantos de cima: menu, centrar a folha e rigging (em breve).
+            // Botões soltos nos cantos de cima: menu, centrar a folha e o botão único de malha/rigging.
             FloatingCell(Modifier.align(Alignment.TopStart).padding(8.dp), onClick = { dialog = EditorDialog.Menu }) {
                 MenuGlyph(it, Modifier.size(StudioDims.Icon))
             }
             FloatingCell(Modifier.align(Alignment.TopCenter).padding(8.dp), onClick = { st.view = fitFree(sw, sh) }) {
                 Icon(Icons.Default.FitScreen, "Centrar a folha", tint = it, modifier = Modifier.size(StudioDims.Icon))
             }
-            FloatingCell(Modifier.align(Alignment.TopEnd).padding(8.dp), onClick = { toast("Rigging: em breve") }) {
-                Text("RIG", style = StudioType.Label.copy(fontSize = 9.sp, color = it), maxLines = 1)
-            }
+            MeshRigButton(
+                meshActive = mesh.active, rigActive = rig.active, rigLabel = rigUi.label(), rigColor = Color(rigUi.color),
+                onMesh = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH) { toast(it) } },
+                onRig = { sel.clear(); sidePanel = null; rig.open(st, rigUi) },
+                onExit = { if (mesh.active) mesh.cancel() else rig.close() },
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+            )
             StudioBottomBar(
                 st = st, sw = sheetW, sh = sheetH, fps = fps, expanded = expanded,
                 cameraActive = cameraMode, cameraKeys = camera.keys.keys,
