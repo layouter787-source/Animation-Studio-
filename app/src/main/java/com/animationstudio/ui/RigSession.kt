@@ -1,0 +1,271 @@
+package com.animationstudio.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.animationstudio.domain.NativeRig
+import com.animationstudio.domain.Point
+
+enum class RigTool { BONE, POSE }
+
+/**
+ * Sessão de rigging do layer ativo. Os ossos, as poses e os keyframes vivem no motor C++ (NativeRig); aqui só há o estado do
+ * ecrã: ferramenta, osso selecionado e o osso que está a ser arrastado. Coordenadas em unidades da folha.
+ * Nota: ainda não deforma o desenho a partir dos ossos; os keyframes alimentam a deteção Traditional/Rigged/Hybrid.
+ */
+@Stable
+internal class RigSession {
+    var active by mutableStateOf(false)
+    var tool by mutableStateOf(RigTool.BONE)
+    var selected by mutableIntStateOf(-1)
+    var version by mutableIntStateOf(0)
+    var layer = 0L
+    var dragFrom by mutableStateOf<Point?>(null)
+    var dragTo by mutableStateOf<Point?>(null)
+    private var counter = 0
+    private var dragBone = -1
+    private var parentOfNew = -1
+
+    fun open(st: EditorState, rigUi: RigUi) {
+        layer = st.activeLayerId
+        NativeRig.nSetFrames(layer, st.project.frameCount)
+        selected = -1
+        dragFrom = null
+        dragTo = null
+        active = true
+        bump(rigUi)
+    }
+
+    fun close() { active = false; dragFrom = null; dragTo = null; selected = -1 }
+
+    private fun bump(rigUi: RigUi) { version++; rigUi.rev++ }
+
+    private fun tol(st: EditorState): Float = 22f / st.view.scale.coerceAtLeast(0.05f)
+
+    fun down(p: Point, st: EditorState) {
+        val f = st.project.currentFrame
+        val h = NativeRig.nHit(layer, f, p.x, p.y, tol(st))
+        if (tool == RigTool.POSE) {
+            dragBone = h[0]
+            if (h[0] >= 0) selected = h[0]
+        } else {
+            // Ponta de um osso existente: o novo osso nasce nela (filho). Em vazio: osso raiz.
+            parentOfNew = if (h[0] >= 0 && h[1] == 1) h[0] else -1
+            if (h[0] >= 0) selected = h[0]
+            dragFrom = p
+            dragTo = p
+        }
+    }
+
+    fun move(p: Point, st: EditorState, rigUi: RigUi) {
+        if (tool == RigTool.POSE) {
+            if (dragBone >= 0 && NativeRig.nPoseDrag(layer, dragBone, st.project.currentFrame, p.x, p.y)) version++
+        } else if (dragFrom != null) dragTo = p
+    }
+
+    fun up(p: Point, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
+        if (tool == RigTool.POSE) {
+            if (dragBone >= 0) bump(rigUi)
+            dragBone = -1
+        } else {
+            val a = dragFrom
+            if (a != null) {
+                val id = NativeRig.addBoneWorld(layer, parentOfNew, "osso ${++counter}", a.x, a.y, p.x, p.y)
+                if (id > 0) { selected = id; bump(rigUi) } else toast("Arraste mais para criar o osso")
+            }
+            dragFrom = null
+            dragTo = null
+        }
+    }
+
+    fun cancelDrag() { dragFrom = null; dragTo = null; dragBone = -1 }
+
+    fun deleteSelected(rigUi: RigUi) {
+        if (selected >= 0 && NativeRig.nRemoveBone(layer, selected)) { selected = -1; bump(rigUi) }
+    }
+
+    fun removeKey(st: EditorState, rigUi: RigUi) {
+        if (selected >= 0 && NativeRig.nRemoveKey(layer, selected, st.project.currentFrame)) bump(rigUi)
+    }
+
+    fun hasKeyHere(st: EditorState): Boolean {
+        @Suppress("UNUSED_VARIABLE")
+        val v = version
+        return selected >= 0 && NativeRig.nHasKey(layer, selected, st.project.currentFrame)
+    }
+}
+
+/** Ossos: cada osso é uma linha com a articulação à esquerda e a ponta (alça) à direita; o selecionado a azul. */
+internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
+    @Suppress("UNUSED_VARIABLE")
+    val v = r.version
+    val pose = NativeRig.nPose(r.layer, frame)
+    var i = 0
+    while (i + 4 < pose.size) {
+        val id = pose[i].toInt()
+        val a = Offset(pose[i + 1], pose[i + 2])
+        val b = Offset(pose[i + 3], pose[i + 4])
+        val sel = id == r.selected
+        val col = if (sel) Color(0xFF3DA5FF) else Color(0xFFFFB74D)
+        drawLine(Color.Black.copy(alpha = 0.5f), a, b, strokeWidth = 5f / scale)
+        drawLine(col, a, b, strokeWidth = 3f / scale)
+        drawCircle(Color.White, 4f / scale, a)
+        drawCircle(col, 5.5f / scale, b)
+        drawCircle(Color.White, 5.5f / scale, b, style = Stroke(1.5f / scale))
+        i += 5
+    }
+    val f = r.dragFrom
+    val t = r.dragTo
+    if (f != null && t != null) drawLine(StudioColors.Accent, Offset(f.x, f.y), Offset(t.x, t.y), strokeWidth = 3f / scale)
+}
+
+/** Um dedo usa a ferramenta; dois dedos deslocam e ampliam a folha. */
+internal suspend fun AwaitPointerEventScope.rigGesture(down: PointerInputChange, r: RigSession, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
+    down.consume()
+    var last = st.view.screenToProject(Point(down.position.x, down.position.y))
+    var nav = false
+    r.down(last, st)
+    do {
+        val event = awaitPointerEvent()
+        val pressed = event.changes.count { it.pressed }
+        if (pressed >= 2) {
+            if (!nav) { nav = true; r.cancelDrag() }
+            val c = event.calculateCentroid(useCurrent = true)
+            if (c.isSpecified) {
+                val pan = event.calculatePan()
+                val zoom = event.calculateZoom()
+                st.view = st.view.panBy(pan.x, pan.y).zoomAround(Point(c.x, c.y), zoom)
+            }
+        } else if (pressed == 1 && !nav) {
+            val ch = event.changes.firstOrNull { it.pressed }
+            if (ch != null) {
+                last = st.view.screenToProject(Point(ch.position.x, ch.position.y))
+                r.move(last, st, rigUi)
+            }
+        }
+        event.changes.forEach { if (it.positionChanged()) it.consume() }
+    } while (event.changes.any { it.pressed })
+    if (!nav) r.up(last, st, rigUi, toast)
+}
+
+@Composable
+private fun RigBtn(label: String, modifier: Modifier = Modifier, selected: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(9.dp)
+    val tint = if (!enabled) StudioColors.InkDim.copy(alpha = 0.5f) else if (selected) Color.White else StudioColors.Ink
+    Column(
+        modifier.height(44.dp).clip(shape)
+            .background(if (selected) StudioColors.Accent else StudioColors.Surface2)
+            .border(1.dp, if (selected) StudioColors.Accent else StudioColors.Outline, shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 3.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(label, style = StudioType.Label.copy(fontSize = 10.sp, color = tint), textAlign = TextAlign.Center, maxLines = 2)
+    }
+}
+
+/** Painel do rigging: Osso/Pose, apagar osso, tirar keyframe, modo do layer (automático ou forçado) e Fechar. */
+@Composable
+internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (String) -> Unit) {
+    val gap = StudioDims.Gap
+    val wide = Modifier.width(StudioDims.PanelWidth + 40.dp)
+    Column(
+        Modifier.width(StudioDims.PanelWidth + 56.dp).studioCard(12.dp).padding(StudioDims.Pad),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(gap),
+    ) {
+        Text("RIGGING", style = StudioType.Caption.copy(color = StudioColors.Accent))
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Osso", Modifier.weight(1f), selected = r.tool == RigTool.BONE) { r.tool = RigTool.BONE }
+            RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE) { r.tool = RigTool.POSE }
+        }
+        Text(
+            if (r.tool == RigTool.BONE) "Arraste no desenho para criar um osso. Comece na ponta de outro para o ligar."
+            else "Arraste um osso para o rodar. Cada pose fica guardada no frame atual.",
+            style = StudioType.Caption, modifier = wide,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Apagar osso", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(rigUi) }
+            RigBtn("Tirar key", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
+        }
+        RigBtn("Modo: ${rigUi.label()}", wide) { toast(rigUi.cycle(st.activeLayerId)) }
+        RigBtn("Fechar", wide, selected = true) { r.close() }
+    }
+}
+
+/**
+ * O botão único das ferramentas de malha e de rigging: fica num canto livre (não atrapalha o desenho). Toque abre duas opções,
+ * "Malha" e "Rigging"; com uma delas ativa, tocar no botão sai dela.
+ */
+@Composable
+internal fun MeshRigButton(
+    meshActive: Boolean,
+    rigActive: Boolean,
+    rigLabel: String,
+    rigColor: Color,
+    onMesh: () -> Unit,
+    onRig: () -> Unit,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+    menuAlignEnd: Boolean = true,
+) {
+    var open by remember { mutableStateOf(false) }
+    val active = meshActive || rigActive
+    Column(modifier, horizontalAlignment = if (menuAlignEnd) Alignment.End else Alignment.Start) {
+        FloatingCell(selected = active || open, onClick = { if (active) { open = false; onExit() } else open = !open }) { tint ->
+            Icon(if (rigActive) Icons.Default.AccountTree else Icons.Default.GridOn, "Malha e rigging", tint = tint, modifier = Modifier.size(StudioDims.Icon))
+        }
+        if (open && !active) {
+            Column(
+                Modifier.padding(top = 6.dp).width(150.dp).studioCard(12.dp).padding(StudioDims.Pad),
+                verticalArrangement = Arrangement.spacedBy(StudioDims.Gap),
+            ) {
+                RigBtn("Malha", Modifier.fillWidthDp()) { open = false; onMesh() }
+                Column(Modifier.fillWidthDp()) {
+                    RigBtn("Rigging", Modifier.fillWidthDp()) { open = false; onRig() }
+                    Text(rigLabel, style = StudioType.Caption.copy(color = rigColor), modifier = Modifier.padding(top = 2.dp))
+                }
+            }
+        }
+    }
+}
+
+private fun Modifier.fillWidthDp(): Modifier = this.then(Modifier.width(134.dp))

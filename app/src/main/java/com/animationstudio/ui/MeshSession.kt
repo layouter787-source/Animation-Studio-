@@ -546,6 +546,8 @@ internal class RigUi {
     var manual by mutableStateOf(false)
     var color by mutableIntStateOf(0xFF4CAF50.toInt())
     val overrides = mutableStateMapOf<Long, Int>()
+    /** Sobe a cada alteração de bones/keyframes para a deteção correr outra vez. */
+    var rev by mutableIntStateOf(0)
 
     fun label(): String {
         val base = when (mode) {
@@ -576,7 +578,8 @@ internal fun rememberRigUi(st: EditorState): RigUi {
     val layerId = st.activeLayerId
     val frames = st.project.frameCount
     val forced = ui.overrides[layerId] ?: -1
-    LaunchedEffect(layerId, frames, forced) {
+    val rev = ui.rev
+    LaunchedEffect(layerId, frames, forced, rev) {
         val d = withContext(Dispatchers.Default) {
             NativeRig.nSetFrames(layerId, frames)
             NativeRig.nSetOverride(layerId, forced)
