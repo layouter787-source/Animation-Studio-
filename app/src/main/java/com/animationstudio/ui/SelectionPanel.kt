@@ -149,7 +149,7 @@ internal fun SelectionPanel(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 PanelButton("Perspetiva", Modifier.weight(1f), enabled = hasFloating, selected = perspectiveOn, icon = Icons.Default.Transform, onClick = onPerspective)
-                PanelButton("Malha", Modifier.weight(1f), enabled = hasFloating, icon = Icons.Default.GridOn, onClick = onMesh)
+                PanelButton("Malha", Modifier.weight(1f), enabled = !busy, icon = Icons.Default.GridOn, onClick = onMesh)
             }
         }
     }

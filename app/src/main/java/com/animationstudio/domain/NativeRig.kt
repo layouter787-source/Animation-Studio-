@@ -65,9 +65,18 @@ object NativeRig {
     @JvmStatic external fun nFromText(layer: Long, text: ByteArray): Boolean
     @JvmStatic external fun nBadgeColor(mode: Int): Int
     @JvmStatic external fun nMicroAnimation(from: Int, to: Int): Boolean
+    @JvmStatic external fun nAddBoneWorld(layer: Long, parent: Int, name: ByteArray, region: ByteArray, x0: Float, y0: Float, x1: Float, y1: Float): Int
+    @JvmStatic external fun nPose(layer: Long, frame: Int): FloatArray
+    @JvmStatic external fun nPoseDrag(layer: Long, bone: Int, frame: Int, x: Float, y: Float): Boolean
+    @JvmStatic external fun nHit(layer: Long, frame: Int, x: Float, y: Float, tol: Float): IntArray
+    @JvmStatic external fun nHasKey(layer: Long, bone: Int, frame: Int): Boolean
 
     fun addBone(layer: Long, parent: Int, name: String, region: String, rx: Float, ry: Float, rot: Float, len: Float): Int =
         nAddBone(layer, parent, name.toByteArray(Charsets.UTF_8), region.toByteArray(Charsets.UTF_8), rx, ry, rot, len)
+
+    /** Cria um bone arrastando de (x0,y0) a (x1,y1); com pai nasce na ponta dele. Devolve o id ou -1. */
+    fun addBoneWorld(layer: Long, parent: Int, name: String, x0: Float, y0: Float, x1: Float, y1: Float): Int =
+        nAddBoneWorld(layer, parent, name.toByteArray(Charsets.UTF_8), ByteArray(0), x0, y0, x1, y1)
 
     /** Força um modo (toque longo no badge); null volta à deteção automática. */
     fun setOverride(layer: Long, mode: RigMode?) = nSetOverride(layer, mode?.code ?: -1)

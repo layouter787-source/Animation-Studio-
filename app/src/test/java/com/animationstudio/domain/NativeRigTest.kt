@@ -50,4 +50,24 @@ class NativeRigTest {
         assertEquals(0xFF9C27B0.toInt(), NativeRig.badgeColor(RigMode.RIGGED))
         NativeRig.nRemoveLayer(l); NativeRig.nRemoveLayer(9003L); NativeRig.nRemoveLayer(9004L)
     }
+
+    @Test fun screenEditing() {
+        val l = 9010L
+        NativeRig.nRemoveLayer(l)
+        NativeRig.nSetFrames(l, 10)
+        val a = NativeRig.addBoneWorld(l, -1, "a", 100f, 100f, 200f, 100f)
+        assertTrue(a > 0)
+        assertEquals(-1, NativeRig.addBoneWorld(l, -1, "curto", 5f, 5f, 5f, 5f))
+        val p = NativeRig.nPose(l, 0)
+        assertEquals(5, p.size)
+        assertEquals(200f, p[3], 1e-3f)
+        assertFalse(NativeRig.nHasKey(l, a, 3))
+        assertTrue(NativeRig.nPoseDrag(l, a, 3, 100f, 0f))
+        assertTrue(NativeRig.nHasKey(l, a, 3))
+        assertEquals(0f, NativeRig.nPose(l, 3)[4], 1e-2f)
+        val h = NativeRig.nHit(l, 3, 100f, 0f, 8f)
+        assertEquals(a, h[0]); assertEquals(1, h[1])
+        assertEquals(-1, NativeRig.nHit(l, 3, 900f, 900f, 8f)[0])
+        NativeRig.nRemoveLayer(l)
+    }
 }
