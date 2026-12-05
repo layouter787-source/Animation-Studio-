@@ -7,6 +7,7 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -36,6 +37,9 @@ struct Bone {
 };
 
 struct Key { float rot = 0, tx = 0, ty = 0; };
+
+/** Posição de um bone no mundo, num frame: origem, ponta e ângulo absoluto (radianos). */
+struct World { int id = 0; float x0 = 0, y0 = 0, x1 = 0, y1 = 0, rot = 0; };
 
 /** Resultado da deteção (espelha LayerDetectionData da especificação, 3.9). */
 struct Detection {
@@ -160,6 +164,78 @@ public:
         touch();
     }
 
+    // ------------------------------------------------------------------ pose e edição no ecrã
+    /** Pose de todos os bones no frame [f] (na ordem de criação; os pais vêm sempre antes dos filhos). [useKeys] falso = repouso. */
+    std::vector<World> pose(int f, bool useKeys = true) const {
+        std::vector<World> out;
+        out.reserve(bones_.size());
+        std::map<int, size_t> at;
+        for (const Bone& b : bones_) {
+            const Key k = useKeys ? sample(b.id, f) : Key{};
+            World w;
+            w.id = b.id;
+            float bx = b.rx, by = b.ry, base = 0.f;
+            auto pi = at.find(b.parent);
+            if (pi != at.end()) { const World& p = out[pi->second]; bx = p.x1; by = p.y1; base = p.rot; }
+            w.x0 = bx + k.tx; w.y0 = by + k.ty;
+            w.rot = base + b.rot + k.rot;
+            w.x1 = w.x0 + b.len * std::cos(w.rot);
+            w.y1 = w.y0 + b.len * std::sin(w.rot);
+            at[b.id] = out.size();
+            out.push_back(w);
+        }
+        return out;
+    }
+
+    /** Cria um bone arrastando de (x0,y0) a (x1,y1) em repouso; com pai, nasce na ponta dele. Devolve o id, ou -1 (curto demais/pai inexistente). */
+    int addBoneWorld(int parent, const std::string& name, const std::string& region, float x0, float y0, float x1, float y1) {
+        float ox = x0, oy = y0, baseRot = 0.f;
+        if (parent != -1) {
+            if (find(parent) == nullptr) return -1;
+            for (const World& w : pose(0, false)) if (w.id == parent) { ox = w.x1; oy = w.y1; baseRot = w.rot; }
+        }
+        const float dx = x1 - ox, dy = y1 - oy, len = std::sqrt(dx * dx + dy * dy);
+        if (len < 2.f) return -1;
+        return addBone(parent, name, region, ox, oy, std::atan2(dy, dx) - baseRot, len);
+    }
+
+    /** Arrasta a ponta do bone até (x,y) no frame [f]: cria/atualiza o keyframe de rotação desse frame. */
+    bool poseDrag(int bone, int f, float x, float y) {
+        const Bone* b = find(bone);
+        if (b == nullptr || f < 0 || f >= frames_) return false;
+        float baseRot = 0.f, ox = b->rx, oy = b->ry;
+        const std::vector<World> w = pose(f);
+        std::map<int, const World*> byId;
+        for (const World& e : w) byId[e.id] = &e;
+        auto pi = byId.find(b->parent);
+        if (pi != byId.end()) baseRot = pi->second->rot;
+        const World* me = byId[bone];
+        if (me != nullptr) { ox = me->x0; oy = me->y0; }
+        Key k = sample(bone, f);
+        k.rot = std::atan2(y - oy, x - ox) - baseRot - b->rot;
+        return setKey(bone, f, k);
+    }
+
+    /** Bone sob (x,y) no frame [f]: [id, parte] (parte 1 = ponta, 0 = corpo), ou {-1,0}. [tol] = tolerância, mesma unidade de x,y. */
+    std::pair<int, int> hit(int f, float x, float y, float tol) const {
+        std::pair<int, int> best{-1, 0};
+        float bestD = tol;
+        for (const World& w : pose(f)) {
+            const float dt = std::hypot(x - w.x1, y - w.y1);
+            if (dt <= bestD) { bestD = dt; best = {w.id, 1}; continue; }
+            const float vx = w.x1 - w.x0, vy = w.y1 - w.y0, l2 = vx * vx + vy * vy;
+            float t = l2 > 0 ? ((x - w.x0) * vx + (y - w.y0) * vy) / l2 : 0.f;
+            t = std::max(0.f, std::min(1.f, t));
+            const float d = std::hypot(x - (w.x0 + vx * t), y - (w.y0 + vy * t));
+            if (d < bestD) { bestD = d; best = {w.id, 0}; }
+        }
+        return best;
+    }
+    bool hasKey(int bone, int f) const {
+        auto it = keys_.find(bone);
+        return it != keys_.end() && it->second.count(f) > 0;
+    }
+
     // ---------------------------------------------------------------- deteção
     /** Devolve a deteção; recalcula só se algo mudou desde a última (cache por layer, 3.6). */
     const Detection& detect(int64_t timeMs = -1) {
@@ -256,6 +332,19 @@ public:
     }
 
 private:
+    /** Keyframe do bone no frame [f]: interpolado entre keyframes; antes do primeiro e depois do último mantém o mais próximo. */
+    Key sample(int bone, int f) const {
+        auto it = keys_.find(bone);
+        if (it == keys_.end() || it->second.empty()) return Key{};
+        const auto& tr = it->second;
+        auto hi = tr.lower_bound(f);
+        if (hi == tr.end()) return std::prev(hi)->second;
+        if (hi->first == f || hi == tr.begin()) return hi->second;
+        auto lo = std::prev(hi);
+        const float t = static_cast<float>(f - lo->first) / static_cast<float>(hi->first - lo->first);
+        return {lo->second.rot + (hi->second.rot - lo->second.rot) * t, lo->second.tx + (hi->second.tx - lo->second.tx) * t,
+                lo->second.ty + (hi->second.ty - lo->second.ty) * t};
+    }
     const Bone* find(int id) const {
         for (const auto& b : bones_) if (b.id == id) return &b;
         return nullptr;

@@ -88,3 +88,36 @@ RFN(jint, nBadgeColor)(JNIEnv*, jclass, jint mode) {
 RFN(jboolean, nMicroAnimation)(JNIEnv*, jclass, jint from, jint to) {
     return studio::rig::wantsMicroAnimation(static_cast<studio::rig::Mode>(from), static_cast<studio::rig::Mode>(to)) ? JNI_TRUE : JNI_FALSE;
 }
+
+/** Cria um bone arrastando de (x0,y0) a (x1,y1); com pai nasce na ponta dele. Devolve o id ou -1. */
+RFN(jint, nAddBoneWorld)(JNIEnv* env, jclass, jlong layer, jint parent, jbyteArray name, jbyteArray region, jfloat x0, jfloat y0, jfloat x1, jfloat y1) {
+    const std::string n = utf8(env, name), r = utf8(env, region);
+    RLOCK;
+    return g_rig.layer(layer)->addBoneWorld(parent, n, r, x0, y0, x1, y1);
+}
+/** Pose no frame: [id, x0, y0, x1, y1] por bone. */
+RFN(jfloatArray, nPose)(JNIEnv* env, jclass, jlong layer, jint frame) {
+    std::vector<float> o;
+    {
+        RLOCK;
+        for (const auto& w : g_rig.layer(layer)->pose(frame)) { o.push_back(static_cast<float>(w.id)); o.push_back(w.x0); o.push_back(w.y0); o.push_back(w.x1); o.push_back(w.y1); }
+    }
+    return floats(env, o);
+}
+RFN(jboolean, nPoseDrag)(JNIEnv*, jclass, jlong layer, jint bone, jint frame, jfloat x, jfloat y) {
+    RLOCK;
+    return g_rig.layer(layer)->poseDrag(bone, frame, x, y) ? JNI_TRUE : JNI_FALSE;
+}
+/** [id, parte] do bone sob (x,y): parte 1 = ponta, 0 = corpo; id -1 = nenhum. */
+RFN(jintArray, nHit)(JNIEnv* env, jclass, jlong layer, jint frame, jfloat x, jfloat y, jfloat tol) {
+    std::pair<int, int> h;
+    {
+        RLOCK;
+        h = g_rig.layer(layer)->hit(frame, x, y, tol);
+    }
+    jint v[2] = {h.first, h.second};
+    jintArray r = env->NewIntArray(2);
+    env->SetIntArrayRegion(r, 0, 2, v);
+    return r;
+}
+RFN(jboolean, nHasKey)(JNIEnv*, jclass, jlong layer, jint bone, jint frame) { RLOCK; return g_rig.layer(layer)->hasKey(bone, frame) ? JNI_TRUE : JNI_FALSE; }
