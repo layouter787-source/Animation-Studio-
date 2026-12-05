@@ -1,5 +1,6 @@
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include "../studio_rig.hpp"
 using namespace studio::rig;
@@ -166,6 +167,32 @@ int main() {
         assert(r.size() == 3);
         auto none = rig.detectVisible(99, {});
         assert(none.empty());
+    }
+    // pose no ecrã: bone raiz horizontal, filho na ponta; rodar a raiz leva o filho atrás
+    {
+        LayerRig l; l.setFrameCount(10);
+        const int a = l.addBoneWorld(-1, "a", "", 100, 100, 200, 100);       // comprimento 100, ângulo 0
+        assert(a > 0);
+        const int c = l.addBoneWorld(a, "c", "", 0, 0, 200, 150);            // nasce em (200,100), vai até (200,150): 50 para baixo
+        assert(c > 0 && l.addBoneWorld(a, "x", "", 0, 0, 200, 100) == -1 && l.addBoneWorld(99, "y", "", 0, 0, 5, 5) == -1);
+        auto w = l.pose(0, false);
+        assert(w.size() == 2 && std::fabs(w[1].x0 - 200) < 1e-3f && std::fabs(w[1].y0 - 100) < 1e-3f && std::fabs(w[1].y1 - 150) < 1e-3f);
+        // arrastar a ponta da raiz para cima (100,0) no frame 3: rotação de -90 graus; o filho segue
+        assert(l.poseDrag(a, 3, 100, 0) && l.hasKey(a, 3) && !l.hasKey(a, 4));
+        w = l.pose(3);
+        assert(std::fabs(w[0].x1 - 100) < 1e-2f && std::fabs(w[0].y1 - 0) < 1e-2f);
+        assert(std::fabs(w[1].x0 - 100) < 1e-2f && std::fabs(w[1].y0 - 0) < 1e-2f);
+        // o frame 0 não tem keyframe antes do 3, mas mantém a pose do primeiro (antes do primeiro = o mais próximo)
+        assert(std::fabs(l.pose(0)[0].y1 - 0) < 1e-2f);
+        // com dois keyframes interpola
+        l.poseDrag(a, 7, 200, 100);
+        const auto mid = l.pose(5)[0];
+        assert(mid.y1 < 100.f - 1.f && mid.y1 > 0.f + 1.f);
+        // seleção: ponta tem prioridade; corpo; longe = nada
+        auto h = l.hit(7, 200, 100, 8);   assert(h.first == a && h.second == 1);
+        h = l.hit(7, 150, 100, 8);        assert(h.first == a && h.second == 0);
+        h = l.hit(7, 500, 500, 8);        assert(h.first == -1);
+        assert(!l.poseDrag(99, 0, 0, 0) && !l.poseDrag(a, 99, 0, 0));
     }
     // desempenho (3.6 / 3.10): projeto grande, detecção completa < 8 ms; cache é quase instantânea
     {

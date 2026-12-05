@@ -175,7 +175,21 @@ public:
 
     /** Deforma [src] (ARGB, w*h) para [dst] usando a transformação afim de cada triângulo (repouso -> atual). */
     void warp(const uint32_t* src, int w, int h, uint32_t* dst) const {
-        std::fill(dst, dst + static_cast<size_t>(w) * h, 0u);
+        // O que está fora da malha fica como está; a área de repouso da malha é limpa e volta a ser preenchida já deformada.
+        std::copy(src, src + static_cast<size_t>(w) * h, dst);
+        for (const Tri& t : tris) {
+            const P r0 = rest[static_cast<size_t>(t.a)], r1 = rest[static_cast<size_t>(t.b)], r2 = rest[static_cast<size_t>(t.c)];
+            const float den = cross(r0, r1, r2);
+            if (std::fabs(den) < 1e-6f) continue;
+            const int x0 = std::max(0, static_cast<int>(std::floor(std::min({r0.x, r1.x, r2.x})))), x1 = std::min(w - 1, static_cast<int>(std::ceil(std::max({r0.x, r1.x, r2.x}))));
+            const int y0 = std::max(0, static_cast<int>(std::floor(std::min({r0.y, r1.y, r2.y})))), y1 = std::min(h - 1, static_cast<int>(std::ceil(std::max({r0.y, r1.y, r2.y}))));
+            for (int y = y0; y <= y1; ++y)
+                for (int x = x0; x <= x1; ++x) {
+                    const P p{x + 0.5f, y + 0.5f};
+                    const float l0 = cross(p, r1, r2) / den, l1 = cross(r0, p, r2) / den, l2 = 1.f - l0 - l1;
+                    if (l0 >= -0.01f && l1 >= -0.01f && l2 >= -0.01f) dst[static_cast<size_t>(y) * w + x] = 0u;
+                }
+        }
         for (const Tri& t : tris) {
             const P r0 = rest[static_cast<size_t>(t.a)], r1 = rest[static_cast<size_t>(t.b)], r2 = rest[static_cast<size_t>(t.c)];
             const P c0 = cur[static_cast<size_t>(t.a)], c1 = cur[static_cast<size_t>(t.b)], c2 = cur[static_cast<size_t>(t.c)];

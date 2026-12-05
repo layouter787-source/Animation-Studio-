@@ -56,6 +56,7 @@ int main() {
     const int W = 130, H = 130;
     std::vector<uint32_t> src(static_cast<size_t>(W) * H, 0), dst(src.size());
     for (int y = 10; y < 110; ++y) for (int x = 10; x < 110; ++x) src[static_cast<size_t>(y) * W + x] = 0xFFFF0000u;
+    src[static_cast<size_t>(125) * W + 60] = 0xFF0000FFu;   // fora da malha: tem de ficar
     Mesh w = sq;
     w.smudge(60, 60, 500, 1.f, 10, 0);   // raio enorme: quase tudo se move
     for (auto& p : w.cur) p.x = w.rest[&p - &w.cur[0]].x + 10;  // translação exata
@@ -63,6 +64,7 @@ int main() {
     assert(dst[static_cast<size_t>(50) * W + 80] == 0xFFFF0000u);   // interior
     assert(dst[static_cast<size_t>(50) * W + 5] == 0u);             // à esquerda ficou vazio
     assert(dst[static_cast<size_t>(50) * W + 125] == 0u);           // além do deslocamento
+    assert(dst[static_cast<size_t>(125) * W + 60] == 0xFF0000FFu);  // o que está fora da malha não desaparece
     // keyframes de malha interpolados
     LayerMesh lm; lm.mesh = sq;
     assert(lm.setKey(0));
