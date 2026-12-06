@@ -93,8 +93,8 @@ object NativeSmartElements {
 
 /**
  * Constrói uma fotografia geométrica do desenho atual de uma camada.
- * IDs são atribuídos pelo StrokeRegistry durante a sessão. A persistência desses IDs no ficheiro de projeto
- * é uma etapa separada; não se deve guardar elementKey como ID permanente ainda.
+ * Usa o ID persistente de cada traço, guardado no ProjectJson; elementKey continua a ser apenas a chave
+ * provisória do grupo inferido e não substitui a identidade do elemento escolhida pelo utilizador.
  */
 fun Project.smartElementStrokes(layerId: Long): List<SmartElementStroke> {
     val layer = layers.firstOrNull { it.id == layerId } ?: return emptyList()
@@ -115,6 +115,6 @@ fun Project.smartElementStrokes(layerId: Long): List<SmartElementStroke> {
             else -> emptyList()
         }
         if (geometry.isEmpty()) null
-        else SmartElementStroke(StrokeRegistry.idOf(stroke), geometry, max(1f, stroke.width))
+        else SmartElementStroke(stroke.persistentId, geometry, max(1f, stroke.width))
     }
 }
