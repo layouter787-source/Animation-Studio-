@@ -29,6 +29,22 @@ class ProjectJsonTest {
         assertEquals(p, decoded.second)
     }
 
+    @Test fun persistentStrokeIdentitySurvivesSaveAndLoadWithoutChangingVisualEquality() {
+        val l = Project.initial().layers.last().id
+        val original = BrushStroke(listOf(Point(1f, 2f), Point(3f, 4f)), 0xFF123456.toInt(), 5f)
+        val visuallyEqual = BrushStroke(listOf(Point(1f, 2f), Point(3f, 4f)), 0xFF123456.toInt(), 5f)
+        org.junit.Assert.assertEquals(original, visuallyEqual)
+        org.junit.Assert.assertNotEquals(original.persistentId, visuallyEqual.persistentId)
+
+        val p = Project.initial().addStroke(l, original)
+        val meta = ProjectMeta("ids", "IDs", 24, 640, 480, 1L, 2L)
+        val decoded = ProjectJson.decode(ProjectJson.encode(meta, p))
+        assertNotNull(decoded)
+        val restored = decoded!!.second.layers.first { it.id == l }
+            .drawingAt(decoded.second.currentFrameId())!!.strokes.single()
+        assertEquals(original.persistentId, restored.persistentId)
+    }
+
     @Test fun corruptOrUnknownVersionReturnsNull() {
         assertNull(ProjectJson.decode("{not json"))
         assertNull(ProjectJson.decode("{\"v\":2}"))
