@@ -49,6 +49,16 @@ int main() {
         assert(r.confidence<=0.49f);
     }
 
+    // Uma pequena separação física não é convertida em pertença só por causa da espessura do pincel.
+    {
+        std::vector<StrokeView> s{
+            line(40, {{0,0},{0,30}}, 12.f),
+            line(41, {{0,33},{0,50}}, 12.f)
+        };
+        auto r=selectAt(s,{0,15},Config{24.f,1.f,3.f});
+        assert(r.found && r.strokeIds.size()==1);
+    }
+
     // Cruzamento no interior de dois traços não cria uma ligação implícita.
     {
         std::vector<StrokeView> s{
