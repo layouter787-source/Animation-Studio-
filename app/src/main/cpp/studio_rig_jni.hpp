@@ -162,6 +162,29 @@ RFN(jintArray, nBoneTree)(JNIEnv* env, jclass, jlong layer) {
     return a;
 }
 
+/** Define os IDs persistentes dos traços do elemento associado a este rig. */
+RFN(jboolean, nSetTargetStrokes)(JNIEnv* env, jclass, jlong layer, jlongArray idsArray) {
+    if (idsArray == nullptr) return JNI_FALSE;
+    const jsize n = env->GetArrayLength(idsArray);
+    if (n < 0 || n > 200000) return JNI_FALSE;
+    std::vector<jlong> raw(static_cast<size_t>(n));
+    if (n > 0) env->GetLongArrayRegion(idsArray, 0, n, raw.data());
+    std::vector<int64_t> ids(raw.begin(), raw.end());
+    RLOCK;
+    return g_rig.layer(layer)->setTargetStrokeIds(ids) ? JNI_TRUE : JNI_FALSE;
+}
+RFN(jlongArray, nTargetStrokes)(JNIEnv* env, jclass, jlong layer) {
+    std::vector<jlong> ids;
+    {
+        RLOCK;
+        const auto* l = g_rig.layer(layer, false);
+        if (l != nullptr) for (int64_t id : l->targetStrokeIds()) ids.push_back(static_cast<jlong>(id));
+    }
+    jlongArray out = env->NewLongArray(static_cast<jsize>(ids.size()));
+    if (out && !ids.empty()) env->SetLongArrayRegion(out, 0, static_cast<jsize>(ids.size()), ids.data());
+    return out;
+}
+
 /** Deforma uma lista plana de pontos x,y usando pesos, bind pose e pose atual do rig. */
 RFN(jfloatArray, nDeformPoints)(JNIEnv* env, jclass, jlong layer, jint frame, jfloatArray xy) {
     if (xy == nullptr) return nullptr;
