@@ -250,8 +250,6 @@ internal class RigSession {
                     ElementSelectionMode.ADD -> "Grupo acrescentado: ${selectedStrokeIds.size} traços no total"
                     ElementSelectionMode.REMOVE -> "Grupo removido: ${selectedStrokeIds.size} traços restantes"
                 })
-            } else {
-                toast("Não foi possível guardar a pertença dos traços")
             }
             return
         }
