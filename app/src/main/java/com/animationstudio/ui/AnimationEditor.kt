@@ -730,7 +730,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             busy = st.busyLift,
             // Tocar no ícone do laço fixa a seleção, fecha o painel e volta à barra de ferramentas.
             onClose = { st.commitFloating(); sel.clear(); sidePanel = null; st.selectTool(Tool.BRUSH) },
-            onSelectAll = { st.commitFloating(); requestSelOp { selectAll(sheetW, sheetH, st.view.scale) } },
+            onSelectAll = { st.commitFloating(); val zoom = st.view.scale; requestSelOp { selectAll(sheetW, sheetH, zoom) } },
             onSelectNone = { st.commitFloating(); sel.clear() },
             onLift = { requestLiftMarquee() },
             onDeleteInside = { deleteInsideMarquee() },
