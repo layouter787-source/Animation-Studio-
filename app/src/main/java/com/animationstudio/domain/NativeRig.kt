@@ -73,6 +73,14 @@ object NativeRig {
     @JvmStatic external fun nHasKey(layer: Long, bone: Int, frame: Int): Boolean
     @JvmStatic external fun nHasBones(layer: Long): Boolean
     @JvmStatic external fun nPoseShift(layer: Long, bone: Int, frame: Int, dx: Float, dy: Float): Boolean
+    @JvmStatic external fun nSetLimits(layer: Long, bone: Int, minRadians: Float, maxRadians: Float): Boolean
+    @JvmStatic external fun nSetInfluenceRadius(layer: Long, bone: Int, radius: Float): Boolean
+    @JvmStatic external fun nPaintWeight(layer: Long, bone: Int, x: Float, y: Float, radius: Float, value: Float): Boolean
+    @JvmStatic external fun nClearWeights(layer: Long, bone: Int)
+    @JvmStatic external fun nSetParent(layer: Long, bone: Int, parent: Int): Boolean
+    @JvmStatic external fun nMoveBone(layer: Long, bone: Int, direction: Int): Boolean
+    @JvmStatic external fun nSolveIK(layer: Long, endBone: Int, frame: Int, x: Float, y: Float, bendSign: Int): Boolean
+    @JvmStatic external fun nBoneTree(layer: Long): IntArray
 
     fun addBone(layer: Long, parent: Int, name: String, region: String, rx: Float, ry: Float, rot: Float, len: Float): Int =
         nAddBone(layer, parent, name.toByteArray(Charsets.UTF_8), region.toByteArray(Charsets.UTF_8), rx, ry, rot, len)

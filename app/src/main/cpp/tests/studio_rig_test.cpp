@@ -224,5 +224,33 @@ int main() {
         std::printf("com cache: %.4f us por chamada\n", per);
         assert(per < 20.0);
     }
+    // Rig avançado: limites, hierarquia, reordenação e IK de dois segmentos.
+    {
+        LayerRig l; l.setFrameCount(12);
+        const int root=l.addBoneWorld(-1,"braço","",100,100,160,100);
+        const int elbow=l.addBoneWorld(root,"antebraço","",0,0,210,100);
+        const int hand=l.addBoneWorld(elbow,"mão","",0,0,250,100);
+        assert(root>0 && elbow>0 && hand>0);
+        assert(!l.setParent(root,hand));             // ciclo recusado
+        assert(l.setParent(hand,root));              // reparenting válido
+        assert(l.setParent(hand,elbow));
+        assert(l.setLimits(elbow,-0.7f,0.7f));
+        assert(!l.setLimits(elbow,1.f,-1.f));
+        assert(l.poseDrag(elbow,3,210,200));
+        assert(std::fabs(l.pose(3)[1].rot-l.pose(3)[0].rot) <= 0.701f);
+        assert(l.solveTwoBoneIK(hand,4,220,170,1));
+        assert(l.hasKey(elbow,4) && l.hasKey(hand,4));
+        assert(l.moveBone(root,1)==false);            // não troca níveis diferentes
+        assert(l.paintWeight(elbow,190,100,35,0.8f));
+        assert(!l.paintWeight(999,0,0,20,1));
+        const std::string saved=l.toText();
+        LayerRig loaded; assert(loaded.fromText(saved));
+        assert(loaded.weightStamps().size()==1 && loaded.bones().size()==3);
+        assert(loaded.toText()==saved);
+        LayerRig legacy; assert(legacy.fromText("RIG1\\nF 2\\nB 1 -1 0 0 0 10 root ~\\n"));
+        assert(legacy.hasBones());                    // compatibilidade com projetos antigos
+        l.removeBone(elbow);
+        assert(l.weightStamps().empty());              // pesos órfãos são removidos
+    }
     std::puts("rig ok");
 }

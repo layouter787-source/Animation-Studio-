@@ -33,5 +33,19 @@ int main() {
     // sem ossos: recusa
     rig::LayerRig e;
     assert(!skin::pose(rest, e.pose(0, false), e.pose(0), out));
+    // Weight painting: a zona pintada aumenta a influência do osso escolhido e persiste no modelo.
+    {
+        rig::LayerRig weighted; weighted.setFrameCount(8);
+        const int base=weighted.addBoneWorld(-1,"base","",100,100,180,100);
+        const int fore=weighted.addBoneWorld(base,"fore","",0,0,240,100);
+        assert(base>0 && fore>0);
+        assert(weighted.setInfluenceRadius(fore,90.f));
+        assert(weighted.paintWeight(fore,205,100,65,1.f));
+        assert(weighted.poseDrag(fore,5,205,180));
+        std::vector<mesh::P> sample{{205,100}};
+        assert(skin::pose(sample,weighted.pose(5,false),weighted.pose(5),weighted.bones(),weighted.weightStamps(),out));
+        assert(out.size()==1 && std::isfinite(out[0].x) && std::isfinite(out[0].y));
+        assert(std::hypot(out[0].x-205,out[0].y-100)>2.f);
+    }
     std::puts("skin ok");
 }

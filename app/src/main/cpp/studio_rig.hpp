@@ -34,7 +34,10 @@ struct Bone {
     std::string name;
     std::string region;  // "" = o desenho todo; senão ex.: "arm_l", "leg_r"
     float rx = 0, ry = 0, rot = 0, len = 0;  // repouso: origem, ângulo, comprimento
+    float minRot = -3.14159265f, maxRot = 3.14159265f;
+    float influenceRadius = 0.f; // 0 = raio automático
 };
+struct WeightStamp { int bone = -1; float x = 0, y = 0, radius = 1, value = 1; };
 
 struct Key { float rot = 0, tx = 0, ty = 0; };
 
@@ -80,6 +83,50 @@ public:
     int frameCount() const { return frames_; }
     bool hasBones() const { return !bones_.empty(); }
     const std::vector<Bone>& bones() const { return bones_; }
+    const std::vector<WeightStamp>& weightStamps() const { return weights_; }
+
+    bool setParent(int id, int parent) {
+        Bone* b = findMutable(id);
+        if (!b || parent == id || (parent != -1 && !find(parent))) return false;
+        for (int p = parent; p != -1;) {
+            if (p == id) return false;
+            const Bone* a = find(p); if (!a) return false; p = a->parent;
+        }
+        b->parent = parent; normalizeBoneOrder(); touch(); return true;
+    }
+    bool moveBone(int id, int direction) {
+        if (!direction) return false;
+        auto it = std::find_if(bones_.begin(), bones_.end(), [&](const Bone& b){ return b.id == id; });
+        if (it == bones_.end()) return false;
+        const int i = static_cast<int>(it - bones_.begin()), j = i + (direction < 0 ? -1 : 1);
+        if (j < 0 || j >= static_cast<int>(bones_.size()) || bones_[j].parent != it->parent) return false;
+        std::swap(bones_[i], bones_[j]); touch(); return true;
+    }
+    bool setLimits(int id, float lo, float hi) {
+        Bone* b = findMutable(id);
+        if (!b || !std::isfinite(lo) || !std::isfinite(hi) || lo > hi || lo < -6.2831853f || hi > 6.2831853f) return false;
+        b->minRot = lo; b->maxRot = hi;
+        auto it = keys_.find(id);
+        if (it != keys_.end()) for (auto& kv : it->second) kv.second.rot = clampLocal(*b, kv.second.rot);
+        touch(); return true;
+    }
+    bool setInfluenceRadius(int id, float radius) {
+        Bone* b = findMutable(id);
+        if (!b || !std::isfinite(radius) || radius < 0.f || radius > 5000.f) return false;
+        b->influenceRadius = radius; touch(); return true;
+    }
+    bool paintWeight(int id, float x, float y, float radius, float value) {
+        if (!find(id) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(radius) ||
+            !std::isfinite(value) || radius < 1.f || radius > 2000.f) return false;
+        weights_.push_back({id,x,y,radius,std::max(0.f,std::min(1.f,value))});
+        if (weights_.size() > 16000) weights_.erase(weights_.begin(),weights_.begin()+1000);
+        touch(); return true;
+    }
+    void clearWeights(int id = -1) {
+        if (id < 0) weights_.clear();
+        else weights_.erase(std::remove_if(weights_.begin(),weights_.end(),[&](const WeightStamp& w){return w.bone==id;}),weights_.end());
+        touch();
+    }
 
     /** Número de frames do layer. Reduzir apaga os keyframes e marcas dos frames que saem. */
     void setFrameCount(int n) {
@@ -114,13 +161,15 @@ public:
         }
         bones_.erase(std::remove_if(bones_.begin(), bones_.end(), [&](const Bone& b) { return gone.count(b.id) > 0; }), bones_.end());
         for (int g : gone) keys_.erase(g);
+        weights_.erase(std::remove_if(weights_.begin(),weights_.end(),[&](const WeightStamp& w){return gone.count(w.bone)>0;}),weights_.end());
         if (bones_.empty()) std::fill(drawn_.begin(), drawn_.end(), 0);
         touch();
         return true;
     }
 
     bool setKey(int bone, int frame, const Key& k) {
-        if (find(bone) == nullptr || frame < 0 || frame >= frames_) return false;
+        if (find(bone) == nullptr || frame < 0 || frame >= frames_ ||
+            !std::isfinite(k.rot) || !std::isfinite(k.tx) || !std::isfinite(k.ty)) return false;
         keys_[bone][frame] = k;
         touch();
         return true;
@@ -133,6 +182,31 @@ public:
         return true;
     }
     int keyCount() const { int n = 0; for (const auto& [b, t] : keys_) n += static_cast<int>(t.size()); return n; }
+
+    // IK planar de dois segmentos. O osso terminal e o seu pai são a cadeia.
+    bool solveTwoBoneIK(int endId, int frame, float tx, float ty, int bendSign = 1) {
+        const Bone* end = find(endId);
+        if (!end || end->parent == -1 || frame < 0 || frame >= frames_ || !std::isfinite(tx) || !std::isfinite(ty)) return false;
+        const Bone* root = find(end->parent); if (!root) return false;
+        const auto world = pose(frame);
+        const World* rw = nullptr; const World* pw = nullptr;
+        for (const auto& w : world) { if (w.id == root->id) rw=&w; if (w.id == root->parent) pw=&w; }
+        if (!rw || root->len < 1.f || end->len < 1.f) return false;
+        const float dx=tx-rw->x0, dy=ty-rw->y0, raw=std::hypot(dx,dy);
+        if (raw < 1e-4f) return false;
+        const float d=std::max(std::fabs(root->len-end->len)+0.001f,std::min(root->len+end->len-0.001f,raw));
+        const float target=std::atan2(dy,dx);
+        const float c1=std::max(-1.f,std::min(1.f,(root->len*root->len+d*d-end->len*end->len)/(2.f*root->len*d)));
+        const float c2=std::max(-1.f,std::min(1.f,(root->len*root->len+end->len*end->len-d*d)/(2.f*root->len*end->len)));
+        const float sign=bendSign<0?-1.f:1.f, parentRot=pw?pw->rot:0.f;
+        Key rk=sample(root->id,frame);
+        rk.rot=clampLocal(*root,target-sign*std::acos(c1)-parentRot-root->rot);
+        if (!setKey(root->id,frame,rk)) return false;
+        const float rootWorld=parentRot+root->rot+rk.rot;
+        Key ek=sample(end->id,frame);
+        ek.rot=clampLocal(*end,sign*std::acos(c2)-end->rot);
+        return setKey(end->id,frame,ek);
+    }
 
     /** Deformação de malha ativa neste frame (conta como pose). */
     bool setMesh(int frame, bool on) {
@@ -212,7 +286,7 @@ public:
         const World* me = byId[bone];
         if (me != nullptr) { ox = me->x0; oy = me->y0; }
         Key k = sample(bone, f);
-        k.rot = std::atan2(y - oy, x - ox) - baseRot - b->rot;
+        k.rot = clampLocal(*b, std::atan2(y - oy, x - ox) - baseRot - b->rot);
         return setKey(bone, f, k);
     }
 
@@ -300,9 +374,10 @@ public:
     // ------------------------------------------------------------ persistência
     std::string toText() const {
         std::ostringstream o;
-        o << "RIG1\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
+        o << "RIG2\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
         for (const auto& b : bones_)
-            o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << "\n";
+            o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << ' ' << b.minRot << ' ' << b.maxRot << ' ' << b.influenceRadius << "\n";
+        for (const auto& w : weights_) o << "W " << w.bone << ' ' << w.x << ' ' << w.y << ' ' << w.radius << ' ' << w.value << "\n";
         for (const auto& [bone, tr] : keys_) for (const auto& [f, k] : tr) o << "K " << bone << ' ' << f << ' ' << k.rot << ' ' << k.tx << ' ' << k.ty << "\n";
         for (int f = 0; f < frames_; ++f) {
             if (mesh_[static_cast<size_t>(f)]) o << "M " << f << "\n";
@@ -315,7 +390,8 @@ public:
         *this = LayerRig();
         std::istringstream in(s);
         std::string line;
-        if (!std::getline(in, line) || line != "RIG1") return false;
+        if (!std::getline(in, line) || (line != "RIG1" && line != "RIG2")) return false;
+        const bool v2 = line == "RIG2";
         while (std::getline(in, line)) {
             std::istringstream l(line);
             std::string tag;
@@ -327,9 +403,18 @@ public:
                 Bone b; std::string n, r;
                 if (!(l >> b.id >> b.parent >> b.rx >> b.ry >> b.rot >> b.len >> n >> r)) return fail();
                 if (b.parent != -1 && find(b.parent) == nullptr) return fail();
+                if (v2 && !(l >> b.minRot >> b.maxRot >> b.influenceRadius)) return fail();
+                if (!std::isfinite(b.rx) || !std::isfinite(b.ry) || !std::isfinite(b.rot) || !std::isfinite(b.len) ||
+                    b.len < 0.f || b.minRot > b.maxRot || b.influenceRadius < 0.f) return fail();
                 b.name = unesc(n); b.region = unesc(r);
                 bones_.push_back(b);
                 nextId_ = std::max(nextId_, b.id + 1);
+            } else if (tag == "W") {
+                WeightStamp w;
+                if (!v2 || !(l >> w.bone >> w.x >> w.y >> w.radius >> w.value) || !find(w.bone) ||
+                    !std::isfinite(w.x) || !std::isfinite(w.y) || !std::isfinite(w.radius) || !std::isfinite(w.value) ||
+                    w.radius < 1.f || w.radius > 2000.f || w.value < 0.f || w.value > 1.f) return fail();
+                weights_.push_back(w);
             } else if (tag == "K") {
                 int bone, f; Key k;
                 if (!(l >> bone >> f >> k.rot >> k.tx >> k.ty) || find(bone) == nullptr || f < 0 || f >= frames_) return fail();
@@ -361,6 +446,19 @@ private:
     const Bone* find(int id) const {
         for (const auto& b : bones_) if (b.id == id) return &b;
         return nullptr;
+    }
+    Bone* findMutable(int id) { for (auto& b : bones_) if (b.id == id) return &b; return nullptr; }
+    static float clampLocal(const Bone& b, float v) { return std::max(b.minRot,std::min(b.maxRot,v)); }
+    void normalizeBoneOrder() {
+        std::vector<Bone> sorted; std::set<int> done;
+        while (sorted.size() < bones_.size()) {
+            bool progress=false;
+            for (const auto& b : bones_) if (!done.count(b.id) && (b.parent==-1 || done.count(b.parent))) {
+                sorted.push_back(b); done.insert(b.id); progress=true;
+            }
+            if (!progress) return;
+        }
+        bones_.swap(sorted);
     }
     bool fail() { *this = LayerRig(); return false; }
     void touch() { dirty_ = true; spanDirty_ = true; }
@@ -406,6 +504,7 @@ private:
     float coverage_ = -1.f;
     int override_ = -1;
     std::vector<Bone> bones_;
+    std::vector<WeightStamp> weights_;
     std::map<int, std::map<int, Key>> keys_;
     std::vector<uint8_t> mesh_, drawn_, posed_;
     int posedCount_ = 0;

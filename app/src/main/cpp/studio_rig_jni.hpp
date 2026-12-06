@@ -132,3 +132,31 @@ RFN(jintArray, nHit)(JNIEnv* env, jclass, jlong layer, jint frame, jfloat x, jfl
     return r;
 }
 RFN(jboolean, nHasKey)(JNIEnv*, jclass, jlong layer, jint bone, jint frame) { RLOCK; return g_rig.layer(layer)->hasKey(bone, frame) ? JNI_TRUE : JNI_FALSE; }
+
+/** Ferramentas avançadas do rig: pesos, limites, IK e organização hierárquica. */
+RFN(jboolean, nSetLimits)(JNIEnv*, jclass, jlong layer, jint bone, jfloat lo, jfloat hi) {
+    RLOCK; return g_rig.layer(layer)->setLimits(bone,lo,hi) ? JNI_TRUE : JNI_FALSE;
+}
+RFN(jboolean, nSetInfluenceRadius)(JNIEnv*, jclass, jlong layer, jint bone, jfloat radius) {
+    RLOCK; return g_rig.layer(layer)->setInfluenceRadius(bone,radius) ? JNI_TRUE : JNI_FALSE;
+}
+RFN(jboolean, nPaintWeight)(JNIEnv*, jclass, jlong layer, jint bone, jfloat x, jfloat y, jfloat radius, jfloat value) {
+    RLOCK; return g_rig.layer(layer)->paintWeight(bone,x,y,radius,value) ? JNI_TRUE : JNI_FALSE;
+}
+RFN(void, nClearWeights)(JNIEnv*, jclass, jlong layer, jint bone) { RLOCK; g_rig.layer(layer)->clearWeights(bone); }
+RFN(jboolean, nSetParent)(JNIEnv*, jclass, jlong layer, jint bone, jint parent) {
+    RLOCK; return g_rig.layer(layer)->setParent(bone,parent) ? JNI_TRUE : JNI_FALSE;
+}
+RFN(jboolean, nMoveBone)(JNIEnv*, jclass, jlong layer, jint bone, jint direction) {
+    RLOCK; return g_rig.layer(layer)->moveBone(bone,direction) ? JNI_TRUE : JNI_FALSE;
+}
+RFN(jboolean, nSolveIK)(JNIEnv*, jclass, jlong layer, jint endBone, jint frame, jfloat x, jfloat y, jint bendSign) {
+    RLOCK; return g_rig.layer(layer)->solveTwoBoneIK(endBone,frame,x,y,bendSign) ? JNI_TRUE : JNI_FALSE;
+}
+RFN(jintArray, nBoneTree)(JNIEnv* env, jclass, jlong layer) {
+    std::vector<jint> out;
+    { RLOCK; for(const auto& b:g_rig.layer(layer)->bones()){out.push_back(b.id);out.push_back(b.parent);} }
+    jintArray a=env->NewIntArray(static_cast<jsize>(out.size()));
+    if(a && !out.empty())env->SetIntArrayRegion(a,0,static_cast<jsize>(out.size()),out.data());
+    return a;
+}
