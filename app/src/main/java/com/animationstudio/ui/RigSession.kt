@@ -46,6 +46,8 @@ import com.animationstudio.domain.NativeRig
 import com.animationstudio.domain.NativeSmartElements
 import com.animationstudio.domain.Point
 import com.animationstudio.domain.smartElementStrokes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -205,10 +207,14 @@ internal class RigSession {
         } else if (dragFrom != null) dragTo = p
     }
 
-    fun up(p: Point, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
+    suspend fun up(p: Point, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
         if (tool == RigTool.ELEMENT) {
-            val candidates = st.project.smartElementStrokes(layer)
-            val result = NativeSmartElements.selectAt(candidates, p, hitRadius = tol(st))
+            val projectSnapshot = st.project
+            val hitRadius = tol(st)
+            val result = withContext(Dispatchers.Default) {
+                val candidates = projectSnapshot.smartElementStrokes(layer)
+                NativeSmartElements.selectAt(candidates, p, hitRadius = hitRadius)
+            }
             if (!result.found) {
                 selectionAmbiguous = false
                 toast("Não foi encontrado um traço próximo. Toque sobre a linha do personagem.")
