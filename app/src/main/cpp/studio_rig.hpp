@@ -216,13 +216,26 @@ public:
         return setKey(bone, f, k);
     }
 
-    /** Bone sob (x,y) no frame [f]: [id, parte] (parte 1 = ponta, 0 = corpo), ou {-1,0}. [tol] = tolerância, mesma unidade de x,y. */
+    /** Desloca o osso (a sua base) por (dx,dy) no frame [f]: cria/atualiza o keyframe. Só faz sentido nos ossos raiz. */
+    bool poseShift(int bone, int f, float dx, float dy) {
+        if (find(bone) == nullptr || f < 0 || f >= frames_) return false;
+        Key k = sample(bone, f);
+        k.tx += dx; k.ty += dy;
+        return setKey(bone, f, k);
+    }
+
+    /** Bone sob (x,y) no frame [f]: [id, parte] (parte 2 = base de osso raiz, 1 = ponta, 0 = corpo), ou {-1,0}. [tol] = tolerância, mesma unidade de x,y. */
     std::pair<int, int> hit(int f, float x, float y, float tol) const {
         std::pair<int, int> best{-1, 0};
         float bestD = tol;
         for (const World& w : pose(f)) {
             const float dt = std::hypot(x - w.x1, y - w.y1);
             if (dt <= bestD) { bestD = dt; best = {w.id, 1}; continue; }
+            const Bone* bb = find(w.id);
+            if (bb != nullptr && bb->parent == -1) {  // base de um osso raiz: serve para o mover
+                const float db = std::hypot(x - w.x0, y - w.y0);
+                if (db <= bestD) { bestD = db; best = {w.id, 2}; continue; }
+            }
             const float vx = w.x1 - w.x0, vy = w.y1 - w.y0, l2 = vx * vx + vy * vy;
             float t = l2 > 0 ? ((x - w.x0) * vx + (y - w.y0) * vy) / l2 : 0.f;
             t = std::max(0.f, std::min(1.f, t));

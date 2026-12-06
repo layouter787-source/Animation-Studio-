@@ -68,6 +68,10 @@ class NativeRigTest {
         val h = NativeRig.nHit(l, 3, 100f, 0f, 8f)
         assertEquals(a, h[0]); assertEquals(1, h[1])
         assertEquals(-1, NativeRig.nHit(l, 3, 900f, 900f, 8f)[0])
+        assertEquals(2, NativeRig.nHit(l, 3, 100f, 100f, 8f)[1])  // base do osso raiz
+        assertTrue(NativeRig.nHasBones(l))
+        assertTrue(NativeRig.nPoseShift(l, a, 5, 10f, 0f))
+        assertFalse(NativeRig.nHasBones(424242L))
         NativeRig.nRemoveLayer(l)
     }
 }

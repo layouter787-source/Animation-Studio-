@@ -14,6 +14,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
 
+/** Tipo de animação escolhido ao criar o projeto. */
+enum class ProjectType { TRADITIONAL, RIGGED }
+
 data class ProjectMeta(
     val id: String,
     val name: String,
@@ -22,6 +25,7 @@ data class ProjectMeta(
     val height: Int,
     val createdAt: Long,
     val modifiedAt: Long,
+    val type: ProjectType = ProjectType.TRADITIONAL,
 )
 
 /** Formato de ficheiro v1 (JSON). Um ficheiro corrompido devolve null em vez de rebentar. */
@@ -38,6 +42,7 @@ object ProjectJson {
         root.put("h", meta.height)
         root.put("created", meta.createdAt)
         root.put("modified", meta.modifiedAt)
+        root.put("type", meta.type.name)
         root.put("nextId", p.nextId)
         root.put("currentFrame", p.currentFrame)
         val frames = JSONArray()
@@ -206,6 +211,7 @@ object ProjectJson {
             height = r.getInt("h"),
             createdAt = r.getLong("created"),
             modifiedAt = r.getLong("modified"),
+            type = try { ProjectType.valueOf(r.optString("type", "TRADITIONAL")) } catch (e: Exception) { ProjectType.TRADITIONAL },
         )
     }
 

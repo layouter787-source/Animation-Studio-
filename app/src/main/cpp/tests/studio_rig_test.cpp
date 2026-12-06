@@ -193,6 +193,13 @@ int main() {
         h = l.hit(7, 150, 100, 8);        assert(h.first == a && h.second == 0);
         h = l.hit(7, 500, 500, 8);        assert(h.first == -1);
         assert(!l.poseDrag(99, 0, 0, 0) && !l.poseDrag(a, 99, 0, 0));
+        // base do osso raiz: parte 2; mover a base desloca o osso e o filho vai atrás
+        h = l.hit(7, 100, 100, 8);        assert(h.first == a && h.second == 2);
+        const auto before = l.pose(7);
+        assert(l.poseShift(a, 7, 30, -10));
+        const auto after = l.pose(7);
+        assert(std::fabs(after[0].x0 - before[0].x0 - 30) < 1e-2f && std::fabs(after[1].x0 - before[1].x0 - 30) < 1e-2f);
+        assert(!l.poseShift(99, 0, 1, 1) && !l.poseShift(a, 99, 1, 1));
     }
     // desempenho (3.6 / 3.10): projeto grande, detecção completa < 8 ms; cache é quase instantânea
     {

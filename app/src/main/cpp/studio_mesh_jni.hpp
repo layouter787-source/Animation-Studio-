@@ -144,3 +144,14 @@ MFN(jboolean, nSkin)(JNIEnv*, jclass, jlong layer, jint frame) {
     m.cur = out;
     return JNI_TRUE;
 }
+
+/** O layer tem ossos? (usado ao criar frames: camadas com ossos continuam o desenho do frame anterior). */
+extern "C" JNIEXPORT jboolean JNICALL Java_com_animationstudio_domain_NativeRig_nHasBones(JNIEnv*, jclass, jlong layer) {
+    std::lock_guard<std::mutex> lk(g_rig.mutex());
+    auto* l = g_rig.layer(layer, false);
+    return (l != nullptr && l->hasBones()) ? JNI_TRUE : JNI_FALSE;
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_animationstudio_domain_NativeRig_nPoseShift(JNIEnv*, jclass, jlong layer, jint bone, jint frame, jfloat dx, jfloat dy) {
+    std::lock_guard<std::mutex> lk(g_rig.mutex());
+    return g_rig.layer(layer)->poseShift(bone, frame, dx, dy) ? JNI_TRUE : JNI_FALSE;
+}
