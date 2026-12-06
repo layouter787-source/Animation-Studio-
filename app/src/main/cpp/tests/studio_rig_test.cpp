@@ -150,11 +150,13 @@ int main() {
         int c = l.addBone(a, "mão", "", 0, 0, 0, 3);
         l.setKey(a, 0, {0.5f, 1, 2}); l.setKey(a, 20, {1.5f, 3, 4}); l.setKey(c, 5, {});
         l.setMesh(7, true); l.markDrawn(25, true); l.setOverride(2); l.setCoverage(0.5f);
+        assert(l.setTargetStrokeIds({9002, 9001}));
         const std::string t = l.toText();
         LayerRig r;
         assert(r.fromText(t));
         assert(r.toText() == t);
         assert(r.bones().size() == 2 && r.bones()[0].name == "braço esquerdo|1" && r.bones()[0].region == "arm_l");
+        assert((r.targetStrokeIds() == std::vector<int64_t>{9001, 9002}));
         assert(r.detect().mode == l.detect().mode && r.detect().framesWithBones == l.detect().framesWithBones);
         LayerRig bad;
         assert(!bad.fromText("lixo") && !bad.fromText("RIG1\nF 5\nK 9 0 0 0 0\n") && !bad.hasBones());
