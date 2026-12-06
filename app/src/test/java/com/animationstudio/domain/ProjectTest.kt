@@ -60,6 +60,18 @@ class ProjectTest {
         assertEquals(listOf(s2), p.strokesAt(dl, 0))
     }
 
+    @Test fun selectingFrameKeepsNativeDocumentSharedAndEditsTheSelectedFrame() {
+        var p = Project.initial().addFrameAfterCurrent().addFrameAfterCurrent()
+        val layer = drawing(p)
+        p = p.select(0).addStroke(layer, s1)
+        p = p.select(2).addStroke(layer, s2)
+
+        assertEquals(listOf(s1), p.strokesAt(layer, 0))
+        assertTrue(p.strokesAt(layer, 1).isEmpty())
+        assertEquals(listOf(s2), p.strokesAt(layer, 2))
+        assertEquals(2, p.currentFrame)
+    }
+
     @Test fun drawingLayerStrokesStayInTheirFrame() {
         var p = Project.initial()
         val dl = drawing(p)

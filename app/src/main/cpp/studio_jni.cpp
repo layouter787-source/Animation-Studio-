@@ -23,12 +23,17 @@ using studio::Project;
 
 std::mutex g_mutex;
 std::unordered_map<jlong, std::shared_ptr<const Project>> g_projects;
+// A seleção do frame é estado do handle, não do documento. Durante playback, os handles
+// novos partilham o mesmo Project imutável em vez de copiar vectors/maps de todas as camadas.
+std::unordered_map<jlong, int> g_frameOverrides;
 jlong g_next = 1;
 
 jlong store(Project p) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const jlong h = g_next++;
+    const int frame = p.currentFrame;
     g_projects[h] = std::make_shared<const Project>(std::move(p));
+    g_frameOverrides[h] = frame;
     return h;
 }
 
@@ -36,6 +41,25 @@ std::shared_ptr<const Project> get(jlong h) {
     std::lock_guard<std::mutex> lock(g_mutex);
     auto it = g_projects.find(h);
     return it == g_projects.end() ? nullptr : it->second;
+}
+
+int currentFrameFor(jlong h, int fallback) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const auto it = g_frameOverrides.find(h);
+    return it == g_frameOverrides.end() ? fallback : it->second;
+}
+
+/** Cria uma vista de frame com o mesmo documento nativo (sem copiar camadas/desenhos). */
+jlong selectFrame(jlong h, int requested) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const auto it = g_projects.find(h);
+    if (it == g_projects.end() || !it->second) return 0;
+    const int last = std::max(0, it->second->frameCount() - 1);
+    const int frame = std::min(std::max(requested, 0), last);
+    const jlong selected = g_next++;
+    g_projects[selected] = it->second;
+    g_frameOverrides[selected] = frame;
+    return selected;
 }
 
 std::string str(JNIEnv* env, jstring s) {
@@ -75,7 +99,12 @@ const studio::Layer* layerAt(const Project& p, jint i) {
 template <class F>
 jlong apply(jlong h, F f) {
     auto p = get(h);
-    return p ? store(f(*p)) : 0;
+    if (!p) return 0;
+    // Materializa a seleção apenas quando há uma edição. A reprodução e as consultas
+    // de frame mantêm o documento partilhado e não copiam a estrutura das camadas.
+    Project selected = *p;
+    selected.currentFrame = currentFrameFor(h, p->currentFrame);
+    return store(f(selected));
 }
 }  // namespace
 
@@ -86,6 +115,7 @@ FN(jlong, nInitial)(JNIEnv*, jclass) { return store(Project::initial()); }
 FN(void, nFree)(JNIEnv*, jclass, jlong h) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_projects.erase(h);
+    g_frameOverrides.erase(h);
 }
 
 FN(jint, nLiveCount)(JNIEnv*, jclass) {
@@ -95,7 +125,10 @@ FN(jint, nLiveCount)(JNIEnv*, jclass) {
 
 // ---- consultas ----
 FN(jint, nFrameCount)(JNIEnv*, jclass, jlong h) { auto p = get(h); return p ? p->frameCount() : 0; }
-FN(jint, nCurrentFrame)(JNIEnv*, jclass, jlong h) { auto p = get(h); return p ? p->currentFrame : 0; }
+FN(jint, nCurrentFrame)(JNIEnv*, jclass, jlong h) {
+    auto p = get(h);
+    return p ? currentFrameFor(h, p->currentFrame) : 0;
+}
 FN(jlong, nNextId)(JNIEnv*, jclass, jlong h) { auto p = get(h); return p ? p->nextId : 0; }
 FN(jint, nLayerCount)(JNIEnv*, jclass, jlong h) { auto p = get(h); return p ? static_cast<jint>(p->layers.size()) : 0; }
 
@@ -171,7 +204,7 @@ FN(jlongArray, nDrainReleased)(JNIEnv* env, jclass) {
 }
 
 // ---- edições (devolvem um handle novo) ----
-FN(jlong, nSelect)(JNIEnv*, jclass, jlong h, jint i) { return apply(h, [&](const Project& p) { return p.select(i); }); }
+FN(jlong, nSelect)(JNIEnv*, jclass, jlong h, jint i) { return selectFrame(h, i); }
 
 FN(jlong, nAddStroke)(JNIEnv*, jclass, jlong h, jlong layerId, jlong strokeId) {
     const studio::Stroke s = strokeOf(strokeId);
