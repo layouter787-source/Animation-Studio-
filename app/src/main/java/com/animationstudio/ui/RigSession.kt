@@ -67,6 +67,9 @@ internal class RigSession {
     var bendSign by mutableIntStateOf(1)
     private var manualBendSign = false
     var parentCandidate by mutableIntStateOf(-1)
+    var branchMode by mutableStateOf(false)
+    var parentCandidateAtTip by mutableStateOf(true)
+    private var newBoneAtTip = true
     private var counter = 0
     private var dragBone = -1
     private var dragMode = 0  // 0 = rodar, 2 = mover a base (osso raiz)
@@ -111,7 +114,12 @@ internal class RigSession {
         } else {
             // Como no ToonSquid, o osso novo liga-se ao osso selecionado (ou ao que se tocou); sem seleção, é uma raiz.
             startedOnEmpty = h[0] < 0
-            parentOfNew = if (h[0] >= 0) h[0] else selected
+            if (h[0] >= 0) {
+                parentCandidate = h[0]
+                parentCandidateAtTip = h[1] != 2 // tocar C0 escolhe a base; tocar uma ponta escolhe a articulação terminal
+            }
+            parentOfNew = if (branchMode && parentCandidate >= 0) parentCandidate else if (h[0] >= 0) h[0] else selected
+            newBoneAtTip = if (branchMode) parentCandidateAtTip else true
             dragFrom = p
             dragTo = p
         }
@@ -157,6 +165,16 @@ internal class RigSession {
         manualBendSign = true
     }
 
+    fun setBranchMode(enabled: Boolean) {
+        branchMode = enabled
+        if (enabled && parentCandidate < 0 && selected >= 0) {
+            parentCandidate = selected
+            parentCandidateAtTip = true
+        }
+    }
+
+    fun toggleBranchAnchor() { parentCandidateAtTip = !parentCandidateAtTip }
+
     fun move(p: Point, st: EditorState, rigUi: RigUi) {
         if (tool == RigTool.WEIGHT) {
             if (selected >= 0 && lastP != p) {
@@ -187,11 +205,16 @@ internal class RigSession {
             val a = dragFrom
             if (a != null && hypot(p.x - a.x, p.y - a.y) < 8f / st.view.scale.coerceAtLeast(0.05f)) {
                 // Toque (sem arrastar): no vazio tira a seleção; num osso seleciona-o.
-                if (startedOnEmpty) selected = -1 else if (parentOfNew >= 0) selected = parentOfNew
+                if (startedOnEmpty) { selected = -1; if (!branchMode) parentCandidate = -1 }
+                else if (parentOfNew >= 0) { selected = parentOfNew; parentCandidate = parentOfNew }
                 bump(rigUi)
             } else if (a != null) {
-                val id = NativeRig.addBoneWorld(layer, parentOfNew, "osso ${++counter}", a.x, a.y, p.x, p.y)
-                if (id > 0) { selected = id; bump(rigUi) } else toast("Arraste mais para criar o osso")
+                val id = NativeRig.addBoneWorld(layer, parentOfNew, "osso ${++counter}", a.x, a.y, p.x, p.y, newBoneAtTip)
+                if (id > 0) {
+                    selected = id
+                    if (!branchMode) { parentCandidate = id; parentCandidateAtTip = true }
+                    bump(rigUi)
+                } else toast("Arraste mais para criar o osso")
             }
             dragFrom = null
             dragTo = null
@@ -369,16 +392,32 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 NativeRig.nSetInfluenceRadius(r.layer, r.selected, 80f); r.version++; rigUi.rev++
             }
         }
+        Text("ESTRUTURA DO ESQUELETO", style = StudioType.Caption.copy(color = StudioColors.Accent))
+        RigBtn(if (r.branchMode) "Modo filial: ATIVO" else "Modo filial: desligado", wide, selected = r.branchMode) {
+            r.setBranchMode(!r.branchMode)
+        }
+        RigBtn("Ponto de ligação: ${if (r.parentCandidateAtTip) "ponta" else "base C0"}", wide, enabled = r.parentCandidate >= 0) {
+            r.toggleBranchAnchor(); r.version++
+        }
+        Text(if (r.parentCandidate >= 0) "Ligação escolhida: #${r.parentCandidate}" else "Escolhe uma articulação ou C0 na folha ou na hierarquia.", style = StudioType.Caption)
         Text("HIERARQUIA", style = StudioType.Caption.copy(color = StudioColors.Accent))
         val hierarchy = NativeRig.nBoneTree(r.layer)
         if (hierarchy.isEmpty()) Text("Ainda não há ossos", style = StudioType.Caption)
         else {
+            val siblingCounts = HashMap<Int, Int>()
+            var countIndex = 0
+            while (countIndex + 1 < hierarchy.size) {
+                val parentId = hierarchy[countIndex + 1]
+                siblingCounts[parentId] = (siblingCounts[parentId] ?: 0) + 1
+                countIndex += 2
+            }
             var index = 0
             while (index + 1 < hierarchy.size) {
                 val id = hierarchy[index]
                 val parent = hierarchy[index + 1]
+                val kind = if (parent < 0) "C0 · RAIZ" else if ((siblingCounts[parent] ?: 0) > 1) "C2 · FILIAL" else "C1 · ARTICULAÇÃO"
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    RigBtn("#$id  pai: ${if (parent < 0) "raiz" else "#$parent"}", Modifier.weight(1f), selected = r.selected == id) { r.parentCandidate = id; if (r.selected < 0) r.selected = id; r.version++ }
+                    RigBtn("$kind  #$id", Modifier.weight(1f), selected = r.parentCandidate == id) { r.parentCandidate = id; r.parentCandidateAtTip = true; r.selected = id; r.version++ }
                     RigBtn("↑", enabled = true) { NativeRig.nMoveBone(r.layer, id, -1); r.version++; rigUi.rev++ }
                     RigBtn("↓", enabled = true) { NativeRig.nMoveBone(r.layer, id, 1); r.version++; rigUi.rev++ }
                 }
@@ -394,13 +433,14 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             }
         }
         RigBtn("Definir #${r.parentCandidate} como pai", wide, enabled = r.selected >= 0 && r.parentCandidate >= 0 && r.selected != r.parentCandidate) {
-            if (NativeRig.nSetParent(r.layer, r.selected, r.parentCandidate)) { r.version++; rigUi.rev++ }
+            if (NativeRig.nSetParent(r.layer, r.selected, r.parentCandidate, r.parentCandidateAtTip)) { r.version++; rigUi.rev++ }
             else toast("Hierarquia inválida: não é permitido criar ciclos")
         }
         Text(
             if (r.tool == RigTool.BONE) {
-                if (r.selected >= 0) "Arraste para criar um osso ligado ao osso selecionado. Toque no vazio para largar a seleção (osso raiz)."
-                else "Arraste no desenho para criar um osso raiz. Depois cada osso novo liga-se ao selecionado."
+                if (r.branchMode) "Modo filial: cria vários ossos no mesmo nó. Escolhe C0 para ramificar na base ou uma articulação para ramificar na ponta."
+                else if (r.selected >= 0) "Arraste para criar um osso ligado ao osso selecionado. Ativa Modo filial para criar braços/pernas independentes no mesmo nó."
+                else "Arraste no desenho para criar o osso raiz do esqueleto. Depois continua a cadeia selecionando o osso anterior."
             } else if (r.tool == RigTool.POSE) "Arraste a ponta ou o corpo para rodar o osso. Arraste C0 para mover a cadeia inteira; as articulações mantêm-se ligadas."
             else if (r.tool == RigTool.WEIGHT) "Pinte sobre o desenho para aumentar a influência do osso selecionado. Os pesos são usados pelo motor nativo."
             else "Arraste a ponta do osso terminal para resolver a cadeia IK de dois segmentos.",
