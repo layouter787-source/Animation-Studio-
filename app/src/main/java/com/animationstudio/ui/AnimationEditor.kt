@@ -47,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -95,6 +96,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.animationstudio.data.ProjectMeta
 import com.animationstudio.data.ProjectStore
+import com.animationstudio.data.ProjectType
 import com.animationstudio.domain.Affine
 import com.animationstudio.domain.BrushLibrary
 import com.animationstudio.domain.BrushStroke
@@ -103,6 +105,8 @@ import com.animationstudio.domain.CameraMath
 import com.animationstudio.domain.CameraTrack
 import com.animationstudio.domain.ImageData
 import com.animationstudio.domain.Lasso
+import com.animationstudio.domain.NativeRig
+import com.animationstudio.domain.RigPolicy
 import com.animationstudio.domain.LayerKind
 import com.animationstudio.domain.PlayMode
 import com.animationstudio.domain.Point
@@ -208,6 +212,7 @@ private suspend fun persist(store: ProjectStore, meta: ProjectMeta, fps: Int, pr
     withContext(Dispatchers.IO) {
         try {
             store.save(meta.copy(fps = fps, modifiedAt = System.currentTimeMillis()), project)
+            store.saveRig(meta.id, rigTexts(project))
             val tw = 360
             val th = (tw.toFloat() * meta.height / meta.width).roundToInt().coerceAtLeast(1)
             val bmp = renderComposite(project, project.currentFrame, meta.width, meta.height, tw, th, PaperColor, useCache = false)
@@ -217,6 +222,13 @@ private suspend fun persist(store: ProjectStore, meta: ProjectMeta, fps: Int, pr
             false
         }
     }
+
+/** Ossos e keyframes dos layers de desenho que têm ossos (texto do motor C++). */
+private fun rigTexts(project: Project): Map<Long, String> {
+    val out = LinkedHashMap<Long, String>()
+    for (l in project.layers) if (NativeRig.nHasBones(l.id)) out[l.id] = NativeRig.toText(l.id)
+    return out
+}
 
 private suspend fun persistCamera(store: ProjectStore, id: String, camera: CameraTrack) {
     withContext(Dispatchers.IO) {
@@ -299,6 +311,22 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     val mesh = remember { MeshSession() }
     val rigUi = rememberRigUi(st)
     val rig = remember { RigSession() }
+    // Projeto de rigging: os frames novos continuam o desenho do anterior. Os ossos guardados voltam ao abrir.
+    DisposableEffect(meta.type) {
+        RigPolicy.holdAll = meta.type == ProjectType.RIGGED
+        onDispose { RigPolicy.holdAll = false }
+    }
+    LaunchedEffect(meta.id) {
+        val saved = withContext(Dispatchers.IO) { store.loadRig(meta.id) }
+        if (saved.isNotEmpty()) {
+            withContext(Dispatchers.Default) { for ((id, t) in saved) NativeRig.fromText(id, t) }
+            rigUi.rev++
+        }
+    }
+    LaunchedEffect(rigUi.rev) {
+        delay(400)
+        withContext(Dispatchers.IO) { try { store.saveRig(meta.id, rigTexts(st.project)) } catch (e: Exception) { } }
+    }
     val scope = rememberCoroutineScope()
     // Mover as barras (só no telemóvel): acompanham o dedo e assentam com animação no bordo mais próximo.
     val tlMove = remember { EdgeMove(scope) }
@@ -1234,7 +1262,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             Box(
                 Modifier.fillMaxSize().padding(top = if (tablet) 64.dp else 64.dp + (if (!barBottom) barDp else 0.dp), bottom = if (barBottom) barDp else 0.dp),
                 contentAlignment = if (!tablet && !st.toolsRight) Alignment.CenterEnd else Alignment.CenterStart,
-            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st) { toast(it) } } }
+            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st, onDeform = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH, quick = true) { toast(it) } }) { toast(it) } } }
         }
         if (tablet) {
             // Painel da seleção (laço): flutua à esquerda, por cima da folha e acima da barra de baixo; entra e sai suavemente.
