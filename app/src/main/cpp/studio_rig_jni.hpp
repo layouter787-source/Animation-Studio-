@@ -96,6 +96,17 @@ RFN(jint, nAddBoneWorld)(JNIEnv* env, jclass, jlong layer, jint parent, jbyteArr
     return g_rig.layer(layer)->addBoneWorld(parent, n, r, x0, y0, x1, y1);
 }
 /** Pose no frame: [id, x0, y0, x1, y1] por bone. */
+/** Bind pose (repouso), no mesmo formato de nPose. */
+RFN(jfloatArray, nPoseRest)(JNIEnv* env, jclass, jlong layer, jint frame) {
+    std::vector<float> o;
+    {
+        RLOCK;
+        for (const auto& w : g_rig.layer(layer)->pose(frame, false)) {
+            o.push_back(static_cast<float>(w.id)); o.push_back(w.x0); o.push_back(w.y0); o.push_back(w.x1); o.push_back(w.y1);
+        }
+    }
+    return floats(env, o);
+}
 RFN(jfloatArray, nPose)(JNIEnv* env, jclass, jlong layer, jint frame) {
     std::vector<float> o;
     {

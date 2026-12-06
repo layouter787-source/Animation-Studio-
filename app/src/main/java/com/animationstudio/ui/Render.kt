@@ -42,6 +42,7 @@ import com.animationstudio.domain.ImageData
 import com.animationstudio.domain.LayerKind
 import com.animationstudio.domain.Nature
 import com.animationstudio.domain.Point
+import com.animationstudio.domain.NativeRig
 import com.animationstudio.domain.Project
 import com.animationstudio.domain.Stamp
 import com.animationstudio.domain.StampGeometry
@@ -1418,6 +1419,74 @@ internal fun DrawScope.drawElements(
 }
 
 /**
+ * Skinning automático diretamente nos pontos do desenho original.
+ * Não cria camadas corporais nem uma malha editável: os traços continuam no mesmo cel.
+ * A deformação é calculada em tempo de render a partir da distância aos segmentos do bind pose.
+ */
+private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame: Int): List<BrushStroke> {
+    if (strokes.isEmpty() || !NativeRig.nHasBones(layerId)) return strokes
+    val bind = NativeRig.nPoseRest(layerId, frame)
+    val posed = NativeRig.nPose(layerId, frame)
+    if (bind.size < 5 || bind.size != posed.size) return strokes
+    data class BoneMap(
+        val x: Float, val y: Float, val ex: Float, val ey: Float,
+        val bx: Float, val by: Float, val cos: Float, val sin: Float,
+        val scale: Float, val length: Float,
+    )
+    val maps = ArrayList<BoneMap>(bind.size / 5)
+    var i = 0
+    while (i + 4 < bind.size) {
+        val ax = bind[i + 1]; val ay = bind[i + 2]
+        val ex = bind[i + 3]; val ey = bind[i + 4]
+        val px = posed[i + 1]; val py = posed[i + 2]
+        val qx = posed[i + 3]; val qy = posed[i + 4]
+        val bl = hypot(ex - ax, ey - ay)
+        val pl = hypot(qx - px, qy - py)
+        if (bl > 0.001f) {
+            val delta = atan2(qy - py, qx - px) - atan2(ey - ay, ex - ax)
+            maps.add(BoneMap(ax, ay, ex, ey, px, py, cos(delta), sin(delta), (pl / bl).coerceIn(0.05f, 20f), bl))
+        }
+        i += 5
+    }
+    if (maps.isEmpty()) return strokes
+
+    fun deform(p: Point): Point {
+        data class Candidate(val map: BoneMap, val distance2: Float, val mapped: Point, val weight: Float)
+        val candidates = maps.map { m ->
+            val vx = m.ex - m.x
+            val vy = m.ey - m.y
+            val denom = (vx * vx + vy * vy).coerceAtLeast(1e-5f)
+            val t = (((p.x - m.x) * vx + (p.y - m.y) * vy) / denom).coerceIn(0f, 1f)
+            val cx = m.x + vx * t
+            val cy = m.y + vy * t
+            val dx = p.x - cx; val dy = p.y - cy
+            val d2 = dx * dx + dy * dy
+            val rx = p.x - m.x; val ry = p.y - m.y
+            val mapped = Point(
+                m.bx + (rx * m.cos - ry * m.sin) * m.scale,
+                m.by + (rx * m.sin + ry * m.cos) * m.scale,
+            )
+            val falloff = max(6f, m.length * 0.22f)
+            Candidate(m, d2, mapped, 1f / (d2 + falloff * falloff))
+        }.sortedBy { it.distance2 }.take(2)
+        if (candidates.isEmpty()) return p
+        val nearest = candidates.first()
+        if (nearest.distance2 > max(80f * 80f, nearest.map.length * nearest.map.length * 4f)) return p
+        val total = candidates.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1e-6f)
+        return Point(
+            candidates.sumOf { (it.mapped.x * it.weight).toDouble() }.toFloat() / total,
+            candidates.sumOf { (it.mapped.y * it.weight).toDouble() }.toFloat() / total,
+        )
+    }
+
+    return strokes.map { stroke ->
+        // Imagens importadas e preenchimentos mantêm a geometria atual nesta primeira versão.
+        if (stroke.image != null || stroke.fill != null || stroke.points.isEmpty()) stroke
+        else stroke.copy(points = stroke.points.map(::deform))
+    }
+}
+
+/**
  * Camadas de um frame, de baixo para cima, cada uma isolada (opacidade da camada e borracha só afetam a própria).
  * [kind] filtra por tipo de camada (null = todas). [live] é o traço em curso, desenhado na camada [liveLayerId].
  * Com [useCache] (editor): até ao zoom em que a imagem em cache ainda tem resolução suficiente a camada vem da
@@ -1444,13 +1513,16 @@ internal fun DrawScope.drawFrameLayers(
     for (l in project.layers) {
         if (!l.visible) continue
         if (kind != null && l.kind != kind) continue
-        val strokes = l.drawingAt(frameId)?.strokes ?: emptyList()
+        val originalStrokes = l.drawingAt(frameId)?.strokes ?: emptyList()
+        val frameIndex = project.frameIds.indexOf(frameId)
+        val rigged = frameIndex >= 0 && NativeRig.nHasBones(l.id)
+        val strokes = if (rigged) skinDrawingStrokes(originalStrokes, l.id, frameIndex) else originalStrokes
         val hasLive = live != null && l.id == liveLayerId
         if (strokes.isEmpty() && !hasLive) continue
         val paint = Paint()
         paint.alpha = l.opacityPercent / 100f
         drawContext.canvas.saveLayer(Rect(0f, 0f, sw, sh), paint)
-        val cacheable = useCache && cleanZoom && strokes.isNotEmpty() && (selected == null || l.id != selLayerId)
+        val cacheable = useCache && cleanZoom && !rigged && strokes.isNotEmpty() && (selected == null || l.id != selLayerId)
         if (cacheable) {
             val r = rasterFor(l.id, frameId, strokes, sw.roundToInt(), sh.roundToInt())
             val filter = if (tint != null) ColorFilter.tint(tint, BlendMode.SrcIn) else null

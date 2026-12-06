@@ -67,6 +67,7 @@ object NativeRig {
     @JvmStatic external fun nMicroAnimation(from: Int, to: Int): Boolean
     @JvmStatic external fun nAddBoneWorld(layer: Long, parent: Int, name: ByteArray, region: ByteArray, x0: Float, y0: Float, x1: Float, y1: Float): Int
     @JvmStatic external fun nPose(layer: Long, frame: Int): FloatArray
+    @JvmStatic external fun nPoseRest(layer: Long, frame: Int): FloatArray
     @JvmStatic external fun nPoseDrag(layer: Long, bone: Int, frame: Int, x: Float, y: Float): Boolean
     @JvmStatic external fun nHit(layer: Long, frame: Int, x: Float, y: Float, tol: Float): IntArray
     @JvmStatic external fun nHasKey(layer: Long, bone: Int, frame: Int): Boolean

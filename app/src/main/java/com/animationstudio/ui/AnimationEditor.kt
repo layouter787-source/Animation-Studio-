@@ -1262,7 +1262,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             Box(
                 Modifier.fillMaxSize().padding(top = if (tablet) 64.dp else 64.dp + (if (!barBottom) barDp else 0.dp), bottom = if (barBottom) barDp else 0.dp),
                 contentAlignment = if (!tablet && !st.toolsRight) Alignment.CenterEnd else Alignment.CenterStart,
-            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st, onDeform = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH, quick = true) { toast(it) } }) { toast(it) } } }
+            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st) { toast(it) } } }
         }
         if (tablet) {
             // Painel da seleção (laço): flutua à esquerda, por cima da folha e acima da barra de baixo; entra e sai suavemente.

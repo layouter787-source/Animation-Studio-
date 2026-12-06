@@ -233,7 +233,7 @@ private fun RigBtn(label: String, modifier: Modifier = Modifier, selected: Boole
 
 /** Painel do rigging: Osso/Pose, apagar osso, tirar keyframe, modo do layer (automático ou forçado) e Fechar. */
 @Composable
-internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, onDeform: () -> Unit, toast: (String) -> Unit) {
+internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (String) -> Unit) {
     val gap = StudioDims.Gap
     val wide = Modifier.width(StudioDims.PanelWidth + 40.dp)
     Column(
@@ -250,14 +250,13 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, onDeform: ()
             if (r.tool == RigTool.BONE) {
                 if (r.selected >= 0) "Arraste para criar um osso ligado ao osso selecionado. Toque no vazio para largar a seleção (osso raiz)."
                 else "Arraste no desenho para criar um osso raiz. Depois cada osso novo liga-se ao selecionado."
-            } else "Arraste um osso para o rodar; a base de um osso raiz move-o. Cada pose fica guardada no frame atual. \"Deformar este frame\" aplica a pose ao desenho.",
+            } else "Arraste um osso para o rodar; a base de um osso raiz move-o. O desenho acompanha o rig sem separar partes em camadas. Cada pose fica guardada no frame atual.",
             style = StudioType.Caption, modifier = wide,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Apagar osso", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(rigUi) }
             RigBtn("Tirar key", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
         }
-        RigBtn("Deformar este frame", wide, selected = true) { onDeform() }
         RigBtn("Key em todos os ossos", wide) { r.keyAll(st, rigUi); toast("Pose guardada neste frame") }
         RigBtn("Modo: ${rigUi.label()}", wide) { toast(rigUi.cycle(st.activeLayerId)) }
         RigBtn("Fechar", wide, selected = true) { r.close() }
