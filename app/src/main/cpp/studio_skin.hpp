@@ -45,7 +45,6 @@ inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>
             weights[b]=w;
         }
         // Peso pintado: gaussiano suave, independente por osso. A influência é misturada com o automático.
-        float paintedTotal=0.f;
         std::vector<float> painted(nb,0.f);
         for(const auto& stamp:stamps){
             const float dx=p.x-stamp.x,dy=p.y-stamp.y,d=std::hypot(dx,dy);
@@ -54,11 +53,11 @@ inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>
             if(it==restPose.end()) continue;
             const size_t bi=static_cast<size_t>(it-restPose.begin());
             const float q=1.f-d/stamp.radius;
-            painted[bi]=std::max(painted[bi],stamp.value*q*q);
+            painted[bi]=std::max(-1.f,std::min(1.f,painted[bi]+stamp.value*q*q));
         }
-        for(float w:painted) paintedTotal+=w;
-        if(paintedTotal>0.0001f){
-            for(size_t b=0;b<nb;++b) weights[b]=std::max(weights[b],painted[b]*4.f);
+        for(size_t b=0;b<nb;++b) {
+            if(painted[b]>0.f) weights[b]=std::max(weights[b],painted[b]*4.f);
+            else if(painted[b]<0.f) weights[b]*=(1.f+painted[b]);
         }
         for(float w:weights) total+=w;
         if(total<1e-8f){out[i]=p;continue;}

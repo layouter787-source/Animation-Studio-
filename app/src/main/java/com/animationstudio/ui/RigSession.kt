@@ -50,7 +50,7 @@ enum class RigTool { BONE, POSE, WEIGHT, IK }
 /**
  * Sessão de rigging do layer ativo. Os ossos, as poses e os keyframes vivem no motor C++ (NativeRig); aqui só há o estado do
  * ecrã: ferramenta, osso selecionado e o osso que está a ser arrastado. Coordenadas em unidades da folha.
- * A deformação dos traços, preenchimentos e imagens usa o skinning nativo C++; esta classe gere apenas interação e estado visual.
+ * Nota: ainda não deforma o desenho a partir dos ossos; os keyframes alimentam a deteção Traditional/Rigged/Hybrid.
  */
 @Stable
 internal class RigSession {
@@ -292,8 +292,8 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             Text("Influência do osso selecionado", style = StudioType.Caption)
             Text("Raio: ${r.weightRadius.toInt()} px", style = StudioType.Caption)
             Slider(value = r.weightRadius, onValueChange = { r.weightRadius = it }, valueRange = 8f..180f)
-            Text("Força: ${(r.weightValue * 100).toInt()}%", style = StudioType.Caption)
-            Slider(value = r.weightValue, onValueChange = { r.weightValue = it }, valueRange = 0f..1f)
+            Text(if (r.weightValue >= 0f) "Aumentar influência: ${(r.weightValue * 100).toInt()}%" else "Apagar influência: ${(-r.weightValue * 100).toInt()}%", style = StudioType.Caption)
+            Slider(value = r.weightValue, onValueChange = { r.weightValue = it }, valueRange = -1f..1f)
             RigBtn("Limpar pesos deste osso", wide) { NativeRig.nClearWeights(r.layer, r.selected); r.version++; rigUi.rev++ }
         }
         if (r.tool == RigTool.IK) {

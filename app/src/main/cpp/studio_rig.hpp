@@ -118,7 +118,7 @@ public:
     bool paintWeight(int id, float x, float y, float radius, float value) {
         if (!find(id) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(radius) ||
             !std::isfinite(value) || radius < 1.f || radius > 2000.f) return false;
-        weights_.push_back({id,x,y,radius,std::max(0.f,std::min(1.f,value))});
+        weights_.push_back({id,x,y,radius,std::max(-1.f,std::min(1.f,value))});
         if (weights_.size() > 16000) weights_.erase(weights_.begin(),weights_.begin()+1000);
         touch(); return true;
     }
@@ -413,7 +413,7 @@ public:
                 WeightStamp w;
                 if (!v2 || !(l >> w.bone >> w.x >> w.y >> w.radius >> w.value) || !find(w.bone) ||
                     !std::isfinite(w.x) || !std::isfinite(w.y) || !std::isfinite(w.radius) || !std::isfinite(w.value) ||
-                    w.radius < 1.f || w.radius > 2000.f || w.value < 0.f || w.value > 1.f) return fail();
+                    w.radius < 1.f || w.radius > 2000.f || w.value < -1.f || w.value > 1.f) return fail();
                 weights_.push_back(w);
             } else if (tag == "K") {
                 int bone, f; Key k;
