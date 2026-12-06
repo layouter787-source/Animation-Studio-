@@ -102,7 +102,9 @@ fun Project.smartElementStrokes(layerId: Long): List<SmartElementStroke> {
     return strokes.mapNotNull { stroke ->
         if (stroke.erase) return@mapNotNull null
         val geometry = when {
-            stroke.image != null -> stroke.image.corners().let { it + it.first() }
+            stroke.image != null -> stroke.image.corners().let { corners ->
+                if (corners.size < 3) emptyList() else corners + corners.first()
+            }
             stroke.fill != null -> {
                 val f = stroke.fill
                 val x0 = f.x * f.unit
