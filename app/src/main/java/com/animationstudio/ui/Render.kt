@@ -1395,6 +1395,7 @@ internal fun DrawScope.drawElements(
     useCache: Boolean,
     selected: Set<Int>? = null,
     selTransform: ((DrawTransform) -> Unit)? = null,
+    rigRevision: Int = 0,
 ) {
     fun one(i: Int) {
         val s = strokes[i]
@@ -1425,8 +1426,34 @@ internal fun DrawScope.drawElements(
  * Não cria camadas corporais nem uma malha editável: os traços continuam no mesmo cel.
  * A deformação é calculada em tempo de render a partir da distância aos segmentos do bind pose.
  */
-private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame: Int): List<BrushStroke> {
+private data class RigSkinEntry(
+    val source: List<BrushStroke>,
+    val revision: Int,
+    val deformed: List<BrushStroke>,
+)
+
+private const val RIG_SKIN_CACHE_ENTRIES = 32
+private val rigSkinCache = object : LinkedHashMap<Pair<Long, Int>, RigSkinEntry>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Long, Int>, RigSkinEntry>?): Boolean =
+        size > RIG_SKIN_CACHE_ENTRIES
+}
+
+private fun skinDrawingStrokes(
+    strokes: List<BrushStroke>,
+    layerId: Long,
+    frame: Int,
+    rigRevision: Int,
+): List<BrushStroke> {
     if (strokes.isEmpty() || !NativeRig.nHasBones(layerId)) return strokes
+
+    // A pose/frame só muda quando o rig é editado. Não voltar a deformar milhares
+    // de pontos em cada redraw do Compose enquanto a mesma pose estiver visível.
+    val key = layerId to frame
+    val cached = synchronized(rigSkinCache) {
+        rigSkinCache[key]?.takeIf { it.source === strokes && it.revision == rigRevision }?.deformed
+    }
+    if (cached != null) return cached
+
     data class WarpItem(val pointOffset: Int, val pointCount: Int, val anchors: List<Point>?)
     val items = ArrayList<WarpItem>(strokes.size)
     val flat = ArrayList<Float>()
@@ -1480,7 +1507,7 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
         return Affine(aa,bb,cc,dd,q0.x-aa*p0.x-cc*p0.y,q0.y-bb*p0.x-dd*p0.y)
     }
 
-    return strokes.mapIndexed { index, stroke ->
+    val result = strokes.mapIndexed { index, stroke ->
         val item=items[index]
         when {
             stroke.image != null -> {
@@ -1503,6 +1530,10 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
             else -> stroke
         }
     }
+    synchronized(rigSkinCache) {
+        rigSkinCache[key] = RigSkinEntry(strokes, rigRevision, result)
+    }
+    return result
 }
 
 /**
@@ -1535,13 +1566,13 @@ internal fun DrawScope.drawFrameLayers(
         val originalStrokes = l.drawingAt(frameId)?.strokes ?: emptyList()
         val frameIndex = project.frameIds.indexOf(frameId)
         val rigged = frameIndex >= 0 && NativeRig.nHasBones(l.id)
-        val strokes = if (rigged) skinDrawingStrokes(originalStrokes, l.id, frameIndex) else originalStrokes
+        val strokes = if (rigged) skinDrawingStrokes(originalStrokes, l.id, frameIndex, rigRevision) else originalStrokes
         val hasLive = live != null && l.id == liveLayerId
         if (strokes.isEmpty() && !hasLive) continue
         val paint = Paint()
         paint.alpha = l.opacityPercent / 100f
         drawContext.canvas.saveLayer(Rect(0f, 0f, sw, sh), paint)
-        val cacheable = useCache && cleanZoom && !rigged && strokes.isNotEmpty() && (selected == null || l.id != selLayerId)
+        val cacheable = useCache && cleanZoom && strokes.isNotEmpty() && (selected == null || l.id != selLayerId)
         if (cacheable) {
             val r = rasterFor(l.id, frameId, strokes, sw.roundToInt(), sh.roundToInt())
             val filter = if (tint != null) ColorFilter.tint(tint, BlendMode.SrcIn) else null
@@ -1560,11 +1591,19 @@ internal fun DrawScope.drawFrameLayers(
 }
 
 /** Onion skin: o frame vizinho desenhado numa só camada colorida com opacidade [alpha] (uma composição por frame). */
-internal fun DrawScope.drawOnionFrame(project: Project, frameId: Long, sw: Float, sh: Float, tint: Color, alpha: Float) {
+internal fun DrawScope.drawOnionFrame(
+    project: Project,
+    frameId: Long,
+    sw: Float,
+    sh: Float,
+    tint: Color,
+    alpha: Float,
+    rigRevision: Int = 0,
+) {
     val paint = Paint()
     paint.alpha = alpha
     drawContext.canvas.saveLayer(Rect(0f, 0f, sw, sh), paint)
-    drawFrameLayers(project, frameId, sw, sh, LayerKind.DRAWING, tint.copy(alpha = 1f), true)
+    drawFrameLayers(project, frameId, sw, sh, LayerKind.DRAWING, tint.copy(alpha = 1f), true, rigRevision = rigRevision)
     drawContext.canvas.restore()
 }
 

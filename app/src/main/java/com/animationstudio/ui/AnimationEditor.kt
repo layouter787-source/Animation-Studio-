@@ -800,19 +800,25 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                         val qd = st.quad
                         val dash = PathEffect.dashPathEffect(floatArrayOf(10f / v.scale, 6f / v.scale))
                         val drawWorld: DrawScope.() -> Unit = {
-                            drawFrameLayers(proj, fid, sw, sh, LayerKind.SCENERY, null, true, live, st.activeLayerId)
+                            drawFrameLayers(
+                                proj, fid, sw, sh, LayerKind.SCENERY, null, true, live, st.activeLayerId,
+                                rigRevision = rig.version,
+                            )
                             if (st.onionOn && !st.playing && previewMatrix == null) {
                                 val cur = proj.currentFrame
                                 for (k in st.onionBefore downTo 1) {
                                     val i = cur - k
-                                    if (i >= 0) drawOnionFrame(proj, proj.frameIds[i], sw, sh, StudioColors.Rose, 0.34f / k)
+                                    if (i >= 0) drawOnionFrame(proj, proj.frameIds[i], sw, sh, StudioColors.Rose, 0.34f / k, rig.version)
                                 }
                                 for (k in st.onionAfter downTo 1) {
                                     val i = cur + k
-                                    if (i < proj.frameCount) drawOnionFrame(proj, proj.frameIds[i], sw, sh, StudioColors.Mint, 0.34f / k)
+                                    if (i < proj.frameCount) drawOnionFrame(proj, proj.frameIds[i], sw, sh, StudioColors.Mint, 0.34f / k, rig.version)
                                 }
                             }
-                            drawFrameLayers(proj, fid, sw, sh, LayerKind.DRAWING, null, true, live, st.activeLayerId)
+                            drawFrameLayers(
+                                proj, fid, sw, sh, LayerKind.DRAWING, null, true, live, st.activeLayerId,
+                                rigRevision = rig.version,
+                            )
                         }
                         withTransform({ applyView(v) }) {
                             clipRect(0f, 0f, sw, sh) {
