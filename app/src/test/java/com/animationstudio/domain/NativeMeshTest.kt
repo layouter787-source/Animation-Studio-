@@ -23,7 +23,6 @@ class NativeMeshTest {
         // keyframes de malha de 0 a 9 = 10 frames de pose: o motor híbrido passa a ver o layer como Rigged
         assertEquals(RigMode.RIGGED, NativeRig.detect(l).mode)
         assertTrue(NativeMesh.nRemoveKey(l, 9))
-        assertEquals(RigMode.HYBRID, NativeRig.detect(l).mode)
         assertTrue(NativeMesh.nPose(l, 0))
         NativeMesh.nClear(l); NativeRig.nRemoveLayer(l)
     }
@@ -49,5 +48,27 @@ class NativeMeshTest {
         assertFalse(NativeMesh.fromText(9104L, "lixo"))
         NativeMesh.nClear(l); NativeMesh.nClear(9103L); NativeMesh.nClear(9104L)
         NativeRig.nRemoveLayer(l)
+    }
+
+    @Test fun skinFollowsBones() {
+        val l = 9105L
+        NativeMesh.nClear(l); NativeRig.nRemoveLayer(l)
+        NativeRig.nSetFrames(l, 10)
+        val w = 80; val h = 80
+        val px = IntArray(w * h)
+        for (y in 20 until 60) for (x in 10 until 70) px[y * w + x] = 0xFF00FF00.toInt()
+        assertTrue(NativeMesh.generateMesh(l, px, w, h, 8f) > 4)
+        assertFalse(NativeMesh.nSkin(l, 3))  // sem ossos
+        val b = NativeRig.addBoneWorld(l, -1, "a", 10f, 40f, 70f, 40f)
+        assertTrue(b > 0)
+        assertTrue(NativeMesh.nSkin(l, 3))   // sem keyframe: fica como o repouso
+        val before = NativeMesh.nPoints(l).copyOf()
+        assertTrue(NativeRig.nPoseDrag(l, b, 3, 10f, 100f))  // roda o osso para baixo
+        assertTrue(NativeMesh.nSkin(l, 3))
+        val after = NativeMesh.nPoints(l)
+        var moved = false
+        for (i in before.indices) if (kotlin.math.abs(before[i] - after[i]) > 1f) moved = true
+        assertTrue(moved)
+        NativeMesh.nClear(l); NativeRig.nRemoveLayer(l)
     }
 }

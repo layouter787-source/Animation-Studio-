@@ -25,6 +25,8 @@ object NativeMesh {
     @JvmStatic external fun nTriangles(layer: Long): IntArray
     @JvmStatic external fun nToText(layer: Long): ByteArray
     @JvmStatic external fun nFromText(layer: Long, text: ByteArray): Boolean
+    /** Skinning: põe a malha na pose dos ossos do layer (NativeRig) no frame dado. */
+    @JvmStatic external fun nSkin(layer: Long, frame: Int): Boolean
 
     /** Draw Mesh: [xy] = contorno x0,y0,x1,y1,... Devolve o nº de pontos (0 = contorno inválido). */
     fun drawMesh(layer: Long, xy: FloatArray, spacing: Float): Int = nOutline(layer, xy, xy.size / 2, spacing)

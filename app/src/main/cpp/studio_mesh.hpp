@@ -62,6 +62,28 @@ inline bool inPoly(const std::vector<P>& poly, float x, float y) {
     return in;
 }
 
+/** Amostragem bilinear de ARGB, com as cores pesadas pelo alfa (sem bordas escuras nas margens transparentes). */
+inline uint32_t sampleBilinear(const uint32_t* src, int w, int h, float fx, float fy) {
+    const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
+    const float tx = fx - x0, ty = fy - y0;
+    float a = 0, r = 0, g = 0, b = 0;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            const int xx = std::min(w - 1, std::max(0, x0 + i)), yy = std::min(h - 1, std::max(0, y0 + j));
+            const float wt = (i ? tx : 1.f - tx) * (j ? ty : 1.f - ty);
+            const uint32_t c = src[static_cast<size_t>(yy) * w + xx];
+            const float ca = static_cast<float>(c >> 24) * wt;
+            a += ca;
+            r += ca * static_cast<float>((c >> 16) & 0xFF);
+            g += ca * static_cast<float>((c >> 8) & 0xFF);
+            b += ca * static_cast<float>(c & 0xFF);
+        }
+    if (a < 0.5f) return 0u;
+    const uint32_t A = static_cast<uint32_t>(std::lround(std::min(255.f, a)));
+    auto ch = [&](float v) { return static_cast<uint32_t>(std::lround(std::min(255.f, v / a))); };
+    return (A << 24) | (ch(r) << 16) | (ch(g) << 8) | ch(b);
+}
+
 class Mesh {
 public:
     std::vector<P> rest, cur;
@@ -202,9 +224,9 @@ public:
                     const P p{x + 0.5f, y + 0.5f};
                     const float l0 = cross(p, c1, c2) / den, l1 = cross(c0, p, c2) / den, l2 = 1.f - l0 - l1;
                     if (l0 < -0.01f || l1 < -0.01f || l2 < -0.01f) continue;
-                    const int sx = static_cast<int>(l0 * r0.x + l1 * r1.x + l2 * r2.x), sy = static_cast<int>(l0 * r0.y + l1 * r1.y + l2 * r2.y);
-                    if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
-                    dst[static_cast<size_t>(y) * w + x] = src[static_cast<size_t>(sy) * w + sx];
+                    const float fx = l0 * r0.x + l1 * r1.x + l2 * r2.x - 0.5f, fy = l0 * r0.y + l1 * r1.y + l2 * r2.y - 0.5f;
+                    if (fx < -0.5f || fy < -0.5f || fx > w - 0.5f || fy > h - 0.5f) continue;
+                    dst[static_cast<size_t>(y) * w + x] = sampleBilinear(src, w, h, fx, fy);
                 }
         }
     }
