@@ -10,7 +10,7 @@ int main() {
     CHECK(pointInPolygon(5, 5, sq, 4) && !pointInPolygon(15, 5, sq, 4));
     auto e = ellipse(0, 0, 10, 4, 48);
     CHECK(e.size() == 96 && near(e[0], 10.f) && near(e[1], 2.f));
-    CHECK(supersample(100, 100, 0.3f) == 2 && supersample(100, 100, 3.f) == 4 && supersample(1920, 1080, 3.f) == 2 && supersample(4000, 3000, 3.f) == 1);
+    CHECK(supersample(100, 100, 0.3f) == 2 && supersample(100, 100, 3.f) == 5 && supersample(100, 100, 5.f) == 8 && supersample(1920, 1080, 3.f) == 2 && supersample(4000, 3000, 3.f) == 1);
     Step s = playbackStep(2, 3, 0, 1);
     CHECK(s.finished == 1 && s.index == 2);
     CHECK(playbackStep(2, 3, 1, 1).index == 0);
