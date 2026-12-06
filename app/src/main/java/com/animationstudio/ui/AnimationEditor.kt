@@ -1225,15 +1225,15 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         if (mesh.active) {
             // Painel da malha: flutua à esquerda, por cima da folha e acima da barra de baixo.
             Box(
-                Modifier.fillMaxSize().padding(top = 64.dp, bottom = barDp),
-                contentAlignment = Alignment.CenterStart,
-            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { MeshPanel(mesh) } }
+                Modifier.fillMaxSize().padding(top = if (tablet) 64.dp else 64.dp + (if (!barBottom) barDp else 0.dp), bottom = if (barBottom) barDp else 0.dp),
+                contentAlignment = if (!tablet && !st.toolsRight) Alignment.CenterEnd else Alignment.CenterStart,
+            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { MeshPanel(mesh) { toast(it) } } }
         }
         if (rig.active) {
             // Painel do rigging: no mesmo sítio que o da malha.
             Box(
-                Modifier.fillMaxSize().padding(top = 64.dp, bottom = barDp),
-                contentAlignment = Alignment.CenterStart,
+                Modifier.fillMaxSize().padding(top = if (tablet) 64.dp else 64.dp + (if (!barBottom) barDp else 0.dp), bottom = if (barBottom) barDp else 0.dp),
+                contentAlignment = if (!tablet && !st.toolsRight) Alignment.CenterEnd else Alignment.CenterStart,
             ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st) { toast(it) } } }
         }
         if (tablet) {
