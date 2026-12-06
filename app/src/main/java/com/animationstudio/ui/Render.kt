@@ -54,6 +54,7 @@ import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.ui.graphics.Canvas as GfxCanvas
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
