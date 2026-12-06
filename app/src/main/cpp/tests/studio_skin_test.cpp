@@ -46,6 +46,13 @@ int main() {
         assert(skin::pose(sample,weighted.pose(5,false),weighted.pose(5),weighted.bones(),weighted.weightStamps(),out));
         assert(out.size()==1 && std::isfinite(out[0].x) && std::isfinite(out[0].y));
         assert(std::hypot(out[0].x-205,out[0].y-100)>2.f);
+        const mesh::P positive=out[0];
+        // Negative paint must reduce this bone's contribution instead of being ignored.
+        weighted.clearWeights(fore);
+        assert(weighted.paintWeight(fore,205,100,65,-1.f));
+        assert(skin::pose(sample,weighted.pose(5,false),weighted.pose(5),weighted.bones(),weighted.weightStamps(),out));
+        assert(out.size()==1 && std::isfinite(out[0].x) && std::isfinite(out[0].y));
+        assert(std::hypot(out[0].x-positive.x,out[0].y-positive.y)>1.f);
     }
     std::puts("skin ok");
 }

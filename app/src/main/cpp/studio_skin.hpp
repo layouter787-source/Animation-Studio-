@@ -48,7 +48,7 @@ inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>
         std::vector<float> painted(nb,0.f);
         for(const auto& stamp:stamps){
             const float dx=p.x-stamp.x,dy=p.y-stamp.y,d=std::hypot(dx,dy);
-            if(d>=stamp.radius || stamp.value<=0.f) continue;
+            if(d>=stamp.radius || stamp.value==0.f) continue;
             auto it=std::find_if(restPose.begin(),restPose.end(),[&](const rig::World& w){return w.id==stamp.bone;});
             if(it==restPose.end()) continue;
             const size_t bi=static_cast<size_t>(it-restPose.begin());
