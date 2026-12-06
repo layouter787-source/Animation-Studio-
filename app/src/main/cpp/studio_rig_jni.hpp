@@ -91,10 +91,10 @@ RFN(jboolean, nMicroAnimation)(JNIEnv*, jclass, jint from, jint to) {
 }
 
 /** Cria um bone arrastando de (x0,y0) a (x1,y1); com pai nasce na ponta dele. Devolve o id ou -1. */
-RFN(jint, nAddBoneWorld)(JNIEnv* env, jclass, jlong layer, jint parent, jbyteArray name, jbyteArray region, jfloat x0, jfloat y0, jfloat x1, jfloat y1) {
+RFN(jint, nAddBoneWorld)(JNIEnv* env, jclass, jlong layer, jint parent, jbyteArray name, jbyteArray region, jfloat x0, jfloat y0, jfloat x1, jfloat y1, jboolean parentAtTip) {
     const std::string n = utf8(env, name), r = utf8(env, region);
     RLOCK;
-    return g_rig.layer(layer)->addBoneWorld(parent, n, r, x0, y0, x1, y1);
+    return g_rig.layer(layer)->addBoneWorld(parent, n, r, x0, y0, x1, y1, parentAtTip == JNI_TRUE);
 }
 /** Pose no frame: [id, x0, y0, x1, y1] por bone. */
 /** Bind pose (repouso), no mesmo formato de nPose. */
@@ -145,8 +145,8 @@ RFN(jboolean, nPaintWeight)(JNIEnv*, jclass, jlong layer, jint bone, jfloat x, j
     RLOCK; return g_rig.layer(layer)->paintWeight(bone,x,y,radius,value) ? JNI_TRUE : JNI_FALSE;
 }
 RFN(void, nClearWeights)(JNIEnv*, jclass, jlong layer, jint bone) { RLOCK; g_rig.layer(layer)->clearWeights(bone); }
-RFN(jboolean, nSetParent)(JNIEnv*, jclass, jlong layer, jint bone, jint parent) {
-    RLOCK; return g_rig.layer(layer)->setParent(bone,parent) ? JNI_TRUE : JNI_FALSE;
+RFN(jboolean, nSetParent)(JNIEnv*, jclass, jlong layer, jint bone, jint parent, jboolean parentAtTip) {
+    RLOCK; return g_rig.layer(layer)->setParent(bone,parent,parentAtTip == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
 }
 RFN(jboolean, nMoveBone)(JNIEnv*, jclass, jlong layer, jint bone, jint direction) {
     RLOCK; return g_rig.layer(layer)->moveBone(bone,direction) ? JNI_TRUE : JNI_FALSE;
