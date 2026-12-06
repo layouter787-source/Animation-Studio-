@@ -46,7 +46,9 @@ import com.animationstudio.domain.NativeRig
 import com.animationstudio.domain.NativeSmartElements
 import com.animationstudio.domain.Point
 import com.animationstudio.domain.smartElementStrokes
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -403,7 +405,7 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
 }
 
 /** Um dedo usa a ferramenta; dois dedos deslocam e ampliam a folha. */
-internal suspend fun AwaitPointerEventScope.rigGesture(down: PointerInputChange, r: RigSession, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
+internal suspend fun AwaitPointerEventScope.rigGesture(down: PointerInputChange, r: RigSession, st: EditorState, rigUi: RigUi, scope: CoroutineScope, toast: (String) -> Unit) {
     down.consume()
     var last = st.view.screenToProject(Point(down.position.x, down.position.y))
     var nav = false
@@ -428,7 +430,7 @@ internal suspend fun AwaitPointerEventScope.rigGesture(down: PointerInputChange,
         }
         event.changes.forEach { if (it.positionChanged()) it.consume() }
     } while (event.changes.any { it.pressed })
-    if (!nav) r.up(last, st, rigUi, toast)
+    if (!nav) scope.launch { r.up(last, st, rigUi, toast) }
 }
 
 @Composable
