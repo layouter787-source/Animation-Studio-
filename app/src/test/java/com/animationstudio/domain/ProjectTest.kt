@@ -12,6 +12,25 @@ class ProjectTest {
     private fun drawing(p: Project) = p.layers.first { it.kind == LayerKind.DRAWING }.id
     private fun threeFrames() = Project.initial().addFrameAfterCurrent().addFrameAfterCurrent()
 
+    @Test fun selectingFramesReusesTheUnchangedDocumentSnapshot() {
+        val first = threeFrames()
+        val frameIds = first.frameIds
+        val layers = first.layers
+        val selected = first.select(1)
+
+        assertEquals(1, selected.currentFrame)
+        assertTrue(frameIds === selected.frameIds)
+        assertTrue(layers === selected.layers)
+
+        // Once an initially unmaterialized selection loads its data, later
+        // playback selections must reuse that exact snapshot too.
+        val unmaterialized = threeFrames().select(1)
+        val loadedLayers = unmaterialized.layers
+        val next = unmaterialized.select(2)
+        assertTrue(loadedLayers === next.layers)
+        assertEquals(2, next.currentFrame)
+    }
+
     @Test fun sharedSceneryEditAffectsAllFrames() {
         var p = threeFrames()
         val sc = scenery(p)

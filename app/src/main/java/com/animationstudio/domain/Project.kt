@@ -32,18 +32,58 @@ data class Layer(
  * (studio_project.hpp); esta classe guarda só o handle e devolve vistas Kotlin só de leitura ([layers], [frameIds]).
  * Cada edição devolve um projeto novo (ou [this], se nada mudou, como sempre).
  */
-class Project private constructor(internal val handle: Long) {
-    val frameIds: List<Long> by lazy(LazyThreadSafetyMode.PUBLICATION) { fenced { NativeStudio.nFrameIds(handle).asList() } }
-    val currentFrame: Int by lazy(LazyThreadSafetyMode.PUBLICATION) { fenced { NativeStudio.nCurrentFrame(handle) } }
-    val nextId: Long by lazy(LazyThreadSafetyMode.PUBLICATION) { fenced { NativeStudio.nNextId(handle) } }
-    val layers: List<Layer> by lazy(LazyThreadSafetyMode.PUBLICATION) { fenced { materialize() } }
+class Project private constructor(
+    internal val handle: Long,
+    private val inherited: SelectionSnapshot? = null,
+) {
+    /**
+     * Selecting another frame changes only currentFrame in the native Project.
+     * Keep the immutable document snapshot shared between these lightweight views:
+     * otherwise every playback tick rematerializes every layer, cel and stroke list
+     * from JNI even though none of that content changed.
+     */
+    private data class SelectionSnapshot(
+        val frameIds: List<Long>?,
+        val nextId: Long?,
+        val layers: List<Layer>?,
+        val layerInfos: List<LongArray>?,
+    )
+
+    private val frameIdsCache = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        fenced { NativeStudio.nFrameIds(handle).asList() }
+    }
+    private val currentFrameCache = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        fenced { NativeStudio.nCurrentFrame(handle) }
+    }
+    private val nextIdCache = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        fenced { NativeStudio.nNextId(handle) }
+    }
+    private val layersCache = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        fenced { materialize() }
+    }
+    private val layerInfosCache = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        fenced { List(NativeStudio.nLayerCount(handle)) { NativeStudio.nLayerInfo(handle, it) } }
+    }
+
+    val frameIds: List<Long> get() = inherited?.frameIds ?: frameIdsCache.value
+    val currentFrame: Int get() = currentFrameCache.value
+    val nextId: Long get() = inherited?.nextId ?: nextIdCache.value
+    val layers: List<Layer> get() = inherited?.layers ?: layersCache.value
 
     val frameCount: Int get() = frameIds.size
     val currentFrameId: Long get() = frameIds[currentFrame]
 
-    private val layerInfos: List<LongArray> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        fenced { List(NativeStudio.nLayerCount(handle)) { NativeStudio.nLayerInfo(handle, it) } }
-    }
+    private val layerInfos: List<LongArray>
+        get() = inherited?.layerInfos ?: layerInfosCache.value
+
+    private fun snapshotForSelection(): SelectionSnapshot = SelectionSnapshot(
+        frameIds = inherited?.frameIds ?: frameIdsCache.valueIfInitialized(),
+        nextId = inherited?.nextId ?: nextIdCache.valueIfInitialized(),
+        layers = inherited?.layers ?: layersCache.valueIfInitialized(),
+        layerInfos = inherited?.layerInfos ?: layerInfosCache.valueIfInitialized(),
+    )
+
+    private fun <T> Lazy<T>.valueIfInitialized(): T? = if (isInitialized()) value else null
 
     protected fun finalize() {
         NativeStudio.nFree(handle)
@@ -102,7 +142,11 @@ class Project private constructor(internal val handle: Long) {
     fun strokesAt(layerId: Long, frameIndex: Int): List<BrushStroke> =
         layers.firstOrNull { it.id == layerId }?.drawingAt(frameIds[frameIndex])?.strokes ?: emptyList()
 
-    fun select(index: Int): Project = fenced { derive(NativeStudio.nSelect(handle, index)) }
+    fun select(index: Int): Project = fenced {
+        // A frame selection changes no document content. Reuse already materialized static
+        // data so playback doesn't rebuild all layer/drawing/stroke objects at every tick.
+        Project(NativeStudio.nSelect(handle, index), snapshotForSelection())
+    }
 
     /** Acrescenta um traço no frame atual. Num cenário, o primeiro desenho cobre todos os frames sem desenho. */
     fun addStroke(layerId: Long, stroke: BrushStroke): Project {
