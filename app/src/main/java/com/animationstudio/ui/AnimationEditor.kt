@@ -468,6 +468,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         if (st.busyLift) return
         val snapshot = st.project
         val layerId = st.activeLayerId
+        val selectionZoom = st.view.scale
         val layer = snapshot.layers.firstOrNull { it.id == layerId }
         if (sel.mode == SelMode.WAND && (layer == null || !layer.visible)) {
             toast("Escolha uma camada visível para a varinha")
@@ -477,8 +478,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         scope.launch {
             val ok = try {
                 withContext(Dispatchers.Default) {
-                    if (sel.mode == SelMode.WAND) sel.applyWand(snapshot, layerId, sheetW, sheetH, pts[0])
-                    else sel.applyShape(sheetW, sheetH, pts)
+                    if (sel.mode == SelMode.WAND) sel.applyWand(snapshot, layerId, sheetW, sheetH, pts[0], selectionZoom)
+                    else sel.applyShape(sheetW, sheetH, pts, selectionZoom)
                 }
             } catch (e: CancellationException) {
                 st.busyLift = false
@@ -729,7 +730,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             busy = st.busyLift,
             // Tocar no ícone do laço fixa a seleção, fecha o painel e volta à barra de ferramentas.
             onClose = { st.commitFloating(); sel.clear(); sidePanel = null; st.selectTool(Tool.BRUSH) },
-            onSelectAll = { st.commitFloating(); requestSelOp { selectAll(sheetW, sheetH) } },
+            onSelectAll = { st.commitFloating(); requestSelOp { selectAll(sheetW, sheetH, st.view.scale) } },
             onSelectNone = { st.commitFloating(); sel.clear() },
             onLift = { requestLiftMarquee() },
             onDeleteInside = { deleteInsideMarquee() },
