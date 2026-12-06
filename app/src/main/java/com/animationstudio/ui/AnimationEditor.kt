@@ -522,7 +522,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         st.busyLift = true
         scope.launch {
             val res = try {
-                withContext(Dispatchers.Default) { sel.lift(snapshot, layerId, sheetW, sheetH) }
+                withContext(Dispatchers.Default) { sel.lift(snapshot, layerId, sheetW, sheetH, st.view.scale) }
             } catch (e: CancellationException) {
                 st.busyLift = false
                 throw e
@@ -764,8 +764,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     }
 
     // Contorno da seleção por máscara como um só caminho (reconstruído só quando a máscara muda).
-    val selPath = remember(sel.outline) {
-        val ol = sel.outline
+    val selPath = remember(sel.outline, sel.vectorOutline) {
+        val ol = if (sel.vectorOutline.isNotEmpty()) sel.vectorOutline else sel.outline
         val p = Path()
         var i = 0
         while (i + 3 < ol.size) { p.moveTo(ol[i], ol[i + 1]); p.lineTo(ol[i + 2], ol[i + 3]); i += 4 }
