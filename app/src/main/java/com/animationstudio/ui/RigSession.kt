@@ -280,6 +280,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         Text("RIGGING", style = StudioType.Caption.copy(color = StudioColors.Accent))
+        Text("C0 = pivô/raiz da cadeia • os nós seguintes são articulações", style = StudioType.Caption)
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Osso", Modifier.weight(1f), selected = r.tool == RigTool.BONE) { r.tool = RigTool.BONE }
             RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE) { r.tool = RigTool.POSE }

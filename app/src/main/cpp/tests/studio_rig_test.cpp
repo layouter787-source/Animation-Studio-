@@ -189,7 +189,7 @@ int main() {
         const auto mid = l.pose(5)[0];
         assert(mid.y1 < 100.f - 1.f && mid.y1 > 0.f + 1.f);
         // seleção: ponta tem prioridade; corpo; longe = nada
-        auto h = l.hit(7, 200, 100, 8);   assert(h.first == a && h.second == 1);
+        auto h = l.hit(7, 200, 100, 8);   assert(h.first == c && h.second == 2);  // pivô do filho no nó partilhado
         h = l.hit(7, 150, 100, 8);        assert(h.first == a && h.second == 0);
         h = l.hit(7, 500, 500, 8);        assert(h.first == -1);
         assert(!l.poseDrag(99, 0, 0, 0) && !l.poseDrag(a, 99, 0, 0));
@@ -200,6 +200,57 @@ int main() {
         const auto after = l.pose(7);
         assert(std::fabs(after[0].x0 - before[0].x0 - 30) < 1e-2f && std::fabs(after[1].x0 - before[1].x0 - 30) < 1e-2f);
         assert(!l.poseShift(99, 0, 1, 1) && !l.poseShift(a, 99, 1, 1));
+    }
+    // Interpolação angular: +179° -> -179° deve atravessar 180° pelo caminho curto.
+    {
+        LayerRig l; l.setFrameCount(11);
+        const int b = l.addBoneWorld(-1, "rotor", "", 0, 0, 20, 0);
+        constexpr float pi = 3.14159265358979323846f;
+        assert(b > 0);
+        assert(l.setKey(b, 0, {179.f*pi/180.f, 0, 0}));
+        assert(l.setKey(b, 10, {-179.f*pi/180.f, 0, 0}));
+        const auto w = l.pose(5);
+        const float angle = std::atan2(w[0].y1-w[0].y0, w[0].x1-w[0].x0);
+        assert(std::fabs(std::fabs(angle)-pi) < 0.02f);
+    }
+    // IK: o osso terminal usa o suplemento do ângulo interno do cotovelo.
+    // Os dois sinais alcançam o mesmo alvo e dobram em lados opostos.
+    {
+        LayerRig l; l.setFrameCount(8);
+        const int upper = l.addBoneWorld(-1, "upper", "", 0, 0, 60, 0);
+        const int lower = l.addBoneWorld(upper, "lower", "", 60, 0, 60, 45);
+        assert(upper > 0 && lower > 0);
+        assert(l.solveTwoBoneIK(lower, 2, 80, 30, 1));
+        auto p = l.pose(2);
+        const World* u = nullptr; const World* e = nullptr;
+        for (const auto& w : p) { if (w.id == upper) u=&w; if (w.id == lower) e=&w; }
+        assert(u && e);
+        assert(std::hypot(e->x1-80.f,e->y1-30.f) < 0.05f);
+        const float crossA=(80.f-u->x0)*(u->y1-u->y0)-(30.f-u->y0)*(u->x1-u->x0);
+        assert(crossA < 0.f);
+
+        assert(l.solveTwoBoneIK(lower, 3, 80, 30, -1));
+        p = l.pose(3); u = nullptr; e = nullptr;
+        for (const auto& w : p) { if (w.id == upper) u=&w; if (w.id == lower) e=&w; }
+        assert(u && e);
+        assert(std::hypot(e->x1-80.f,e->y1-30.f) < 0.05f);
+        const float crossB=(80.f-u->x0)*(u->y1-u->y0)-(30.f-u->y0)*(u->x1-u->x0);
+        assert(crossB > 0.f);
+    }
+    // Articulação partilhada: a base do filho é um pivô que pode ser ajustado.
+    {
+        LayerRig l; l.setFrameCount(4);
+        const int upper=l.addBoneWorld(-1,"upper","",0,0,100,0);
+        const int lower=l.addBoneWorld(upper,"lower","",100,0,100,60);
+        assert(upper>0 && lower>0);
+        const auto h=l.hit(0,100,0,8);
+        assert(h.first==lower && h.second==2);
+        const auto before=l.pose(0);
+        assert(l.poseShift(lower,1,12,5));
+        const auto after=l.pose(1);
+        assert(std::fabs(after[0].x1-before[0].x1)<1e-3f);
+        assert(std::fabs(after[1].x0-before[1].x0-12.f)<1e-3f);
+        assert(std::fabs(after[1].y0-before[1].y0-5.f)<1e-3f);
     }
     // desempenho (3.6 / 3.10): projeto grande, detecção completa < 8 ms; cache é quase instantânea
     {

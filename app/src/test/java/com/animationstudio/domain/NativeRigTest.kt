@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
 
 /** Prova a ponte JNI do motor híbrido (a lógica é testada em C++ em studio_rig_test.cpp). */
 class NativeRigTest {
@@ -30,6 +34,93 @@ class NativeRigTest {
         NativeRig.setOverride(l, null)
         assertFalse(NativeRig.detect(l).manual)
         NativeRig.nRemoveLayer(l)
+    }
+
+    @Test fun rotationsInterpolateAcrossThePiBoundaryByTheShortArc() {
+        val layer = 9011L
+        NativeRig.nRemoveLayer(layer)
+        NativeRig.nSetFrames(layer, 11)
+        val bone = NativeRig.addBoneWorld(layer, -1, "rotor", 0f, 0f, 20f, 0f)
+        assertTrue(bone > 0)
+        assertTrue(NativeRig.nSetKey(layer, bone, 0, Math.toRadians(179.0).toFloat(), 0f, 0f))
+        assertTrue(NativeRig.nSetKey(layer, bone, 10, Math.toRadians(-179.0).toFloat(), 0f, 0f))
+
+        val pose = NativeRig.nPose(layer, 5)
+        val angle = atan2(pose[4] - pose[2], pose[3] - pose[1])
+        assertTrue("deve interpolar perto de 180°, não passar por 0°", abs(abs(angle) - PI.toFloat()) < 0.02f)
+        NativeRig.nRemoveLayer(layer)
+    }
+
+    @Test fun poseDragMovesTheTipInTheFingerDirection() {
+        val layer = 9014L
+        NativeRig.nRemoveLayer(layer)
+        NativeRig.nSetFrames(layer, 4)
+        val bone = NativeRig.addBoneWorld(layer, -1, "osso", 0f, 0f, 100f, 0f)
+        assertTrue(bone > 0)
+
+        assertTrue(NativeRig.nPoseDrag(layer, bone, 1, -100f, 0f))
+        var pose = NativeRig.nPose(layer, 1)
+        assertTrue("arrastar para a esquerda deve levar a ponta para a esquerda", pose[3] < -99f)
+
+        assertTrue(NativeRig.nPoseDrag(layer, bone, 2, 100f, 0f))
+        pose = NativeRig.nPose(layer, 2)
+        assertTrue("arrastar para a direita deve levar a ponta para a direita", pose[3] > 99f)
+        NativeRig.nRemoveLayer(layer)
+    }
+
+    @Test fun twoBoneIkHitsTargetAndKeepsBothBendSolutionsConsistent() {
+        val layer = 9012L
+        NativeRig.nRemoveLayer(layer)
+        NativeRig.nSetFrames(layer, 8)
+        val upper = NativeRig.addBoneWorld(layer, -1, "braço", 0f, 0f, 60f, 0f)
+        val lower = NativeRig.addBoneWorld(layer, upper, "antebraço", 60f, 0f, 60f, 45f)
+        assertTrue(upper > 0 && lower > 0)
+
+        fun world(frame: Int, id: Int): FloatArray {
+            val pose = NativeRig.nPose(layer, frame)
+            var i = 0
+            while (i + 4 < pose.size) {
+                if (pose[i].toInt() == id) return pose.copyOfRange(i + 1, i + 5)
+                i += 5
+            }
+            error("osso $id não encontrado na pose")
+        }
+
+        assertTrue(NativeRig.nSolveIK(layer, lower, 2, 80f, 30f, 1))
+        var root = world(2, upper)
+        var end = world(2, lower)
+        assertTrue(hypot(end[2] - 80f, end[3] - 30f) < 0.05f)
+        var cross = (80f - root[0]) * (root[3] - root[1]) - (30f - root[1]) * (root[2] - root[0])
+        assertTrue("sinal positivo mantém o cotovelo num lado", cross < 0f)
+
+        assertTrue(NativeRig.nSolveIK(layer, lower, 3, 80f, 30f, -1))
+        root = world(3, upper)
+        end = world(3, lower)
+        assertTrue(hypot(end[2] - 80f, end[3] - 30f) < 0.05f)
+        cross = (80f - root[0]) * (root[3] - root[1]) - (30f - root[1]) * (root[2] - root[0])
+        assertTrue("sinal negativo inverte apenas o lado da dobra", cross > 0f)
+        NativeRig.nRemoveLayer(layer)
+    }
+
+    @Test fun childJointBaseIsASelectablePivot() {
+        val layer = 9013L
+        NativeRig.nRemoveLayer(layer)
+        NativeRig.nSetFrames(layer, 4)
+        val upper = NativeRig.addBoneWorld(layer, -1, "braço", 0f, 0f, 100f, 0f)
+        val lower = NativeRig.addBoneWorld(layer, upper, "antebraço", 100f, 0f, 100f, 60f)
+        assertTrue(upper > 0 && lower > 0)
+
+        val hit = NativeRig.nHit(layer, 0, 100f, 0f, 8f)
+        assertEquals(lower, hit[0])
+        assertEquals(2, hit[1])
+        val before = NativeRig.nPose(layer, 0)
+        assertTrue(NativeRig.nPoseShift(layer, lower, 1, 12f, 5f))
+        val after = NativeRig.nPose(layer, 1)
+        assertEquals(before[3], after[3], 1e-3f)
+        assertEquals(before[4], after[4], 1e-3f)
+        assertEquals(before[6] + 12f, after[6], 1e-3f)
+        assertEquals(before[7] + 5f, after[7], 1e-3f)
+        NativeRig.nRemoveLayer(layer)
     }
 
     @Test fun regionsAndPersistence() {

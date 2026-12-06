@@ -1421,6 +1421,45 @@ internal fun DrawScope.drawElements(
 }
 
 /**
+ * Insere vértices ao longo de segmentos demasiado compridos antes do skinning.
+ * Sem estes pontos intermédios, um traço desenhado só com início/fim continua uma
+ * linha reta mesmo quando passa por duas articulações (não existe geometria para dobrar).
+ */
+internal fun densifyRigPolyline(
+    points: List<Point>,
+    maxSpacing: Float = 8f,
+    maxPoints: Int = 12_000,
+): List<Point> {
+    if (points.size < 2 || maxSpacing <= 0f) return points
+    val limit = max(maxPoints, points.size)
+    val out = ArrayList<Point>(min(limit, points.size * 2))
+    out.add(points.first())
+    for (i in 1 until points.size) {
+        val a = points[i - 1]
+        val b = points[i]
+        val distance = hypot(b.x - a.x, b.y - a.y)
+        val requested = ceil(distance / maxSpacing).toInt().coerceIn(1, 32)
+        // Reservar sempre espaço para os pontos originais que ainda faltam.
+        val originalRemaining = points.size - i
+        val extraAvailable = (limit - out.size - originalRemaining).coerceAtLeast(0)
+        val steps = min(requested, extraAvailable + 1)
+        for (step in 1 until steps) {
+            val t = step.toFloat() / steps
+            out.add(
+                Point(
+                    a.x + (b.x - a.x) * t,
+                    a.y + (b.y - a.y) * t,
+                    a.p + (b.p - a.p) * t,
+                    a.t + (b.t - a.t) * t,
+                )
+            )
+        }
+        out.add(b)
+    }
+    return out
+}
+
+/**
  * Skinning automático diretamente nos pontos do desenho original.
  * Não cria camadas corporais nem uma malha editável: os traços continuam no mesmo cel.
  * A deformação é calculada em tempo de render a partir da distância aos segmentos do bind pose.
@@ -1451,9 +1490,10 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
                 items.add(WarpItem(off, 0, anchors))
             }
             stroke.points.isNotEmpty() -> {
+                val dense = densifyRigPolyline(stroke.points)
                 val off = flat.size / 2
-                stroke.points.forEach { flat.add(it.x); flat.add(it.y) }
-                items.add(WarpItem(off, stroke.points.size, null))
+                dense.forEach { flat.add(it.x); flat.add(it.y) }
+                items.add(WarpItem(off, dense.size, null))
             }
             else -> items.add(WarpItem(-1, 0, null))
         }

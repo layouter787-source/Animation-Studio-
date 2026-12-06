@@ -199,12 +199,20 @@ public:
         const float c1=std::max(-1.f,std::min(1.f,(root->len*root->len+d*d-end->len*end->len)/(2.f*root->len*d)));
         const float c2=std::max(-1.f,std::min(1.f,(root->len*root->len+end->len*end->len-d*d)/(2.f*root->len*end->len)));
         const float sign=bendSign<0?-1.f:1.f, parentRot=pw?pw->rot:0.f;
+        const float alpha=std::acos(c1), beta=std::acos(c2);
         Key rk=sample(root->id,frame);
-        rk.rot=clampLocal(*root,target-sign*std::acos(c1)-parentRot-root->rot);
+        const float rootLocal = target-sign*alpha-parentRot-root->rot;
+        rk.rot=clampEquivalent(*root,rootLocal,rk.rot);
         if (!setKey(root->id,frame,rk)) return false;
+
+        // beta é o ângulo INTERNO no cotovelo. A rotação mundial do segmento
+        // terminal usa o seu suplemento (π-beta), no lado indicado pelo sinal.
+        // Converte a direção mundial para local relativamente ao osso pai e
+        // subtrai também o ângulo de repouso do terminal.
         const float rootWorld=parentRot+root->rot+rk.rot;
+        const float endWorld = rootWorld+sign*(3.14159265358979323846f-beta);
         Key ek=sample(end->id,frame);
-        ek.rot=clampLocal(*end,sign*std::acos(c2)-end->rot);
+        ek.rot=clampEquivalent(*end,endWorld-rootWorld-end->rot,ek.rot);
         return setKey(end->id,frame,ek);
     }
 
@@ -286,11 +294,12 @@ public:
         const World* me = byId[bone];
         if (me != nullptr) { ox = me->x0; oy = me->y0; }
         Key k = sample(bone, f);
-        k.rot = clampLocal(*b, std::atan2(y - oy, x - ox) - baseRot - b->rot);
+        const float desiredLocal = std::atan2(y - oy, x - ox) - baseRot - b->rot;
+        k.rot = clampEquivalent(*b, desiredLocal, k.rot);
         return setKey(bone, f, k);
     }
 
-    /** Desloca o osso (a sua base) por (dx,dy) no frame [f]: cria/atualiza o keyframe. Só faz sentido nos ossos raiz. */
+    /** Desloca a base/pivô do osso por (dx,dy) no frame [f]: cria/atualiza o keyframe local. */
     bool poseShift(int bone, int f, float dx, float dy) {
         if (find(bone) == nullptr || f < 0 || f >= frames_) return false;
         Key k = sample(bone, f);
@@ -303,13 +312,12 @@ public:
         std::pair<int, int> best{-1, 0};
         float bestD = tol;
         for (const World& w : pose(f)) {
+            // Cada osso tem um pivô/base manipulável, não apenas os ossos raiz.
+            // Num nó partilhado, a base do filho tem prioridade sobre a ponta do pai.
+            const float db = std::hypot(x - w.x0, y - w.y0);
+            if (db <= bestD) { bestD = db; best = {w.id, 2}; continue; }
             const float dt = std::hypot(x - w.x1, y - w.y1);
             if (dt <= bestD) { bestD = dt; best = {w.id, 1}; continue; }
-            const Bone* bb = find(w.id);
-            if (bb != nullptr && bb->parent == -1) {  // base de um osso raiz: serve para o mover
-                const float db = std::hypot(x - w.x0, y - w.y0);
-                if (db <= bestD) { bestD = db; best = {w.id, 2}; continue; }
-            }
             const float vx = w.x1 - w.x0, vy = w.y1 - w.y0, l2 = vx * vx + vy * vy;
             float t = l2 > 0 ? ((x - w.x0) * vx + (y - w.y0) * vy) / l2 : 0.f;
             t = std::max(0.f, std::min(1.f, t));
@@ -440,7 +448,10 @@ private:
         if (hi->first == f || hi == tr.begin()) return hi->second;
         auto lo = std::prev(hi);
         const float t = static_cast<float>(f - lo->first) / static_cast<float>(hi->first - lo->first);
-        return {lo->second.rot + (hi->second.rot - lo->second.rot) * t, lo->second.tx + (hi->second.tx - lo->second.tx) * t,
+        // Interpolar ângulos pelo arco mais curto evita uma volta quase completa
+        // quando um keyframe passa de +179° para -179° (ou vice-versa).
+        const float deltaRot = std::remainder(hi->second.rot - lo->second.rot, kTau);
+        return {lo->second.rot + deltaRot * t, lo->second.tx + (hi->second.tx - lo->second.tx) * t,
                 lo->second.ty + (hi->second.ty - lo->second.ty) * t};
     }
     const Bone* find(int id) const {
@@ -448,7 +459,21 @@ private:
         return nullptr;
     }
     Bone* findMutable(int id) { for (auto& b : bones_) if (b.id == id) return &b; return nullptr; }
+    static constexpr float kTau = 6.2831853071795864769f;
     static float clampLocal(const Bone& b, float v) { return std::max(b.minRot,std::min(b.maxRot,v)); }
+
+    /** Escolhe a representação equivalente do ângulo que respeita os limites locais. */
+    static float clampEquivalent(const Bone& b, float angle, float reference) {
+        const float wrapped = std::remainder(angle, kTau);
+        const int first = static_cast<int>(std::ceil((b.minRot - wrapped) / kTau));
+        const int last = static_cast<int>(std::floor((b.maxRot - wrapped) / kTau));
+        if (first <= last) {
+            int turns = static_cast<int>(std::lround((reference - wrapped) / kTau));
+            turns = std::max(first, std::min(last, turns));
+            return wrapped + static_cast<float>(turns) * kTau;
+        }
+        return clampLocal(b, angle);
+    }
     void normalizeBoneOrder() {
         std::vector<Bone> sorted; std::set<int> done;
         while (sorted.size() < bones_.size()) {
