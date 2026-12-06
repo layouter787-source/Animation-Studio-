@@ -946,7 +946,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 if (rig.active && !cameraMode && !st.playing) {
-                                    rigGesture(down, rig, st, rigUi) { toast(it) }
+                                    rigGesture(down, rig, st, rigUi, scope) { toast(it) }
                                     return@awaitEachGesture
                                 }
                                 if (mesh.active && !cameraMode && !st.playing) {
