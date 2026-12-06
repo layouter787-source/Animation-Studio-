@@ -62,7 +62,8 @@ class LassoRasterizeTest {
 
     @Test fun superAmostragemSobeComOZoomEDesceNasSelecoesGrandes() {
         assertEquals(2, Lasso.supersample(100, 100, 0.3f))
-        assertEquals(4, Lasso.supersample(100, 100, 3f))
+        assertEquals(5, Lasso.supersample(100, 100, 3f))
+        assertEquals(8, Lasso.supersample(100, 100, 5f))
         assertEquals(2, Lasso.supersample(1920, 1080, 3f))
         assertTrue(Lasso.supersample(1920, 1080, 3f).toLong().let { 1920L * 1080L * it * it <= Lasso.MAX_LIFT_PIXELS })
         assertEquals(1, Lasso.supersample(4000, 3000, 3f))
