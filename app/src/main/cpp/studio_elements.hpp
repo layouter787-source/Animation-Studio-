@@ -22,7 +22,7 @@ struct StrokeView {
 };
 struct Config {
     float hitRadius = 24.f;       // distância máxima para tocar num traço
-    float touchGap = 2.f;         // tolerância de ligação entre pontas/articulações
+    float touchGap = 1.f;         // tolerância de ligação entre pontas/articulações
     float ambiguityDelta = 3.f;   // empate entre dois elementos diferentes
 };
 struct Selection {
@@ -137,13 +137,13 @@ inline Selection selectAt(const std::vector<StrokeView>& strokes, Point tap, con
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return boxes[a].minX < boxes[b].minX; });
 
     DisjointSet groups(n);
-    const float broadGap = std::max(cfg.touchGap, 1.f) + 1.f;
+    const float broadGap = std::max(cfg.touchGap, 0.5f);
     for (size_t oi = 0; oi < n; ++oi) {
         const size_t i = order[oi];
         for (size_t oj = oi + 1; oj < n; ++oj) {
             const size_t j = order[oj];
-            const float maxWidth = 0.5f * (strokes[i].width + strokes[j].width);
-            const float linkGap = std::max(broadGap, cfg.touchGap + maxWidth);
+            // Espessura não amplia a tolerância topológica: dois traços apenas próximos não devem fundir personagens.
+            const float linkGap = broadGap;
             if (boxes[j].minX > boxes[i].maxX + linkGap) break;
             if (boxes[j].minY > boxes[i].maxY + linkGap || boxes[j].maxY < boxes[i].minY - linkGap) continue;
 
