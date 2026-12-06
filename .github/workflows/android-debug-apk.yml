@@ -48,6 +48,11 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Run Smart Element Selection native tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tests/studio_elements_test.cpp -o /tmp/studio-elements-test
+          /tmp/studio-elements-test
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
