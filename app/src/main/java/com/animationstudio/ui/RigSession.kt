@@ -52,6 +52,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 enum class RigTool { ELEMENT, BONE, POSE, WEIGHT, IK }
+internal enum class ElementSelectionMode { REPLACE, ADD, REMOVE }
 
 /**
  * Sessão de rigging do layer ativo. Os ossos, as poses e os keyframes vivem no motor C++ (NativeRig); aqui só há o estado do
@@ -64,6 +65,7 @@ internal class RigSession {
     var tool by mutableStateOf(RigTool.BONE)
     var selected by mutableIntStateOf(-1)
     var selectedStrokeIds by mutableStateOf<Set<Long>>(emptySet())
+    var elementSelectionMode by mutableStateOf(ElementSelectionMode.REPLACE)
     var selectionAmbiguous by mutableStateOf(false)
     var version by mutableIntStateOf(0)
     var layer = 0L
@@ -87,9 +89,11 @@ internal class RigSession {
     fun open(st: EditorState, rigUi: RigUi) {
         layer = st.activeLayerId
         NativeRig.nSetFrames(layer, st.project.frameCount)
+        val hasExplicitTarget = NativeRig.nHasExplicitTarget(layer)
         selectedStrokeIds = NativeRig.nTargetStrokes(layer).toSet()
+        elementSelectionMode = if (hasExplicitTarget) ElementSelectionMode.ADD else ElementSelectionMode.REPLACE
         selectionAmbiguous = false
-        tool = if (selectedStrokeIds.isEmpty() && !NativeRig.nHasBones(layer)) RigTool.ELEMENT else RigTool.BONE
+        tool = if ((hasExplicitTarget && selectedStrokeIds.isEmpty()) || (!hasExplicitTarget && !NativeRig.nHasBones(layer))) RigTool.ELEMENT else RigTool.BONE
         selected = -1
         bendSign = 1
         manualBendSign = false
@@ -221,13 +225,31 @@ internal class RigSession {
             } else if (result.ambiguous || result.confidence < 0.5f) {
                 selectionAmbiguous = true
                 toast("Seleção ambígua. Toque numa parte mais afastada do outro personagem.")
-            } else if (NativeRig.nSetTargetStrokes(layer, result.strokeIds.toLongArray())) {
-                selectedStrokeIds = result.strokeIds.toSet()
+            } else {
+                val hitIds = result.strokeIds.toSet()
+                val updatedIds = when (elementSelectionMode) {
+                    ElementSelectionMode.REPLACE -> hitIds
+                    ElementSelectionMode.ADD -> selectedStrokeIds + hitIds
+                    ElementSelectionMode.REMOVE -> selectedStrokeIds - hitIds
+                }
+                if (elementSelectionMode == ElementSelectionMode.REMOVE && updatedIds == selectedStrokeIds) {
+                    toast("Este grupo não faz parte do elemento atual")
+                    return
+                }
+                if (!NativeRig.nSetTargetStrokes(layer, updatedIds.toLongArray())) {
+                    toast("Não foi possível guardar a pertença dos traços")
+                    return
+                }
+                selectedStrokeIds = updatedIds
                 selectionAmbiguous = false
                 selected = -1
-                tool = RigTool.BONE
+                if (elementSelectionMode == ElementSelectionMode.REPLACE && selectedStrokeIds.isNotEmpty()) tool = RigTool.BONE
                 bump(rigUi)
-                toast("Elemento isolado: ${selectedStrokeIds.size} traços")
+                toast(when (elementSelectionMode) {
+                    ElementSelectionMode.REPLACE -> "Elemento isolado: ${selectedStrokeIds.size} traços"
+                    ElementSelectionMode.ADD -> "Grupo acrescentado: ${selectedStrokeIds.size} traços no total"
+                    ElementSelectionMode.REMOVE -> "Grupo removido: ${selectedStrokeIds.size} traços restantes"
+                })
             } else {
                 toast("Não foi possível guardar a pertença dos traços")
             }
@@ -447,6 +469,13 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             ) { r.tool = RigTool.ELEMENT }
             RigBtn("Osso", Modifier.weight(1f), selected = r.tool == RigTool.BONE, enabled = r.selectedStrokeIds.isNotEmpty() || NativeRig.nHasBones(r.layer)) { r.tool = RigTool.BONE }
         }
+        if (r.tool == RigTool.ELEMENT) {
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                RigBtn("Nova", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REPLACE) { r.elementSelectionMode = ElementSelectionMode.REPLACE }
+                RigBtn("Somar", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.ADD) { r.elementSelectionMode = ElementSelectionMode.ADD }
+                RigBtn("Retirar", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REMOVE) { r.elementSelectionMode = ElementSelectionMode.REMOVE }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE) { r.tool = RigTool.POSE }
             RigBtn("Pesos", Modifier.weight(1f), selected = r.tool == RigTool.WEIGHT, enabled = r.selected >= 0) { r.tool = RigTool.WEIGHT }
@@ -454,10 +483,11 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         }
         Text(
             when {
-                r.selectedStrokeIds.isNotEmpty() -> "Elemento isolado: ${r.selectedStrokeIds.size} traços"
+                r.selectedStrokeIds.isNotEmpty() -> "Elemento associado: ${r.selectedStrokeIds.size} traços"
                 r.selectionAmbiguous -> "Seleção ambígua: tente tocar numa zona exclusiva"
+                NativeRig.nHasExplicitTarget(r.layer) -> "Nenhum traço associado: este rig não deforma o desenho"
                 !NativeRig.nHasBones(r.layer) -> "Selecione um elemento antes de criar os ossos"
-                else -> "Rig legado: sem alvo específico (deforma a camada inteira)"
+                else -> "Rig antigo sem alvo: mantém compatibilidade com a camada inteira"
             },
             style = StudioType.Caption, modifier = wide,
         )
@@ -530,7 +560,11 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             else toast("Hierarquia inválida: não é permitido criar ciclos")
         }
         Text(
-            if (r.tool == RigTool.ELEMENT) "Toque numa linha do personagem. O sistema agrupa traços ligados e recusa seleções ambíguas."
+            if (r.tool == RigTool.ELEMENT) when (r.elementSelectionMode) {
+                ElementSelectionMode.REPLACE -> "Toque num traço para substituir a seleção pelo grupo ligado."
+                ElementSelectionMode.ADD -> "Toque em traços separados para acrescentar partes ao mesmo personagem."
+                ElementSelectionMode.REMOVE -> "Toque num grupo incorreto para o retirar do personagem."
+            }
             else if (r.tool == RigTool.BONE) {
                 if (r.branchMode) "Modo filial: cria vários ossos no mesmo nó. Escolhe C0 para ramificar na base ou uma articulação para ramificar na ponta."
                 else if (r.selected >= 0) "Arraste para criar um osso ligado ao osso selecionado. Ativa Modo filial para criar braços/pernas independentes no mesmo nó."
