@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -44,7 +45,7 @@ import com.animationstudio.domain.NativeRig
 import com.animationstudio.domain.Point
 import kotlin.math.hypot
 
-enum class RigTool { BONE, POSE }
+enum class RigTool { BONE, POSE, WEIGHT, IK }
 
 /**
  * Sessão de rigging do layer ativo. Os ossos, as poses e os keyframes vivem no motor C++ (NativeRig); aqui só há o estado do
@@ -60,6 +61,10 @@ internal class RigSession {
     var layer = 0L
     var dragFrom by mutableStateOf<Point?>(null)
     var dragTo by mutableStateOf<Point?>(null)
+    var weightRadius by mutableStateOf(42f)
+    var weightValue by mutableStateOf(1f)
+    var bendSign by mutableIntStateOf(1)
+    var parentCandidate by mutableIntStateOf(-1)
     private var counter = 0
     private var dragBone = -1
     private var dragMode = 0  // 0 = rodar, 2 = mover a base (osso raiz)
@@ -86,7 +91,14 @@ internal class RigSession {
     fun down(p: Point, st: EditorState) {
         val f = st.project.currentFrame
         val h = NativeRig.nHit(layer, f, p.x, p.y, tol(st))
-        if (tool == RigTool.POSE) {
+        if (tool == RigTool.WEIGHT) {
+            if (selected >= 0) NativeRig.nPaintWeight(layer, selected, p.x, p.y, weightRadius / st.view.scale.coerceAtLeast(0.05f), weightValue)
+            lastP = p
+        } else if (tool == RigTool.IK) {
+            if (h[0] >= 0) selected = h[0]
+            dragBone = selected
+            lastP = p
+        } else if (tool == RigTool.POSE) {
             dragBone = h[0]
             dragMode = if (h[1] == 2) 2 else 0
             lastP = p
@@ -101,7 +113,15 @@ internal class RigSession {
     }
 
     fun move(p: Point, st: EditorState, rigUi: RigUi) {
-        if (tool == RigTool.POSE) {
+        if (tool == RigTool.WEIGHT) {
+            if (selected >= 0 && lastP != p) {
+                NativeRig.nPaintWeight(layer, selected, p.x, p.y, weightRadius / st.view.scale.coerceAtLeast(0.05f), weightValue)
+                version++
+            }
+            lastP = p
+        } else if (tool == RigTool.IK) {
+            if (dragBone >= 0 && NativeRig.nSolveIK(layer, dragBone, st.project.currentFrame, p.x, p.y, bendSign)) version++
+        } else if (tool == RigTool.POSE) {
             if (dragBone >= 0) {
                 val f = st.project.currentFrame
                 if (dragMode == 2) {
@@ -114,9 +134,10 @@ internal class RigSession {
     }
 
     fun up(p: Point, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
-        if (tool == RigTool.POSE) {
-            if (dragBone >= 0) bump(rigUi)
+        if (tool == RigTool.POSE || tool == RigTool.WEIGHT || tool == RigTool.IK) {
+            if (dragBone >= 0 || tool == RigTool.WEIGHT) bump(rigUi)
             dragBone = -1
+            lastP = null
         } else {
             val a = dragFrom
             if (a != null && hypot(p.x - a.x, p.y - a.y) < 8f / st.view.scale.coerceAtLeast(0.05f)) {
@@ -132,7 +153,7 @@ internal class RigSession {
         }
     }
 
-    fun cancelDrag() { dragFrom = null; dragTo = null; dragBone = -1 }
+    fun cancelDrag() { dragFrom = null; dragTo = null; dragBone = -1; lastP = null }
 
     fun deleteSelected(rigUi: RigUi) {
         if (selected >= 0 && NativeRig.nRemoveBone(layer, selected)) { selected = -1; bump(rigUi) }
@@ -263,11 +284,65 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             RigBtn("Osso", Modifier.weight(1f), selected = r.tool == RigTool.BONE) { r.tool = RigTool.BONE }
             RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE) { r.tool = RigTool.POSE }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Pesos", Modifier.weight(1f), selected = r.tool == RigTool.WEIGHT, enabled = r.selected >= 0) { r.tool = RigTool.WEIGHT }
+            RigBtn("IK", Modifier.weight(1f), selected = r.tool == RigTool.IK, enabled = r.selected >= 0) { r.tool = RigTool.IK }
+        }
+        if (r.tool == RigTool.WEIGHT) {
+            Text("Influência do osso selecionado", style = StudioType.Caption)
+            Text("Raio: ${r.weightRadius.toInt()} px", style = StudioType.Caption)
+            Slider(value = r.weightRadius, onValueChange = { r.weightRadius = it }, valueRange = 8f..180f)
+            Text("Força: ${(r.weightValue * 100).toInt()}%", style = StudioType.Caption)
+            Slider(value = r.weightValue, onValueChange = { r.weightValue = it }, valueRange = 0f..1f)
+            RigBtn("Limpar pesos deste osso", wide) { NativeRig.nClearWeights(r.layer, r.selected); r.version++; rigUi.rev++ }
+        }
+        if (r.tool == RigTool.IK) {
+            Text("Arraste o osso terminal para mover o alvo IK", style = StudioType.Caption)
+            RigBtn(if (r.bendSign > 0) "Dobra: + lado" else "Dobra: - lado", wide) { r.bendSign *= -1 }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Limites ±90°", Modifier.weight(1f), enabled = r.selected >= 0) {
+                NativeRig.nSetLimits(r.layer, r.selected, -1.5707963f, 1.5707963f); r.version++; rigUi.rev++
+            }
+            RigBtn("Influência 80", Modifier.weight(1f), enabled = r.selected >= 0) {
+                NativeRig.nSetInfluenceRadius(r.layer, r.selected, 80f); r.version++; rigUi.rev++
+            }
+        }
+        Text("HIERARQUIA", style = StudioType.Caption.copy(color = StudioColors.Accent))
+        val hierarchy = NativeRig.nBoneTree(r.layer)
+        if (hierarchy.isEmpty()) Text("Ainda não há ossos", style = StudioType.Caption)
+        else {
+            var index = 0
+            while (index + 1 < hierarchy.size) {
+                val id = hierarchy[index]
+                val parent = hierarchy[index + 1]
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    RigBtn("#$id  pai: ${if (parent < 0) "raiz" else "#$parent"}", Modifier.weight(1f), selected = r.selected == id) { r.parentCandidate = id; if (r.selected < 0) r.selected = id; r.version++ }
+                    RigBtn("↑", enabled = true) { NativeRig.nMoveBone(r.layer, id, -1); r.version++; rigUi.rev++ }
+                    RigBtn("↓", enabled = true) { NativeRig.nMoveBone(r.layer, id, 1); r.version++; rigUi.rev++ }
+                }
+                index += 2
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Selecionar #${r.parentCandidate}", Modifier.weight(1f), enabled = r.parentCandidate >= 0) {
+                r.selected = r.parentCandidate; r.version++
+            }
+            RigBtn("Tornar raiz", Modifier.weight(1f), enabled = r.selected >= 0) {
+                if (NativeRig.nSetParent(r.layer, r.selected, -1)) { r.version++; rigUi.rev++ }
+            }
+        }
+        RigBtn("Definir #${r.parentCandidate} como pai", wide, enabled = r.selected >= 0 && r.parentCandidate >= 0 && r.selected != r.parentCandidate) {
+            if (NativeRig.nSetParent(r.layer, r.selected, r.parentCandidate)) { r.version++; rigUi.rev++ }
+            else toast("Hierarquia inválida: não é permitido criar ciclos")
+        }
         Text(
             if (r.tool == RigTool.BONE) {
                 if (r.selected >= 0) "Arraste para criar um osso ligado ao osso selecionado. Toque no vazio para largar a seleção (osso raiz)."
                 else "Arraste no desenho para criar um osso raiz. Depois cada osso novo liga-se ao selecionado."
-            } else "Arraste um osso para o rodar; a base de um osso raiz move-o. O desenho acompanha o rig sem separar partes em camadas. Cada pose fica guardada no frame atual.",
+            } else if (r.tool == RigTool.POSE) "Arraste um osso para o rodar; a base de um osso raiz move-o. Cada pose fica guardada no frame atual."
+            else if (r.tool == RigTool.WEIGHT) "Pinte sobre o desenho para aumentar a influência do osso selecionado. Os pesos são usados pelo motor nativo."
+            else "Arraste a ponta do osso terminal para resolver a cadeia IK de dois segmentos.",
             style = StudioType.Caption, modifier = wide,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {

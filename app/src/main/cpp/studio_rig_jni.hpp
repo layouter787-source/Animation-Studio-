@@ -3,6 +3,7 @@
 #include <string>
 
 #include "studio_rig.hpp"
+#include "studio_skin.hpp"
 
 namespace {
 studio::rig::Rig g_rig;
@@ -159,4 +160,30 @@ RFN(jintArray, nBoneTree)(JNIEnv* env, jclass, jlong layer) {
     jintArray a=env->NewIntArray(static_cast<jsize>(out.size()));
     if(a && !out.empty())env->SetIntArrayRegion(a,0,static_cast<jsize>(out.size()),out.data());
     return a;
+}
+
+/** Deforma uma lista plana de pontos x,y usando pesos, bind pose e pose atual do rig. */
+RFN(jfloatArray, nDeformPoints)(JNIEnv* env, jclass, jlong layer, jint frame, jfloatArray xy) {
+    if (xy == nullptr) return nullptr;
+    const jsize count=env->GetArrayLength(xy);
+    if (count<=0 || (count&1)!=0 || count>4000000) return nullptr;
+    std::vector<jfloat> src(static_cast<size_t>(count));
+    env->GetFloatArrayRegion(xy,0,count,src.data());
+    std::vector<studio::rig::World> rp,cp;
+    std::vector<studio::rig::Bone> bones;
+    std::vector<studio::rig::WeightStamp> weights;
+    {
+        RLOCK;
+        auto* l=g_rig.layer(layer,false);
+        if(!l || !l->hasBones()) return nullptr;
+        rp=l->pose(frame,false); cp=l->pose(frame); bones=l->bones(); weights=l->weightStamps();
+    }
+    std::vector<studio::mesh::P> points;
+    points.reserve(static_cast<size_t>(count/2));
+    for(jsize i=0;i<count;i+=2) points.push_back({src[static_cast<size_t>(i)],src[static_cast<size_t>(i+1)]});
+    std::vector<studio::mesh::P> out;
+    if(!studio::skin::pose(points,rp,cp,bones,weights,out)) return nullptr;
+    std::vector<jfloat> flat; flat.reserve(static_cast<size_t>(count));
+    for(const auto& p:out){flat.push_back(p.x);flat.push_back(p.y);}
+    return floats(env,flat);
 }

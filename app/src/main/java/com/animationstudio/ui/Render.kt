@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import com.animationstudio.domain.Affine
 import com.animationstudio.domain.BrushDynamics
 import com.animationstudio.domain.BrushKind
 import com.animationstudio.domain.BrushLibrary
@@ -1426,64 +1427,81 @@ internal fun DrawScope.drawElements(
  */
 private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame: Int): List<BrushStroke> {
     if (strokes.isEmpty() || !NativeRig.nHasBones(layerId)) return strokes
-    val bind = NativeRig.nPoseRest(layerId, frame)
-    val posed = NativeRig.nPose(layerId, frame)
-    if (bind.size < 5 || bind.size != posed.size) return strokes
-    data class BoneMap(
-        val x: Float, val y: Float, val ex: Float, val ey: Float,
-        val bx: Float, val by: Float, val cos: Float, val sin: Float,
-        val scale: Float, val length: Float,
-    )
-    val maps = ArrayList<BoneMap>(bind.size / 5)
-    var i = 0
-    while (i + 4 < bind.size) {
-        val ax = bind[i + 1]; val ay = bind[i + 2]
-        val ex = bind[i + 3]; val ey = bind[i + 4]
-        val px = posed[i + 1]; val py = posed[i + 2]
-        val qx = posed[i + 3]; val qy = posed[i + 4]
-        val bl = hypot(ex - ax, ey - ay)
-        val pl = hypot(qx - px, qy - py)
-        if (bl > 0.001f) {
-            val delta = atan2(qy - py, qx - px) - atan2(ey - ay, ex - ax)
-            maps.add(BoneMap(ax, ay, ex, ey, px, py, cos(delta), sin(delta), (pl / bl).coerceIn(0.05f, 20f), bl))
+    data class WarpItem(val pointOffset: Int, val pointCount: Int, val anchors: List<Point>?)
+    val items = ArrayList<WarpItem>(strokes.size)
+    val flat = ArrayList<Float>()
+    for (stroke in strokes) {
+        when {
+            stroke.image != null -> {
+                val c = stroke.image.corners()
+                val anchors = listOf(c[0], c[1], c[3])
+                val off = flat.size / 2
+                anchors.forEach { flat.add(it.x); flat.add(it.y) }
+                items.add(WarpItem(off, 0, anchors))
+            }
+            stroke.fill != null -> {
+                val f = stroke.fill
+                val x0 = f.x * f.unit
+                val y0 = f.y * f.unit
+                val x1 = (f.x + f.w) * f.unit
+                val y1 = (f.y + f.h) * f.unit
+                val anchors = listOf(Point(x0,y0), Point(x1,y0), Point(x0,y1))
+                val off = flat.size / 2
+                anchors.forEach { flat.add(it.x); flat.add(it.y) }
+                items.add(WarpItem(off, 0, anchors))
+            }
+            stroke.points.isNotEmpty() -> {
+                val off = flat.size / 2
+                stroke.points.forEach { flat.add(it.x); flat.add(it.y) }
+                items.add(WarpItem(off, stroke.points.size, null))
+            }
+            else -> items.add(WarpItem(-1, 0, null))
         }
-        i += 5
     }
-    if (maps.isEmpty()) return strokes
+    if (flat.isEmpty()) return strokes
+    val deformed = NativeRig.nDeformPoints(layerId, frame, flat.toFloatArray()) ?: return strokes
+    if (deformed.size != flat.size) return strokes
 
-    fun deform(p: Point): Point {
-        data class Candidate(val map: BoneMap, val distance2: Float, val mapped: Point, val weight: Float)
-        val candidates = maps.map { m ->
-            val vx = m.ex - m.x
-            val vy = m.ey - m.y
-            val denom = (vx * vx + vy * vy).coerceAtLeast(1e-5f)
-            val t = (((p.x - m.x) * vx + (p.y - m.y) * vy) / denom).coerceIn(0f, 1f)
-            val cx = m.x + vx * t
-            val cy = m.y + vy * t
-            val dx = p.x - cx; val dy = p.y - cy
-            val d2 = dx * dx + dy * dy
-            val rx = p.x - m.x; val ry = p.y - m.y
-            val mapped = Point(
-                m.bx + (rx * m.cos - ry * m.sin) * m.scale,
-                m.by + (rx * m.sin + ry * m.cos) * m.scale,
-            )
-            val falloff = max(6f, m.length * 0.22f)
-            Candidate(m, d2, mapped, 1f / (d2 + falloff * falloff))
-        }.sortedBy { it.distance2 }.take(2)
-        if (candidates.isEmpty()) return p
-        val nearest = candidates.first()
-        if (nearest.distance2 > max(80f * 80f, nearest.map.length * nearest.map.length * 4f)) return p
-        val total = candidates.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1e-6f)
-        return Point(
-            candidates.sumOf { (it.mapped.x * it.weight).toDouble() }.toFloat() / total,
-            candidates.sumOf { (it.mapped.y * it.weight).toDouble() }.toFloat() / total,
-        )
+    fun localAffine(item: WarpItem): Affine? {
+        if (item.pointOffset < 0 || item.anchors == null) return null
+        val p0=item.anchors[0]; val p1=item.anchors[1]; val p2=item.anchors[2]
+        val q0=Point(deformed[item.pointOffset*2],deformed[item.pointOffset*2+1])
+        val q1=Point(deformed[(item.pointOffset+1)*2],deformed[(item.pointOffset+1)*2+1])
+        val q2=Point(deformed[(item.pointOffset+2)*2],deformed[(item.pointOffset+2)*2+1])
+        val px=p1.x-p0.x; val py=p1.y-p0.y
+        val qx=p2.x-p0.x; val qy=p2.y-p0.y
+        val det=px*qy-py*qx
+        if (kotlin.math.abs(det)<1e-6f) return null
+        val ia=qy/det; val ib=-py/det; val ic=-qx/det; val id=px/det
+        val ux=q1.x-q0.x; val uy=q1.y-q0.y
+        val vx=q2.x-q0.x; val vy=q2.y-q0.y
+        val aa=ux*ia+vx*ib; val cc=ux*ic+vx*id
+        val bb=uy*ia+vy*ib; val dd=uy*ic+vy*id
+        return Affine(aa,bb,cc,dd,q0.x-aa*p0.x-cc*p0.y,q0.y-bb*p0.x-dd*p0.y)
     }
 
-    return strokes.map { stroke ->
-        // Imagens importadas e preenchimentos mantêm a geometria atual nesta primeira versão.
-        if (stroke.image != null || stroke.fill != null || stroke.points.isEmpty()) stroke
-        else stroke.copy(points = stroke.points.map(::deform))
+    return strokes.mapIndexed { index, stroke ->
+        val item=items[index]
+        when {
+            stroke.image != null -> {
+                val t=localAffine(item)
+                if(t==null) stroke else stroke.copy(image=stroke.image.transformed(t))
+            }
+            stroke.fill != null -> {
+                val t=localAffine(item)
+                val fill=if(t==null) null else stroke.fill.transformed(t)
+                if(fill==null) stroke else stroke.copy(fill=fill)
+            }
+            item.pointOffset >= 0 && item.pointCount > 0 -> {
+                val points=ArrayList<Point>(item.pointCount)
+                repeat(item.pointCount) { n ->
+                    val k=(item.pointOffset+n)*2
+                    points.add(Point(deformed[k],deformed[k+1]))
+                }
+                stroke.copy(points=points)
+            }
+            else -> stroke
+        }
     }
 }
 
