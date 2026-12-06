@@ -182,7 +182,7 @@ internal class RigSession {
         manualBendSign = true
     }
 
-    fun setBranchMode(enabled: Boolean) {
+    fun updateBranchMode(enabled: Boolean) {
         branchMode = enabled
         if (enabled && parentCandidate < 0 && selected >= 0) {
             parentCandidate = selected
@@ -513,7 +513,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         }
         Text("ESTRUTURA DO ESQUELETO", style = StudioType.Caption.copy(color = StudioColors.Accent))
         RigBtn(if (r.branchMode) "Modo filial: ATIVO" else "Modo filial: desligado", wide, selected = r.branchMode) {
-            r.setBranchMode(!r.branchMode)
+            r.updateBranchMode(!r.branchMode)
         }
         RigBtn("Ponto de ligação: ${if (r.parentCandidateAtTip) "ponta" else "base C0"}", wide, enabled = r.parentCandidate >= 0) {
             r.toggleBranchAnchor(); r.version++
