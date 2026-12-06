@@ -32,10 +32,10 @@ inline std::vector<float> ellipse(float ax, float ay, float bx, float by, int st
     return o;
 }
 
-/** Fator de super-amostragem do laço (1..4), limitado por MAX_LIFT_PIXELS. */
+/** Fator de super-amostragem do laço (1..8), limitado por MAX_LIFT_PIXELS. */
 inline int supersample(int w, int h, float zoom) {
     const long long area = std::max(1LL, static_cast<long long>(w) * static_cast<long long>(h));
-    int k = std::clamp(static_cast<int>(std::ceil(zoom * 1.5f)), 2, 4);
+    int k = std::clamp(static_cast<int>(std::ceil(zoom * 1.5f)), 2, 8);
     while (k > 1 && area * k * k > MAX_LIFT_PIXELS) --k;
     return k;
 }
