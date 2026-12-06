@@ -404,7 +404,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         val hierarchy = NativeRig.nBoneTree(r.layer)
         if (hierarchy.isEmpty()) Text("Ainda não há ossos", style = StudioType.Caption)
         else {
-            val siblingCounts = HashMap<Int, Int>()
+            val siblingCounts = HashMap<String, Int>()
             var countIndex = 0
             while (countIndex + 2 < hierarchy.size) {
                 val parentId = hierarchy[countIndex + 1]
