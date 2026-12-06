@@ -16,6 +16,8 @@ data class BrushStroke(
     /** 0 = normal, 1 = só dentro do desenho existente, 2 = por trás do desenho existente. */
     val mode: Int = 0,
     val image: ImageData? = null,
+    /** Identidade estável do traço, preservada ao transformar e guardar/reabrir o projeto. */
+    val persistentId: Long = StrokeIdentity.next(),
 ) {
     /** Cache de renderização da UI. Não entra em equals/hashCode/copy. */
     var renderCache: Any? = null
