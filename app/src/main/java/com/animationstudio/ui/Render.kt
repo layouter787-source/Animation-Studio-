@@ -1395,7 +1395,6 @@ internal fun DrawScope.drawElements(
     useCache: Boolean,
     selected: Set<Int>? = null,
     selTransform: ((DrawTransform) -> Unit)? = null,
-    rigRevision: Int = 0,
 ) {
     fun one(i: Int) {
         val s = strokes[i]
@@ -1556,6 +1555,7 @@ internal fun DrawScope.drawFrameLayers(
     selLayerId: Long = -1L,
     selected: Set<Int>? = null,
     selTransform: ((DrawTransform) -> Unit)? = null,
+    rigRevision: Int = 0,
 ) {
     // Resolução da imagem em cache, em pixels por unidade da folha, e zoom a partir do qual ficaria pixelizada.
     val rasterScale = min(1f, RASTER_MAX_SIDE.toFloat() / max(sw, sh))
