@@ -88,6 +88,7 @@ public:
 
     /** IDs persistentes dos traços pertencentes ao elemento deformado por este rig. Vazio = rig legado, camada inteira. */
     const std::vector<int64_t>& targetStrokeIds() const { return targetStrokeIds_; }
+    bool hasExplicitTarget() const { return targetExplicit_; }
     bool setTargetStrokeIds(const std::vector<int64_t>& ids) {
         if (ids.size() > 200000) return false;
         std::vector<int64_t> clean = ids;
@@ -95,6 +96,7 @@ public:
         std::sort(clean.begin(), clean.end());
         if (std::adjacent_find(clean.begin(), clean.end()) != clean.end()) return false;
         targetStrokeIds_.swap(clean);
+        targetExplicit_ = true;
         return true;
     }
 
@@ -404,6 +406,7 @@ public:
         std::ostringstream o;
         o << "RIG4\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
         for (int64_t id : targetStrokeIds_) o << "S " << id << "\n";
+        o << "T " << (targetExplicit_ ? 1 : 0) << "\n";
         for (const auto& b : bones_)
             o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << ' ' << b.minRot << ' ' << b.maxRot << ' ' << b.influenceRadius << ' ' << (b.parentAtTip ? 1 : 0) << "\n";
         for (const auto& w : weights_) o << "W " << w.bone << ' ' << w.x << ' ' << w.y << ' ' << w.radius << ' ' << w.value << "\n";
@@ -452,6 +455,11 @@ public:
                 if (!v4 || !(l >> id) || id <= 0) return fail();
                 if (std::find(targetStrokeIds_.begin(), targetStrokeIds_.end(), id) != targetStrokeIds_.end()) return fail();
                 targetStrokeIds_.push_back(id);
+                targetExplicit_ = true; // RIG4 antigo com S é explicitamente associado, mesmo sem tag T.
+            } else if (tag == "T") {
+                int enabled;
+                if (!v4 || !(l >> enabled) || (enabled != 0 && enabled != 1)) return fail();
+                targetExplicit_ = enabled != 0;
             } else if (tag == "K") {
                 int bone, f; Key k;
                 if (!(l >> bone >> f >> k.rot >> k.tx >> k.ty) || find(bone) == nullptr || f < 0 || f >= frames_) return fail();
@@ -560,6 +568,7 @@ private:
     std::vector<Bone> bones_;
     std::vector<WeightStamp> weights_;
     std::vector<int64_t> targetStrokeIds_;
+    bool targetExplicit_ = false;
     std::map<int, std::map<int, Key>> keys_;
     std::vector<uint8_t> mesh_, drawn_, posed_;
     int posedCount_ = 0;
