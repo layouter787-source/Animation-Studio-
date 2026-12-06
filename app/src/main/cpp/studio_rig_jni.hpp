@@ -156,7 +156,7 @@ RFN(jboolean, nSolveIK)(JNIEnv*, jclass, jlong layer, jint endBone, jint frame, 
 }
 RFN(jintArray, nBoneTree)(JNIEnv* env, jclass, jlong layer) {
     std::vector<jint> out;
-    { RLOCK; for(const auto& b:g_rig.layer(layer)->bones()){out.push_back(b.id);out.push_back(b.parent);} }
+    { RLOCK; for(const auto& b:g_rig.layer(layer)->bones()){out.push_back(b.id);out.push_back(b.parent);out.push_back(b.parentAtTip ? 1 : 0);} }
     jintArray a=env->NewIntArray(static_cast<jsize>(out.size()));
     if(a && !out.empty())env->SetIntArrayRegion(a,0,static_cast<jsize>(out.size()),out.data());
     return a;
