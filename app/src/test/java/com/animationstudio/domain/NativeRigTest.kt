@@ -155,7 +155,7 @@ class NativeRigTest {
         assertEquals(movedTorso[1], bone(2, legRight)[1], 1e-3f)
 
         val saved = NativeRig.toText(layer)
-        assertTrue(saved.startsWith("RIG3\\n"))
+        assertTrue(saved.startsWith("RIG4\\n"))
         assertTrue(NativeRig.fromText(9021L, saved))
         NativeRig.nRemoveLayer(layer)
         val restoredPose = NativeRig.nPose(9021L, 2)
@@ -183,6 +183,26 @@ class NativeRigTest {
         assertFalse(NativeRig.fromText(9004L, "lixo"))
         assertEquals(0xFF9C27B0.toInt(), NativeRig.badgeColor(RigMode.RIGGED))
         NativeRig.nRemoveLayer(l); NativeRig.nRemoveLayer(9003L); NativeRig.nRemoveLayer(9004L)
+    }
+
+    @Test fun selectedElementStrokeTargetsPersistInRigText() {
+        val layer = 9030L
+        val restoredLayer = 9031L
+        NativeRig.nRemoveLayer(layer)
+        NativeRig.nRemoveLayer(restoredLayer)
+        NativeRig.nSetFrames(layer, 12)
+        val bone = NativeRig.addBoneWorld(layer, -1, "tronco", 0f, 0f, 0f, 40f)
+        assertTrue(bone > 0)
+        assertTrue(NativeRig.nSetTargetStrokes(layer, longArrayOf(501L, 503L, 502L)))
+        assertEquals(listOf(501L, 502L, 503L), NativeRig.nTargetStrokes(layer).toList())
+        assertFalse(NativeRig.nSetTargetStrokes(layer, longArrayOf(501L, 501L)))
+        val saved = NativeRig.toText(layer)
+        assertTrue(saved.startsWith("RIG4\\n"))
+        assertTrue(NativeRig.fromText(restoredLayer, saved))
+        assertEquals(listOf(501L, 502L, 503L), NativeRig.nTargetStrokes(restoredLayer).toList())
+        assertEquals(saved, NativeRig.toText(restoredLayer))
+        NativeRig.nRemoveLayer(layer)
+        NativeRig.nRemoveLayer(restoredLayer)
     }
 
     @Test fun screenEditing() {
