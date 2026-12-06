@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.animationstudio.domain.BrushStroke
 import com.animationstudio.domain.NativeSelect
+import com.animationstudio.domain.Lasso
 import com.animationstudio.domain.Point
 import com.animationstudio.domain.Project
 import com.animationstudio.domain.SelOp
@@ -42,8 +43,8 @@ internal class SelectionState {
         outline = FloatArray(0)
     }
 
-    /** Células por unidade da folha: 2 em folhas normais, 1 nas muito grandes (memória). */
-    fun gridK(sw: Int, sh: Int): Int = if (sw.toLong() * sh.toLong() <= 2_500_000L) 2 else 1
+    /** Resolução da máscara acompanha o zoom, limitada pelo orçamento de memória do motor. */
+    fun gridK(sw: Int, sh: Int, zoom: Float): Int = Lasso.supersample(sw, sh, zoom)
 
     fun contains(p: Point): Boolean {
         val m = mask ?: return false
@@ -73,8 +74,8 @@ internal class SelectionState {
     }
 
     /** Nova forma: laço (todos os pontos), retângulo ou elipse (primeiro e último ponto). */
-    fun applyShape(sw: Int, sh: Int, pts: List<Point>): Boolean {
-        val k = gridK(sw, sh)
+    fun applyShape(sw: Int, sh: Int, pts: List<Point>, zoom: Float = 1f): Boolean {
+        val k = gridK(sw, sh, zoom)
         val w = sw * k
         val h = sh * k
         val fresh = when (mode) {
@@ -96,8 +97,8 @@ internal class SelectionState {
     }
 
     /** Varinha mágica: seleciona a cor tocada, tal como está desenhada na camada [layerId] do frame atual. */
-    fun applyWand(project: Project, layerId: Long, sw: Int, sh: Int, p: Point): Boolean {
-        val k = gridK(sw, sh)
+    fun applyWand(project: Project, layerId: Long, sw: Int, sh: Int, p: Point, zoom: Float = 1f): Boolean {
+        val k = gridK(sw, sh, zoom)
         val w = sw * k
         val h = sh * k
         val px = renderLayerPixels(project, layerId, sw, sh, k) ?: return false
@@ -105,8 +106,8 @@ internal class SelectionState {
         return commit(fresh, w, h, k)
     }
 
-    fun selectAll(sw: Int, sh: Int): Boolean {
-        val k = gridK(sw, sh)
+    fun selectAll(sw: Int, sh: Int, zoom: Float = 1f): Boolean {
+        val k = gridK(sw, sh, zoom)
         val w = sw * k
         val h = sh * k
         return store(ByteArray(w * h) { 1 }, w, h, k)
