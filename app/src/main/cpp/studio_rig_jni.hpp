@@ -185,6 +185,12 @@ RFN(jlongArray, nTargetStrokes)(JNIEnv* env, jclass, jlong layer) {
     return out;
 }
 
+RFN(jboolean, nHasExplicitTarget)(JNIEnv*, jclass, jlong layer) {
+    RLOCK;
+    const auto* l = g_rig.layer(layer, false);
+    return l != nullptr && l->hasExplicitTarget() ? JNI_TRUE : JNI_FALSE;
+}
+
 /** Deforma uma lista plana de pontos x,y usando pesos, bind pose e pose atual do rig. */
 RFN(jfloatArray, nDeformPoints)(JNIEnv* env, jclass, jlong layer, jint frame, jfloatArray xy) {
     if (xy == nullptr) return nullptr;
