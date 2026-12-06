@@ -275,6 +275,39 @@ int main() {
         std::printf("com cache: %.4f us por chamada\n", per);
         assert(per < 20.0);
     }
+    // Ramificações reais: vários filhos podem ligar à ponta ou à base do mesmo osso.
+    {
+        LayerRig l; l.setFrameCount(8);
+        const int torso=l.addBoneWorld(-1,"tronco","",100,100,100,20);
+        const int armL=l.addBoneWorld(torso,"braço esquerdo","",0,0,55,20,true);
+        const int armR=l.addBoneWorld(torso,"braço direito","",0,0,145,20,true);
+        const int legL=l.addBoneWorld(torso,"perna esquerda","",0,0,75,170,false);
+        const int legR=l.addBoneWorld(torso,"perna direita","",0,0,125,170,false);
+        assert(torso>0 && armL>0 && armR>0 && legL>0 && legR>0);
+        auto p=l.pose(0,false);
+        auto world=[&](int id)->const World& { for(const auto& w:p) if(w.id==id) return w; std::abort(); };
+        assert(std::hypot(world(armL).x0-world(torso).x1,world(armL).y0-world(torso).y1)<1e-3f);
+        assert(std::hypot(world(armR).x0-world(torso).x1,world(armR).y0-world(torso).y1)<1e-3f);
+        assert(std::hypot(world(legL).x0-world(torso).x0,world(legL).y0-world(torso).y0)<1e-3f);
+        assert(std::hypot(world(legR).x0-world(torso).x0,world(legR).y0-world(torso).y0)<1e-3f);
+        assert(l.setParent(legR,torso,false));
+        assert(!l.setParent(torso,legR,true));
+        assert(l.poseDrag(torso,2,180,100));
+        p=l.pose(2);
+        const World *t=nullptr,*ll=nullptr,*rr=nullptr;
+        for(const auto& w:p){if(w.id==torso)t=&w;if(w.id==legL)ll=&w;if(w.id==legR)rr=&w;}
+        assert(t&&ll&&rr);
+        assert(std::hypot(ll->x0-t->x0,ll->y0-t->y0)<1e-3f);
+        assert(std::hypot(rr->x0-t->x0,rr->y0-t->y0)<1e-3f);
+        const std::string saved=l.toText();
+        LayerRig restored; assert(restored.fromText(saved));
+        assert(restored.toText()==saved);
+        const auto restoredPose=restored.pose(2);
+        const World* restoredTorso=nullptr; const World* restoredLeg=nullptr;
+        for(const auto& w:restoredPose){if(w.id==torso)restoredTorso=&w;if(w.id==legL)restoredLeg=&w;}
+        assert(restoredTorso&&restoredLeg);
+        assert(std::hypot(restoredLeg->x0-restoredTorso->x0,restoredLeg->y0-restoredTorso->y0)<1e-3f);
+    }
     // Rig avançado: limites, hierarquia, reordenação e IK de dois segmentos.
     {
         LayerRig l; l.setFrameCount(12);
