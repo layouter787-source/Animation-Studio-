@@ -133,12 +133,12 @@ internal class RigSession {
         val tree = NativeRig.nBoneTree(layer)
         var rootBone = -1
         var i = 0
-        while (i + 1 < tree.size) {
+        while (i + 2 < tree.size) {
             if (tree[i] == endBone) {
                 rootBone = tree[i + 1]
                 break
             }
-            i += 2
+            i += 3
         }
         if (rootBone < 0) return
 
@@ -274,9 +274,9 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
     val parents = HashMap<Int, Int>()
     val tree = NativeRig.nBoneTree(r.layer)
     var ti = 0
-    while (ti + 1 < tree.size) {
+    while (ti + 2 < tree.size) {
         parents[tree[ti]] = tree[ti + 1]
-        ti += 2
+        ti += 3
     }
     val pose = NativeRig.nPose(r.layer, frame)
     var i = 0
@@ -406,22 +406,26 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         else {
             val siblingCounts = HashMap<Int, Int>()
             var countIndex = 0
-            while (countIndex + 1 < hierarchy.size) {
+            while (countIndex + 2 < hierarchy.size) {
                 val parentId = hierarchy[countIndex + 1]
-                siblingCounts[parentId] = (siblingCounts[parentId] ?: 0) + 1
-                countIndex += 2
+                val atTip = hierarchy[countIndex + 2] != 0
+                val key = "$parentId:$atTip"
+                siblingCounts[key] = (siblingCounts[key] ?: 0) + 1
+                countIndex += 3
             }
             var index = 0
-            while (index + 1 < hierarchy.size) {
+            while (index + 2 < hierarchy.size) {
                 val id = hierarchy[index]
                 val parent = hierarchy[index + 1]
-                val kind = if (parent < 0) "C0 · RAIZ" else if ((siblingCounts[parent] ?: 0) > 1) "C2 · FILIAL" else "C1 · ARTICULAÇÃO"
+                val atTip = hierarchy[index + 2] != 0
+                val siblingKey = "$parent:$atTip"
+                val kind = if (parent < 0) "C0 · RAIZ" else if ((siblingCounts[siblingKey] ?: 0) > 1) "C2 · FILIAL" else "C1 · ARTICULAÇÃO"
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     RigBtn("$kind  #$id", Modifier.weight(1f), selected = r.parentCandidate == id) { r.parentCandidate = id; r.parentCandidateAtTip = true; r.selected = id; r.version++ }
                     RigBtn("↑", enabled = true) { NativeRig.nMoveBone(r.layer, id, -1); r.version++; rigUi.rev++ }
                     RigBtn("↓", enabled = true) { NativeRig.nMoveBone(r.layer, id, 1); r.version++; rigUi.rev++ }
                 }
-                index += 2
+                index += 3
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -429,7 +433,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 r.selected = r.parentCandidate; r.version++
             }
             RigBtn("Tornar raiz", Modifier.weight(1f), enabled = r.selected >= 0) {
-                if (NativeRig.nSetParent(r.layer, r.selected, -1)) { r.version++; rigUi.rev++ }
+                if (NativeRig.nSetParent(r.layer, r.selected, -1, true)) { r.version++; rigUi.rev++ }
             }
         }
         RigBtn("Definir #${r.parentCandidate} como pai", wide, enabled = r.selected >= 0 && r.parentCandidate >= 0 && r.selected != r.parentCandidate) {
