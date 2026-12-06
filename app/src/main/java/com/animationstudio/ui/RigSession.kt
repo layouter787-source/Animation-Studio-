@@ -517,7 +517,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             RigTool.POSE -> Text("Arraste uma articulação para ajustar a pose.", style = StudioType.Caption, modifier = wide)
             RigTool.IK -> {
                 Text("Arraste a ponta do osso terminal.", style = StudioType.Caption, modifier = wide)
-                RigBtn(if (r.bendSign > 0) "Inverter lado da dobra" else "Inverter lado da dobra", wide) { r.toggleBendDirection() }
+                RigBtn(if (r.bendSign > 0) "Dobra: lado A" else "Dobra: lado B", wide) { r.toggleBendDirection() }
             }
             RigTool.WEIGHT -> Text("Pinte para ajustar a influência do osso.", style = StudioType.Caption, modifier = wide)
         }
