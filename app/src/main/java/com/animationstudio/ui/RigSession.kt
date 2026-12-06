@@ -50,7 +50,7 @@ enum class RigTool { BONE, POSE, WEIGHT, IK }
 /**
  * Sessão de rigging do layer ativo. Os ossos, as poses e os keyframes vivem no motor C++ (NativeRig); aqui só há o estado do
  * ecrã: ferramenta, osso selecionado e o osso que está a ser arrastado. Coordenadas em unidades da folha.
- * Nota: ainda não deforma o desenho a partir dos ossos; os keyframes alimentam a deteção Traditional/Rigged/Hybrid.
+ * A deformação dos traços, preenchimentos e imagens usa o skinning nativo C++; esta classe gere apenas interação e estado visual.
  */
 @Stable
 internal class RigSession {

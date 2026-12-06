@@ -61,7 +61,7 @@ inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>
             for(size_t b=0;b<nb;++b) weights[b]=std::max(weights[b],painted[b]*4.f);
         }
         for(float w:weights) total+=w;
-        if(total<1e-8f){weights.assign(nb,0.f);weights[0]=1.f;total=1.f;}
+        if(total<1e-8f){out[i]=p;continue;}
         float x=0.f,y=0.f;
         for(size_t b=0;b<nb;++b){
             const float w=weights[b]/total;
