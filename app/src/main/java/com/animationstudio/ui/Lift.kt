@@ -32,7 +32,7 @@ internal class LiftResult(val image: ImageData, val eraser: BrushStroke)
 
 /**
  * Renderiza os traços da camada à escala [k] (píxeis por unidade da folha) na caixa (x0, y0, mw/k, mh/k) da folha.
- * O desenho da camada é vetorial, por isso a seleção é renderizada a 2 a 4 píxeis por unidade, e não a 1×.
+ * O desenho da camada é vetorial, por isso a seleção é renderizada a 2 a 8 píxeis por unidade, e não a 1×.
  */
 private fun renderLayerBox(
     strokes: List<BrushStroke>, sw: Int, sh: Int, x0: Int, y0: Int, mw: Int, mh: Int, k: Int,
