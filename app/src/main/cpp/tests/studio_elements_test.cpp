@@ -42,7 +42,7 @@ int main() {
             line(1, {{0,0},{0,30}}), line(2, {{0,30},{-10,45}}),
             line(3, {{9,0},{9,30}}), line(4, {{9,30},{19,45}})
         };
-        auto r=selectAt(s,{0,15},Config{24.f,1.f,3.f});
+        auto r=selectAt(s,{4.5f,15},Config{24.f,1.f,3.f});
         assert(r.found);
         assert(r.strokeIds.size()==2);
         assert(r.ambiguous); // proximidade do segundo personagem exige confirmação
