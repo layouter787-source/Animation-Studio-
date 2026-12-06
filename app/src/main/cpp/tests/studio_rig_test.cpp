@@ -292,7 +292,7 @@ int main() {
         assert(std::hypot(world(legR).x0-world(torso).x0,world(legR).y0-world(torso).y0)<1e-3f);
         assert(l.setParent(legR,torso,false));
         assert(!l.setParent(torso,legR,true));
-        assert(l.poseDrag(torso,2,180,100));
+        assert(l.poseDrag(torso,2,100,180));
         p=l.pose(2);
         const World *t=nullptr,*ll=nullptr,*rr=nullptr;
         for(const auto& w:p){if(w.id==torso)t=&w;if(w.id==legL)ll=&w;if(w.id==legR)rr=&w;}
