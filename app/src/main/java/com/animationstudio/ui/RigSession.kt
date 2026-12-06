@@ -437,7 +437,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn(
                 "Elemento", Modifier.weight(1f), selected = r.tool == RigTool.ELEMENT,
-                enabled = r.selectedStrokeIds.isEmpty() || !NativeRig.nHasBones(r.layer),
+                enabled = true,
             ) { r.tool = RigTool.ELEMENT }
             RigBtn("Osso", Modifier.weight(1f), selected = r.tool == RigTool.BONE, enabled = r.selectedStrokeIds.isNotEmpty() || NativeRig.nHasBones(r.layer)) { r.tool = RigTool.BONE }
         }
