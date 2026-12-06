@@ -253,8 +253,12 @@ val testNativeSkin by tasks.registering(Exec::class) {
     )
 }
 
-tasks.named("testDebugUnitTest") {
-    dependsOn(testNativeRig, testNativeSkin)
+// O Android regista testDebugUnitTest durante a configuração das variantes; usar configureEach
+// evita tentar resolver o nome antes de o plugin criar a tarefa.
+tasks.configureEach {
+    if (name == "testDebugUnitTest") {
+        dependsOn(testNativeRig, testNativeSkin)
+    }
 }
 
 
