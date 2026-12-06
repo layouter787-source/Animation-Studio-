@@ -41,7 +41,7 @@ class ProjectJsonTest {
         val decoded = ProjectJson.decode(ProjectJson.encode(meta, p))
         assertNotNull(decoded)
         val restored = decoded!!.second.layers.first { it.id == l }
-            .drawingAt(decoded.second.currentFrameId())!!.strokes.single()
+            .drawingAt(decoded.second.currentFrameId)!!.strokes.single()
         assertEquals(original.persistentId, restored.persistentId)
     }
 
