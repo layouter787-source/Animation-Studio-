@@ -1466,10 +1466,16 @@ internal fun densifyRigPolyline(
  */
 private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame: Int): List<BrushStroke> {
     if (strokes.isEmpty() || !NativeRig.nHasBones(layerId)) return strokes
+    // Um rig com alvo explícito só deforma os traços desse elemento; IDs vazios mantêm compatibilidade com rigs antigos.
+    val targetIds = NativeRig.nTargetStrokes(layerId).toSet()
+    val sourceIndices = if (targetIds.isEmpty()) strokes.indices.toList()
+        else strokes.indices.filter { strokes[it].persistentId in targetIds }
+    if (sourceIndices.isEmpty()) return strokes
+    val sourceStrokes = sourceIndices.map { strokes[it] }
     data class WarpItem(val pointOffset: Int, val pointCount: Int, val anchors: List<Point>?)
     val items = ArrayList<WarpItem>(strokes.size)
     val flat = ArrayList<Float>()
-    for (stroke in strokes) {
+    for (stroke in sourceStrokes) {
         when {
             stroke.image != null -> {
                 val c = stroke.image.corners()
@@ -1520,7 +1526,7 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
         return Affine(aa,bb,cc,dd,q0.x-aa*p0.x-cc*p0.y,q0.y-bb*p0.x-dd*p0.y)
     }
 
-    return strokes.mapIndexed { index, stroke ->
+    val deformedSelected = sourceStrokes.mapIndexed { index, stroke ->
         val item=items[index]
         when {
             stroke.image != null -> {
@@ -1543,6 +1549,9 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
             else -> stroke
         }
     }
+    val result = strokes.toMutableList()
+    for (i in sourceIndices.indices) result[sourceIndices[i]] = deformedSelected[i]
+    return result
 }
 
 /**
