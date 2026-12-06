@@ -165,6 +165,23 @@ internal class RigSession {
 internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
     @Suppress("UNUSED_VARIABLE")
     val v = r.version
+
+    // Onion skin do esqueleto: poses dos frames vizinhos aparecem discretamente atrás da pose atual.
+    fun drawGhost(at: Int, tint: Color) {
+        if (at < 0) return
+        val ghost = NativeRig.nPose(r.layer, at)
+        var g = 0
+        while (g + 4 < ghost.size) {
+            val a = Offset(ghost[g + 1], ghost[g + 2])
+            val b = Offset(ghost[g + 3], ghost[g + 4])
+            drawLine(tint, a, b, strokeWidth = 2f / scale)
+            drawCircle(tint, 3f / scale, b)
+            g += 5
+        }
+    }
+    drawGhost(frame - 1, Color(0xFFFF6B6B).copy(alpha = 0.28f))
+    drawGhost(frame + 1, Color(0xFF54C7A2).copy(alpha = 0.28f))
+
     val pose = NativeRig.nPose(r.layer, frame)
     var i = 0
     while (i + 4 < pose.size) {
