@@ -111,15 +111,13 @@ class NativeRigTest {
         assertTrue(upper > 0 && lower > 0)
 
         val hit = NativeRig.nHit(layer, 0, 100f, 0f, 8f)
-        assertEquals(lower, hit[0])
-        assertEquals(2, hit[1])
-        val before = NativeRig.nPose(layer, 0)
-        assertTrue(NativeRig.nPoseShift(layer, lower, 1, 12f, 5f))
+        assertEquals(upper, hit[0])
+        assertEquals(1, hit[1])
+        assertTrue(NativeRig.nPoseDrag(layer, upper, 1, 0f, 100f))
         val after = NativeRig.nPose(layer, 1)
-        assertEquals(before[3], after[3], 1e-3f)
-        assertEquals(before[4], after[4], 1e-3f)
-        assertEquals(before[6] + 12f, after[6], 1e-3f)
-        assertEquals(before[7] + 5f, after[7], 1e-3f)
+        // A articulação acompanha a ponta do pai: não pode aparecer um intervalo entre os ossos.
+        assertEquals(after[3], after[6], 1e-3f)
+        assertEquals(after[4], after[7], 1e-3f)
         NativeRig.nRemoveLayer(layer)
     }
 

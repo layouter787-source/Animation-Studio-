@@ -189,7 +189,7 @@ int main() {
         const auto mid = l.pose(5)[0];
         assert(mid.y1 < 100.f - 1.f && mid.y1 > 0.f + 1.f);
         // seleção: ponta tem prioridade; corpo; longe = nada
-        auto h = l.hit(7, 200, 100, 8);   assert(h.first == c && h.second == 2);  // pivô do filho no nó partilhado
+        auto h = l.hit(7, 200, 100, 8);   assert(h.first == a && h.second == 1);  // ponta do pai controla a articulação partilhada
         h = l.hit(7, 150, 100, 8);        assert(h.first == a && h.second == 0);
         h = l.hit(7, 500, 500, 8);        assert(h.first == -1);
         assert(!l.poseDrag(99, 0, 0, 0) && !l.poseDrag(a, 99, 0, 0));
@@ -244,13 +244,13 @@ int main() {
         const int lower=l.addBoneWorld(upper,"lower","",100,0,100,60);
         assert(upper>0 && lower>0);
         const auto h=l.hit(0,100,0,8);
-        assert(h.first==lower && h.second==2);
+        assert(h.first==upper && h.second==1);  // a junta é controlada pela ponta do pai
         const auto before=l.pose(0);
-        assert(l.poseShift(lower,1,12,5));
+        assert(l.poseDrag(upper,1,0,100));
         const auto after=l.pose(1);
-        assert(std::fabs(after[0].x1-before[0].x1)<1e-3f);
-        assert(std::fabs(after[1].x0-before[1].x0-12.f)<1e-3f);
-        assert(std::fabs(after[1].y0-before[1].y0-5.f)<1e-3f);
+        assert(std::fabs(after[0].x1-after[1].x0)<1e-3f);
+        assert(std::fabs(after[0].y1-after[1].y0)<1e-3f);
+        assert(std::fabs(after[1].x0-before[1].x0)>1.f || std::fabs(after[1].y0-before[1].y0)>1.f);
     }
     // desempenho (3.6 / 3.10): projeto grande, detecção completa < 8 ms; cache é quase instantânea
     {

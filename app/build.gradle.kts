@@ -222,6 +222,41 @@ tasks.withType<Test>().configureEach {
     dependsOn(buildHostStudio)
     systemProperty("studio.native.path", layout.buildDirectory.file("host/libstudio_host.so").get().asFile.absolutePath)
 }
+/**
+ * Os testes C++ do rig e do skinning eram ficheiros autónomos e não faziam parte
+ * da tarefa JVM. Compilá-los e executá-los no CI faz com que as regressões de IK,
+ * articulações e deformação sejam realmente verificadas em cada alteração.
+ */
+val testNativeRig by tasks.registering(Exec::class) {
+    val source = file("src/main/cpp/tests/studio_rig_test.cpp")
+    val executable = layout.buildDirectory.file("native-tests/studio_rig_test")
+    inputs.file(source)
+    inputs.file(file("src/main/cpp/studio_rig.hpp"))
+    outputs.file(executable)
+    doFirst { executable.get().asFile.parentFile.mkdirs() }
+    commandLine(
+        "bash", "-lc",
+        "g++ -std=c++17 -O1 '${source.absolutePath}' -o '${executable.get().asFile.absolutePath}' && '${executable.get().asFile.absolutePath}'",
+    )
+}
+
+val testNativeSkin by tasks.registering(Exec::class) {
+    val source = file("src/main/cpp/tests/studio_skin_test.cpp")
+    val executable = layout.buildDirectory.file("native-tests/studio_skin_test")
+    inputs.file(source)
+    inputs.files(file("src/main/cpp/studio_skin.hpp"), file("src/main/cpp/studio_rig.hpp"), file("src/main/cpp/studio_mesh.hpp"))
+    outputs.file(executable)
+    doFirst { executable.get().asFile.parentFile.mkdirs() }
+    commandLine(
+        "bash", "-lc",
+        "g++ -std=c++17 -O1 '${source.absolutePath}' -o '${executable.get().asFile.absolutePath}' && '${executable.get().asFile.absolutePath}'",
+    )
+}
+
+tasks.named("testDebugUnitTest") {
+    dependsOn(testNativeRig, testNativeSkin)
+}
+
 
 tasks.named("preBuild") {
     dependsOn(generateLauncherIcon)

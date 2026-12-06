@@ -312,12 +312,19 @@ public:
         std::pair<int, int> best{-1, 0};
         float bestD = tol;
         for (const World& w : pose(f)) {
-            // Cada osso tem um pivô/base manipulável, não apenas os ossos raiz.
-            // Num nó partilhado, a base do filho tem prioridade sobre a ponta do pai.
-            const float db = std::hypot(x - w.x0, y - w.y0);
-            if (db <= bestD) { bestD = db; best = {w.id, 2}; continue; }
+            const Bone* bone = find(w.id);
+            // C0 é o pivô principal da raiz. As articulações intermédias pertencem
+            // à ponta do osso pai, para que o filho continue ligado ao mesmo nó.
+            if (bone != nullptr && bone->parent == -1) {
+                const float db = std::hypot(x - w.x0, y - w.y0);
+                if (db < bestD || (best.first < 0 && db <= bestD)) {
+                    bestD = db; best = {w.id, 2}; continue;
+                }
+            }
             const float dt = std::hypot(x - w.x1, y - w.y1);
-            if (dt <= bestD) { bestD = dt; best = {w.id, 1}; continue; }
+            if (dt < bestD || (best.first < 0 && dt <= bestD)) {
+                bestD = dt; best = {w.id, 1}; continue;
+            }
             const float vx = w.x1 - w.x0, vy = w.y1 - w.y0, l2 = vx * vx + vy * vy;
             float t = l2 > 0 ? ((x - w.x0) * vx + (y - w.y0) * vy) / l2 : 0.f;
             t = std::max(0.f, std::min(1.f, t));

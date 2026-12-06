@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.animationstudio.domain.NativeRig
 import com.animationstudio.domain.Point
+import kotlin.math.abs
 import kotlin.math.hypot
 
 enum class RigTool { BONE, POSE, WEIGHT, IK }
@@ -50,7 +51,7 @@ enum class RigTool { BONE, POSE, WEIGHT, IK }
 /**
  * Sessão de rigging do layer ativo. Os ossos, as poses e os keyframes vivem no motor C++ (NativeRig); aqui só há o estado do
  * ecrã: ferramenta, osso selecionado e o osso que está a ser arrastado. Coordenadas em unidades da folha.
- * Nota: ainda não deforma o desenho a partir dos ossos; os keyframes alimentam a deteção Traditional/Rigged/Hybrid.
+ * As poses, o IK e a deformação do desenho são calculados no motor nativo; aqui fica apenas o estado dos controlos.
  */
 @Stable
 internal class RigSession {
@@ -64,6 +65,7 @@ internal class RigSession {
     var weightRadius by mutableStateOf(42f)
     var weightValue by mutableStateOf(1f)
     var bendSign by mutableIntStateOf(1)
+    private var manualBendSign = false
     var parentCandidate by mutableIntStateOf(-1)
     private var counter = 0
     private var dragBone = -1
@@ -76,6 +78,8 @@ internal class RigSession {
         layer = st.activeLayerId
         NativeRig.nSetFrames(layer, st.project.frameCount)
         selected = -1
+        bendSign = 1
+        manualBendSign = false
         dragFrom = null
         dragTo = null
         active = true
@@ -97,6 +101,7 @@ internal class RigSession {
         } else if (tool == RigTool.IK) {
             if (h[0] >= 0) selected = h[0]
             dragBone = selected
+            if (dragBone >= 0 && !manualBendSign) preserveCurrentBendSide(dragBone, f)
             lastP = p
         } else if (tool == RigTool.POSE) {
             dragBone = h[0]
@@ -110,6 +115,46 @@ internal class RigSession {
             dragFrom = p
             dragTo = p
         }
+    }
+
+    /**
+     * Mantém o lado da dobra já visível quando se inicia uma nova operação IK.
+     * Só escolhe automaticamente quando o utilizador ainda não forçou um lado.
+     */
+    private fun preserveCurrentBendSide(endBone: Int, frame: Int) {
+        val tree = NativeRig.nBoneTree(layer)
+        var rootBone = -1
+        var i = 0
+        while (i + 1 < tree.size) {
+            if (tree[i] == endBone) {
+                rootBone = tree[i + 1]
+                break
+            }
+            i += 2
+        }
+        if (rootBone < 0) return
+
+        val pose = NativeRig.nPose(layer, frame)
+        fun worldOf(id: Int): FloatArray? {
+            var at = 0
+            while (at + 4 < pose.size) {
+                if (pose[at].toInt() == id) return pose.copyOfRange(at + 1, at + 5)
+                at += 5
+            }
+            return null
+        }
+        val root = worldOf(rootBone) ?: return
+        val end = worldOf(endBone) ?: return
+        val targetX = end[2]
+        val targetY = end[3]
+        val cross = (targetX - root[0]) * (root[3] - root[1]) -
+            (targetY - root[1]) * (root[2] - root[0])
+        if (abs(cross) > 1f) bendSign = if (cross < 0f) 1 else -1
+    }
+
+    fun toggleBendDirection() {
+        bendSign *= -1
+        manualBendSign = true
     }
 
     fun move(p: Point, st: EditorState, rigUi: RigUi) {
@@ -203,6 +248,13 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
     drawGhost(frame - 1, Color(0xFFFF6B6B).copy(alpha = 0.28f))
     drawGhost(frame + 1, Color(0xFF54C7A2).copy(alpha = 0.28f))
 
+    val parents = HashMap<Int, Int>()
+    val tree = NativeRig.nBoneTree(r.layer)
+    var ti = 0
+    while (ti + 1 < tree.size) {
+        parents[tree[ti]] = tree[ti + 1]
+        ti += 2
+    }
     val pose = NativeRig.nPose(r.layer, frame)
     var i = 0
     while (i + 4 < pose.size) {
@@ -211,11 +263,19 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
         val b = Offset(pose[i + 3], pose[i + 4])
         val sel = id == r.selected
         val col = if (sel) Color(0xFF3DA5FF) else Color(0xFFFFB74D)
-        drawLine(Color.Black.copy(alpha = 0.5f), a, b, strokeWidth = 5f / scale)
-        drawLine(col, a, b, strokeWidth = 3f / scale)
-        drawCircle(Color.White, 4f / scale, a)
-        drawCircle(col, 5.5f / scale, b)
-        drawCircle(Color.White, 5.5f / scale, b, style = Stroke(1.5f / scale))
+        drawLine(Color.Black.copy(alpha = 0.58f), a, b, strokeWidth = 6f / scale)
+        drawLine(col, a, b, strokeWidth = 3.5f / scale)
+
+        // C0 é o pivô da raiz. Cada articulação seguinte é desenhada uma só vez
+        // na ponta do osso pai, evitando anéis duplicados sobre o mesmo nó.
+        if (parents[id] == -1) {
+            drawCircle(Color.Black.copy(alpha = 0.65f), 9f / scale, a)
+            drawCircle(Color.White, 6.5f / scale, a, style = Stroke(1.7f / scale))
+            drawCircle(col, 2.2f / scale, a)
+        }
+        drawCircle(Color.Black.copy(alpha = 0.65f), 8f / scale, b)
+        drawCircle(col, 6.2f / scale, b)
+        drawCircle(Color.White, 6.2f / scale, b, style = Stroke(1.5f / scale))
         i += 5
     }
     val f = r.dragFrom
@@ -298,8 +358,8 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             RigBtn("Limpar pesos deste osso", wide) { NativeRig.nClearWeights(r.layer, r.selected); r.version++; rigUi.rev++ }
         }
         if (r.tool == RigTool.IK) {
-            Text("Arraste o osso terminal para mover o alvo IK", style = StudioType.Caption)
-            RigBtn(if (r.bendSign > 0) "Dobra: + lado" else "Dobra: - lado", wide) { r.bendSign *= -1 }
+            Text("Arraste a ponta do osso terminal. O rig conserva o lado da dobra atual.", style = StudioType.Caption)
+            RigBtn(if (r.bendSign > 0) "Dobra: lado A" else "Dobra: lado B", wide) { r.toggleBendDirection() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Limites ±90°", Modifier.weight(1f), enabled = r.selected >= 0) {
@@ -341,7 +401,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             if (r.tool == RigTool.BONE) {
                 if (r.selected >= 0) "Arraste para criar um osso ligado ao osso selecionado. Toque no vazio para largar a seleção (osso raiz)."
                 else "Arraste no desenho para criar um osso raiz. Depois cada osso novo liga-se ao selecionado."
-            } else if (r.tool == RigTool.POSE) "Arraste um osso para o rodar; a base de um osso raiz move-o. Cada pose fica guardada no frame atual."
+            } else if (r.tool == RigTool.POSE) "Arraste a ponta ou o corpo para rodar o osso. Arraste C0 para mover a cadeia inteira; as articulações mantêm-se ligadas."
             else if (r.tool == RigTool.WEIGHT) "Pinte sobre o desenho para aumentar a influência do osso selecionado. Os pesos são usados pelo motor nativo."
             else "Arraste a ponta do osso terminal para resolver a cadeia IK de dois segmentos.",
             style = StudioType.Caption, modifier = wide,
