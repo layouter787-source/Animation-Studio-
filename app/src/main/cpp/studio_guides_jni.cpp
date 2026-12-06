@@ -90,5 +90,8 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
 // ---- motor híbrido Traditional/Rigged/Hybrid (objeto Kotlin NativeRig; ver studio_rig.hpp) ----
 #include "studio_rig_jni.hpp"
 
+// ---- Smart Element Selection (objeto Kotlin NativeSmartElements; ver studio_elements.hpp) ----
+#include "studio_elements_jni.hpp"
+
 // ---- ferramenta Mesh: Draw / Generate / Smudge / Cut (objeto Kotlin NativeMesh; ver studio_mesh.hpp) ----
 #include "studio_mesh_jni.hpp"
