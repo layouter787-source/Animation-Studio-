@@ -10,6 +10,7 @@ import com.animationstudio.domain.Layer
 import com.animationstudio.domain.LayerKind
 import com.animationstudio.domain.Point
 import com.animationstudio.domain.Project
+import com.animationstudio.domain.StrokeIdentity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -83,6 +84,7 @@ object ProjectJson {
     private fun encodeStroke(s: BrushStroke): JSONObject {
         val so = JSONObject()
         so.put("c", s.colorArgb)
+        so.put("sid", s.persistentId)
         so.put("w", s.width.toDouble())
         so.put("e", s.erase)
         so.put("t", s.taper.toDouble())
@@ -168,6 +170,7 @@ object ProjectJson {
                 ),
             )
         }
+        val persistentId = if (so.has("sid")) StrokeIdentity.restore(so.getLong("sid")) else StrokeIdentity.next()
         return BrushStroke(
             points = pts,
             colorArgb = so.getInt("c"),
@@ -179,6 +182,7 @@ object ProjectJson {
             brush = if (so.has("b")) so.getString("b") else "",
             mode = if (so.has("m")) so.getInt("m") else 0,
             image = image,
+            persistentId = persistentId,
         )
     }
 
