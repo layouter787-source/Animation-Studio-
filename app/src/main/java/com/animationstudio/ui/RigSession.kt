@@ -125,6 +125,18 @@ internal class RigSession {
         if (selected >= 0 && NativeRig.nRemoveKey(layer, selected, st.project.currentFrame)) bump(rigUi)
     }
 
+    /** Guarda a pose atual de todos os ossos como keyframe neste frame (o frame passa a contar como pose completa). */
+    fun keyAll(st: EditorState, rigUi: RigUi) {
+        val f = st.project.currentFrame
+        val pose = NativeRig.nPose(layer, f)
+        var i = 0
+        while (i + 4 < pose.size) {
+            NativeRig.nPoseDrag(layer, pose[i].toInt(), f, pose[i + 3], pose[i + 4])
+            i += 5
+        }
+        bump(rigUi)
+    }
+
     fun hasKeyHere(st: EditorState): Boolean {
         @Suppress("UNUSED_VARIABLE")
         val v = version
@@ -219,13 +231,14 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         }
         Text(
             if (r.tool == RigTool.BONE) "Arraste no desenho para criar um osso. Comece na ponta de outro para o ligar."
-            else "Arraste um osso para o rodar. Cada pose fica guardada no frame atual.",
+            else "Arraste um osso para o rodar. Cada pose fica guardada no frame atual. Para deformar o desenho: Malha > Pose dos ossos.",
             style = StudioType.Caption, modifier = wide,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Apagar osso", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(rigUi) }
             RigBtn("Tirar key", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
         }
+        RigBtn("Key em todos os ossos", wide) { r.keyAll(st, rigUi); toast("Pose guardada neste frame") }
         RigBtn("Modo: ${rigUi.label()}", wide) { toast(rigUi.cycle(st.activeLayerId)) }
         RigBtn("Fechar", wide, selected = true) { r.close() }
     }

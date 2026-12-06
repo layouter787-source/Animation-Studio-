@@ -255,6 +255,23 @@ internal class MeshSession {
         }
     }
 
+    /** Skinning: a malha toma a pose que os ossos do layer têm no frame onde a sessão começou (ver Rigging). */
+    fun poseFromBones(toast: (String) -> Unit) {
+        val sc = scope ?: return
+        if (!active || busy) return
+        if (!hasMesh) { toast("Gere a malha primeiro"); return }
+        busy = true
+        sc.launch {
+            val ok = withContext(Dispatchers.Default) { NativeMesh.nSkin(key, frameIndex) }
+            if (!ok) toast("Crie ossos no Rigging primeiro")
+            else {
+                refresh()
+                requestRender()
+            }
+            busy = false
+        }
+    }
+
     fun resetDeformation() {
         if (!hasMesh) return
         NativeMesh.nReset(key)
@@ -510,7 +527,7 @@ private fun MeshSlider(label: String, value: Float, range: ClosedFloatingPointRa
 
 /** Painel da malha: ferramentas (Desenhar, Esfumar, Cortar), Gerar malha, espaçamento, tamanho, força, Repor, Cancelar e Aplicar. */
 @Composable
-internal fun MeshPanel(m: MeshSession) {
+internal fun MeshPanel(m: MeshSession, toast: (String) -> Unit) {
     val gap = StudioDims.Gap
     Column(
         Modifier.width(StudioDims.PanelWidth + 56.dp).studioCard(12.dp).padding(StudioDims.Pad),
@@ -524,6 +541,7 @@ internal fun MeshPanel(m: MeshSession) {
             MeshButton("Cortar", Modifier.weight(1f), selected = m.tool == MeshTool.CUT) { m.tool = MeshTool.CUT }
         }
         MeshButton("Gerar malha", Modifier.width(StudioDims.PanelWidth + 40.dp), enabled = !m.busy) { m.generate() }
+        MeshButton("Pose dos ossos", Modifier.width(StudioDims.PanelWidth + 40.dp), enabled = m.hasMesh && !m.busy) { m.poseFromBones(toast) }
         MeshSlider("ESPAÇAMENTO", m.spacing, 10f..80f, "${m.spacing.toInt()}") { m.spacing = it }
         if (m.tool == MeshTool.SMUDGE) {
             MeshSlider("TAMANHO", m.radius, 15f..250f, "${m.radius.toInt()}") { m.radius = it }
