@@ -334,7 +334,7 @@ int main() {
         LayerRig legacy; assert(legacy.fromText("RIG1\nF 2\nB 1 -1 0 0 0 10 root ~\n"));
         assert(legacy.hasBones());                    // compatibilidade com projetos RIG1 antigos
         LayerRig legacy2;
-        assert(legacy2.fromText("RIG2\\nF 2\\nC -1\\nO -1\\nB 1 -1 0 0 0 10 root ~  -3.14159 3.14159 0\\n"));
+        assert(legacy2.fromText("RIG2\nF 2\nC -1\nO -1\nB 1 -1 0 0 0 10 root ~ -3.14159 3.14159 0\n"));
         assert(legacy2.hasBones() && legacy2.bones()[0].parentAtTip); // RIG2 mantém a ligação padrão à ponta
         l.removeBone(elbow);
         assert(l.weightStamps().empty());              // pesos órfãos são removidos
