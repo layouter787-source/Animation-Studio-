@@ -519,10 +519,11 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         }
         val snapshot = st.project
         val layerId = st.activeLayerId
+        val selectionZoom = st.view.scale
         st.busyLift = true
         scope.launch {
             val res = try {
-                withContext(Dispatchers.Default) { sel.lift(snapshot, layerId, sheetW, sheetH, st.view.scale) }
+                withContext(Dispatchers.Default) { sel.lift(snapshot, layerId, sheetW, sheetH, selectionZoom) }
             } catch (e: CancellationException) {
                 st.busyLift = false
                 throw e
