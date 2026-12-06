@@ -86,6 +86,18 @@ public:
     const std::vector<Bone>& bones() const { return bones_; }
     const std::vector<WeightStamp>& weightStamps() const { return weights_; }
 
+    /** IDs persistentes dos traços pertencentes ao elemento deformado por este rig. Vazio = rig legado, camada inteira. */
+    const std::vector<int64_t>& targetStrokeIds() const { return targetStrokeIds_; }
+    bool setTargetStrokeIds(const std::vector<int64_t>& ids) {
+        if (ids.size() > 200000) return false;
+        std::vector<int64_t> clean = ids;
+        for (int64_t id : clean) if (id <= 0) return false;
+        std::sort(clean.begin(), clean.end());
+        if (std::adjacent_find(clean.begin(), clean.end()) != clean.end()) return false;
+        targetStrokeIds_.swap(clean);
+        return true;
+    }
+
     bool setParent(int id, int parent, bool parentAtTip = true) {
         Bone* b = findMutable(id);
         if (!b || parent == id || (parent != -1 && !find(parent))) return false;
@@ -390,7 +402,8 @@ public:
     // ------------------------------------------------------------ persistência
     std::string toText() const {
         std::ostringstream o;
-        o << "RIG3\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
+        o << "RIG4\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
+        for (int64_t id : targetStrokeIds_) o << "S " << id << "\n";
         for (const auto& b : bones_)
             o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << ' ' << b.minRot << ' ' << b.maxRot << ' ' << b.influenceRadius << ' ' << (b.parentAtTip ? 1 : 0) << "\n";
         for (const auto& w : weights_) o << "W " << w.bone << ' ' << w.x << ' ' << w.y << ' ' << w.radius << ' ' << w.value << "\n";
@@ -406,9 +419,10 @@ public:
         *this = LayerRig();
         std::istringstream in(s);
         std::string line;
-        if (!std::getline(in, line) || (line != "RIG1" && line != "RIG2" && line != "RIG3")) return false;
-        const bool v2 = line == "RIG2" || line == "RIG3";
-        const bool v3 = line == "RIG3";
+        if (!std::getline(in, line) || (line != "RIG1" && line != "RIG2" && line != "RIG3" && line != "RIG4")) return false;
+        const bool v2 = line == "RIG2" || line == "RIG3" || line == "RIG4";
+        const bool v3 = line == "RIG3" || line == "RIG4";
+        const bool v4 = line == "RIG4";
         while (std::getline(in, line)) {
             std::istringstream l(line);
             std::string tag;
@@ -433,6 +447,11 @@ public:
                     !std::isfinite(w.x) || !std::isfinite(w.y) || !std::isfinite(w.radius) || !std::isfinite(w.value) ||
                     w.radius < 1.f || w.radius > 2000.f || w.value < -1.f || w.value > 1.f) return fail();
                 weights_.push_back(w);
+            } else if (tag == "S") {
+                int64_t id;
+                if (!v4 || !(l >> id) || id <= 0) return fail();
+                if (std::find(targetStrokeIds_.begin(), targetStrokeIds_.end(), id) != targetStrokeIds_.end()) return fail();
+                targetStrokeIds_.push_back(id);
             } else if (tag == "K") {
                 int bone, f; Key k;
                 if (!(l >> bone >> f >> k.rot >> k.tx >> k.ty) || find(bone) == nullptr || f < 0 || f >= frames_) return fail();
@@ -540,6 +559,7 @@ private:
     int override_ = -1;
     std::vector<Bone> bones_;
     std::vector<WeightStamp> weights_;
+    std::vector<int64_t> targetStrokeIds_;
     std::map<int, std::map<int, Key>> keys_;
     std::vector<uint8_t> mesh_, drawn_, posed_;
     int posedCount_ = 0;
