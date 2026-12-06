@@ -60,7 +60,7 @@ object Lasso {
         return acc
     }
 
-    /** Fator de super-amostragem (1..4): sobe com o zoom, desce nas seleções grandes (C++: studio_edit.hpp). */
+    /** Fator de super-amostragem (1..8): sobe com o zoom, desce nas seleções grandes (C++: studio_edit.hpp). */
     fun supersample(w: Int, h: Int, zoom: Float): Int = NativeEdit.nSupersample(w, h, zoom)
 
     /**
