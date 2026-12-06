@@ -298,7 +298,7 @@ int main() {
         LayerRig loaded; assert(loaded.fromText(saved));
         assert(loaded.weightStamps().size()==1 && loaded.bones().size()==3);
         assert(loaded.toText()==saved);
-        LayerRig legacy; assert(legacy.fromText("RIG1\\nF 2\\nB 1 -1 0 0 0 10 root ~\\n"));
+        LayerRig legacy; assert(legacy.fromText("RIG1\nF 2\nB 1 -1 0 0 0 10 root ~\n"));
         assert(legacy.hasBones());                    // compatibilidade com projetos antigos
         l.removeBone(elbow);
         assert(l.weightStamps().empty());              // pesos órfãos são removidos
