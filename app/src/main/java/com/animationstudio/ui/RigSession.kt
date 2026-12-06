@@ -42,11 +42,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.animationstudio.domain.NativeRig
+import com.animationstudio.domain.NativeSmartElements
 import com.animationstudio.domain.Point
+import com.animationstudio.domain.smartElementStrokes
 import kotlin.math.abs
 import kotlin.math.hypot
 
-enum class RigTool { BONE, POSE, WEIGHT, IK }
+enum class RigTool { ELEMENT, BONE, POSE, WEIGHT, IK }
 
 /**
  * Sessão de rigging do layer ativo. Os ossos, as poses e os keyframes vivem no motor C++ (NativeRig); aqui só há o estado do
@@ -58,6 +60,8 @@ internal class RigSession {
     var active by mutableStateOf(false)
     var tool by mutableStateOf(RigTool.BONE)
     var selected by mutableIntStateOf(-1)
+    var selectedStrokeIds by mutableStateOf<Set<Long>>(emptySet())
+    var selectionAmbiguous by mutableStateOf(false)
     var version by mutableIntStateOf(0)
     var layer = 0L
     var dragFrom by mutableStateOf<Point?>(null)
@@ -80,6 +84,9 @@ internal class RigSession {
     fun open(st: EditorState, rigUi: RigUi) {
         layer = st.activeLayerId
         NativeRig.nSetFrames(layer, st.project.frameCount)
+        selectedStrokeIds = NativeRig.nTargetStrokes(layer).toSet()
+        selectionAmbiguous = false
+        tool = if (selectedStrokeIds.isEmpty() && !NativeRig.nHasBones(layer)) RigTool.ELEMENT else RigTool.BONE
         selected = -1
         bendSign = 1
         manualBendSign = false
@@ -96,6 +103,7 @@ internal class RigSession {
     private fun tol(st: EditorState): Float = 22f / st.view.scale.coerceAtLeast(0.05f)
 
     fun down(p: Point, st: EditorState) {
+        if (tool == RigTool.ELEMENT) return
         val f = st.project.currentFrame
         val h = NativeRig.nHit(layer, f, p.x, p.y, tol(st))
         if (tool == RigTool.WEIGHT) {
@@ -197,6 +205,27 @@ internal class RigSession {
     }
 
     fun up(p: Point, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
+        if (tool == RigTool.ELEMENT) {
+            val candidates = st.project.smartElementStrokes(layer)
+            val result = NativeSmartElements.selectAt(candidates, p, hitRadius = tol(st))
+            if (!result.found) {
+                selectionAmbiguous = false
+                toast("Não foi encontrado um traço próximo. Toque sobre a linha do personagem.")
+            } else if (result.ambiguous || result.confidence < 0.5f) {
+                selectionAmbiguous = true
+                toast("Seleção ambígua. Toque numa parte mais afastada do outro personagem.")
+            } else if (NativeRig.nSetTargetStrokes(layer, result.strokeIds.toLongArray())) {
+                selectedStrokeIds = result.strokeIds.toSet()
+                selectionAmbiguous = false
+                selected = -1
+                tool = RigTool.BONE
+                bump(rigUi)
+                toast("Elemento isolado: ${selectedStrokeIds.size} traços")
+            } else {
+                toast("Não foi possível guardar a pertença dos traços")
+            }
+            return
+        }
         if (tool == RigTool.POSE || tool == RigTool.WEIGHT || tool == RigTool.IK) {
             if (dragBone >= 0 || tool == RigTool.WEIGHT) bump(rigUi)
             dragBone = -1
@@ -365,13 +394,23 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         Text("RIGGING", style = StudioType.Caption.copy(color = StudioColors.Accent))
         Text("C0 = pivô/raiz da cadeia • os nós seguintes são articulações", style = StudioType.Caption)
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn("Osso", Modifier.weight(1f), selected = r.tool == RigTool.BONE) { r.tool = RigTool.BONE }
-            RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE) { r.tool = RigTool.POSE }
+            RigBtn("Elemento", Modifier.weight(1f), selected = r.tool == RigTool.ELEMENT) { r.tool = RigTool.ELEMENT }
+            RigBtn("Osso", Modifier.weight(1f), selected = r.tool == RigTool.BONE, enabled = r.selectedStrokeIds.isNotEmpty() || NativeRig.nHasBones(r.layer)) { r.tool = RigTool.BONE }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE) { r.tool = RigTool.POSE }
             RigBtn("Pesos", Modifier.weight(1f), selected = r.tool == RigTool.WEIGHT, enabled = r.selected >= 0) { r.tool = RigTool.WEIGHT }
             RigBtn("IK", Modifier.weight(1f), selected = r.tool == RigTool.IK, enabled = r.selected >= 0) { r.tool = RigTool.IK }
         }
+        Text(
+            when {
+                r.selectedStrokeIds.isNotEmpty() -> "Elemento isolado: ${r.selectedStrokeIds.size} traços"
+                r.selectionAmbiguous -> "Seleção ambígua: tente tocar numa zona exclusiva"
+                !NativeRig.nHasBones(r.layer) -> "Selecione um elemento antes de criar os ossos"
+                else -> "Rig legado: sem alvo específico (deforma a camada inteira)"
+            },
+            style = StudioType.Caption, modifier = wide,
+        )
         if (r.tool == RigTool.WEIGHT) {
             Text("Influência do osso selecionado", style = StudioType.Caption)
             Text("Raio: ${r.weightRadius.toInt()} px", style = StudioType.Caption)
@@ -441,7 +480,8 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             else toast("Hierarquia inválida: não é permitido criar ciclos")
         }
         Text(
-            if (r.tool == RigTool.BONE) {
+            if (r.tool == RigTool.ELEMENT) "Toque numa linha do personagem. O sistema agrupa traços ligados e recusa seleções ambíguas."
+            else if (r.tool == RigTool.BONE) {
                 if (r.branchMode) "Modo filial: cria vários ossos no mesmo nó. Escolhe C0 para ramificar na base ou uma articulação para ramificar na ponta."
                 else if (r.selected >= 0) "Arraste para criar um osso ligado ao osso selecionado. Ativa Modo filial para criar braços/pernas independentes no mesmo nó."
                 else "Arraste no desenho para criar o osso raiz do esqueleto. Depois continua a cadeia selecionando o osso anterior."
