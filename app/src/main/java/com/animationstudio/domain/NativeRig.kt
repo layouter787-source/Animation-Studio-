@@ -65,7 +65,7 @@ object NativeRig {
     @JvmStatic external fun nFromText(layer: Long, text: ByteArray): Boolean
     @JvmStatic external fun nBadgeColor(mode: Int): Int
     @JvmStatic external fun nMicroAnimation(from: Int, to: Int): Boolean
-    @JvmStatic external fun nAddBoneWorld(layer: Long, parent: Int, name: ByteArray, region: ByteArray, x0: Float, y0: Float, x1: Float, y1: Float): Int
+    @JvmStatic external fun nAddBoneWorld(layer: Long, parent: Int, name: ByteArray, region: ByteArray, x0: Float, y0: Float, x1: Float, y1: Float, parentAtTip: Boolean): Int
     @JvmStatic external fun nPose(layer: Long, frame: Int): FloatArray
     @JvmStatic external fun nPoseRest(layer: Long, frame: Int): FloatArray
     @JvmStatic external fun nPoseDrag(layer: Long, bone: Int, frame: Int, x: Float, y: Float): Boolean
@@ -77,7 +77,7 @@ object NativeRig {
     @JvmStatic external fun nSetInfluenceRadius(layer: Long, bone: Int, radius: Float): Boolean
     @JvmStatic external fun nPaintWeight(layer: Long, bone: Int, x: Float, y: Float, radius: Float, value: Float): Boolean
     @JvmStatic external fun nClearWeights(layer: Long, bone: Int)
-    @JvmStatic external fun nSetParent(layer: Long, bone: Int, parent: Int): Boolean
+    @JvmStatic external fun nSetParent(layer: Long, bone: Int, parent: Int, parentAtTip: Boolean): Boolean
     @JvmStatic external fun nMoveBone(layer: Long, bone: Int, direction: Int): Boolean
     @JvmStatic external fun nSolveIK(layer: Long, endBone: Int, frame: Int, x: Float, y: Float, bendSign: Int): Boolean
     @JvmStatic external fun nBoneTree(layer: Long): IntArray
@@ -87,8 +87,8 @@ object NativeRig {
         nAddBone(layer, parent, name.toByteArray(Charsets.UTF_8), region.toByteArray(Charsets.UTF_8), rx, ry, rot, len)
 
     /** Cria um bone arrastando de (x0,y0) a (x1,y1); com pai nasce na ponta dele. Devolve o id ou -1. */
-    fun addBoneWorld(layer: Long, parent: Int, name: String, x0: Float, y0: Float, x1: Float, y1: Float): Int =
-        nAddBoneWorld(layer, parent, name.toByteArray(Charsets.UTF_8), ByteArray(0), x0, y0, x1, y1)
+    fun addBoneWorld(layer: Long, parent: Int, name: String, x0: Float, y0: Float, x1: Float, y1: Float, parentAtTip: Boolean = true): Int =
+        nAddBoneWorld(layer, parent, name.toByteArray(Charsets.UTF_8), ByteArray(0), x0, y0, x1, y1, parentAtTip)
 
     /** Força um modo (toque longo no badge); null volta à deteção automática. */
     fun setOverride(layer: Long, mode: RigMode?) = nSetOverride(layer, mode?.code ?: -1)
