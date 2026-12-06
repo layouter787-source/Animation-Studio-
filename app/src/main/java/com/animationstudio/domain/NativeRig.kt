@@ -84,6 +84,7 @@ object NativeRig {
     @JvmStatic external fun nDeformPoints(layer: Long, frame: Int, xy: FloatArray): FloatArray?
     @JvmStatic external fun nSetTargetStrokes(layer: Long, ids: LongArray): Boolean
     @JvmStatic external fun nTargetStrokes(layer: Long): LongArray
+    @JvmStatic external fun nHasExplicitTarget(layer: Long): Boolean
 
     fun addBone(layer: Long, parent: Int, name: String, region: String, rx: Float, ry: Float, rot: Float, len: Float): Int =
         nAddBone(layer, parent, name.toByteArray(Charsets.UTF_8), region.toByteArray(Charsets.UTF_8), rx, ry, rot, len)
