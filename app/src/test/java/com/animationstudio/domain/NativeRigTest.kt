@@ -121,6 +121,51 @@ class NativeRigTest {
         NativeRig.nRemoveLayer(layer)
     }
 
+    @Test fun skeletonSupportsBranchesFromBothEndsOfOneBone() {
+        val layer = 9020L
+        NativeRig.nRemoveLayer(layer)
+        NativeRig.nSetFrames(layer, 8)
+        val torso = NativeRig.addBoneWorld(layer, -1, "tronco", 100f, 100f, 100f, 20f)
+        val armLeft = NativeRig.addBoneWorld(layer, torso, "braço esquerdo", 0f, 0f, 55f, 20f, true)
+        val armRight = NativeRig.addBoneWorld(layer, torso, "braço direito", 0f, 0f, 145f, 20f, true)
+        val legLeft = NativeRig.addBoneWorld(layer, torso, "perna esquerda", 0f, 0f, 75f, 170f, false)
+        val legRight = NativeRig.addBoneWorld(layer, torso, "perna direita", 0f, 0f, 125f, 170f, false)
+        assertTrue(torso > 0 && armLeft > 0 && armRight > 0 && legLeft > 0 && legRight > 0)
+
+        fun bone(frame: Int, id: Int): FloatArray {
+            val pose = NativeRig.nPose(layer, frame)
+            var i = 0
+            while (i + 4 < pose.size) {
+                if (pose[i].toInt() == id) return pose.copyOfRange(i + 1, i + 5)
+                i += 5
+            }
+            error("bone $id not found")
+        }
+        val torsoRest = bone(0, torso)
+        assertEquals(torsoRest[2], bone(0, armLeft)[0], 1e-3f)
+        assertEquals(torsoRest[2], bone(0, armRight)[0], 1e-3f)
+        assertEquals(torsoRest[0], bone(0, legLeft)[0], 1e-3f)
+        assertEquals(torsoRest[0], bone(0, legRight)[0], 1e-3f)
+        assertTrue(NativeRig.nSetParent(layer, legRight, torso, false))
+        assertFalse(NativeRig.nSetParent(layer, torso, legRight, true))
+
+        assertTrue(NativeRig.nPoseDrag(layer, torso, 2, 180f, 100f))
+        val movedTorso = bone(2, torso)
+        assertEquals(movedTorso[0], bone(2, legLeft)[0], 1e-3f)
+        assertEquals(movedTorso[1], bone(2, legRight)[1], 1e-3f)
+
+        val saved = NativeRig.toText(layer)
+        assertTrue(saved.startsWith("RIG3\\n"))
+        assertTrue(NativeRig.fromText(9021L, saved))
+        NativeRig.nRemoveLayer(layer)
+        val restoredPose = NativeRig.nPose(9021L, 2)
+        val restoredTorso = restoredPose.copyOfRange(1, 5)
+        val restoredLeg = restoredPose.copyOfRange(16, 20)
+        assertEquals(restoredTorso[0], restoredLeg[0], 1e-3f)
+        assertEquals(restoredTorso[1], restoredLeg[1], 1e-3f)
+        NativeRig.nRemoveLayer(9021L)
+    }
+
     @Test fun regionsAndPersistence() {
         val l = 9002L
         NativeRig.nRemoveLayer(l)
