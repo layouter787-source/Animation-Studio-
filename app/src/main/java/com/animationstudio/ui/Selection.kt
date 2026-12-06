@@ -37,10 +37,17 @@ internal class SelectionState {
         private set
     var mk = 1
         private set
+    /** Polígono original da seleção vetorial; permite renderizar o recorte à resolução do zoom, sem herdar a grelha da folha inteira. */
+    var vectorPolygon by mutableStateOf<List<Point>?>(null)
+        private set
+    var vectorOutline by mutableStateOf(FloatArray(0))
+        private set
 
     fun clear() {
         mask = null
         outline = FloatArray(0)
+        vectorPolygon = null
+        vectorOutline = FloatArray(0)
     }
 
     /** Resolução da máscara acompanha o zoom, limitada pelo orçamento de memória do motor. */
@@ -78,22 +85,39 @@ internal class SelectionState {
         val k = gridK(sw, sh, zoom)
         val w = sw * k
         val h = sh * k
-        val fresh = when (mode) {
+        val polygon = when (mode) {
             SelMode.LASSO -> {
                 if (pts.size < 3) return false
-                val xy = FloatArray(pts.size * 2)
-                for (i in pts.indices) { xy[2 * i] = pts[i].x; xy[2 * i + 1] = pts[i].y }
-                NativeSelect.nPolygon(w, h, k, xy, pts.size)
+                pts
             }
-            SelMode.RECT, SelMode.ELLIPSE -> {
+            SelMode.RECT -> {
                 if (pts.size < 2) return false
-                val a = pts.first()
-                val b = pts.last()
-                NativeSelect.nShape(w, h, k, a.x, a.y, b.x, b.y, if (mode == SelMode.ELLIPSE) 1 else 0)
+                Lasso.rectangle(pts.first(), pts.last())
+            }
+            SelMode.ELLIPSE -> {
+                if (pts.size < 2) return false
+                Lasso.ellipse(pts.first(), pts.last(), 96)
             }
             SelMode.WAND -> return false
         }
-        return commit(fresh, w, h, k)
+        val xy = FloatArray(polygon.size * 2)
+        for (i in polygon.indices) { xy[2 * i] = polygon[i].x; xy[2 * i + 1] = polygon[i].y }
+        val fresh = NativeSelect.nPolygon(w, h, k, xy, polygon.size)
+        val ok = commit(fresh, w, h, k)
+        if (ok && op == SelOp.REPLACE) {
+            vectorPolygon = polygon
+            vectorOutline = FloatArray(polygon.size * 4).also { out ->
+                for (i in polygon.indices) {
+                    val j = (i + 1) % polygon.size
+                    out[i * 4] = polygon[i].x; out[i * 4 + 1] = polygon[i].y
+                    out[i * 4 + 2] = polygon[j].x; out[i * 4 + 3] = polygon[j].y
+                }
+            }
+        } else {
+            vectorPolygon = null
+            vectorOutline = FloatArray(0)
+        }
+        return ok
     }
 
     /** Varinha mágica: seleciona a cor tocada, tal como está desenhada na camada [layerId] do frame atual. */
@@ -103,6 +127,8 @@ internal class SelectionState {
         val h = sh * k
         val px = renderLayerPixels(project, layerId, sw, sh, k) ?: return false
         val fresh = NativeSelect.nWand(px, w, h, (p.x * k).toInt(), (p.y * k).toInt(), tol, if (contiguous) 1 else 0)
+        vectorPolygon = null
+        vectorOutline = FloatArray(0)
         return commit(fresh, w, h, k)
     }
 
@@ -110,28 +136,38 @@ internal class SelectionState {
         val k = gridK(sw, sh, zoom)
         val w = sw * k
         val h = sh * k
+        vectorPolygon = null
+        vectorOutline = FloatArray(0)
         return store(ByteArray(w * h) { 1 }, w, h, k)
     }
 
     fun invert(): Boolean {
         val m = mask ?: return false
+        vectorPolygon = null
+        vectorOutline = FloatArray(0)
         return store(NativeSelect.nInvert(m, mw * mh), mw, mh, mk)
     }
 
     /** Expande (units > 0) ou contrai (units < 0) a seleção, em unidades da folha. */
     fun resize(units: Int): Boolean {
         val m = mask ?: return false
+        vectorPolygon = null
+        vectorOutline = FloatArray(0)
         return store(NativeSelect.nResize(m, mw, mh, units * mk), mw, mh, mk)
     }
 
     fun smooth(units: Int): Boolean {
         val m = mask ?: return false
+        vectorPolygon = null
+        vectorOutline = FloatArray(0)
         return store(NativeSelect.nSmooth(m, mw, mh, units * mk), mw, mh, mk)
     }
 
-    fun lift(project: Project, layerId: Long, sw: Int, sh: Int): LiftResult? {
+    fun lift(project: Project, layerId: Long, sw: Int, sh: Int, zoom: Float): LiftResult? {
         val m = mask ?: return null
-        return liftMask(project, layerId, sw, sh, m, mw, mh, mk)
+        val polygon = vectorPolygon
+        return if (polygon != null) liftSelection(project, layerId, sw, sh, polygon, zoom)
+        else liftMask(project, layerId, sw, sh, m, mw, mh, mk)
     }
 
     fun eraser(): BrushStroke? {
