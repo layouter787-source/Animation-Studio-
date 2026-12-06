@@ -128,11 +128,13 @@ internal class MeshSession {
     private var rendering = false
     private var again = false
     private var counter = 0
+    private var autoPose = false
+    private var toaster: ((String) -> Unit)? = null
 
     // ---- entrada e saída ----
 
     /** Levanta o desenho da camada ativa (frame atual) e abre a malha, já gerada com o espaçamento atual. */
-    fun begin(state: EditorState, sc: CoroutineScope, sw: Int, sh: Int, toast: (String) -> Unit) {
+    fun begin(state: EditorState, sc: CoroutineScope, sw: Int, sh: Int, quick: Boolean = false, toast: (String) -> Unit) {
         if (active || busy) return
         val layer = state.project.layers.firstOrNull { it.id == state.activeLayerId }
         if (layer == null || !layer.visible || layer.kind != LayerKind.DRAWING) {
@@ -176,6 +178,8 @@ internal class MeshSession {
             state.edit { it.addStroke(lid, prep.eraser) }
             state.beginFloating(img, lid)
             NativeMesh.nClear(key)
+            toaster = toast
+            autoPose = quick
             active = true
             tool = MeshTool.SMUDGE
             hasMesh = false
@@ -251,6 +255,19 @@ internal class MeshSession {
             hasMesh = n > 0
             refresh()
             busy = false
+            if (autoPose) {
+                // "Deformar este frame": malha automática + pose dos ossos + aplicar, num só passo.
+                autoPose = false
+                val ok = hasMesh && withContext(Dispatchers.Default) { NativeMesh.nSkin(key, frameIndex) }
+                if (ok) {
+                    refresh()
+                    apply()
+                } else {
+                    toaster?.invoke(if (hasMesh) "Crie ossos no Rigging primeiro" else "Não foi possível gerar a malha")
+                    cancel()
+                }
+                return@launch
+            }
             requestRender()
         }
     }

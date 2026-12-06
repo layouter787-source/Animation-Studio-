@@ -67,6 +67,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.animationstudio.data.ProjectMeta
 import com.animationstudio.data.ProjectStore
+import com.animationstudio.data.ProjectType
 import com.animationstudio.domain.Project
 import com.animationstudio.ui.AnimationEditor
 import com.animationstudio.ui.StudioColors
@@ -177,9 +178,9 @@ private fun StudioApp(store: ProjectStore, onProjectOpened: () -> Unit) {
             )
             Screen.New -> NewProjectScreen(
                 onCancel = { screen = Screen.Home },
-                onCreate = { name, fps, w, h ->
+                onCreate = { name, fps, w, h, type ->
                     val now = System.currentTimeMillis()
-                    val meta = ProjectMeta(UUID.randomUUID().toString(), name, fps, w, h, now, now)
+                    val meta = ProjectMeta(UUID.randomUUID().toString(), name, fps, w, h, now, now, type)
                     val project = Project.initial()
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
@@ -317,11 +318,12 @@ private val SizePresets = listOf(
 )
 
 @Composable
-private fun NewProjectScreen(onCancel: () -> Unit, onCreate: (String, Int, Int, Int) -> Unit) {
+private fun NewProjectScreen(onCancel: () -> Unit, onCreate: (String, Int, Int, Int, ProjectType) -> Unit) {
     var name by remember { mutableStateOf("Sem título") }
     var fps by remember { mutableStateOf("24") }
     var w by remember { mutableStateOf("1280") }
     var h by remember { mutableStateOf("720") }
+    var type by remember { mutableStateOf(ProjectType.TRADITIONAL) }
     val fpsV = fps.toIntOrNull()
     val wV = w.toIntOrNull()
     val hV = h.toIntOrNull()
@@ -342,6 +344,23 @@ private fun NewProjectScreen(onCancel: () -> Unit, onCreate: (String, Int, Int, 
                     fps, { fps = it.filter { c -> c.isDigit() }.take(3) }, label = { Text("FPS (1–120)") }, singleLine = true,
                     isError = fpsV == null || fpsV !in 1..120, keyboardOptions = number, modifier = Modifier.fillMaxWidth()
                 )
+                Text("TIPO DE ANIMAÇÃO", style = StudioType.Caption)
+                for ((t, title, desc) in listOf(
+                    Triple(ProjectType.TRADITIONAL, "Tradicional", "Frame a frame: cada frame é um desenho novo."),
+                    Triple(ProjectType.RIGGED, "Rigging", "Ossos: o desenho continua em todos os frames e a pose dos ossos move-o."),
+                )) {
+                    val selected = type == t
+                    val shape = RoundedCornerShape(10.dp)
+                    Column(
+                        Modifier.fillMaxWidth().clip(shape)
+                            .background(if (selected) StudioColors.Accent else StudioColors.Surface2)
+                            .border(1.dp, if (selected) StudioColors.Accent else StudioColors.Outline, shape)
+                            .clickable { type = t }.padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text(title, style = StudioType.Label.copy(color = if (selected) Color.White else StudioColors.Ink))
+                        Text(desc, style = StudioType.Caption.copy(color = if (selected) Color.White else StudioColors.InkDim))
+                    }
+                }
             }
             Column(
                 Modifier.weight(1f).fillMaxHeight().studioCard(18.dp).verticalScroll(rememberScrollState()).padding(14.dp),
@@ -378,7 +397,7 @@ private fun NewProjectScreen(onCancel: () -> Unit, onCreate: (String, Int, Int, 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = onCancel) { Text("Cancelar", style = StudioType.Label) }
             Spacer(Modifier.width(8.dp))
-            Button(enabled = valid, onClick = { onCreate(name.trim(), fpsV!!, wV!!, hV!!) }, shape = RoundedCornerShape(12.dp)) {
+            Button(enabled = valid, onClick = { onCreate(name.trim(), fpsV!!, wV!!, hV!!, type) }, shape = RoundedCornerShape(12.dp)) {
                 Text("Criar", style = StudioType.Label.copy(color = Color.White))
             }
         }

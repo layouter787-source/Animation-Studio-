@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.animationstudio.domain.NativeRig
 import com.animationstudio.domain.Point
+import kotlin.math.hypot
 
 enum class RigTool { BONE, POSE }
 
@@ -61,7 +62,10 @@ internal class RigSession {
     var dragTo by mutableStateOf<Point?>(null)
     private var counter = 0
     private var dragBone = -1
+    private var dragMode = 0  // 0 = rodar, 2 = mover a base (osso raiz)
+    private var lastP: Point? = null
     private var parentOfNew = -1
+    private var startedOnEmpty = false
 
     fun open(st: EditorState, rigUi: RigUi) {
         layer = st.activeLayerId
@@ -84,11 +88,13 @@ internal class RigSession {
         val h = NativeRig.nHit(layer, f, p.x, p.y, tol(st))
         if (tool == RigTool.POSE) {
             dragBone = h[0]
+            dragMode = if (h[1] == 2) 2 else 0
+            lastP = p
             if (h[0] >= 0) selected = h[0]
         } else {
-            // Ponta de um osso existente: o novo osso nasce nela (filho). Em vazio: osso raiz.
-            parentOfNew = if (h[0] >= 0 && h[1] == 1) h[0] else -1
-            if (h[0] >= 0) selected = h[0]
+            // Como no ToonSquid, o osso novo liga-se ao osso selecionado (ou ao que se tocou); sem seleção, é uma raiz.
+            startedOnEmpty = h[0] < 0
+            parentOfNew = if (h[0] >= 0) h[0] else selected
             dragFrom = p
             dragTo = p
         }
@@ -96,7 +102,14 @@ internal class RigSession {
 
     fun move(p: Point, st: EditorState, rigUi: RigUi) {
         if (tool == RigTool.POSE) {
-            if (dragBone >= 0 && NativeRig.nPoseDrag(layer, dragBone, st.project.currentFrame, p.x, p.y)) version++
+            if (dragBone >= 0) {
+                val f = st.project.currentFrame
+                if (dragMode == 2) {
+                    val lp = lastP
+                    if (lp != null && NativeRig.nPoseShift(layer, dragBone, f, p.x - lp.x, p.y - lp.y)) version++
+                    lastP = p
+                } else if (NativeRig.nPoseDrag(layer, dragBone, f, p.x, p.y)) version++
+            }
         } else if (dragFrom != null) dragTo = p
     }
 
@@ -106,7 +119,11 @@ internal class RigSession {
             dragBone = -1
         } else {
             val a = dragFrom
-            if (a != null) {
+            if (a != null && hypot(p.x - a.x, p.y - a.y) < 8f / st.view.scale.coerceAtLeast(0.05f)) {
+                // Toque (sem arrastar): no vazio tira a seleção; num osso seleciona-o.
+                if (startedOnEmpty) selected = -1 else if (parentOfNew >= 0) selected = parentOfNew
+                bump(rigUi)
+            } else if (a != null) {
                 val id = NativeRig.addBoneWorld(layer, parentOfNew, "osso ${++counter}", a.x, a.y, p.x, p.y)
                 if (id > 0) { selected = id; bump(rigUi) } else toast("Arraste mais para criar o osso")
             }
@@ -216,7 +233,7 @@ private fun RigBtn(label: String, modifier: Modifier = Modifier, selected: Boole
 
 /** Painel do rigging: Osso/Pose, apagar osso, tirar keyframe, modo do layer (automático ou forçado) e Fechar. */
 @Composable
-internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (String) -> Unit) {
+internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, onDeform: () -> Unit, toast: (String) -> Unit) {
     val gap = StudioDims.Gap
     val wide = Modifier.width(StudioDims.PanelWidth + 40.dp)
     Column(
@@ -230,14 +247,17 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE) { r.tool = RigTool.POSE }
         }
         Text(
-            if (r.tool == RigTool.BONE) "Arraste no desenho para criar um osso. Comece na ponta de outro para o ligar."
-            else "Arraste um osso para o rodar. Cada pose fica guardada no frame atual. Para deformar o desenho: Malha > Pose dos ossos.",
+            if (r.tool == RigTool.BONE) {
+                if (r.selected >= 0) "Arraste para criar um osso ligado ao osso selecionado. Toque no vazio para largar a seleção (osso raiz)."
+                else "Arraste no desenho para criar um osso raiz. Depois cada osso novo liga-se ao selecionado."
+            } else "Arraste um osso para o rodar; a base de um osso raiz move-o. Cada pose fica guardada no frame atual. \"Deformar este frame\" aplica a pose ao desenho.",
             style = StudioType.Caption, modifier = wide,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Apagar osso", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(rigUi) }
             RigBtn("Tirar key", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
         }
+        RigBtn("Deformar este frame", wide, selected = true) { onDeform() }
         RigBtn("Key em todos os ossos", wide) { r.keyAll(st, rigUi); toast("Pose guardada neste frame") }
         RigBtn("Modo: ${rigUi.label()}", wide) { toast(rigUi.cycle(st.activeLayerId)) }
         RigBtn("Fechar", wide, selected = true) { r.close() }
