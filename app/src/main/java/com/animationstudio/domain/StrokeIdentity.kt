@@ -18,7 +18,7 @@ object StrokeIdentity {
 
     /** Reserva IDs lidos de projetos para evitar colisões com traços criados nesta sessão. */
     fun restore(id: Long): Long {
-        require(id > 0L) { "ID de traço inválido" }
+        require(id > 0L && id < Long.MAX_VALUE) { "ID de traço inválido" }
         nextId.updateAndGet { current -> maxOf(current, id + 1L) }
         return id
     }
