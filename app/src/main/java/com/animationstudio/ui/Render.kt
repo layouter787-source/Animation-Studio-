@@ -1466,9 +1466,12 @@ internal fun densifyRigPolyline(
  */
 private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame: Int): List<BrushStroke> {
     if (strokes.isEmpty() || !NativeRig.nHasBones(layerId)) return strokes
-    // Um rig com alvo explícito só deforma os traços desse elemento; IDs vazios mantêm compatibilidade com rigs antigos.
-    val targetIds = NativeRig.nTargetStrokes(layerId).toSet()
-    val sourceIndices = if (targetIds.isEmpty()) strokes.indices.toList()
+    // Rigs antigos (sem alvo explícito) continuam a deformar a camada inteira.
+    // Um alvo explícito vazio significa "não deformar nada", nunca "deformar tudo".
+    val explicitTarget = NativeRig.nHasExplicitTarget(layerId)
+    val targetIds = if (explicitTarget) NativeRig.nTargetStrokes(layerId).toSet() else emptySet()
+    if (explicitTarget && targetIds.isEmpty()) return strokes
+    val sourceIndices = if (!explicitTarget) strokes.indices.toList()
         else strokes.indices.filter { strokes[it].persistentId in targetIds }
     if (sourceIndices.isEmpty()) return strokes
     val sourceStrokes = sourceIndices.map { strokes[it] }
