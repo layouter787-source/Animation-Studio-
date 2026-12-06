@@ -31,6 +31,7 @@ constexpr float kFullCoverage = 0.90f;     // cobertura dos bones a partir da qu
 struct Bone {
     int id = 0;
     int parent = -1;
+    bool parentAtTip = true; // true = ponta do pai; false = base/raiz do pai
     std::string name;
     std::string region;  // "" = o desenho todo; senão ex.: "arm_l", "leg_r"
     float rx = 0, ry = 0, rot = 0, len = 0;  // repouso: origem, ângulo, comprimento
@@ -85,14 +86,14 @@ public:
     const std::vector<Bone>& bones() const { return bones_; }
     const std::vector<WeightStamp>& weightStamps() const { return weights_; }
 
-    bool setParent(int id, int parent) {
+    bool setParent(int id, int parent, bool parentAtTip = true) {
         Bone* b = findMutable(id);
         if (!b || parent == id || (parent != -1 && !find(parent))) return false;
         for (int p = parent; p != -1;) {
             if (p == id) return false;
             const Bone* a = find(p); if (!a) return false; p = a->parent;
         }
-        b->parent = parent; normalizeBoneOrder(); touch(); return true;
+        b->parent = parent; b->parentAtTip = parentAtTip; normalizeBoneOrder(); touch(); return true;
     }
     bool moveBone(int id, int direction) {
         if (!direction) return false;
@@ -141,11 +142,11 @@ public:
     }
 
     /** Cria um bone; [parent] = -1 para raiz. Devolve o id, ou -1 se o pai não existe. */
-    int addBone(int parent, const std::string& name, const std::string& region, float rx, float ry, float rot, float len) {
+    int addBone(int parent, const std::string& name, const std::string& region, float rx, float ry, float rot, float len, bool parentAtTip = true) {
         if (parent != -1 && find(parent) == nullptr) return -1;
         Bone b;
         b.id = nextId_++;
-        b.parent = parent; b.name = name; b.region = region; b.rx = rx; b.ry = ry; b.rot = rot; b.len = len;
+        b.parent = parent; b.parentAtTip = parentAtTip; b.name = name; b.region = region; b.rx = rx; b.ry = ry; b.rot = rot; b.len = len;
         bones_.push_back(b);
         touch();  // FirstBone, e qualquer bone novo, pedem recálculo
         return b.id;
@@ -186,7 +187,7 @@ public:
     // IK planar de dois segmentos. O osso terminal e o seu pai são a cadeia.
     bool solveTwoBoneIK(int endId, int frame, float tx, float ty, int bendSign = 1) {
         const Bone* end = find(endId);
-        if (!end || end->parent == -1 || frame < 0 || frame >= frames_ || !std::isfinite(tx) || !std::isfinite(ty)) return false;
+        if (!end || end->parent == -1 || !end->parentAtTip || frame < 0 || frame >= frames_ || !std::isfinite(tx) || !std::isfinite(ty)) return false;
         const Bone* root = find(end->parent); if (!root) return false;
         const auto world = pose(frame);
         const World* rw = nullptr; const World* pw = nullptr;
@@ -258,7 +259,7 @@ public:
             w.id = b.id;
             float bx = b.rx, by = b.ry, base = 0.f;
             auto pi = at.find(b.parent);
-            if (pi != at.end()) { const World& p = out[pi->second]; bx = p.x1; by = p.y1; base = p.rot; }
+            if (pi != at.end()) { const World& p = out[pi->second]; bx = b.parentAtTip ? p.x1 : p.x0; by = b.parentAtTip ? p.y1 : p.y0; base = p.rot; }
             w.x0 = bx + k.tx; w.y0 = by + k.ty;
             w.rot = base + b.rot + k.rot;
             w.x1 = w.x0 + b.len * std::cos(w.rot);
@@ -270,15 +271,15 @@ public:
     }
 
     /** Cria um bone arrastando de (x0,y0) a (x1,y1) em repouso; com pai, nasce na ponta dele. Devolve o id, ou -1 (curto demais/pai inexistente). */
-    int addBoneWorld(int parent, const std::string& name, const std::string& region, float x0, float y0, float x1, float y1) {
+    int addBoneWorld(int parent, const std::string& name, const std::string& region, float x0, float y0, float x1, float y1, bool parentAtTip = true) {
         float ox = x0, oy = y0, baseRot = 0.f;
         if (parent != -1) {
             if (find(parent) == nullptr) return -1;
-            for (const World& w : pose(0, false)) if (w.id == parent) { ox = w.x1; oy = w.y1; baseRot = w.rot; }
+            for (const World& w : pose(0, false)) if (w.id == parent) { ox = parentAtTip ? w.x1 : w.x0; oy = parentAtTip ? w.y1 : w.y0; baseRot = w.rot; }
         }
         const float dx = x1 - ox, dy = y1 - oy, len = std::sqrt(dx * dx + dy * dy);
         if (len < 2.f) return -1;
-        return addBone(parent, name, region, ox, oy, std::atan2(dy, dx) - baseRot, len);
+        return addBone(parent, name, region, ox, oy, std::atan2(dy, dx) - baseRot, len, parentAtTip);
     }
 
     /** Arrasta a ponta do bone até (x,y) no frame [f]: cria/atualiza o keyframe de rotação desse frame. */
@@ -389,9 +390,9 @@ public:
     // ------------------------------------------------------------ persistência
     std::string toText() const {
         std::ostringstream o;
-        o << "RIG2\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
+        o << "RIG3\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
         for (const auto& b : bones_)
-            o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << ' ' << b.minRot << ' ' << b.maxRot << ' ' << b.influenceRadius << "\n";
+            o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << ' ' << b.minRot << ' ' << b.maxRot << ' ' << b.influenceRadius << ' ' << (b.parentAtTip ? 1 : 0) << "\n";
         for (const auto& w : weights_) o << "W " << w.bone << ' ' << w.x << ' ' << w.y << ' ' << w.radius << ' ' << w.value << "\n";
         for (const auto& [bone, tr] : keys_) for (const auto& [f, k] : tr) o << "K " << bone << ' ' << f << ' ' << k.rot << ' ' << k.tx << ' ' << k.ty << "\n";
         for (int f = 0; f < frames_; ++f) {
@@ -405,8 +406,9 @@ public:
         *this = LayerRig();
         std::istringstream in(s);
         std::string line;
-        if (!std::getline(in, line) || (line != "RIG1" && line != "RIG2")) return false;
-        const bool v2 = line == "RIG2";
+        if (!std::getline(in, line) || (line != "RIG1" && line != "RIG2" && line != "RIG3")) return false;
+        const bool v2 = line == "RIG2" || line == "RIG3";
+        const bool v3 = line == "RIG3";
         while (std::getline(in, line)) {
             std::istringstream l(line);
             std::string tag;
@@ -419,6 +421,7 @@ public:
                 if (!(l >> b.id >> b.parent >> b.rx >> b.ry >> b.rot >> b.len >> n >> r)) return fail();
                 if (b.parent != -1 && find(b.parent) == nullptr) return fail();
                 if (v2 && !(l >> b.minRot >> b.maxRot >> b.influenceRadius)) return fail();
+                if (v3) { int attach = 1; if (!(l >> attach) || (attach != 0 && attach != 1)) return fail(); b.parentAtTip = attach != 0; }
                 if (!std::isfinite(b.rx) || !std::isfinite(b.ry) || !std::isfinite(b.rot) || !std::isfinite(b.len) ||
                     b.len < 0.f || b.minRot > b.maxRot || b.influenceRadius < 0.f) return fail();
                 b.name = unesc(n); b.region = unesc(r);
