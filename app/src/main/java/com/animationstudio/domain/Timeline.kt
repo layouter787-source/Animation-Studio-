@@ -22,6 +22,28 @@ data class BrushStroke(
     /** Cache de renderização da UI. Não entra em equals/hashCode/copy. */
     var renderCache: Any? = null
 
+    // A identidade persistente é metadado de propriedade, não conteúdo visual.
+    // Mantém a semântica histórica de igualdade para evitar que testes/cache tratem cópias visuais como diferentes.
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is BrushStroke &&
+            points == other.points && colorArgb == other.colorArgb && width == other.width &&
+            erase == other.erase && fill == other.fill && taper == other.taper &&
+            hardness == other.hardness && brush == other.brush && mode == other.mode && image == other.image)
+
+    override fun hashCode(): Int {
+        var result = points.hashCode()
+        result = 31 * result + colorArgb
+        result = 31 * result + width.hashCode()
+        result = 31 * result + erase.hashCode()
+        result = 31 * result + (fill?.hashCode() ?: 0)
+        result = 31 * result + taper.hashCode()
+        result = 31 * result + hardness.hashCode()
+        result = 31 * result + brush.hashCode()
+        result = 31 * result + mode
+        result = 31 * result + (image?.hashCode() ?: 0)
+        return result
+    }
+
     /** Aplica uma transformação. Devolve null se o preenchimento não puder ser reamostrado. */
     fun transformed(m: Affine): BrushStroke? {
         val im = image
