@@ -450,25 +450,34 @@ private fun RigBtn(label: String, modifier: Modifier = Modifier, selected: Boole
     }
 }
 
-/** Painel do rigging: Osso/Pose, apagar osso, tirar keyframe, modo do layer (automático ou forçado) e Fechar. */
+/** Painel compacto do rigging; ferramentas essenciais à vista e controlos técnicos em opções avançadas. */
 @Composable
 internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (String) -> Unit) {
+    var advanced by remember { mutableStateOf(false) }
     val gap = StudioDims.Gap
     val wide = Modifier.width(StudioDims.PanelWidth + 40.dp)
+
     Column(
         Modifier.width(StudioDims.PanelWidth + 56.dp).studioCard(12.dp).padding(StudioDims.Pad),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(gap),
     ) {
-        Text("RIGGING", style = StudioType.Caption.copy(color = StudioColors.Accent))
-        Text("C0 = pivô/raiz da cadeia • os nós seguintes são articulações", style = StudioType.Caption)
-        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn(
-                "Elemento", Modifier.weight(1f), selected = r.tool == RigTool.ELEMENT,
-                enabled = true,
-            ) { r.tool = RigTool.ELEMENT }
-            RigBtn("Osso", Modifier.weight(1f), selected = r.tool == RigTool.BONE, enabled = r.selectedStrokeIds.isNotEmpty() || NativeRig.nHasBones(r.layer)) { r.tool = RigTool.BONE }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+            Text("Rigging", style = StudioType.Caption.copy(color = StudioColors.Accent), modifier = Modifier.weight(1f))
+            RigBtn("Fechar") { r.close() }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Elemento", Modifier.weight(1f), selected = r.tool == RigTool.ELEMENT) { r.tool = RigTool.ELEMENT }
+            RigBtn(
+                "Osso", Modifier.weight(1f), selected = r.tool == RigTool.BONE,
+                enabled = r.selectedStrokeIds.isNotEmpty() || NativeRig.nHasBones(r.layer),
+            ) { r.tool = RigTool.BONE }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE) { r.tool = RigTool.POSE }
+            RigBtn("IK", Modifier.weight(1f), selected = r.tool == RigTool.IK, enabled = NativeRig.nHasBones(r.layer)) { r.tool = RigTool.IK }
+        }
+
         if (r.tool == RigTool.ELEMENT) {
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 RigBtn("Nova", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REPLACE) { r.elementSelectionMode = ElementSelectionMode.REPLACE }
@@ -476,111 +485,102 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 RigBtn("Retirar", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REMOVE) { r.elementSelectionMode = ElementSelectionMode.REMOVE }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE) { r.tool = RigTool.POSE }
-            RigBtn("Pesos", Modifier.weight(1f), selected = r.tool == RigTool.WEIGHT, enabled = r.selected >= 0) { r.tool = RigTool.WEIGHT }
-            RigBtn("IK", Modifier.weight(1f), selected = r.tool == RigTool.IK, enabled = r.selected >= 0) { r.tool = RigTool.IK }
-        }
+
         Text(
             when {
-                r.selectedStrokeIds.isNotEmpty() -> "Elemento associado: ${r.selectedStrokeIds.size} traços"
-                r.selectionAmbiguous -> "Seleção ambígua: tente tocar numa zona exclusiva"
-                NativeRig.nHasExplicitTarget(r.layer) -> "Nenhum traço associado: este rig não deforma o desenho"
-                !NativeRig.nHasBones(r.layer) -> "Selecione um elemento antes de criar os ossos"
-                else -> "Rig antigo sem alvo: mantém compatibilidade com a camada inteira"
+                r.selectedStrokeIds.isNotEmpty() -> "Elemento: ${r.selectedStrokeIds.size} traços"
+                r.selectionAmbiguous -> "Seleção ambígua: toque numa zona mais afastada"
+                NativeRig.nHasExplicitTarget(r.layer) -> "Nenhum elemento associado"
+                !NativeRig.nHasBones(r.layer) -> "Selecione o elemento antes de criar ossos"
+                else -> "Rig antigo: alvo = camada inteira"
             },
-            style = StudioType.Caption, modifier = wide,
+            style = StudioType.Caption,
+            modifier = wide,
         )
-        if (r.tool == RigTool.WEIGHT) {
-            Text("Influência do osso selecionado", style = StudioType.Caption)
-            Text("Raio: ${r.weightRadius.toInt()} px", style = StudioType.Caption)
-            Slider(value = r.weightRadius, onValueChange = { r.weightRadius = it }, valueRange = 8f..180f)
-            Text(if (r.weightValue >= 0f) "Aumentar influência: ${(r.weightValue * 100).toInt()}%" else "Apagar influência: ${(-r.weightValue * 100).toInt()}%", style = StudioType.Caption)
-            Slider(value = r.weightValue, onValueChange = { r.weightValue = it }, valueRange = -1f..1f)
-            RigBtn("Limpar pesos deste osso", wide) { NativeRig.nClearWeights(r.layer, r.selected); r.version++; rigUi.rev++ }
-        }
-        if (r.tool == RigTool.IK) {
-            Text("Arraste a ponta do osso terminal. O rig conserva o lado da dobra atual.", style = StudioType.Caption)
-            RigBtn(if (r.bendSign > 0) "Dobra: lado A" else "Dobra: lado B", wide) { r.toggleBendDirection() }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn("Limites ±90°", Modifier.weight(1f), enabled = r.selected >= 0) {
-                NativeRig.nSetLimits(r.layer, r.selected, -1.5707963f, 1.5707963f); r.version++; rigUi.rev++
+
+        when (r.tool) {
+            RigTool.ELEMENT -> Text(
+                when (r.elementSelectionMode) {
+                    ElementSelectionMode.REPLACE -> "Toque no personagem para o selecionar."
+                    ElementSelectionMode.ADD -> "Toque noutras partes para as acrescentar."
+                    ElementSelectionMode.REMOVE -> "Toque numa parte para a retirar."
+                },
+                style = StudioType.Caption,
+                modifier = wide,
+            )
+            RigTool.BONE -> Text(
+                if (r.selected >= 0) "Arraste para criar o próximo osso ligado ao selecionado."
+                else "Arraste no personagem para criar o primeiro osso.",
+                style = StudioType.Caption,
+                modifier = wide,
+            )
+            RigTool.POSE -> Text("Arraste uma articulação para ajustar a pose.", style = StudioType.Caption, modifier = wide)
+            RigTool.IK -> {
+                Text("Arraste a ponta do osso terminal.", style = StudioType.Caption, modifier = wide)
+                RigBtn(if (r.bendSign > 0) "Inverter lado da dobra" else "Inverter lado da dobra", wide) { r.toggleBendDirection() }
             }
-            RigBtn("Influência 80", Modifier.weight(1f), enabled = r.selected >= 0) {
-                NativeRig.nSetInfluenceRadius(r.layer, r.selected, 80f); r.version++; rigUi.rev++
-            }
+            RigTool.WEIGHT -> Text("Pinte para ajustar a influência do osso.", style = StudioType.Caption, modifier = wide)
         }
-        Text("ESTRUTURA DO ESQUELETO", style = StudioType.Caption.copy(color = StudioColors.Accent))
-        RigBtn(if (r.branchMode) "Modo filial: ATIVO" else "Modo filial: desligado", wide, selected = r.branchMode) {
-            r.updateBranchMode(!r.branchMode)
-        }
-        RigBtn("Ponto de ligação: ${if (r.parentCandidateAtTip) "ponta" else "base C0"}", wide, enabled = r.parentCandidate >= 0) {
-            r.toggleBranchAnchor(); r.version++
-        }
-        Text(if (r.parentCandidate >= 0) "Ligação escolhida: #${r.parentCandidate}" else "Escolhe uma articulação ou C0 na folha ou na hierarquia.", style = StudioType.Caption)
-        Text("HIERARQUIA", style = StudioType.Caption.copy(color = StudioColors.Accent))
-        val hierarchy = NativeRig.nBoneTree(r.layer)
-        if (hierarchy.isEmpty()) Text("Ainda não há ossos", style = StudioType.Caption)
-        else {
-            val siblingCounts = HashMap<String, Int>()
-            var countIndex = 0
-            while (countIndex + 2 < hierarchy.size) {
-                val parentId = hierarchy[countIndex + 1]
-                val atTip = hierarchy[countIndex + 2] != 0
-                val key = "$parentId:$atTip"
-                siblingCounts[key] = (siblingCounts[key] ?: 0) + 1
-                countIndex += 3
-            }
-            var index = 0
-            while (index + 2 < hierarchy.size) {
-                val id = hierarchy[index]
-                val parent = hierarchy[index + 1]
-                val atTip = hierarchy[index + 2] != 0
-                val siblingKey = "$parent:$atTip"
-                val kind = if (parent < 0) "C0 · RAIZ" else if ((siblingCounts[siblingKey] ?: 0) > 1) "C2 · FILIAL" else "C1 · ARTICULAÇÃO"
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    RigBtn("$kind  #$id", Modifier.weight(1f), selected = r.parentCandidate == id) { r.parentCandidate = id; r.parentCandidateAtTip = true; r.selected = id; r.version++ }
-                    RigBtn("↑", enabled = true) { NativeRig.nMoveBone(r.layer, id, -1); r.version++; rigUi.rev++ }
-                    RigBtn("↓", enabled = true) { NativeRig.nMoveBone(r.layer, id, 1); r.version++; rigUi.rev++ }
-                }
-                index += 3
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn("Selecionar #${r.parentCandidate}", Modifier.weight(1f), enabled = r.parentCandidate >= 0) {
-                r.selected = r.parentCandidate; r.version++
-            }
-            RigBtn("Tornar raiz", Modifier.weight(1f), enabled = r.selected >= 0) {
-                if (NativeRig.nSetParent(r.layer, r.selected, -1, true)) { r.version++; rigUi.rev++ }
-            }
-        }
-        RigBtn("Definir #${r.parentCandidate} como pai", wide, enabled = r.selected >= 0 && r.parentCandidate >= 0 && r.selected != r.parentCandidate) {
-            if (NativeRig.nSetParent(r.layer, r.selected, r.parentCandidate, r.parentCandidateAtTip)) { r.version++; rigUi.rev++ }
-            else toast("Hierarquia inválida: não é permitido criar ciclos")
-        }
-        Text(
-            if (r.tool == RigTool.ELEMENT) when (r.elementSelectionMode) {
-                ElementSelectionMode.REPLACE -> "Toque num traço para substituir a seleção pelo grupo ligado."
-                ElementSelectionMode.ADD -> "Toque em traços separados para acrescentar partes ao mesmo personagem."
-                ElementSelectionMode.REMOVE -> "Toque num grupo incorreto para o retirar do personagem."
-            }
-            else if (r.tool == RigTool.BONE) {
-                if (r.branchMode) "Modo filial: cria vários ossos no mesmo nó. Escolhe C0 para ramificar na base ou uma articulação para ramificar na ponta."
-                else if (r.selected >= 0) "Arraste para criar um osso ligado ao osso selecionado. Ativa Modo filial para criar braços/pernas independentes no mesmo nó."
-                else "Arraste no desenho para criar o osso raiz do esqueleto. Depois continua a cadeia selecionando o osso anterior."
-            } else if (r.tool == RigTool.POSE) "Arraste a ponta ou o corpo para rodar o osso. Arraste C0 para mover a cadeia inteira; as articulações mantêm-se ligadas."
-            else if (r.tool == RigTool.WEIGHT) "Pinte sobre o desenho para aumentar a influência do osso selecionado. Os pesos são usados pelo motor nativo."
-            else "Arraste a ponta do osso terminal para resolver a cadeia IK de dois segmentos.",
-            style = StudioType.Caption, modifier = wide,
-        )
+
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Apagar osso", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(rigUi) }
-            RigBtn("Tirar key", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
+            RigBtn("Remover key", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
         }
-        RigBtn("Key em todos os ossos", wide) { r.keyAll(st, rigUi); toast("Pose guardada neste frame") }
-        RigBtn("Modo: ${rigUi.label()}", wide) { toast(rigUi.cycle(st.activeLayerId)) }
-        RigBtn("Fechar", wide, selected = true) { r.close() }
+        RigBtn("Guardar pose", wide) { r.keyAll(st, rigUi); toast("Pose guardada") }
+        RigBtn(if (advanced) "Ocultar opções avançadas" else "Opções avançadas", wide, selected = advanced) { advanced = !advanced }
+
+        if (advanced) {
+            Text("Controlos avançados", style = StudioType.Caption.copy(color = StudioColors.Accent), modifier = wide)
+            RigBtn("Weight painting", wide, selected = r.tool == RigTool.WEIGHT) { r.tool = RigTool.WEIGHT }
+            if (r.tool == RigTool.WEIGHT) {
+                Text("Raio: ${r.weightRadius.toInt()} px", style = StudioType.Caption)
+                Slider(value = r.weightRadius, onValueChange = { r.weightRadius = it }, valueRange = 8f..180f)
+                Text("Influência: ${(r.weightValue * 100).toInt()}%", style = StudioType.Caption)
+                Slider(value = r.weightValue, onValueChange = { r.weightValue = it }, valueRange = -1f..1f)
+                RigBtn("Limpar pesos", wide) { NativeRig.nClearWeights(r.layer, r.selected); r.version++; rigUi.rev++ }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                RigBtn("Limites ±90°", Modifier.weight(1f), enabled = r.selected >= 0) {
+                    NativeRig.nSetLimits(r.layer, r.selected, -1.5707963f, 1.5707963f); r.version++; rigUi.rev++
+                }
+                RigBtn("Raio 80", Modifier.weight(1f), enabled = r.selected >= 0) {
+                    NativeRig.nSetInfluenceRadius(r.layer, r.selected, 80f); r.version++; rigUi.rev++
+                }
+            }
+            RigBtn(if (r.branchMode) "Ramificações: ligadas" else "Ramificações: desligadas", wide, selected = r.branchMode) {
+                r.updateBranchMode(!r.branchMode)
+            }
+            RigBtn("Ponto de ligação: ${if (r.parentCandidateAtTip) "ponta" else "base"}", wide, enabled = r.parentCandidate >= 0) {
+                r.toggleBranchAnchor(); r.version++
+            }
+            val hierarchy = NativeRig.nBoneTree(r.layer)
+            if (hierarchy.isNotEmpty()) {
+                Text("Hierarquia", style = StudioType.Caption.copy(color = StudioColors.Accent), modifier = wide)
+                var index = 0
+                while (index + 2 < hierarchy.size) {
+                    val id = hierarchy[index]
+                    val parent = hierarchy[index + 1]
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RigBtn("${if (parent < 0) "Raiz" else "Osso"} #$id", Modifier.weight(1f), selected = r.parentCandidate == id) {
+                            r.parentCandidate = id; r.parentCandidateAtTip = true; r.selected = id; r.version++
+                        }
+                        RigBtn("↑") { NativeRig.nMoveBone(r.layer, id, -1); r.version++; rigUi.rev++ }
+                        RigBtn("↓") { NativeRig.nMoveBone(r.layer, id, 1); r.version++; rigUi.rev++ }
+                    }
+                    index += 3
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    RigBtn("Tornar raiz", Modifier.weight(1f), enabled = r.selected >= 0) {
+                        if (NativeRig.nSetParent(r.layer, r.selected, -1, true)) { r.version++; rigUi.rev++ }
+                    }
+                    RigBtn("Definir pai", Modifier.weight(1f), enabled = r.selected >= 0 && r.parentCandidate >= 0 && r.selected != r.parentCandidate) {
+                        if (NativeRig.nSetParent(r.layer, r.selected, r.parentCandidate, r.parentCandidateAtTip)) { r.version++; rigUi.rev++ }
+                        else toast("Ligação inválida")
+                    }
+                }
+            }
+            RigBtn("Modo de camada: ${rigUi.label()}", wide) { toast(rigUi.cycle(st.activeLayerId)) }
+        }
     }
 }
 
