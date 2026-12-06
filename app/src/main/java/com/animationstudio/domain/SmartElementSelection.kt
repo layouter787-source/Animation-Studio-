@@ -48,7 +48,7 @@ object NativeSmartElements {
         strokes: List<SmartElementStroke>,
         tap: Point,
         hitRadius: Float = 24f,
-        touchGap: Float = 2f,
+        touchGap: Float = 1f,
         ambiguityDelta: Float = 3f,
     ): SmartElementSelectionResult {
         if (strokes.isEmpty()) return SmartElementSelectionResult(false, false, 0f, 0, 0, emptyList())
