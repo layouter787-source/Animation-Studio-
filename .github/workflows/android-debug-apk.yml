@@ -53,6 +53,11 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tests/studio_elements_test.cpp -o /tmp/studio-elements-test
           /tmp/studio-elements-test
 
+      - name: Run Rig skin deformation native tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tests/studio_skin_test.cpp -o /tmp/studio-skin-test
+          /tmp/studio-skin-test
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
