@@ -39,7 +39,7 @@ struct Bone {
     float minRot = -3.14159265f, maxRot = 3.14159265f;
     float influenceRadius = 0.f; // 0 = raio automático
     bool bendy = true;           // curva dinâmica automática, inspirada nos B-Bones
-    int bendSegments = 12;       // 2..24 subdivisões
+    int bendSegments = 16;       // 2..24 subdivisões
     bool manualStartHandle = false;
     float startHandleAngle = 0.f, startHandleLength = 1.f/3.f;
     bool manualEndHandle = false;
@@ -195,7 +195,7 @@ public:
         const Bone* b = find(id);
         return b ? b->influenceRadius : 0.f;
     }
-    bool setBendy(int id,bool enabled,int segments=8){
+    bool setBendy(int id,bool enabled,int segments=16){
         Bone* b=findMutable(id);if(!b||segments<2||segments>24)return false;
         b->bendy=enabled;b->bendSegments=enabled?segments:1;
         if(!enabled){b->manualStartHandle=false;b->manualEndHandle=false;}
