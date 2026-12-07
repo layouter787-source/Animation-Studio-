@@ -192,6 +192,13 @@ RFN(jboolean, nMoveBone)(JNIEnv*, jclass, jlong layer, jint bone, jint direction
 RFN(jboolean, nSolveIK)(JNIEnv*, jclass, jlong layer, jint endBone, jint frame, jfloat x, jfloat y, jint bendSign) {
     RLOCK; return g_rig.layer(layer)->solveTwoBoneIK(endBone,frame,x,y,bendSign) ? JNI_TRUE : JNI_FALSE;
 }
+RFN(jboolean, nSolveIKAdvanced)(JNIEnv*, jclass, jlong layer, jint endBone, jint frame,
+                                    jfloat x, jfloat y, jint bendSign, jint chainLength,
+                                    jint iterations, jfloat influence) {
+    RLOCK;
+    return g_rig.layer(layer)->solveIK(endBone,frame,x,y,bendSign,chainLength,iterations,influence)
+        ? JNI_TRUE : JNI_FALSE;
+}
 RFN(jintArray, nBoneTree)(JNIEnv* env, jclass, jlong layer) {
     std::vector<jint> out;
     { RLOCK; for(const auto& b:g_rig.layer(layer)->bones()){out.push_back(b.id);out.push_back(b.parent);out.push_back(b.parentAtTip ? 1 : 0);} }
