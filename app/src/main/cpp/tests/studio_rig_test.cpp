@@ -466,6 +466,13 @@ int main() {
         assert(l.isBendy(root)&&l.isBendy(mid)&&l.isBendy(end));
         assert(l.bones()[0].bendSegments==16);
         const auto pose=l.pose(0,false);
+        rig::BendyGeometry geometry;
+        assert(bendyGeometryForBone(l.bones()[0],pose,l.bones(),geometry));
+        const float chord=std::hypot(geometry.p3.first-geometry.p0.first,
+                                     geometry.p3.second-geometry.p0.second);
+        const float dynamicHandle=std::hypot(geometry.p3.first-geometry.p2.first,
+                                             geometry.p3.second-geometry.p2.second);
+        assert(dynamicHandle/chord>1.f/3.f);
         const auto a=curvePointsForBone(l.bones()[0],pose,l.bones());
         const auto b=curvePointsForBone(l.bones()[1],pose,l.bones());
         assert(a.size()==17&&b.size()==17);
