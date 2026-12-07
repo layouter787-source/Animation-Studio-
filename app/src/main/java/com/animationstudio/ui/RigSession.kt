@@ -295,8 +295,11 @@ internal class RigSession {
             val a = dragFrom
             if (a != null && hypot(p.x - a.x, p.y - a.y) < 8f / st.view.scale.coerceAtLeast(0.05f)) {
                 // Toque (sem arrastar): no vazio tira a seleção; num osso seleciona-o.
-                if (startedOnEmpty) { selected = -1; if (!branchMode) parentCandidate = -1 }
-                else if (parentOfNew >= 0) { selected = parentOfNew; parentCandidate = parentOfNew }
+                if (startedOnEmpty) { selected = -1; handleEditMode=false; if (!branchMode) parentCandidate = -1 }
+                else if (parentOfNew >= 0) {
+                    if(selected!=parentOfNew)handleEditMode=false
+                    selected = parentOfNew; parentCandidate = parentOfNew
+                }
                 bump(rigUi)
             } else if (a != null) {
                 val id = NativeRig.addBoneWorld(layer, parentOfNew, "osso ${++counter}", a.x, a.y, p.x, p.y, newBoneAtTip)

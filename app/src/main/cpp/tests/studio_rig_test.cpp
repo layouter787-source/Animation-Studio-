@@ -377,6 +377,10 @@ int main() {
         assert(loaded.bones()[0].bendSegments==8&&loaded.toText()==saved);
         assert(loaded.hasManualBendyHandles(spine)&&loaded.hasPoleTarget(neck));
         assert(loaded.clearPoleTarget(neck)&&!loaded.hasPoleTarget(neck));
+        assert(l.setBendy(spine,false,8));
+        assert(!l.hasManualBendyHandles(spine));
+        assert(l.setBendy(spine,true,8));
+        assert(!l.hasManualBendyHandles(spine));
         LayerRig legacy;assert(legacy.fromText("RIG5\nF 2\nC -1\nO -1\nB 1 -1 0 0 0 10 root ~ -3.14159 3.14159 0 1 0 8\n"));
         assert(legacy.hasBones()&&!legacy.isBendy(1));
     }

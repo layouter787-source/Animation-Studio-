@@ -183,7 +183,9 @@ public:
     }
     bool setBendy(int id,bool enabled,int segments=8){
         Bone* b=findMutable(id);if(!b||segments<2||segments>24)return false;
-        b->bendy=enabled;b->bendSegments=enabled?segments:1;touch();return true;
+        b->bendy=enabled;b->bendSegments=enabled?segments:1;
+        if(!enabled){b->manualStartHandle=false;b->manualEndHandle=false;}
+        touch();return true;
     }
     bool isBendy(int id)const{const Bone* b=find(id);return b&&b->bendy;}
     bool hasManualBendyHandles(int id)const{
