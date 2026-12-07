@@ -469,6 +469,14 @@ int main() {
         const auto a=curvePointsForBone(l.bones()[0],pose,l.bones());
         const auto b=curvePointsForBone(l.bones()[1],pose,l.bones());
         assert(a.size()==17&&b.size()==17);
+        // A divisão da Bézier por comprimento de arco mantém os 16 segmentos
+        // próximos de um espaçamento uniforme, mesmo quando a curva dobra.
+        float minStep=1e9f,maxStep=0.f;
+        for(size_t i=1;i<a.size();++i){
+            const float step=std::hypot(a[i].first-a[i-1].first,a[i].second-a[i-1].second);
+            minStep=std::min(minStep,step);maxStep=std::max(maxStep,step);
+        }
+        assert(minStep>0.f&&maxStep/minStep<1.20f);
         assert(l.poseDrag(end,1,130.f,80.f));
         const auto posedRoot=curvePointsForBone(l.bones()[0],l.pose(1),l.bones());
         assert(posedRoot.size()==a.size()); // a curva conserva correspondência rest/pose
