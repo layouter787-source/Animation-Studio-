@@ -468,7 +468,10 @@ int main() {
         const auto pose=l.pose(0,false);
         const auto a=curvePointsForBone(l.bones()[0],pose,l.bones());
         const auto b=curvePointsForBone(l.bones()[1],pose,l.bones());
-        assert(a.size()>=9&&a.size()<=25&&b.size()>=9&&b.size()<=25);
+        assert(a.size()==17&&b.size()==17);
+        assert(l.poseDrag(end,1,130.f,80.f));
+        const auto posedRoot=curvePointsForBone(l.bones()[0],l.pose(1),l.bones());
+        assert(posedRoot.size()==a.size()); // a curva conserva correspondência rest/pose
         // As duas curvas partilham o mesmo vetor tangente no nó root -> mid.
         const float ax=a.back().first-a[a.size()-2].first;
         const float ay=a.back().second-a[a.size()-2].second;
