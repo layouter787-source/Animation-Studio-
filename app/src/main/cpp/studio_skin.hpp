@@ -4,6 +4,7 @@
 #include <limits>
 #include <map>
 #include <vector>
+#include <utility>
 #include "studio_mesh.hpp"
 #include "studio_rig.hpp"
 
@@ -94,7 +95,6 @@ inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>
     for (const auto& w : currentPose) currentById[w.id] = &w;
 
     std::vector<BoneCurve> curves;
-    std::vector<std::vector<size_t>> curveIndicesByBone(bones.size());
     for (size_t bi = 0; bi < bones.size(); ++bi) {
         if (!restById.count(bones[bi].id) || !currentById.count(bones[bi].id)) continue;
         BoneCurve curve;
@@ -104,7 +104,6 @@ inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>
         if (curve.rest.size() < 2 || curve.rest.size() != curve.current.size()) continue;
         curve.restTangents = curveTangents(curve.rest);
         curve.currentTangents = curveTangents(curve.current);
-        curveIndicesByBone[bi].push_back(curves.size());
         curves.push_back(std::move(curve));
     }
     if (curves.empty()) return false;
