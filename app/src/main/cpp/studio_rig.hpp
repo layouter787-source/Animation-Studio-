@@ -211,13 +211,15 @@ public:
         bool changed=false;
         if(side==0||side==1){changed=changed||b->manualStartHandle;b->manualStartHandle=false;}
         if(side==0||side==2){changed=changed||b->manualEndHandle;b->manualEndHandle=false;}
-        if(changed)touch();return changed;
+        if (changed) touch();
+        return changed;
     }
     int hitBendyHandle(int id,int frame,float x,float y,float tol)const{
         const Bone* b=find(id);if(!b||!b->bendy||frame<0||frame>=frames_||!std::isfinite(x)||!std::isfinite(y)||tol<0.f)return 0;
         BendyGeometry g;if(!bendyGeometryForBone(*b,pose(frame),bones_,g))return 0;
         const float ds=std::hypot(x-g.p1.first,y-g.p1.second),de=std::hypot(x-g.p2.first,y-g.p2.second);
-        if(ds>tol&&de>tol)return 0;return ds<=de?1:2;
+        if (ds > tol && de > tol) return 0;
+        return ds <= de ? 1 : 2;
     }
     std::vector<float> bendyHandles(int frame)const{
         const auto current=pose(frame);std::vector<float> out;
@@ -324,7 +326,6 @@ public:
         std::reverse(chain.begin(), chain.end());
 
         float sign = bendSign < 0 ? -1.f : 1.f;
-        constexpr float kPi = 3.14159265358979323846f;
         constexpr float kEpsilon = 1e-5f;
         constexpr int kMaxIterations = 48;
 
