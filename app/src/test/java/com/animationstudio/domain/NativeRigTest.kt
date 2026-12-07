@@ -250,7 +250,10 @@ class NativeRigTest {
         val layer=9052L;NativeRig.nRemoveLayer(layer);NativeRig.nSetFrames(layer,4)
         val spine=NativeRig.addBoneWorld(layer,-1,"espinha",0f,0f,100f,0f)
         val neck=NativeRig.addBoneWorld(layer,spine,"pescoço",100f,0f,100f,70f)
-        assertTrue(spine>0&&neck>0&&NativeRig.nSetBendy(layer,spine,true,8))
+        assertTrue(spine>0&&neck>0)
+        // O teste valida duas curvas; cada osso precisa ativar B-Bone explicitamente.
+        assertTrue(NativeRig.nSetBendy(layer,spine,true,8))
+        assertTrue(NativeRig.nSetBendy(layer,neck,true,8))
         val handles=NativeRig.nBendyHandles(layer,0);assertEquals(18,handles.size)
         assertEquals(spine.toFloat(),handles[0],0.01f)
         assertEquals(neck.toFloat(),handles[9],0.01f)
