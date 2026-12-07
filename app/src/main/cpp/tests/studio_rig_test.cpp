@@ -437,7 +437,9 @@ int main() {
         assert(l.hasManualBendyHandles(spine));
         assert(l.hitBendyHandle(spine,2,40.f,55.f,2.f)==1);
         const auto manualHandles=l.bendyHandles(2);
-        assert(manualHandles.size()==9 && manualHandles[0]==static_cast<float>(spine));
+        assert(manualHandles.size()==18);
+        assert(manualHandles[0]==static_cast<float>(spine));
+        assert(manualHandles[9]==static_cast<float>(neck));
         assert(manualHandles[4]>1.f);
         assert(l.resetBendyHandles(spine,1));
         assert(!l.hasManualBendyHandles(spine));
