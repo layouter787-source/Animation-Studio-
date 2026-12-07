@@ -58,6 +58,11 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tests/studio_skin_test.cpp -o /tmp/studio-skin-test
           /tmp/studio-skin-test
 
+      - name: Run multi-segment IK native tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tests/studio_rig_test.cpp -o /tmp/studio-rig-test
+          /tmp/studio-rig-test
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
