@@ -388,7 +388,7 @@ internal class RigSession {
             val a = dragFrom
             // Primeiro contacto com o desenho: o alvo do rig é inferido automaticamente.
             // Um simples toque fixa o personagem; um arrasto também cria logo o primeiro osso.
-            val needsAutomaticTarget = startedOnEmpty && selectedStrokeIds.isEmpty() && (!NativeRig.nHasBones(layer) || NativeRig.nHasExplicitTarget(layer))
+            val needsAutomaticTarget = startedOnEmpty && (!NativeRig.nHasBones(layer) || NativeRig.nHasExplicitTarget(layer))
             if (a != null && needsAutomaticTarget) {
                 val snapshot = st.project
                 val hitRadius = tol(st)
@@ -485,47 +485,7 @@ internal class RigSession {
     }
 }
 
-/** Realça o conjunto de traços pertencente ao elemento atualmente selecionado para este rig. */
-internal fun DrawScope.drawRigElementTarget(r: RigSession, project: com.animationstudio.domain.Project, frameId: Long, scale: Float) {
-    if (r.selectedStrokeIds.isEmpty()) return
-    val layer = project.layers.firstOrNull { it.id == r.layer } ?: return
-    val strokes = layer.drawingAt(frameId)?.strokes ?: return
-    val lineColor = Color(0xFF00A8C8).copy(alpha = 0.9f)
-    val lineWidth = 3.5f / scale.coerceAtLeast(0.05f)
-    for (stroke in strokes) {
-        if (stroke.persistentId !in r.selectedStrokeIds) continue
-        val path = Path()
-        when {
-            stroke.image != null -> {
-                val corners = stroke.image.corners()
-                if (corners.isNotEmpty()) {
-                    path.moveTo(corners.first().x, corners.first().y)
-                    for (i in 1 until corners.size) path.lineTo(corners[i].x, corners[i].y)
-                    path.close()
-                }
-            }
-            stroke.fill != null -> {
-                val f = stroke.fill
-                val x0 = f.x * f.unit
-                val y0 = f.y * f.unit
-                val x1 = (f.x + f.w) * f.unit
-                val y1 = (f.y + f.h) * f.unit
-                path.moveTo(x0, y0); path.lineTo(x1, y0); path.lineTo(x1, y1); path.lineTo(x0, y1); path.close()
-            }
-            stroke.points.size > 1 -> {
-                path.moveTo(stroke.points.first().x, stroke.points.first().y)
-                for (p in stroke.points.drop(1)) path.lineTo(p.x, p.y)
-            }
-            stroke.points.size == 1 -> {
-                val p = stroke.points[0]
-                drawCircle(lineColor, maxOf(lineWidth, stroke.width), Offset(p.x, p.y))
-            }
-        }
-        if (!path.isEmpty) drawPath(path, lineColor, style = Stroke(width = maxOf(lineWidth, stroke.width * 1.5f)))
-    }
-}
-
-/** Ossos: cada osso é uma linha com a articulação à esquerda e a ponta (alça) à direita; o selecionado a azul. */
+/** Ossos: cada osso é uma linha com a articulação à esquerda e a ponta (alça) à direita. */
 internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
     @Suppress("UNUSED_VARIABLE")
     val v = r.version

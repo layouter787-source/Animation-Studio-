@@ -822,7 +822,6 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 }
                             }
                             drawFrameLayers(proj, fid, sw, sh, LayerKind.DRAWING, null, true, live, st.activeLayerId)
-                            if (rig.active && rig.selectedStrokeIds.isNotEmpty()) drawRigElementTarget(rig, proj, fid, v.scale)
                         }
                         withTransform({ applyView(v) }) {
                             clipRect(0f, 0f, sw, sh) {
