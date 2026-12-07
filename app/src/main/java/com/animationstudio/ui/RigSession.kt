@@ -85,7 +85,7 @@ internal class RigSession {
     private var manualBendSign = false
     var parentCandidate by mutableIntStateOf(-1)
     var branchMode by mutableStateOf(false)
-    var newBoneBendy by mutableStateOf(true)
+    var newBoneBendy by mutableStateOf(false)
     var handleEditMode by mutableStateOf(false)
     var settingPoleTarget by mutableStateOf(false)
     var parentCandidateAtTip by mutableStateOf(true)
@@ -648,7 +648,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         "Preparar o desenho" to "Mantém o personagem numa camada de desenho. Traços separados e linhas legíveis ajudam o reconhecimento automático, sobretudo quando há personagens próximos.",
         "Reconhecimento automático" to "Com a ferramenta Ossos ativa, toca ou começa a arrastar diretamente sobre uma linha do personagem. O Animation Studio identifica o grupo de traços; já não precisas de abrir Elemento nem de o marcar a azul.",
         "Criar a primeira cadeia" to "Arrasta do ponto de origem até à primeira articulação. Depois continua a partir da ponta do osso anterior para ligar braço, antebraço, mão, perna e pé.",
-        "Curvas e ossos flexíveis" to "Seleciona um osso e ativa Osso curvo. Usa as alças apenas quando precisares de ajustar manualmente a curvatura; o modo automático mantém a curva natural.",
+        "Ossos retos e curvos" to "Os ossos começam retos. A dobra do cotovelo e do joelho é criada pela articulação e pelo IK. Ativa B-Bone apenas quando precisares de curvar o próprio segmento; depois ajusta as alças.",
         "Posar o personagem" to "Abre Pose e arrasta as pontas ou as bases dos ossos. O desenho acompanha a estrutura através dos pesos de deformação.",
         "Animar com IK" to "Abre IK e arrasta a ponta da cadeia. A solução usa os ancestrais ligados, preserva os comprimentos e permite ajustar o comprimento da cadeia e a influência.",
         "Guardar a pose" to "Usa Guardar pose para criar os keyframes dos ossos no frame atual. Repete noutras posições da timeline para construir o movimento."
@@ -774,7 +774,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 RigBtn(if (r.parentCandidateAtTip) "Ligar à ponta" else "Ligar à base", Modifier.weight(1f), selected = !r.parentCandidateAtTip) { r.toggleBranchAnchor(); r.version++ }
             }
             val curved=if(r.selected>=0)NativeRig.nIsBendy(r.layer,r.selected) else r.newBoneBendy
-            RigBtn(if (curved) "Curva automática" else "Ativar curva", wide){
+            RigBtn(if (curved) "B-Bone ativo · tornar reto" else "Ativar B-Bone", wide){
                 if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,16);r.handleEditMode=false;r.version++;rigUi.rev++}
                 else r.newBoneBendy=!r.newBoneBendy
             }
