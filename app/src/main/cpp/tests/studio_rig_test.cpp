@@ -464,6 +464,7 @@ int main() {
         const int end=l.addBoneWorld(mid,"end","",0.f,0.f,120.f,100.f);
         assert(root>0&&mid>0&&end>0);
         assert(l.isBendy(root)&&l.isBendy(mid)&&l.isBendy(end));
+        assert(l.bones()[0].bendSegments==16);
         const auto pose=l.pose(0,false);
         const auto a=curvePointsForBone(l.bones()[0],pose,l.bones());
         const auto b=curvePointsForBone(l.bones()[1],pose,l.bones());
