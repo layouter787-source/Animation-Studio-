@@ -91,16 +91,47 @@ inline std::vector<CurvePoint> curvePointsForBone(const Bone& bone,const std::ve
     if(!w)return {};
     if(!bone.bendy)return {{w->x0,w->y0},{w->x1,w->y1}};
     BendyGeometry g;if(!bendyGeometryForBone(bone,pose,bones,g))return {{w->x0,w->y0},{w->x1,w->y1}};
-    // Mantém o mesmo número de segmentos em repouso e em pose.
-    // A forma muda pelas tangentes automáticas, mas a correspondência dos
-    // segmentos permanece estável para o skinning (como em B-Bones).
+
+    // O número de segmentos é fixo por osso, para manter a correspondência
+    // repouso/pose. Os pontos são distribuídos por comprimento de arco, evitando
+    // segmentos comprimidos nas curvas e alongados nas zonas quase retas.
     const int count=std::max(2,std::min(24,bone.bendSegments));
-    std::vector<CurvePoint> out;out.reserve(static_cast<size_t>(count+1));
-    for(int i=0;i<=count;++i){
-        const float t=static_cast<float>(i)/count,u=1.f-t;
+    const int tempCount=std::max(64,count*4);
+    auto evaluate=[&](float t)->CurvePoint{
+        const float u=1.f-t;
         const float a=u*u*u,b=3.f*u*u*t,c=3.f*u*t*t,d=t*t*t;
-        out.emplace_back(a*g.p0.first+b*g.p1.first+c*g.p2.first+d*g.p3.first,
-                         a*g.p0.second+b*g.p1.second+c*g.p2.second+d*g.p3.second);
+        return {
+            a*g.p0.first+b*g.p1.first+c*g.p2.first+d*g.p3.first,
+            a*g.p0.second+b*g.p1.second+c*g.p2.second+d*g.p3.second
+        };
+    };
+
+    std::vector<CurvePoint> dense(static_cast<size_t>(tempCount+1));
+    std::vector<float> arc(static_cast<size_t>(tempCount+1),0.f);
+    for(int i=0;i<=tempCount;++i){
+        dense[static_cast<size_t>(i)]=evaluate(static_cast<float>(i)/tempCount);
+        if(i>0){
+            const auto& prev=dense[static_cast<size_t>(i-1)];
+            const auto& cur=dense[static_cast<size_t>(i)];
+            arc[static_cast<size_t>(i)]=arc[static_cast<size_t>(i-1)]+
+                std::hypot(cur.first-prev.first,cur.second-prev.second);
+        }
+    }
+    const float totalLength=arc.back();
+    if(!(totalLength>1e-5f)||!std::isfinite(totalLength)){
+        return {{g.p0.first,g.p0.second},{g.p3.first,g.p3.second}};
+    }
+
+    std::vector<CurvePoint> out;out.reserve(static_cast<size_t>(count+1));
+    size_t segment=0;
+    for(int i=0;i<=count;++i){
+        const float target=totalLength*static_cast<float>(i)/count;
+        while(segment+1<static_cast<size_t>(tempCount)&&arc[segment+1]<target)++segment;
+        const float before=arc[segment],after=arc[segment+1];
+        const float fraction=after-before>1e-7f?
+            std::max(0.f,std::min(1.f,(target-before)/(after-before))):0.f;
+        const float t=(static_cast<float>(segment)+fraction)/tempCount;
+        out.push_back(evaluate(t));
     }
     return out;
 }
