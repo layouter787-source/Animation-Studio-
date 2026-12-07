@@ -466,7 +466,7 @@ int main() {
         assert(l.isBendy(root)&&l.isBendy(mid)&&l.isBendy(end));
         assert(l.bones()[0].bendSegments==16);
         const auto pose=l.pose(0,false);
-        rig::BendyGeometry geometry;
+        BendyGeometry geometry;
         assert(bendyGeometryForBone(l.bones()[0],pose,l.bones(),geometry));
         const float chord=std::hypot(geometry.p3.first-geometry.p0.first,
                                      geometry.p3.second-geometry.p0.second);
