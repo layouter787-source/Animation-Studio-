@@ -388,7 +388,7 @@ internal class RigSession {
             val a = dragFrom
             // Primeiro contacto com o desenho: o alvo do rig é inferido automaticamente.
             // Um simples toque fixa o personagem; um arrasto também cria logo o primeiro osso.
-            val needsAutomaticTarget = startedOnEmpty && (!NativeRig.nHasBones(layer) || NativeRig.nHasExplicitTarget(layer))
+            val needsAutomaticTarget = startedOnEmpty && selectedStrokeIds.isEmpty() && !NativeRig.nHasBones(layer)
             if (a != null && needsAutomaticTarget) {
                 val snapshot = st.project
                 val hitRadius = tol(st)
