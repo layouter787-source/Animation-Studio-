@@ -192,7 +192,10 @@ int main() {
         assert(mid.y1 < 100.f - 1.f && mid.y1 > 0.f + 1.f);
         // seleção: ponta tem prioridade; corpo; longe = nada
         auto h = l.hit(7, 200, 100, 8);   assert(h.first == a && h.second == 1);  // ponta do pai controla a articulação partilhada
-        h = l.hit(7, 150, 100, 8);        assert(h.first == a && h.second == 0);
+        const auto rootCurve = curvePointsForBone(l.bones()[0], l.pose(7), l.bones());
+        const auto& bodyPoint = rootCurve[rootCurve.size()/2];
+        h = l.hit(7, bodyPoint.first, bodyPoint.second, 8);
+        assert(h.first == a && h.second == 0);
         h = l.hit(7, 500, 500, 8);        assert(h.first == -1);
         assert(!l.poseDrag(99, 0, 0, 0) && !l.poseDrag(a, 99, 0, 0));
         // base do osso raiz: parte 2; mover a base desloca o osso e o filho vai atrás
