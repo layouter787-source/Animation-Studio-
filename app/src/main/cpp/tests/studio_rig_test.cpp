@@ -422,7 +422,7 @@ int main() {
         LayerRig l;l.setFrameCount(6);
         const int spine=l.addBoneWorld(-1,"espinha","",0,0,100,0);
         const int neck=l.addBoneWorld(spine,"pescoço","",100,0,100,70);
-        assert(spine>0&&neck>0&&l.setBendy(spine,true,8));
+        assert(spine>0&&neck>0&&l.setBendy(spine,true,8)&&l.setBendy(neck,true,16));
         assert(l.isBendy(spine)&&l.isBendy(neck));
         const auto rp=l.pose(0,false);
         const auto path=curvePointsForBone(l.bones()[0],rp,l.bones());
@@ -461,14 +461,15 @@ int main() {
         LayerRig legacy;assert(legacy.fromText("RIG5\nF 2\nC -1\nO -1\nB 1 -1 0 0 0 10 root ~ -3.14159 3.14159 0 1 0 8\n"));
         assert(legacy.hasBones()&&!legacy.isBendy(1));
     }
-    // Novos bones usam curva automática e a tangente na articulação é contínua.
+    // Novos bones são retos por padrão; B-Bones opcionais mantêm tangentes contínuas.
     {
         LayerRig l;l.setFrameCount(4);
         const int root=l.addBoneWorld(-1,"root","",0.f,0.f,60.f,0.f);
         const int mid=l.addBoneWorld(root,"mid","",60.f,0.f,100.f,40.f);
         const int end=l.addBoneWorld(mid,"end","",0.f,0.f,120.f,100.f);
         assert(root>0&&mid>0&&end>0);
-        assert(l.isBendy(root)&&l.isBendy(mid)&&l.isBendy(end));
+        assert(!l.isBendy(root)&&!l.isBendy(mid)&&!l.isBendy(end));
+        assert(l.setBendy(root,true,16)&&l.setBendy(mid,true,16)&&l.setBendy(end,true,16));
         assert(l.bones()[0].bendSegments==16);
         const auto pose=l.pose(0,false);
         BendyGeometry geometry;
@@ -477,7 +478,7 @@ int main() {
                                      geometry.p3.second-geometry.p0.second);
         const float dynamicHandle=std::hypot(geometry.p3.first-geometry.p2.first,
                                              geometry.p3.second-geometry.p2.second);
-        assert(dynamicHandle/chord>1.f/3.f);
+        assert(std::fabs(dynamicHandle/chord-1.f/3.f)<1e-3f);
         const auto a=curvePointsForBone(l.bones()[0],pose,l.bones());
         const auto b=curvePointsForBone(l.bones()[1],pose,l.bones());
         assert(a.size()==17&&b.size()==17);
