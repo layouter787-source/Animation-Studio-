@@ -68,6 +68,8 @@ int main() {
         assert(restPath.size() == 9 && std::fabs(restPath[4].second) > 1.f);
         assert(bent.poseDrag(neck, 2, 200, 0));
         const auto cp = bent.pose(2);
+        // Isola a correspondência do B-Bone: a articulação pai/filho é testada acima.
+        assert(bent.setInfluenceRadius(neck, 1.f));
         const auto currentPath = rig::curvePointsForBone(bent.bones()[0], cp, bent.bones());
         assert(currentPath.size() == restPath.size());
         std::vector<mesh::P> centerline;
