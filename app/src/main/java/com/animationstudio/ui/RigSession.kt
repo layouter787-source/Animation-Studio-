@@ -104,7 +104,7 @@ internal class RigSession {
         selectedStrokeIds = NativeRig.nTargetStrokes(layer).toSet()
         elementSelectionMode = if (hasExplicitTarget) ElementSelectionMode.ADD else ElementSelectionMode.REPLACE
         selectionAmbiguous = false
-        tool = if ((hasExplicitTarget && selectedStrokeIds.isEmpty()) || (!hasExplicitTarget && !NativeRig.nHasBones(layer))) RigTool.ELEMENT else RigTool.BONE
+        tool = RigTool.BONE
         selected = -1
         bendSign = 1
         ikChainLength = 0
@@ -386,6 +386,45 @@ internal class RigSession {
             lastP = null
         } else {
             val a = dragFrom
+            // Primeiro contacto com o desenho: o alvo do rig é inferido automaticamente.
+            // Um simples toque fixa o personagem; um arrasto também cria logo o primeiro osso.
+            val needsAutomaticTarget = !NativeRig.nHasBones(layer) && !NativeRig.nHasExplicitTarget(layer)
+            if (a != null && needsAutomaticTarget) {
+                val snapshot = st.project
+                val hitRadius = tol(st)
+                val result = withContext(Dispatchers.Default) {
+                    NativeSmartElements.selectAt(
+                        snapshot.smartElementStrokes(layer), a,
+                        hitRadius = hitRadius, touchGap = 1.5f, ambiguityDelta = 4f
+                    )
+                }
+                if (!result.found) {
+                    dragFrom = null; dragTo = null
+                    selectionAmbiguous = false
+                    toast("Não encontrei o desenho nesse ponto. Começa o arrasto sobre uma linha do personagem.")
+                    return
+                }
+                if (result.ambiguous || result.confidence < 0.42f) {
+                    dragFrom = null; dragTo = null
+                    selectionAmbiguous = true
+                    toast("Há partes muito próximas. Toca numa zona mais central do personagem para o reconhecer.")
+                    return
+                }
+                val ids = result.strokeIds.toSet()
+                if (ids.isEmpty() || !NativeRig.nSetTargetStrokes(layer, ids.toLongArray())) {
+                    dragFrom = null; dragTo = null
+                    toast("Não foi possível associar automaticamente o desenho ao rig.")
+                    return
+                }
+                selectedStrokeIds = ids
+                selectionAmbiguous = false
+                bump(rigUi)
+                if (hypot(p.x - a.x, p.y - a.y) < 8f / st.view.scale.coerceAtLeast(0.05f)) {
+                    dragFrom = null; dragTo = null
+                    toast("Personagem reconhecido. Agora arrasta sobre ele para criar o primeiro osso.")
+                    return
+                }
+            }
             if (a != null && hypot(p.x - a.x, p.y - a.y) < 8f / st.view.scale.coerceAtLeast(0.05f)) {
                 // Toque (sem arrastar): no vazio tira a seleção; num osso seleciona-o.
                 if (startedOnEmpty) { selected = -1; handleEditMode=false; if (!branchMode) parentCandidate = -1 }
@@ -532,7 +571,7 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
         val a = Offset(pose[i + 1], pose[i + 2])
         val b = Offset(pose[i + 3], pose[i + 4])
         val sel = id == r.selected
-        val col = if (sel) Color(0xFF3DA5FF) else Color(0xFFFFB74D)
+        val col = if (sel) Color(0xFFFFD180) else Color(0xFFFFB74D)
         val curve=curves[id]
         if(curve!=null&&curve.size>1){
             val path=Path().apply{moveTo(curve.first().x,curve.first().y);for(pt in curve.drop(1))lineTo(pt.x,pt.y)}
@@ -637,6 +676,29 @@ private fun RigBtn(label: String, modifier: Modifier = Modifier, selected: Boole
 internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (String) -> Unit) {
     val gap = StudioDims.Gap
     val wide = Modifier.width(StudioDims.PanelWidth + 40.dp)
+    var tutorialOpen by remember { mutableStateOf(false) }
+    var tutorialTrack by remember { mutableIntStateOf(0) }
+    var tutorialStep by remember { mutableIntStateOf(0) }
+    val rigLessons = listOf(
+        "Preparar o desenho" to "Mantém o personagem numa camada de desenho. Traços separados e linhas legíveis ajudam o reconhecimento automático, sobretudo quando há personagens próximos.",
+        "Reconhecimento automático" to "Com a ferramenta Ossos ativa, toca ou começa a arrastar diretamente sobre uma linha do personagem. O Animation Studio identifica o grupo de traços; já não precisas de abrir Elemento nem de o marcar a azul.",
+        "Criar a primeira cadeia" to "Arrasta do ponto de origem até à primeira articulação. Depois continua a partir da ponta do osso anterior para ligar braço, antebraço, mão, perna e pé.",
+        "Curvas e ossos flexíveis" to "Seleciona um osso e ativa Osso curvo. Usa as alças apenas quando precisares de ajustar manualmente a curvatura; o modo automático mantém a curva natural.",
+        "Posar o personagem" to "Abre Pose e arrasta as pontas ou as bases dos ossos. O desenho acompanha a estrutura através dos pesos de deformação.",
+        "Animar com IK" to "Abre IK e arrasta a ponta da cadeia. A solução usa os ancestrais ligados, preserva os comprimentos e permite ajustar o comprimento da cadeia e a influência.",
+        "Guardar a pose" to "Usa Guardar pose para criar os keyframes dos ossos no frame atual. Repete noutras posições da timeline para construir o movimento."
+    )
+    val animationLessons = listOf(
+        "Organizar a cena" to "Separa personagens, cenários e elementos que precisem de movimentos independentes em camadas próprias. Dá nomes claros às camadas.",
+        "Criar frames" to "Na timeline, cria um frame vazio para desenhar uma nova pose ou duplica o frame atual para preservar o desenho e alterar apenas o movimento.",
+        "Usar onion skin" to "Ativa a pele de cebola para ver os frames anteriores e seguintes. Usa-a como referência para manter volume, proporção e continuidade.",
+        "Criar movimento" to "Desenha poses-chave primeiro. Depois acrescenta frames intermédios para controlar aceleração, desaceleração, arcos e espaçamento.",
+        "Rever a animação" to "Reproduz em loop e verifica silhueta, contacto com o chão, antecipação e continuidade. Corrige os frames que provocam saltos.",
+        "Enquadrar com a câmara" to "Ativa o modo Câmara para ajustar posição, zoom e rotação do enquadramento. Cria keyframes de câmara para movimentos de plano.",
+        "Exportar" to "Usa Exportar sequência para imagens ou Exportar vídeo para gerar uma pré-visualização final. Confirma FPS e resolução antes de exportar."
+    )
+    val lessons = if (tutorialTrack == 0) rigLessons else animationLessons
+    tutorialStep = tutorialStep.coerceIn(0, lessons.lastIndex)
 
     Column(
         Modifier.width(StudioDims.PanelWidth + 40.dp).studioCard(12.dp).padding(StudioDims.Pad),
@@ -648,22 +710,15 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             RigBtn("Fechar") { r.close() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn("Elemento", Modifier.weight(1f), selected = r.tool == RigTool.ELEMENT) { r.selectTool(RigTool.ELEMENT, rigUi) }
-            RigBtn("Ossos", Modifier.weight(1f), selected = r.tool == RigTool.BONE,
-                enabled = r.selectedStrokeIds.isNotEmpty() || NativeRig.nHasBones(r.layer)) { r.selectTool(RigTool.BONE, rigUi) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Ossos", Modifier.weight(1f), selected = r.tool == RigTool.BONE) { r.selectTool(RigTool.BONE, rigUi) }
             RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE,
                 enabled = NativeRig.nHasBones(r.layer)) { r.selectTool(RigTool.POSE, rigUi) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("IK", Modifier.weight(1f), selected = r.tool == RigTool.IK,
                 enabled = NativeRig.nHasBones(r.layer)) { r.selectTool(RigTool.IK, rigUi) }
-        }
-
-        if (r.tool == RigTool.ELEMENT) {
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                RigBtn("Novo", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REPLACE) { r.elementSelectionMode = ElementSelectionMode.REPLACE }
-                RigBtn("+", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.ADD) { r.elementSelectionMode = ElementSelectionMode.ADD }
-                RigBtn("−", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REMOVE) { r.elementSelectionMode = ElementSelectionMode.REMOVE }
+            RigBtn(if (tutorialOpen) "Fechar guia" else "Aprender", Modifier.weight(1f), selected = tutorialOpen) {
+                tutorialOpen = !tutorialOpen
             }
         }
 
@@ -710,7 +765,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         Text(
             when {
                 r.selectionAmbiguous -> "Seleção incerta · toque numa zona mais isolada"
-                r.selectedStrokeIds.isNotEmpty() -> "Elemento selecionado: ${r.selectedStrokeIds.size} traços"
+                r.selectedStrokeIds.isNotEmpty() -> "Personagem reconhecido automaticamente · ${r.selectedStrokeIds.size} traços"
                 NativeRig.nHasExplicitTarget(r.layer) -> "Nenhum traço selecionado"
                 !NativeRig.nHasBones(r.layer) -> "Selecione o personagem"
                 else -> "Rig existente · camada inteira"
@@ -720,15 +775,12 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         )
 
         val instruction = when (r.tool) {
-            RigTool.ELEMENT -> when (r.elementSelectionMode) {
-                ElementSelectionMode.REPLACE -> "Toque no personagem que pretende animar."
-                ElementSelectionMode.ADD -> "Toque nas partes que pretende adicionar."
-                ElementSelectionMode.REMOVE -> "Toque nas partes que pretende retirar."
-            }
+            RigTool.ELEMENT -> "A seleção manual foi substituída pelo reconhecimento automático."
             RigTool.BONE -> when {
                 r.handleEditMode -> "Arraste as alças circulares para ajustar a curvatura."
                 r.selected >= 0 -> "Arraste para criar outro osso ligado."
-                else -> "Arraste sobre o personagem para criar um osso."
+                r.selectedStrokeIds.isEmpty() -> "Arraste diretamente sobre o desenho: o personagem será reconhecido automaticamente e o primeiro osso será criado."
+                else -> "Arraste sobre o personagem para criar outro osso ligado." 
             }
             RigTool.POSE -> "Arraste a ponta ou a base do osso para ajustar a pose."
             RigTool.IK -> if(r.settingPoleTarget) "Toque na folha para indicar o lado da dobra." else "Arraste a ponta do último osso. A cadeia pode incluir todos os ancestrais ou um comprimento definido."
@@ -741,6 +793,39 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             RigBtn("Limpar pose", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
         }
         RigBtn("Guardar pose", wide) { r.keyAll(st, rigUi); toast("Pose guardada") }
+
+        if (tutorialOpen) {
+            val lesson = lessons[tutorialStep]
+            Column(
+                Modifier.width(StudioDims.PanelWidth + 40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioColors.Surface2)
+                    .border(1.dp, StudioColors.Outline, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("GUIA INTERATIVO", style = StudioType.Caption.copy(color = StudioColors.Accent))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RigBtn("Rigging", Modifier.weight(1f), selected = tutorialTrack == 0) {
+                        tutorialTrack = 0; tutorialStep = 0
+                    }
+                    RigBtn("Animação", Modifier.weight(1f), selected = tutorialTrack == 1) {
+                        tutorialTrack = 1; tutorialStep = 0
+                    }
+                }
+                Text("PASSO ${tutorialStep + 1} DE ${lessons.size}", style = StudioType.Caption.copy(color = StudioColors.InkDim))
+                Text(lesson.first, style = StudioType.Title.copy(color = StudioColors.Ink))
+                Text(lesson.second, style = StudioType.Body.copy(color = StudioColors.Ink))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RigBtn("Anterior", Modifier.weight(1f), enabled = tutorialStep > 0) {
+                        tutorialStep = (tutorialStep - 1).coerceAtLeast(0)
+                    }
+                    RigBtn(if (tutorialStep == lessons.lastIndex) "Recomeçar" else "Próximo", Modifier.weight(1f)) {
+                        tutorialStep = if (tutorialStep == lessons.lastIndex) 0 else tutorialStep + 1
+                    }
+                }
+            }
+        }
     }
 }
 
