@@ -129,18 +129,22 @@ MFN(jboolean, nFromText)(JNIEnv* env, jclass, jlong layer, jbyteArray text) {
 /** Skinning: põe os pontos da malha na pose dos ossos do layer no frame dado (a partir do repouso). Falso se não há ossos ou malha. */
 MFN(jboolean, nSkin)(JNIEnv*, jclass, jlong layer, jint frame) {
     std::vector<studio::rig::World> rp, cp;
+    std::vector<studio::rig::Bone> bones;
+    std::vector<studio::rig::WeightStamp> weights;
     {
         std::lock_guard<std::mutex> lk(g_rig.mutex());
         auto* l = g_rig.layer(layer, false);
         if (l == nullptr || !l->hasBones()) return JNI_FALSE;
         rp = l->pose(frame, false);
         cp = l->pose(frame);
+        bones = l->bones();
+        weights = l->weightStamps();
     }
     MLOCK;
     auto& m = meshOf(layer).mesh;
     if (m.empty()) return JNI_FALSE;
     std::vector<studio::mesh::P> out;
-    if (!studio::skin::pose(m.rest, rp, cp, out)) return JNI_FALSE;
+    if (!studio::skin::pose(m.rest, rp, cp, bones, weights, out)) return JNI_FALSE;
     m.cur = out;
     return JNI_TRUE;
 }
