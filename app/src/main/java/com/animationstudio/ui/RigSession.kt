@@ -682,12 +682,28 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 }
             }
         }
-        if(r.tool==RigTool.IK && r.selected>=0) Row(horizontalArrangement=Arrangement.spacedBy(gap)){
-            RigBtn(if(r.settingPoleTarget)"Toque na folha…" else "Definir polo",Modifier.weight(1f),selected=r.settingPoleTarget){
-                r.settingPoleTarget=!r.settingPoleTarget
+        if(r.tool==RigTool.IK && r.selected>=0) {
+            Row(horizontalArrangement=Arrangement.spacedBy(gap)){
+                RigBtn(if(r.settingPoleTarget)"Toque na folha…" else "Definir polo",Modifier.weight(1f),selected=r.settingPoleTarget){
+                    r.settingPoleTarget=!r.settingPoleTarget
+                }
+                RigBtn("Limpar",Modifier.weight(1f),enabled=NativeRig.nHasPoleTarget(r.layer,r.selected)){
+                    NativeRig.nClearPoleTarget(r.layer,r.selected);r.settingPoleTarget=false;r.version++;rigUi.rev++
+                }
             }
-            RigBtn("Limpar",Modifier.weight(1f),enabled=NativeRig.nHasPoleTarget(r.layer,r.selected)){
-                NativeRig.nClearPoleTarget(r.layer,r.selected);r.settingPoleTarget=false;r.version++;rigUi.rev++
+            Row(horizontalArrangement=Arrangement.spacedBy(gap)){
+                val chainLabel = if(r.ikChainLength==0) "Cadeia: completa" else "Cadeia: ${r.ikChainLength}/${r.ikAvailableChainLength()}"
+                RigBtn(chainLabel,Modifier.weight(1f)){ r.cycleIKChainLength() }
+                RigBtn("Iterações: ${r.ikIterations}",Modifier.weight(1f)){ r.cycleIKIterations() }
+            }
+            Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(gap)){
+                Text("Influência ${(r.ikInfluence*100f).toInt()}%", style=StudioType.Caption, modifier=Modifier.width(82.dp))
+                Slider(
+                    value=r.ikInfluence,
+                    onValueChange={ r.ikInfluence=it },
+                    valueRange=0f..1f,
+                    modifier=Modifier.weight(1f),
+                )
             }
         }
 
@@ -715,7 +731,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 else -> "Arraste sobre o personagem para criar um osso."
             }
             RigTool.POSE -> "Arraste a ponta ou a base do osso para ajustar a pose."
-            RigTool.IK -> if(r.settingPoleTarget) "Toque na folha para indicar o lado da dobra." else "Arraste a ponta do osso para mover a cadeia."
+            RigTool.IK -> if(r.settingPoleTarget) "Toque na folha para indicar o lado da dobra." else "Arraste a ponta do último osso. A cadeia pode incluir todos os ancestrais ou um comprimento definido."
             RigTool.WEIGHT -> "Ferramenta de pesos."
         }
         Text(instruction, style = StudioType.Caption, modifier = wide)
