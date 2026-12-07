@@ -30,14 +30,6 @@ class BrushEngineTest {
         assertTrue(d.isNotEmpty() && d.all { kotlin.math.abs(it.rotation) < 1e-3f })
     }
 
-    @Test fun lineartFlowChangesDensityWithoutChangingNibSize() {
-        val pressureLine = List(31) { i -> Point(i * 3f, 0f, 0.15f + 0.85f * i / 30f, i * 8f) }
-        val d = StampGeometry.flowDabs(pressureLine, 6f, 0.07f, 0.8f, 0f)
-        assertTrue(d.size > 10)
-        assertTrue(d.last().alpha > d.first().alpha + 0.4f)
-        assertTrue(d.all { kotlin.math.abs(it.size - 6f) < 0.001f })
-    }
-
     @Test fun libraryHasOnlyProceduralBrushesAndSeveralErasers() {
         assertTrue(BrushLibrary.all.none { it.stamp != StampShape.NONE })
         assertTrue(BrushLibrary.all.none { it.kind == BrushKind.BRUSH && it.lines > 1 && BrushDynamics.bristle(it) == 0f })

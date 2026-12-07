@@ -694,56 +694,41 @@ private fun seedOf(s: BrushStroke): Long {
 }
 
 private fun buildStamps(s: BrushStroke, preset: BrushPreset): List<Pair<Float, Path>> {
-    val generated = StampGeometry.generate(s.points, s.width, preset, seedOf(s).toInt())
-    val flowStamps = StampGeometry.applyFlow(s.points, generated, s.pressureFlow, s.speedFlow)
-    val levels = 8
-    val paths = List(levels) { Path() }
-    for (st in flowStamps) {
-        val bucket = (st.alpha * levels).roundToInt()
-        if (bucket <= 0) continue
-        val level = bucket.coerceIn(1, levels) - 1
-        addStamp(paths[level], preset.stamp, st)
+    val low = Path()
+    val mid = Path()
+    val high = Path()
+    for (st in StampGeometry.generate(s.points, s.width, preset, seedOf(s).toInt())) {
+        val target = if (st.alpha < 0.5f) low else if (st.alpha < 0.8f) mid else high
+        addStamp(target, preset.stamp, st)
     }
-    return paths.mapIndexed { i, path -> ((i + 1).toFloat() / levels) to path }
+    return listOf(0.4f to low, 0.7f to mid, 1f to high)
 }
 
 /** Carimbos da natureza com cores próprias (motor mantido para projetos antigos). */
 private fun buildNatureStamps(s: BrushStroke, preset: BrushPreset, nature: Nature): List<TintBucket> {
-    val levels = 8
-    val crown = Array(3) { Array(levels) { Path() } }
-    val trunks = Array(2) { Array(levels) { Path() } }
-    val bark = Array(levels) { Path() }
-    val stamps = StampGeometry.applyFlow(
-        s.points, StampGeometry.generate(s.points, s.width, preset, seedOf(s).toInt()),
-        s.pressureFlow, s.speedFlow,
-    )
+    val crown = arrayOf(Path(), Path(), Path())
+    val trunkA = Path()
+    val trunkB = Path()
+    val bark = Path()
+    val stamps = StampGeometry.generate(s.points, s.width, preset, seedOf(s).toInt())
     for ((k, st) in stamps.withIndex()) {
         val pick = (k * 7 + (abs(st.x) * 3f).toInt() + (abs(st.y) * 5f).toInt()) % 3
-        val bucket = (st.alpha * levels).roundToInt()
-        if (bucket <= 0) continue
-        val level = bucket.coerceIn(1, levels) - 1
         when (nature) {
-            Nature.TREE -> addStamp(crown[pick][level], preset.stamp, st, trunks[k % 2][level], bark[level])
-            Nature.BRANCH -> addStamp(trunks[k % 2][level], preset.stamp, st)
-            else -> addStamp(crown[pick][level], preset.stamp, st)
+            Nature.TREE -> addStamp(crown[pick], preset.stamp, st, if (k % 2 == 0) trunkA else trunkB, bark)
+            Nature.BRANCH -> addStamp(if (k % 2 == 0) trunkA else trunkB, preset.stamp, st)
+            else -> addStamp(crown[pick], preset.stamp, st)
         }
     }
     val out = ArrayList<TintBucket>()
     if (nature == Nature.TREE || nature == Nature.BRANCH) {
-        for (i in 0 until levels) {
-            val a = (i + 1f) / levels
-            out.add(TintBucket(trunks[0][i], a, 0f, BrownA))
-            out.add(TintBucket(trunks[1][i], a, 0f, BrownB))
-        }
+        out.add(TintBucket(trunkA, 1f, 0f, BrownA))
+        out.add(TintBucket(trunkB, 1f, 0f, BrownB))
     }
-    if (nature == Nature.TREE) for (i in 0 until levels) out.add(TintBucket(bark[i], (i + 1f) / levels, 0f, BarkDark))
+    if (nature == Nature.TREE) out.add(TintBucket(bark, 1f, 0f, BarkDark))
     if (nature != Nature.BRANCH) {
-        for (i in 0 until levels) {
-            val a = (i + 1f) / levels
-            out.add(TintBucket(crown[0][i], a, -0.28f, null))
-            out.add(TintBucket(crown[1][i], a, 0f, null))
-            out.add(TintBucket(crown[2][i], a, 0.22f, null))
-        }
+        out.add(TintBucket(crown[0], 1f, -0.28f, null))
+        out.add(TintBucket(crown[1], 1f, 0f, null))
+        out.add(TintBucket(crown[2], 1f, 0.22f, null))
     }
     return out
 }
@@ -783,19 +768,13 @@ private fun buildInk(s: BrushStroke): InkRender {
         val br = BrushDynamics.bristle(preset)
         if (br > 0f) {
             val variant = (((seedOf(s) % 6L) + 6L) % 6L).toInt()
-            return InkRender(
-                emptyList(), null, StampGeometry.dabs(s.points, s.width, 0f, 0.06f, s.pressureFlow, s.speedFlow),
-                0.5f, 0.7f, null, grain, gk, br, variant,
-            )
+            return InkRender(emptyList(), null, StampGeometry.dabs(s.points, s.width, 0f, 0.06f), 0.5f, 0.7f, null, grain, gk, br, variant)
         }
         // Lápis realista: grafite que se acumula toque a toque, borda esfumada (dureza), ponta irregular e pontas
         // que começam e acabam esbatidas, sem afinar a espessura. O grão do papel corta o grafite nos vales.
         val pen = BrushDynamics.pencil(preset)
         if (pen != null) {
-            val dabs = StampGeometry.penDabs(
-                s.points, s.width, pen.spacing, pen.fade, 0.25f, pen.jitter, seedOf(s).toInt(),
-                s.pressureFlow, s.speedFlow,
-            )
+            val dabs = StampGeometry.penDabs(s.points, s.width, pen.spacing, pen.fade, 0.25f, pen.jitter, seedOf(s).toInt())
             return InkRender(emptyList(), null, dabs, pen.hardness, pen.flow, null, grain, gk)
         }
     }
@@ -803,10 +782,7 @@ private fun buildInk(s: BrushStroke): InkRender {
         val spacing = 0.08f
         val flow = 1f - Math.pow(0.05, spacing.toDouble()).toFloat()
         val dabTaper = if (StudioRender.taperEnds) s.taper * 0.4f else 0f
-        return InkRender(
-            emptyList(), null, StampGeometry.dabs(s.points, s.width, dabTaper, spacing, s.pressureFlow, s.speedFlow),
-            s.hardness.coerceIn(0f, 1f), flow, null, grain, gk,
-        )
+        return InkRender(emptyList(), null, StampGeometry.dabs(s.points, s.width, dabTaper, spacing), s.hardness.coerceIn(0f, 1f), flow, null, grain, gk)
     }
     if (preset != null && preset.lines > 1) {
         val pl = StrokeGeometry.parallel(s.points, s.width, preset.lines)
@@ -817,11 +793,6 @@ private fun buildInk(s: BrushStroke): InkRender {
     // A borracha de traço contínuo é ligeiramente mais larga (sangra ERASER_BLEED) para não deixar fio de cor.
     val w = if (s.erase) s.width + ERASER_BLEED else s.width
     val h = s.hardness.coerceIn(0f, 1f)
-    if (!s.erase && (s.pressureFlow > 0.001f || s.speedFlow > 0.001f)) {
-        // Lineart contínuo: os carimbos têm diâmetro fixo; só a densidade muda com a pressão e a velocidade.
-        val dabs = StampGeometry.flowDabs(s.points, w, 0.055f, s.pressureFlow, s.speedFlow)
-        return InkRender(emptyList(), null, dabs, h, 1f, null, grain, gk)
-    }
     if (h > 0.95f) return InkRender(listOf(buildPass(s, w, 1f)), null, null, 0f, 0f, null, grain, gk)
     // Traços antigos com borda suave: passagens empilhadas.
     val core = w * (0.4f + 0.6f * h)

@@ -18,10 +18,6 @@ data class BrushStroke(
     val image: ImageData? = null,
     /** Identidade estável do traço, preservada ao transformar e guardar/reabrir o projeto. */
     val persistentId: Long = StrokeIdentity.next(),
-    /** 0..1: quanto a pressão altera a densidade da tinta sem mudar a espessura. */
-    val pressureFlow: Float = 0f,
-    /** 0..1: quanto a velocidade altera o fluxo da tinta, sem mudar a espessura. */
-    val speedFlow: Float = 0f,
 ) {
     /** Cache de renderização da UI. Não entra em equals/hashCode/copy. */
     var renderCache: Any? = null
@@ -32,8 +28,7 @@ data class BrushStroke(
         this === other || (other is BrushStroke &&
             points == other.points && colorArgb == other.colorArgb && width == other.width &&
             erase == other.erase && fill == other.fill && taper == other.taper &&
-            hardness == other.hardness && brush == other.brush && mode == other.mode && image == other.image &&
-            pressureFlow == other.pressureFlow && speedFlow == other.speedFlow)
+            hardness == other.hardness && brush == other.brush && mode == other.mode && image == other.image)
 
     override fun hashCode(): Int {
         var result = points.hashCode()
@@ -46,8 +41,6 @@ data class BrushStroke(
         result = 31 * result + brush.hashCode()
         result = 31 * result + mode
         result = 31 * result + (image?.hashCode() ?: 0)
-        result = 31 * result + pressureFlow.hashCode()
-        result = 31 * result + speedFlow.hashCode()
         return result
     }
 

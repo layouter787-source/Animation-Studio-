@@ -51,20 +51,19 @@ GFN(jfloatArray, nShapeFromDrag)(JNIEnv* env, jclass, jint kind, jfloat x0, jflo
 /**
  * xy, pr, tm: n pontos (posição, pressão, ms desde o início). params (14): largura, espaçamento, jitter, tamanho da ponta,
  * opacidade da ponta, ponta início, ponta fim, ms da ponta, comprimento mínimo da ponta, máximo, velocidade-tamanho,
- * velocidade-opacidade, pressão-opacidade, escala, semente.
+ * velocidade-opacidade, escala, semente.
  */
 NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, jfloatArray tm, jint n, jfloatArray params) {
-    if (xy == nullptr || n <= 0 || env->GetArrayLength(xy) < n * 2 || params == nullptr || env->GetArrayLength(params) < 15) return floats(env, {});
+    if (xy == nullptr || n <= 0 || env->GetArrayLength(xy) < n * 2 || params == nullptr || env->GetArrayLength(params) < 14) return floats(env, {});
     std::vector<jfloat> a(static_cast<size_t>(n) * 2), p(static_cast<size_t>(n), 1.f), t(static_cast<size_t>(n), 0.f);
     env->GetFloatArrayRegion(xy, 0, n * 2, a.data());
     if (pr != nullptr && env->GetArrayLength(pr) >= n) env->GetFloatArrayRegion(pr, 0, n, p.data());
     if (tm != nullptr && env->GetArrayLength(tm) >= n) env->GetFloatArrayRegion(tm, 0, n, t.data());
-    jfloat q[15];
-    env->GetFloatArrayRegion(params, 0, 15, q);
+    jfloat q[14];
+    env->GetFloatArrayRegion(params, 0, 14, q);
     studio::nib::Params P;
     P.width = q[0]; P.spacing = q[1]; P.jitter = q[2]; P.minSize = q[3]; P.minAlpha = q[4]; P.startTip = q[5]; P.endTip = q[6];
-    P.tipMs = q[7]; P.minTipW = q[8]; P.maxTipW = q[9]; P.speedSize = q[10]; P.speedAlpha = q[11];
-    P.pressureAlpha = q[12]; P.scale = q[13]; P.seed = static_cast<int32_t>(q[14]);
+    P.tipMs = q[7]; P.minTipW = q[8]; P.maxTipW = q[9]; P.speedSize = q[10]; P.speedAlpha = q[11]; P.scale = q[12]; P.seed = static_cast<int32_t>(q[13]);
     std::vector<studio::nib::S> in(static_cast<size_t>(n));
     for (jint i = 0; i < n; ++i) in[static_cast<size_t>(i)] = {a[2 * i], a[2 * i + 1], p[i], t[i]};
     return floats(env, studio::nib::dabs(in, P));

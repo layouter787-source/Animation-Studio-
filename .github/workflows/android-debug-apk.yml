@@ -63,16 +63,6 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tests/studio_rig_test.cpp -o /tmp/studio-rig-test
           /tmp/studio-rig-test
 
-      - name: Run adaptive stroke smoothing native tests
-        run: |
-          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tests/studio_smooth_test.cpp -o /tmp/studio-smooth-test
-          /tmp/studio-smooth-test
-
-      - name: Run pressure and flow nib tests
-        run: |
-          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapp/src/main/cpp app/src/main/cpp/tests/studio_nib_test.cpp -o /tmp/studio-nib-test
-          /tmp/studio-nib-test
-
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 

@@ -31,8 +31,7 @@ struct Params {
     float minTipW = 1.2f;     // comprimento mínimo da ponta, em espessuras
     float maxTipW = 9.f;      // comprimento máximo da ponta, em espessuras
     float speedSize = 0.f;    // 0..1: quanto a velocidade afina o traço
-    float speedAlpha = 0.f;   // 0..1: quanto a velocidade reduz a densidade do traço
-    float pressureAlpha = 0.f; // 0..1: quanto a pressão altera a densidade, sem alterar o tamanho
+    float speedAlpha = 0.f;   // 0..1: quanto a velocidade esbate o traço
     float scale = 1.f;        // píxeis do ecrã por unidade da folha (a velocidade mede-se em píxeis do ecrã)
     int32_t seed = 1;
 };
@@ -49,12 +48,7 @@ inline std::vector<float> dabs(const std::vector<S>& in, const Params& P) {
     std::vector<float> out;
     if (in.empty()) return out;
     const float w = std::max(0.2f, P.width);
-    if (in.size() < 2) {
-        const float pressure = std::min(1.f, std::max(0.f, in[0].p));
-        const float alpha = 1.f - std::min(1.f, std::max(0.f, P.pressureAlpha)) * (1.f - pressure);
-        brush::put(out, in[0].x, in[0].y, w, 0.f, alpha);
-        return out;
-    }
+    if (in.size() < 2) { brush::put(out, in[0].x, in[0].y, w, 0.f, 1.f); return out; }
 
     // Comprimento acumulado e velocidade (px do ecrã por ms) de cada ponto de entrada, suavizada numa janela de ~40 ms.
     const size_t N = in.size();
@@ -93,15 +87,6 @@ inline std::vector<float> dabs(const std::vector<S>& in, const Params& P) {
         const float f = (a - arc[k - 1]) / std::max(1e-6f, arc[k] - arc[k - 1]);
         return spd[k - 1] + (spd[k] - spd[k - 1]) * f;
     };
-    // Pressão interpolada no mesmo arco usado pelos carimbos; não depende da espessura.
-    auto pressureAt = [&](float s) {
-        const float a = s / total * total0;
-        size_t k = std::upper_bound(arc.begin(), arc.end(), a) - arc.begin();
-        if (k == 0) return in[0].p;
-        if (k >= N) return in[N - 1].p;
-        const float f = (a - arc[k - 1]) / std::max(1e-6f, arc[k] - arc[k - 1]);
-        return in[k - 1].p + (in[k].p - in[k - 1].p) * f;
-    };
     auto tipLen = [&](float v, float scale) {
         const float len = v * P.tipMs / std::max(0.01f, P.scale) * scale;  // unidades da folha
         const float floorLen = std::min(P.minTipW * w, 6.f + 0.4f * w);  // pincéis largos: pontas mais curtas (não viram folha)
@@ -127,11 +112,7 @@ inline std::vector<float> dabs(const std::vector<S>& in, const Params& P) {
         const float v = std::min(1.f, std::max(0.f, (speedAt(s) - 0.4f) / 1.6f));
         const float minS = std::max(P.minSize, 0.35f * std::min(1.f, w / 60.f));  // largos: ponta mais romba
         float size = w * (minS + (1.f - minS) * e) * (1.f - P.speedSize * std::sqrt(v) * 0.6f);
-        const float pressure = std::min(1.f, std::max(0.f, pressureAt(s)));
-        const float pressureFactor = 1.f - std::min(1.f, std::max(0.f, P.pressureAlpha)) * (1.f - pressure);
-        const float speedFactor = 1.f - std::min(1.f, std::max(0.f, P.speedAlpha)) * v * 0.5f;
-        const float alpha = std::min(1.f, std::max(0.f,
-            (P.minAlpha + (1.f - P.minAlpha) * std::pow(e, 0.8f)) * pressureFactor * speedFactor));
+        const float alpha = std::min(1.f, std::max(0.f, (P.minAlpha + (1.f - P.minAlpha) * std::pow(e, 0.8f)) * (1.f - P.speedAlpha * v * 0.5f)));
         float px = x, py = y;
         if (P.jitter > 0.f) {
             const float lat = (rnd.nextFloat() - 0.5f) * 2.f * P.jitter * size * 0.5f;

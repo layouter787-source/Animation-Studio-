@@ -329,14 +329,10 @@ internal fun BrushSettingsDialog(
     stabilizer: Float,
     smoothing: Float,
     mode: Int,
-    pressureFlow: Float,
-    speedFlow: Float,
     onSize: (Float) -> Unit,
     onOpacity: (Float) -> Unit,
     onStabilizer: (Float) -> Unit,
     onSmoothing: (Float) -> Unit,
-    onPressureFlow: (Float) -> Unit,
-    onSpeedFlow: (Float) -> Unit,
     onMode: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -424,20 +420,6 @@ internal fun BrushSettingsDialog(
                         Text("${(smoothing * 100).roundToInt()}%", style = StudioType.Number)
                     }
                     StudioSlider(smoothing, onSmoothing)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("DENSIDADE PELA PRESSÃO", style = StudioType.Caption)
-                        Text("${(pressureFlow * 100).roundToInt()}%", style = StudioType.Number)
-                    }
-                    StudioSlider(pressureFlow, onPressureFlow)
-                    Text(
-                        "A pressão escurece a tinta sem engrossar a linha.",
-                        style = StudioType.Caption.copy(fontSize = 8.sp),
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("DENSIDADE PELA VELOCIDADE", style = StudioType.Caption)
-                        Text("${(speedFlow * 100).roundToInt()}%", style = StudioType.Number)
-                    }
-                    StudioSlider(speedFlow, onSpeedFlow)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("SMOOTHING (CORDA)", style = StudioType.Caption)
                         Text("${(stabilizer * 40f).roundToInt()} px", style = StudioType.Number)

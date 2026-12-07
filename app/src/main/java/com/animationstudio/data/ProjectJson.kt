@@ -91,8 +91,6 @@ object ProjectJson {
         so.put("k", s.hardness.toDouble())
         if (s.brush.isNotEmpty()) so.put("b", s.brush)
         if (s.mode != 0) so.put("m", s.mode)
-        if (s.pressureFlow > 0f) so.put("pf", s.pressureFlow.coerceIn(0f, 1f).toDouble())
-        if (s.speedFlow > 0f) so.put("sf", s.speedFlow.coerceIn(0f, 1f).toDouble())
         val pts = JSONArray()
         for (pt in s.points) {
             pts.put(pt.x.toDouble())
@@ -185,8 +183,6 @@ object ProjectJson {
             mode = if (so.has("m")) so.getInt("m") else 0,
             image = image,
             persistentId = persistentId,
-            pressureFlow = if (so.has("pf")) so.getDouble("pf").toFloat().coerceIn(0f, 1f) else 0f,
-            speedFlow = if (so.has("sf")) so.getDouble("sf").toFloat().coerceIn(0f, 1f) else 0f,
         )
     }
 
