@@ -1425,15 +1425,12 @@ internal fun DrawScope.drawElements(
  * Sem estes pontos intermédios, um traço desenhado só com início/fim continua uma
  * linha reta mesmo quando passa por duas articulações (não existe geometria para dobrar).
  */
-internal data class DensifiedRigPolyline(val points: List<Point>, val originalIndices: IntArray)
-
-internal fun densifyRigPolylineMapped(points: List<Point>, maxSpacing: Float = 8f, maxPoints: Int = 12_000): DensifiedRigPolyline {
-    if (points.size < 2 || maxSpacing <= 0f) return DensifiedRigPolyline(points, IntArray(points.size) { it })
+/** Geometria temporária de maior resolução usada apenas durante o skinning. */
+internal fun densifyRigPolyline(points: List<Point>, maxSpacing: Float = 8f, maxPoints: Int = 12_000): List<Point> {
+    if (points.size < 2 || maxSpacing <= 0f) return points
     val limit = max(maxPoints, points.size)
     val out = ArrayList<Point>(min(limit, points.size * 2))
-    val originalIndices = IntArray(points.size)
     out.add(points.first())
-    originalIndices[0] = 0
     for (i in 1 until points.size) {
         val a = points[i - 1]
         val b = points[i]
@@ -1447,30 +1444,18 @@ internal fun densifyRigPolylineMapped(points: List<Point>, maxSpacing: Float = 8
             out.add(Point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.p + (b.p - a.p) * t, a.t + (b.t - a.t) * t))
         }
         out.add(b)
-        originalIndices[i] = out.lastIndex
     }
-    return DensifiedRigPolyline(out, originalIndices)
+    return out
 }
-
-internal fun densifyRigPolyline(points: List<Point>, maxSpacing: Float = 8f, maxPoints: Int = 12_000): List<Point> =
-    densifyRigPolylineMapped(points, maxSpacing, maxPoints).points
 
 /**
  * Aplica posições deformadas sem descartar os dados de desenho capturados pelo lápis.
  * Pressão e tempo continuam a alimentar espessura, taper e dinâmica do pincel.
  */
-internal fun applyRigDeformedPositions(
-    source: List<Point>,
-    deformed: FloatArray,
-    pointOffset: Int = 0,
-    sourceIndices: IntArray? = null,
-): List<Point> {
-    if (pointOffset < 0 || (sourceIndices != null && sourceIndices.size != source.size)) return source
-    val highestIndex = sourceIndices?.maxOrNull() ?: (source.size - 1)
-    if (highestIndex < 0 || pointOffset.toLong() * 2L + (highestIndex.toLong() + 1L) * 2L > deformed.size.toLong()) return source
+internal fun applyRigDeformedPositions(source: List<Point>, deformed: FloatArray, pointOffset: Int = 0): List<Point> {
+    if (pointOffset < 0 || pointOffset.toLong() * 2L + source.size * 2L > deformed.size.toLong()) return source
     return source.mapIndexed { index, point ->
-        val denseIndex = sourceIndices?.get(index) ?: index
-        val at = (pointOffset + denseIndex) * 2
+        val at = (pointOffset + index) * 2
         point.copy(x = deformed[at], y = deformed[at + 1])
     }
 }
@@ -1491,7 +1476,7 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
         else strokes.indices.filter { strokes[it].persistentId in targetIds }
     if (sourceIndices.isEmpty()) return strokes
     val sourceStrokes = sourceIndices.map { strokes[it] }
-    data class WarpItem(val pointOffset: Int, val pointCount: Int, val anchors: List<Point>?, val sourcePoints: List<Point>? = null, val sourceIndices: IntArray? = null)
+    data class WarpItem(val pointOffset: Int, val pointCount: Int, val anchors: List<Point>?, val sourcePoints: List<Point>? = null)
     val items = ArrayList<WarpItem>(strokes.size)
     val flat = ArrayList<Float>()
     for (stroke in sourceStrokes) {
@@ -1515,10 +1500,10 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
                 items.add(WarpItem(off, 0, anchors))
             }
             stroke.points.isNotEmpty() -> {
-                val dense = densifyRigPolylineMapped(stroke.points)
+                val dense = densifyRigPolyline(stroke.points)
                 val off = flat.size / 2
-                dense.points.forEach { flat.add(it.x); flat.add(it.y) }
-                items.add(WarpItem(off, dense.points.size, null, stroke.points, dense.originalIndices))
+                dense.forEach { flat.add(it.x); flat.add(it.y) }
+                items.add(WarpItem(off, dense.size, null, dense))
             }
             else -> items.add(WarpItem(-1, 0, null))
         }
@@ -1560,7 +1545,7 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
             item.pointOffset >= 0 && item.pointCount > 0 -> {
                 val sourcePoints = item.sourcePoints
                 val points = if (sourcePoints != null) {
-                    applyRigDeformedPositions(sourcePoints, deformed, item.pointOffset, item.sourceIndices)
+                    applyRigDeformedPositions(sourcePoints, deformed, item.pointOffset)
                 } else {
                     ArrayList<Point>(item.pointCount).also { mapped ->
                         repeat(item.pointCount) { n ->
