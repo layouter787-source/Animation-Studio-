@@ -91,11 +91,10 @@ inline std::vector<CurvePoint> curvePointsForBone(const Bone& bone,const std::ve
     if(!w)return {};
     if(!bone.bendy)return {{w->x0,w->y0},{w->x1,w->y1}};
     BendyGeometry g;if(!bendyGeometryForBone(bone,pose,bones,g))return {{w->x0,w->y0},{w->x1,w->y1}};
-    const float tangentDelta=std::fabs(std::remainder(
-        std::atan2(g.p1.second-g.p0.second,g.p1.first-g.p0.first)-
-        std::atan2(g.p3.second-g.p2.second,g.p3.first-g.p2.first),6.28318530718f));
-    const int adaptive=std::max(8,bone.bendSegments)+static_cast<int>(std::lround(tangentDelta*2.0f));
-    const int count=std::max(8,std::min(24,adaptive));
+    // Mantém o mesmo número de segmentos em repouso e em pose.
+    // A forma muda pelas tangentes automáticas, mas a correspondência dos
+    // segmentos permanece estável para o skinning (como em B-Bones).
+    const int count=std::max(2,std::min(24,bone.bendSegments));
     std::vector<CurvePoint> out;out.reserve(static_cast<size_t>(count+1));
     for(int i=0;i<=count;++i){
         const float t=static_cast<float>(i)/count,u=1.f-t;
