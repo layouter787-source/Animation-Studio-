@@ -38,7 +38,7 @@ struct Bone {
     float rx = 0, ry = 0, rot = 0, len = 0;  // repouso: origem, ângulo, comprimento
     float minRot = -3.14159265f, maxRot = 3.14159265f;
     float influenceRadius = 0.f; // 0 = raio automático
-    bool bendy = true;           // curva dinâmica automática, inspirada nos B-Bones
+    bool bendy = false;          // ossos retos por padrão; B-Bone é opcional
     int bendSegments = 16;       // 2..24 subdivisões
     bool manualStartHandle = false;
     float startHandleAngle = 0.f, startHandleLength = 1.f/3.f;
@@ -79,12 +79,10 @@ inline bool bendyGeometryForBone(const Bone& bone,const std::vector<World>& pose
     }
     const float sa=bone.manualStartHandle?w->rot+bone.startHandleAngle:startAngle;
     const float ea=bone.manualEndHandle?w->rot+bone.endHandleAngle:endAngle;
-    // Comprimento automático de alça inspirado na construção de arcos cúbicos:
-    // quanto maior a mudança de tangente, maior a alça, até 2/3 da corda.
-    const float tangentDelta=std::fabs(std::remainder(sa-ea,6.28318530718f));
-    const float cosQuarter=std::cos(tangentDelta*0.25f);
-    const float autoHandleRatio=std::max(1.f/3.f,std::min(2.f/3.f,
-        1.f/(3.f*std::max(0.25f,cosQuarter*cosQuarter))));
+    // Alças automáticas usam a proporção cúbica padrão (1/3 da corda).
+    // Não aumentamos as alças em curvas fechadas: isso causava overshoot,
+    // laços e silhuetas em "C" exageradas em articulações como joelhos.
+    constexpr float autoHandleRatio = 1.f / 3.f;
     const float sl=chord*(bone.manualStartHandle?bone.startHandleLength:autoHandleRatio);
     const float el=chord*(bone.manualEndHandle?bone.endHandleLength:autoHandleRatio);
     g.p1={g.p0.first+std::cos(sa)*sl,g.p0.second+std::sin(sa)*sl};
