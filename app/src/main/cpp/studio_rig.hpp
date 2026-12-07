@@ -308,8 +308,14 @@ public:
     // IK planar de cadeia: resolve todos os ossos ligados até à primeira raiz
     // (ou até uma ligação feita pela base). Usa CCD com limites locais e preserva
     // o lado de dobra atual; apenas cria/atualiza rotações no frame editado.
-    bool solveTwoBoneIK(int endId, int frame, float tx, float ty, int bendSign = 1) {
-        if (frame < 0 || frame >= frames_ || !std::isfinite(tx) || !std::isfinite(ty)) return false;
+    bool solveIK(int endId, int frame, float tx, float ty, int bendSign = 1,
+                 int chainLength = 0, int iterations = 96, float influence = 1.f) {
+        if (frame < 0 || frame >= frames_ || !std::isfinite(tx) || !std::isfinite(ty) ||
+            !std::isfinite(influence)) return false;
+        influence = std::max(0.f, std::min(1.f, influence));
+        if (influence <= 0.f) return false;
+        const int chainLimit = chainLength <= 0 ? 256 : std::max(1, std::min(256, chainLength));
+        const int maxIterations = std::max(1, std::min(256, iterations));
         const Bone* end = find(endId);
         if (!end) return false;
 
@@ -317,17 +323,16 @@ public:
         // o osso continua a herdar o pai, mas esse pai não é dobrado pelo IK.
         std::vector<const Bone*> chain;
         const Bone* cursor = end;
-        while (cursor && chain.size() <= bones_.size()) {
+        while (cursor && chain.size() < static_cast<size_t>(chainLimit)) {
             chain.push_back(cursor);
             if (cursor->parent == -1 || !cursor->parentAtTip) break;
             cursor = find(cursor->parent);
         }
-        if (chain.empty() || chain.size() > 128) return false;
+        if (chain.empty()) return false;
         std::reverse(chain.begin(), chain.end());
 
         float sign = bendSign < 0 ? -1.f : 1.f;
         constexpr float kEpsilon = 1e-5f;
-        constexpr int kMaxIterations = 48;
 
         auto findWorld = [](const std::vector<World>& ws, int id) -> const World* {
             for (const auto& w : ws) if (w.id == id) return &w;
@@ -351,9 +356,14 @@ public:
         // A drag in IK creates a pose key for every participating bone, even
         // when one joint already happens to be at its final angle. This keeps
         // the complete chain stable when adjacent frames are edited later.
+        std::vector<Key> originalKeys;
+        originalKeys.reserve(chain.size());
         for (const Bone* b : chain) {
-            const Key k = sample(b->id,frame);
-            if (!setKey(b->id,frame,k)) return false;
+            if (!(b->len > kEpsilon) || !std::isfinite(b->len)) return false;
+            originalKeys.push_back(sample(b->id, frame));
+        }
+        for (size_t i = 0; i < chain.size(); ++i) {
+            if (!setKey(chain[i]->id, frame, originalKeys[i])) return false;
         }
 
         float totalLength = 0.f;
@@ -444,12 +454,12 @@ public:
         // sempre em torno do seu próprio pivô. Os limites são aplicados no espaço
         // local de cada osso, e os comprimentos permanecem constantes.
         const float tolerance = std::max(0.02f, totalLength * 0.0002f);
-        for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
+        for (int iteration = 0; iteration < maxIterations; ++iteration) {
             current = pose(frame);
             const World* effector = findWorld(current, endId);
             if (!effector) return false;
             const float ex = tx - effector->x1, ey = ty - effector->y1;
-            if (std::hypot(ex, ey) <= tolerance) return true;
+            if (std::hypot(ex, ey) <= tolerance) break;
 
             bool changed = false;
             for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
@@ -483,11 +493,31 @@ public:
                     if (!setKey(b->id, frame, k)) return false;
                     changed = true;
                 }
-                if (std::hypot(tx - tip->x1, ty - tip->y1) <= tolerance) return true;
             }
             if (!changed) break;
         }
-        return true; // Também devolve sucesso para alvos fora do alcance: a cadeia fica no limite possível.
+
+        // Influência do constraint: permite misturar o resultado IK com a pose original
+        // sem destruir a animação já existente (0 = FK original, 1 = IK total).
+        if (influence < 0.999999f) {
+            for (size_t i = 0; i < chain.size(); ++i) {
+                const Key solved = sample(chain[i]->id, frame);
+                const Key& original = originalKeys[i];
+                Key blended;
+                blended.rot = original.rot + std::remainder(solved.rot - original.rot, kTau) * influence;
+                blended.tx = original.tx + (solved.tx - original.tx) * influence;
+                blended.ty = original.ty + (solved.ty - original.ty) * influence;
+                if (!setKey(chain[i]->id, frame, blended)) return false;
+            }
+        }
+        // Alvos fora do alcance continuam válidos: o CCD deixa a cadeia na melhor
+        // extensão possível, respeitando limites, pole target e comprimentos.
+        return true;
+    }
+
+    // Compatibilidade com os chamadores antigos: resolve toda a cadeia de ancestrais.
+    bool solveTwoBoneIK(int endId, int frame, float tx, float ty, int bendSign = 1) {
+        return solveIK(endId, frame, tx, ty, bendSign, 0, 96, 1.f);
     }
 
     /** Deformação de malha ativa neste frame (conta como pose). */
