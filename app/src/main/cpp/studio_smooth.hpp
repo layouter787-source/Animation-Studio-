@@ -93,7 +93,10 @@ inline std::vector<float> smooth(const std::vector<float>& points, float amount)
         const float len = distance(p1, p2);
         const int desired = std::clamp(static_cast<int>(std::ceil(len / targetStep)), 1, 16);
         const int remaining = kMaxPoints - static_cast<int>(out.size() / 4);
-        const int steps = std::max(1, std::min(desired, remaining));
+        const int remainingSegments = static_cast<int>(n - (i + 2));
+        // Reserva um ponto por segmento restante para nunca perder o último ponto real em traços longos.
+        const int maxStepsHere = std::max(1, remaining - remainingSegments);
+        const int steps = std::max(1, std::min(desired, maxStepsHere));
         for (int k = 1; k <= steps; ++k) {
             const float u = static_cast<float>(k) / static_cast<float>(steps);
             const V q = k == steps ? p2 : catmull(p0, p1, p2, p3, u);
