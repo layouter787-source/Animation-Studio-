@@ -54,8 +54,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
 
-enum class RigTool { ELEMENT, BONE, POSE, WEIGHT, IK }
-internal enum class ElementSelectionMode { REPLACE, ADD, REMOVE }
+enum class RigTool { BONE, POSE, WEIGHT, IK }
 
 /**
  * Sessão de rigging do layer ativo. Os ossos, as poses e os keyframes vivem no motor C++ (NativeRig); aqui só há o estado do
@@ -68,7 +67,6 @@ internal class RigSession {
     var tool by mutableStateOf(RigTool.BONE)
     var selected by mutableIntStateOf(-1)
     var selectedStrokeIds by mutableStateOf<Set<Long>>(emptySet())
-    var elementSelectionMode by mutableStateOf(ElementSelectionMode.REPLACE)
     var selectionAmbiguous by mutableStateOf(false)
     var version by mutableIntStateOf(0)
     var layer = 0L
@@ -87,7 +85,7 @@ internal class RigSession {
     private var manualBendSign = false
     var parentCandidate by mutableIntStateOf(-1)
     var branchMode by mutableStateOf(false)
-    var newBoneBendy by mutableStateOf(false)
+    var newBoneBendy by mutableStateOf(true)
     var handleEditMode by mutableStateOf(false)
     var settingPoleTarget by mutableStateOf(false)
     var parentCandidateAtTip by mutableStateOf(true)
@@ -104,9 +102,7 @@ internal class RigSession {
     fun open(st: EditorState, rigUi: RigUi) {
         layer = st.activeLayerId
         NativeRig.nSetFrames(layer, st.project.frameCount)
-        val hasExplicitTarget = NativeRig.nHasExplicitTarget(layer)
         selectedStrokeIds = NativeRig.nTargetStrokes(layer).toSet()
-        elementSelectionMode = if (hasExplicitTarget) ElementSelectionMode.ADD else ElementSelectionMode.REPLACE
         selectionAmbiguous = false
         tool = RigTool.BONE
         selected = -1
@@ -151,7 +147,6 @@ internal class RigSession {
     private fun tol(st: EditorState): Float = 22f / st.view.scale.coerceAtLeast(0.05f)
 
     fun down(p: Point, st: EditorState) {
-        if (tool == RigTool.ELEMENT) return
         val f = st.project.currentFrame
         if (tool == RigTool.BONE && handleEditMode) {
             val side = if (selected >= 0 && NativeRig.nIsBendy(layer, selected))
@@ -340,47 +335,6 @@ internal class RigSession {
     }
 
     suspend fun up(p: Point, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
-        if (tool == RigTool.ELEMENT) {
-            val projectSnapshot = st.project
-            val hitRadius = tol(st)
-            val result = withContext(Dispatchers.Default) {
-                val candidates = projectSnapshot.smartElementStrokes(layer)
-                NativeSmartElements.selectAt(candidates, p, hitRadius = hitRadius)
-            }
-            if (!result.found) {
-                selectionAmbiguous = false
-                toast("Não foi encontrado um traço próximo. Toque sobre a linha do personagem.")
-            } else if (result.ambiguous || result.confidence < 0.5f) {
-                selectionAmbiguous = true
-                toast("Seleção ambígua. Toque numa parte mais afastada do outro personagem.")
-            } else {
-                val hitIds = result.strokeIds.toSet()
-                val updatedIds = when (elementSelectionMode) {
-                    ElementSelectionMode.REPLACE -> hitIds
-                    ElementSelectionMode.ADD -> selectedStrokeIds + hitIds
-                    ElementSelectionMode.REMOVE -> selectedStrokeIds - hitIds
-                }
-                if (elementSelectionMode == ElementSelectionMode.REMOVE && updatedIds == selectedStrokeIds) {
-                    toast("Este grupo não faz parte do elemento atual")
-                    return
-                }
-                if (!NativeRig.nSetTargetStrokes(layer, updatedIds.toLongArray())) {
-                    toast("Não foi possível guardar a pertença dos traços")
-                    return
-                }
-                selectedStrokeIds = updatedIds
-                selectionAmbiguous = false
-                selected = -1
-                if (elementSelectionMode == ElementSelectionMode.REPLACE && selectedStrokeIds.isNotEmpty()) tool = RigTool.BONE
-                bump(rigUi)
-                toast(when (elementSelectionMode) {
-                    ElementSelectionMode.REPLACE -> "Elemento isolado: ${selectedStrokeIds.size} traços"
-                    ElementSelectionMode.ADD -> "Grupo acrescentado: ${selectedStrokeIds.size} traços no total"
-                    ElementSelectionMode.REMOVE -> "Grupo removido: ${selectedStrokeIds.size} traços restantes"
-                })
-            }
-            return
-        }
         if(tool==RigTool.IK && placingPoleTarget){
             placingPoleTarget=false;lastP=null
             val endBone=selected
@@ -706,18 +660,8 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn("Elemento", Modifier.weight(1f), selected = r.tool == RigTool.ELEMENT) { r.selectTool(RigTool.ELEMENT, rigUi) }
-            RigBtn("Pesos", Modifier.weight(1f), selected = r.tool == RigTool.WEIGHT, enabled = r.selected >= 0) { r.selectTool(RigTool.WEIGHT, rigUi) }
-        }
-
-        if (r.tool == RigTool.ELEMENT) {
-            Text("ALVO DO PERSONAGEM", style = StudioType.Caption.copy(color = StudioColors.InkDim), modifier = wide)
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                RigBtn("Substituir", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REPLACE) { r.elementSelectionMode = ElementSelectionMode.REPLACE }
-                RigBtn("Adicionar", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.ADD) { r.elementSelectionMode = ElementSelectionMode.ADD }
-                RigBtn("Remover", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REMOVE) { r.elementSelectionMode = ElementSelectionMode.REMOVE }
-            }
-            Text("Toque ou arraste sobre as linhas do personagem; a seleção é aplicada ao levantar o dedo.", style = StudioType.Caption, modifier = wide)
+            RigBtn("Pesos", Modifier.weight(1f), selected = r.tool == RigTool.WEIGHT,
+                enabled = r.selected >= 0) { r.selectTool(RigTool.WEIGHT, rigUi) }
         }
 
         val boneTree = NativeRig.nBoneTree(r.layer)
@@ -802,12 +746,12 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 RigBtn(if (r.parentCandidateAtTip) "Ligar à ponta" else "Ligar à base", Modifier.weight(1f), selected = !r.parentCandidateAtTip) { r.toggleBranchAnchor(); r.version++ }
             }
             val curved=if(r.selected>=0)NativeRig.nIsBendy(r.layer,r.selected) else r.newBoneBendy
-            RigBtn(if(r.selected>=0){if(curved)"Osso curvo" else "Osso reto"}else{if(curved)"Novo: curvo" else "Novo: reto"},wide){
+            RigBtn(if (curved) "Curva automática" else "Ativar curva", wide){
                 if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,8);r.handleEditMode=false;r.version++;rigUi.rev++}
                 else r.newBoneBendy=!r.newBoneBendy
             }
             if(r.selected>=0 && curved) Row(horizontalArrangement=Arrangement.spacedBy(gap)){
-                RigBtn(if(r.handleEditMode)"Fechar alças" else "Editar alças",Modifier.weight(1f),selected=r.handleEditMode){
+                RigBtn(if(r.handleEditMode)"Fechar alças" else "Ajustar curva",Modifier.weight(1f),selected=r.handleEditMode){
                     r.handleEditMode=!r.handleEditMode
                 }
                 RigBtn("Auto",Modifier.weight(1f),enabled=NativeRig.nHasManualBendyHandles(r.layer,r.selected)){
@@ -853,7 +797,6 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         )
 
         val instruction = when (r.tool) {
-            RigTool.ELEMENT -> "A seleção manual foi substituída pelo reconhecimento automático."
             RigTool.BONE -> when {
                 r.handleEditMode -> "Arraste as alças circulares para ajustar a curvatura."
                 r.selected >= 0 -> "Arraste para criar outro osso ligado."

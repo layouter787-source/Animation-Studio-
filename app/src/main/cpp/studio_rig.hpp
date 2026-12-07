@@ -38,8 +38,8 @@ struct Bone {
     float rx = 0, ry = 0, rot = 0, len = 0;  // repouso: origem, ângulo, comprimento
     float minRot = -3.14159265f, maxRot = 3.14159265f;
     float influenceRadius = 0.f; // 0 = raio automático
-    bool bendy = false;          // B-Bone segmentado
-    int bendSegments = 8;        // 2..24 subdivisões
+    bool bendy = true;           // curva dinâmica automática, inspirada nos B-Bones
+    int bendSegments = 12;       // 2..24 subdivisões
     bool manualStartHandle = false;
     float startHandleAngle = 0.f, startHandleLength = 1.f/3.f;
     bool manualEndHandle = false;
@@ -61,18 +61,24 @@ inline bool bendyGeometryForBone(const Bone& bone,const std::vector<World>& pose
     g.p0={w->x0,w->y0};g.p3={w->x1,w->y1};
     const float chord=std::hypot(g.p3.first-g.p0.first,g.p3.second-g.p0.second);
     if(chord<1e-4f)return false;
-    float sx=std::cos(w->rot),sy=std::sin(w->rot);
+    // Handles automáticos usam a bissetriz das tangentes dos ossos ligados.
+    // Isto mantém a direção contínua nas articulações em vez de copiar apenas
+    // a orientação do pai/filho e produzir quebras visíveis na curva.
+    auto averagedTangent=[](float a,float b,float fallback){
+        const float x=std::cos(a)+std::cos(b),y=std::sin(a)+std::sin(b);
+        return std::hypot(x,y)<1e-4f?fallback:std::atan2(y,x);
+    };
+    float startAngle=w->rot,endAngle=w->rot;
     if(bone.parent!=-1&&bone.parentAtTip){
-        for(const auto& pp:pose)if(pp.id==bone.parent){sx=std::cos(pp.rot);sy=std::sin(pp.rot);break;}
+        for(const auto& pp:pose)if(pp.id==bone.parent){startAngle=averagedTangent(pp.rot,w->rot,w->rot);break;}
     }
-    float ex=std::cos(w->rot),ey=std::sin(w->rot);
     for(const auto& child:bones){
         if(child.parent!=bone.id||!child.parentAtTip)continue;
-        for(const auto& cp:pose)if(cp.id==child.id){ex=std::cos(cp.rot);ey=std::sin(cp.rot);break;}
+        for(const auto& cp:pose)if(cp.id==child.id){endAngle=averagedTangent(w->rot,cp.rot,w->rot);break;}
         break;
     }
-    const float sa=bone.manualStartHandle?w->rot+bone.startHandleAngle:std::atan2(sy,sx);
-    const float ea=bone.manualEndHandle?w->rot+bone.endHandleAngle:std::atan2(ey,ex);
+    const float sa=bone.manualStartHandle?w->rot+bone.startHandleAngle:startAngle;
+    const float ea=bone.manualEndHandle?w->rot+bone.endHandleAngle:endAngle;
     const float sl=chord*(bone.manualStartHandle?bone.startHandleLength:1.f/3.f);
     const float el=chord*(bone.manualEndHandle?bone.endHandleLength:1.f/3.f);
     g.p1={g.p0.first+std::cos(sa)*sl,g.p0.second+std::sin(sa)*sl};
@@ -85,7 +91,11 @@ inline std::vector<CurvePoint> curvePointsForBone(const Bone& bone,const std::ve
     if(!w)return {};
     if(!bone.bendy)return {{w->x0,w->y0},{w->x1,w->y1}};
     BendyGeometry g;if(!bendyGeometryForBone(bone,pose,bones,g))return {{w->x0,w->y0},{w->x1,w->y1}};
-    const int count=std::max(2,std::min(24,bone.bendSegments));
+    const float tangentDelta=std::fabs(std::remainder(
+        std::atan2(g.p1.second-g.p0.second,g.p1.first-g.p0.first)-
+        std::atan2(g.p3.second-g.p2.second,g.p3.first-g.p2.first),6.28318530718f));
+    const int adaptive=std::max(8,bone.bendSegments)+static_cast<int>(std::lround(tangentDelta*2.0f));
+    const int count=std::max(8,std::min(24,adaptive));
     std::vector<CurvePoint> out;out.reserve(static_cast<size_t>(count+1));
     for(int i=0;i<=count;++i){
         const float t=static_cast<float>(i)/count,u=1.f-t;

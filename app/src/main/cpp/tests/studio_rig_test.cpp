@@ -456,6 +456,52 @@ int main() {
         LayerRig legacy;assert(legacy.fromText("RIG5\nF 2\nC -1\nO -1\nB 1 -1 0 0 0 10 root ~ -3.14159 3.14159 0 1 0 8\n"));
         assert(legacy.hasBones()&&!legacy.isBendy(1));
     }
+    // Novos bones usam curva automática e a tangente na articulação é contínua.
+    {
+        LayerRig l;l.setFrameCount(4);
+        const int root=l.addBoneWorld(-1,"root","",0.f,0.f,60.f,0.f);
+        const int mid=l.addBoneWorld(root,"mid","",60.f,0.f,100.f,40.f);
+        const int end=l.addBoneWorld(mid,"end","",0.f,0.f,120.f,100.f);
+        assert(root>0&&mid>0&&end>0);
+        assert(l.isBendy(root)&&l.isBendy(mid)&&l.isBendy(end));
+        const auto pose=l.pose(0,false);
+        const auto a=curvePointsForBone(l.bones()[0],pose,l.bones());
+        const auto b=curvePointsForBone(l.bones()[1],pose,l.bones());
+        assert(a.size()>=9&&a.size()<=25&&b.size()>=9&&b.size()<=25);
+        // As duas curvas partilham o mesmo vetor tangente no nó root -> mid.
+        const float ax=a.back().first-a[a.size()-2].first;
+        const float ay=a.back().second-a[a.size()-2].second;
+        const float bx=b[1].first-b[0].first;
+        const float by=b[1].second-b[0].second;
+        const float cross=ax*by-ay*bx;
+        const float dot=ax*bx+ay*by;
+        assert(dot>0.f && std::fabs(cross)<0.2f*std::hypot(ax,ay)*std::hypot(bx,by));
+    }
+    // IK numa cadeia de três segmentos mantém o lado de dobra quando o alvo se move ligeiramente.
+    {
+        LayerRig l;l.setFrameCount(5);
+        const int a=l.addBoneWorld(-1,"a","",0.f,0.f,50.f,0.f);
+        const int b=l.addBoneWorld(a,"b","",50.f,0.f,100.f,0.f);
+        const int c=l.addBoneWorld(b,"c","",100.f,0.f,150.f,0.f);
+        assert(a>0&&b>0&&c>0);
+        assert(l.solveIK(c,2,110.f,35.f,1,0,160,1.f));
+        auto pose=l.pose(2);
+        auto sideOf=[&](const std::vector<World>& ws,float tx,float ty){
+            const World *root=nullptr,*joint1=nullptr,*joint2=nullptr;
+            for(const auto& w:ws){if(w.id==a)root=&w;if(w.id==b)joint1=&w;if(w.id==c)joint2=&w;}
+            assert(root&&joint1&&joint2);
+            const float dx=tx-root->x0,dy=ty-root->y0;
+            const float s1=dx*(joint1->y0-root->y0)-dy*(joint1->x0-root->x0);
+            const float s2=dx*(joint2->y0-root->y0)-dy*(joint2->x0-root->x0);
+            return s1+s2;
+        };
+        const float before=sideOf(pose,110.f,35.f);
+        assert(std::fabs(before)>1.f);
+        assert(l.solveIK(c,2,108.f,38.f,1,0,160,1.f));
+        pose=l.pose(2);
+        const float after=sideOf(pose,108.f,38.f);
+        assert(before*after>0.f);
+    }
     // desempenho (3.6 / 3.10): projeto grande, detecção completa < 8 ms; cache é quase instantânea
     {
         LayerRig l; l.setFrameCount(2000);
