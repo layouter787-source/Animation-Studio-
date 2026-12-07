@@ -57,15 +57,27 @@ inline std::vector<CurvePoint> curvePointsForBone(const Bone& bone,const std::ve
     const CurvePoint p0{w->x0,w->y0},p3{w->x1,w->y1};
     const float chord=std::hypot(p3.first-p0.first,p3.second-p0.second);
     if(!bone.bendy||chord<1e-4f)return {p0,p3};
-    float tx=0.f,ty=0.f;
+
+    // Automatic handles: the connected parent controls the start tangent;
+    // the first connected child controls the end tangent. This is the standard
+    // parent/child handle relationship used by B-Bone style rigs.
+    float startX=std::cos(w->rot),startY=std::sin(w->rot);
+    if(bone.parent!=-1&&bone.parentAtTip){
+        for(const auto& parentPose:pose)if(parentPose.id==bone.parent){
+            startX=std::cos(parentPose.rot);startY=std::sin(parentPose.rot);break;
+        }
+    }
+    float endX=std::cos(w->rot),endY=std::sin(w->rot);
     for(const auto& child:bones){
         if(child.parent!=bone.id||!child.parentAtTip)continue;
-        for(const auto& cp:pose)if(cp.id==child.id){tx+=std::cos(cp.rot);ty+=std::sin(cp.rot);break;}
+        for(const auto& childPose:pose)if(childPose.id==child.id){
+            endX=std::cos(childPose.rot);endY=std::sin(childPose.rot);break;
+        }
+        break;
     }
-    if(std::hypot(tx,ty)<1e-4f){tx=std::cos(w->rot);ty=std::sin(w->rot);}
-    const float endAngle=std::atan2(ty,tx),handle=chord/3.f;
-    const CurvePoint p1{p0.first+std::cos(w->rot)*handle,p0.second+std::sin(w->rot)*handle};
-    const CurvePoint p2{p3.first-std::cos(endAngle)*handle,p3.second-std::sin(endAngle)*handle};
+    const float handle=chord/3.f;
+    const CurvePoint p1{p0.first+startX*handle,p0.second+startY*handle};
+    const CurvePoint p2{p3.first-endX*handle,p3.second-endY*handle};
     const int count=std::max(2,std::min(24,bone.bendSegments));
     std::vector<CurvePoint> result;result.reserve(static_cast<size_t>(count+1));
     for(int i=0;i<=count;++i){
@@ -273,6 +285,14 @@ public:
         const float targetDx = tx - rootX, targetDy = ty - rootY;
         const float targetDistance = std::hypot(targetDx, targetDy);
         if (targetDistance < kEpsilon) return false;
+
+        // A drag in IK creates a pose key for every participating bone, even
+        // when one joint already happens to be at its final angle. This keeps
+        // the complete chain stable when adjacent frames are edited later.
+        for (const Bone* b : chain) {
+            const Key k = sample(b->id,frame);
+            if (!setKey(b->id,frame,k)) return false;
+        }
 
         float totalLength = 0.f;
         std::vector<float> lengths;

@@ -43,7 +43,7 @@ int main() {
         const auto cp=l.pose(2);
         const auto moved=rig::curvePointsForBone(l.bones()[0],cp,l.bones());
         assert(std::fabs(moved[4].second-path[4].second)>1.f);
-        std::vector<mesh::P> point{{50.f,path[4].second}};
+        std::vector<mesh::P> point{{path[4].first,path[4].second}};
         assert(skin::pose(point,rp,cp,l.bones(),l.weightStamps(),out));
         assert(out.size()==1&&std::isfinite(out[0].x)&&std::isfinite(out[0].y));
         assert(std::hypot(out[0].x-point[0].x,out[0].y-point[0].y)>1.f);

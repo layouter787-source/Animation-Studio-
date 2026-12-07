@@ -40,8 +40,11 @@ inline bool pose(const std::vector<mesh::P>& rest,const std::vector<rig::World>&
     if(segs.empty())return false;
     std::map<int,size_t> indexById;for(size_t i=0;i<bones.size();++i)indexById[bones[i].id]=i;
     out.resize(rest.size());
+    std::vector<float> weights(segs.size(),0.f),painted(bones.size(),0.f);
     for(size_t pi=0;pi<rest.size();++pi){
-        const auto p=rest[pi];std::vector<float> weights(segs.size(),0.f),painted(bones.size(),0.f);
+        const auto p=rest[pi];
+        std::fill(weights.begin(),weights.end(),0.f);
+        std::fill(painted.begin(),painted.end(),0.f);
         for(const auto& stamp:stamps){
             auto it=indexById.find(stamp.bone);if(it==indexById.end())continue;
             const float d=std::hypot(p.x-stamp.x,p.y-stamp.y);if(d>=stamp.radius||stamp.value==0.f)continue;
@@ -51,10 +54,10 @@ inline bool pose(const std::vector<mesh::P>& rest,const std::vector<rig::World>&
         float total=0.f;
         for(size_t bi=0;bi<bones.size();++bi){
             const auto& ids=byBone[bi];if(ids.empty())continue;
-            float nearest=std::numeric_limits<float>::max(),rawSum=0.f;std::vector<float> raw(ids.size(),0.f);
+            float nearest=std::numeric_limits<float>::max(),rawSum=0.f;
             for(size_t j=0;j<ids.size();++j){
                 const float d=distToSegment(p.x,p.y,segs[ids[j]].rest);
-                nearest=std::min(nearest,d);raw[j]=1.f/(d*d+16.f);rawSum+=raw[j];
+                nearest=std::min(nearest,d);rawSum+=1.f/(d*d+16.f);
             }
             if(rawSum<1e-8f)continue;
             float bw=1.f/(nearest*nearest+16.f);
@@ -62,7 +65,11 @@ inline bool pose(const std::vector<mesh::P>& rest,const std::vector<rig::World>&
             if(radius>0.f){const float q=std::max(0.f,1.f-nearest/radius);bw*=q*q;}
             if(painted[bi]>0.f)bw=std::max(bw,painted[bi]*4.f);
             else if(painted[bi]<0.f)bw*=1.f+painted[bi];
-            for(size_t j=0;j<ids.size();++j){weights[ids[j]]=bw*raw[j]/rawSum;total+=weights[ids[j]];}
+            for(size_t j=0;j<ids.size();++j){
+                const float d=distToSegment(p.x,p.y,segs[ids[j]].rest);
+                const float raw=1.f/(d*d+16.f);
+                weights[ids[j]]=bw*raw/rawSum;total+=weights[ids[j]];
+            }
         }
         if(total<1e-8f){out[pi]=p;continue;}
         float x=0.f,y=0.f;
