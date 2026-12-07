@@ -34,6 +34,26 @@ int main() {
         auto tipCount = [](const std::vector<float>& d) { int k = 0; const int n = brush::count(d); while (k < n && d[5 * k + 2] < 9.99f) ++k; return k; };
         CHECK(tipCount(fast) > tipCount(slow));
     }
+    {   // pressão altera a densidade, mas mantém o diâmetro rigorosamente constante.
+        nib::Params P;
+        P.width = 6.f; P.spacing = 0.08f; P.startTip = 0.f; P.endTip = 0.f;
+        P.minSize = 1.f; P.speedAlpha = 0.f; P.pressureAlpha = 0.8f;
+        std::vector<nib::S> varying;
+        for (int i = 0; i <= 20; ++i) varying.push_back({i * 5.f, 0.f, 0.15f + 0.85f * i / 20.f, i * 8.f});
+        auto d = nib::dabs(varying, P);
+        CHECK(brush::count(d) > 10);
+        float lowAlpha = d[4];
+        float highAlpha = d[5 * (brush::count(d) - 1) + 4];
+        CHECK(highAlpha > lowAlpha + 0.4f);
+        for (int i = 0; i < brush::count(d); ++i) CHECK(std::fabs(d[5 * i + 2] - 6.f) < 0.001f);
+    }
+    {   // velocidade pode variar a densidade sem afinar o corpo da linha.
+        nib::Params P; P.width = 6.f; P.startTip = 0.f; P.endTip = 0.f; P.minSize = 1.f; P.speedAlpha = 1.f;
+        auto fast = nib::dabs(line(600.f, 150.f), P);
+        auto slow = nib::dabs(line(600.f, 1500.f), P);
+        CHECK(fast[4] < slow[4]);
+        CHECK(std::fabs(fast[2] - slow[2]) < 0.001f);
+    }
     {   // determinismo e um só ponto
         nib::Params P; P.width = 6.f; P.jitter = 0.05f; P.seed = 7;
         auto a = nib::dabs(line(300.f, 300.f), P), b = nib::dabs(line(300.f, 300.f), P);

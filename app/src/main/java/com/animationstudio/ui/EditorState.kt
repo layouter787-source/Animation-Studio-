@@ -63,6 +63,10 @@ internal class EditorState(initial: Project) {
     var stabilizer by mutableFloatStateOf(0.25f)
     /** Suavização do traço em percentagem (0..1), aplicada aos pontos do traço. */
     var smoothing by mutableFloatStateOf(0.4f)
+    /** A densidade da tinta aumenta com a pressão da caneta, sem alterar a largura do traço. */
+    var pressureFlow by mutableFloatStateOf(0.45f)
+    /** A densidade da tinta varia com a velocidade do movimento, sem alterar a largura do traço. */
+    var speedFlow by mutableFloatStateOf(0.18f)
     /**
      * 0 = normal, 1 = "dentro" (só pinta onde já existe tinta), 2 = "por trás" (só pinta por trás do que existe).
      * Volta sempre a 0 ao trocar de ferramenta ou de pincel: em "dentro" o pincel não pinta numa zona apagada.
@@ -156,7 +160,18 @@ internal class EditorState(initial: Project) {
         // Pincéis da AnimBrush: o motor já pintou ao vivo exatamente estes pontos; sem suavização a posteriori o traço
         // final fica igual ao que se viu (a estabilização, que é causal, continua a valer).
         val smooth = if (assistActive || AnimBrushes.find(p.id) != null) points else StrokeSmoothing.smooth(points, smoothing)
-        return BrushStroke(smooth, strokeColorArgb(), currentSize, erase, null, p.taper, p.hardness, p.id, if (erase) 0 else drawMode)
+        return BrushStroke(
+            points = smooth,
+            colorArgb = strokeColorArgb(),
+            width = currentSize,
+            erase = erase,
+            taper = p.taper,
+            hardness = p.hardness,
+            brush = p.id,
+            mode = if (erase) 0 else drawMode,
+            pressureFlow = pressureFlow.coerceIn(0f, 1f),
+            speedFlow = speedFlow.coerceIn(0f, 1f),
+        )
     }
 
     fun edit(change: (Project) -> Project) {

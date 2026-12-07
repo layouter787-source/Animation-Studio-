@@ -280,6 +280,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             it.toolsRight = prefs.toolsRight
             it.stabilizer = prefs.stabilizer
             it.smoothing = prefs.smoothing
+            it.pressureFlow = prefs.pressureFlow
+            it.speedFlow = prefs.speedFlow
             it.gpuInk = prefs.gpuInk
         }
     }
@@ -1510,10 +1512,13 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                 size = if (isBrush) st.brushSize else st.eraserSize,
                 opacity = if (isBrush) st.brushOpacity else st.eraserOpacity,
                 stabilizer = st.stabilizer, smoothing = st.smoothing, mode = st.drawMode,
+                pressureFlow = st.pressureFlow, speedFlow = st.speedFlow,
                 onSize = { if (isBrush) st.brushSize = it else st.eraserSize = it },
                 onOpacity = { if (isBrush) st.brushOpacity = it else st.eraserOpacity = it },
                 onStabilizer = { st.stabilizer = it; prefs.stabilizer = it },
                 onSmoothing = { st.smoothing = it; prefs.smoothing = it },
+                onPressureFlow = { st.pressureFlow = it; prefs.pressureFlow = it },
+                onSpeedFlow = { st.speedFlow = it; prefs.speedFlow = it },
                 onMode = { st.drawMode = it },
                 onDismiss = { dialog = null },
             )

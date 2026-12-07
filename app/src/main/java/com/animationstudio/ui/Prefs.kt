@@ -51,6 +51,16 @@ internal class Prefs(context: Context) {
         get() = sp.getFloat("smoothing", 0.4f)
         set(v) { sp.edit().putFloat("smoothing", v).apply() }
 
+    /** Densidade variável pela pressão: 0 mantém fluxo uniforme; 1 evidencia diferenças de pressão. */
+    var pressureFlow: Float
+        get() = sp.getFloat("pressureFlow", 0.45f).coerceIn(0f, 1f)
+        set(v) { sp.edit().putFloat("pressureFlow", v.coerceIn(0f, 1f)).apply() }
+
+    /** Densidade variável pela velocidade: movimentos rápidos podem depositar menos tinta. */
+    var speedFlow: Float
+        get() = sp.getFloat("speedFlow", 0.18f).coerceIn(0f, 1f)
+        set(v) { sp.edit().putFloat("speedFlow", v.coerceIn(0f, 1f)).apply() }
+
     /** Pontas afinadas nos novos traços (por defeito desligado: traço uniforme). */
     var taperEnds: Boolean
         get() = sp.getBoolean("taperEnds", true)
