@@ -36,10 +36,12 @@ int main() {
         const int spine=l.addBoneWorld(-1,"espinha","",0,0,100,0);
         const int neck=l.addBoneWorld(spine,"pescoço","",0,0,100,70);
         assert(spine>0&&neck>0&&l.setBendy(spine,true,8));
-        const auto rp=l.pose(0,false),path=rig::curvePointsForBone(l.bones()[0],rp,l.bones());
+        const auto rp=l.pose(0,false);
+        const auto path=rig::curvePointsForBone(l.bones()[0],rp,l.bones());
         assert(path.size()==9&&std::fabs(path[4].second)>1.f);
         assert(l.poseDrag(neck,2,200,0));
-        const auto cp=l.pose(2),moved=rig::curvePointsForBone(l.bones()[0],cp,l.bones());
+        const auto cp=l.pose(2);
+        const auto moved=rig::curvePointsForBone(l.bones()[0],cp,l.bones());
         assert(std::fabs(moved[4].second-path[4].second)>1.f);
         std::vector<mesh::P> point{{50.f,path[4].second}};
         assert(skin::pose(point,rp,cp,l.bones(),l.weightStamps(),out));
