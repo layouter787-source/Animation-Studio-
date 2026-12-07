@@ -239,6 +239,75 @@ int main() {
         const float crossB=(80.f-u->x0)*(u->y1-u->y0)-(30.f-u->y0)*(u->x1-u->x0);
         assert(crossB > 0.f);
     }
+    // IK multi-segmento: toda a cadeia ligada participa e mantém os comprimentos.
+    {
+        LayerRig l; l.setFrameCount(8);
+        const int upper=l.addBoneWorld(-1,"superior","",0,0,50,0);
+        const int middle=l.addBoneWorld(upper,"medio","",50,0,100,0);
+        const int lower=l.addBoneWorld(middle,"inferior","",100,0,150,0);
+        assert(upper>0 && middle>0 && lower>0);
+        assert(l.solveTwoBoneIK(lower,2,110,35,1));
+        const auto p=l.pose(2);
+        const World *a=nullptr,*b=nullptr,*c=nullptr;
+        for(const auto& w:p){if(w.id==upper)a=&w;if(w.id==middle)b=&w;if(w.id==lower)c=&w;}
+        assert(a&&b&&c);
+        assert(std::hypot(c->x1-110.f,c->y1-35.f)<0.15f);
+        assert(std::hypot(a->x1-b->x0,a->y1-b->y0)<1e-3f);
+        assert(std::hypot(b->x1-c->x0,b->y1-c->y0)<1e-3f);
+        assert(std::fabs(std::hypot(a->x1-a->x0,a->y1-a->y0)-50.f)<1e-3f);
+        assert(std::fabs(std::hypot(b->x1-b->x0,b->y1-b->y0)-50.f)<1e-3f);
+        assert(std::fabs(std::hypot(c->x1-c->x0,c->y1-c->y0)-50.f)<1e-3f);
+    }
+    // Cadeia inicialmente reta: o IK deve sair da singularidade para ambos os lados.
+    {
+        auto solveSide=[](int sign) {
+            LayerRig l; l.setFrameCount(4);
+            const int upper=l.addBoneWorld(-1,"upper","",0,0,60,0);
+            const int lower=l.addBoneWorld(upper,"lower","",60,0,120,0);
+            assert(upper>0 && lower>0);
+            assert(l.solveTwoBoneIK(lower,1,80,0,sign));
+            const auto p=l.pose(1);
+            const World* u=nullptr;
+            for(const auto& w:p) if(w.id==upper) u=&w;
+            assert(u);
+            return 80.f*u->y1;
+        };
+        const float positiveSide=solveSide(1);
+        const float negativeSide=solveSide(-1);
+        assert(positiveSide < -1.f);
+        assert(negativeSide > 1.f);
+    }
+    // IK de um só osso e alvo inalcançável: não gera NaN nem altera o comprimento.
+    {
+        LayerRig l; l.setFrameCount(4);
+        const int single=l.addBoneWorld(-1,"single","",0,0,100,0);
+        assert(single>0);
+        assert(l.solveTwoBoneIK(single,1,0,100,1));
+        auto p=l.pose(1);
+        assert(std::hypot(p[0].x1,p[0].y1-100.f)<0.1f);
+
+        LayerRig far; far.setFrameCount(4);
+        const int a=far.addBoneWorld(-1,"a","",0,0,60,0);
+        const int b=far.addBoneWorld(a,"b","",60,0,110,0);
+        assert(a>0 && b>0);
+        assert(far.solveTwoBoneIK(b,1,1000,50,1));
+        p=far.pose(1);
+        assert(std::isfinite(p[3]) && std::isfinite(p[4]) && std::isfinite(p[8]) && std::isfinite(p[9]));
+        const float reach=std::hypot(p[8],p[9]);
+        assert(std::fabs(reach-110.f)<0.2f);
+    }
+    // Os limites angulares continuam a ser respeitados durante o IK.
+    {
+        LayerRig l; l.setFrameCount(4);
+        const int b=l.addBoneWorld(-1,"limitado","",0,0,100,0);
+        assert(b>0);
+        assert(l.setLimits(b,-0.2f,0.2f));
+        assert(l.solveTwoBoneIK(b,1,0,100,1));
+        const auto p=l.pose(1);
+        const float angle=std::atan2(p[0].y1-p[0].y0,p[0].x1-p[0].x0);
+        assert(angle>=-0.201f && angle<=0.201f);
+        assert(std::hypot(p[0].x1,p[0].y1-100.f)>50.f);
+    }
     // Articulação partilhada: a base do filho é um pivô que pode ser ajustado.
     {
         LayerRig l; l.setFrameCount(4);
