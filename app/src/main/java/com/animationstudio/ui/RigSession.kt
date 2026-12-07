@@ -76,6 +76,10 @@ internal class RigSession {
     var weightRadius by mutableStateOf(42f)
     var weightValue by mutableStateOf(1f)
     var bendSign by mutableIntStateOf(1)
+    // 0 = cadeia completa até à raiz; valores positivos limitam a quantidade de ossos.
+    var ikChainLength by mutableIntStateOf(0)
+    var ikIterations by mutableIntStateOf(96)
+    var ikInfluence by mutableStateOf(1f)
     private var manualBendSign = false
     var parentCandidate by mutableIntStateOf(-1)
     var branchMode by mutableStateOf(false)
@@ -103,6 +107,9 @@ internal class RigSession {
         tool = if ((hasExplicitTarget && selectedStrokeIds.isEmpty()) || (!hasExplicitTarget && !NativeRig.nHasBones(layer))) RigTool.ELEMENT else RigTool.BONE
         selected = -1
         bendSign = 1
+        ikChainLength = 0
+        ikIterations = 96
+        ikInfluence = 1f
         manualBendSign = false
         handleEditMode = false
         settingPoleTarget = false
@@ -218,6 +225,53 @@ internal class RigSession {
         if (abs(cross) > 1f) bendSign = if (cross < 0f) 1 else -1
     }
 
+    /** Quantos ossos existem na cadeia ancestral efetiva do osso selecionado. */
+    fun ikAvailableChainLength(): Int {
+        if (selected < 0) return 1
+        val tree = NativeRig.nBoneTree(layer)
+        var id = selected
+        var count = 0
+        while (id >= 0 && count < 256) {
+            var parent = -1
+            var parentAtTip = false
+            var found = false
+            var i = 0
+            while (i + 2 < tree.size) {
+                if (tree[i] == id) {
+                    parent = tree[i + 1]
+                    parentAtTip = tree[i + 2] != 0
+                    found = true
+                    break
+                }
+                i += 3
+            }
+            if (!found) break
+            count++
+            if (parent < 0 || !parentAtTip) break
+            id = parent
+        }
+        return count.coerceAtLeast(1)
+    }
+
+    fun cycleIKChainLength() {
+        val total = ikAvailableChainLength()
+        ikChainLength = when {
+            total <= 1 -> 0
+            ikChainLength == 0 -> 1
+            ikChainLength >= total -> 0
+            else -> ikChainLength + 1
+        }
+    }
+
+    fun cycleIKIterations() {
+        ikIterations = when (ikIterations) {
+            48 -> 96
+            96 -> 160
+            160 -> 240
+            else -> 48
+        }
+    }
+
     fun toggleBendDirection() {
         bendSign *= -1
         manualBendSign = true
@@ -246,7 +300,10 @@ internal class RigSession {
             }
         } else if (tool == RigTool.IK) {
             if (!placingPoleTarget && dragBone >= 0 &&
-                NativeRig.nSolveIK(layer, dragBone, st.project.currentFrame, p.x, p.y, bendSign)) {
+                NativeRig.nSolveIKAdvanced(
+                    layer, dragBone, st.project.currentFrame, p.x, p.y, bendSign,
+                    ikChainLength, ikIterations, ikInfluence
+                )) {
                 // A pose do osso e a deformação do desenho são renderizadas em canvases distintos.
                 // Invalidar só a overlay atualizava os ossos, mas deixava o desenho com a pose anterior.
                 version++
