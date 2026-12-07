@@ -21,6 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -74,7 +75,10 @@ internal class RigSession {
     var dragFrom by mutableStateOf<Point?>(null)
     var dragTo by mutableStateOf<Point?>(null)
     var weightRadius by mutableStateOf(42f)
-    var weightValue by mutableStateOf(1f)
+    var weightValue by mutableStateOf(0.65f)
+    var removeWeight by mutableStateOf(false)
+    var weightCursor by mutableStateOf<Point?>(null)
+    var influenceRadius by mutableStateOf(0f)
     var bendSign by mutableIntStateOf(1)
     // 0 = cadeia completa até à raiz; valores positivos limitam a quantidade de ossos.
     var ikChainLength by mutableIntStateOf(0)
@@ -117,6 +121,7 @@ internal class RigSession {
         dragHandleSide = 0
         dragFrom = null
         dragTo = null
+        weightCursor = null
         active = true
         bump(rigUi)
     }
@@ -125,7 +130,7 @@ internal class RigSession {
         active = false
         dragFrom = null; dragTo = null; selected = -1
         dragBone = -1; dragHandleSide = 0; placingPoleTarget = false; lastP = null
-        handleEditMode = false; settingPoleTarget = false
+        handleEditMode = false; settingPoleTarget = false; weightCursor = null
     }
 
     private fun bump(rigUi: RigUi) { version++; rigUi.rev++ }
@@ -136,6 +141,7 @@ internal class RigSession {
         tool = next
         dragFrom = null; dragTo = null
         dragBone = -1; dragHandleSide = 0; placingPoleTarget = false; lastP = null
+        weightCursor = null
         handleEditMode = false
         settingPoleTarget = false
         manualBendSign = false
@@ -164,7 +170,11 @@ internal class RigSession {
         }
         val h = NativeRig.nHit(layer, f, p.x, p.y, tol(st))
         if (tool == RigTool.WEIGHT) {
-            if (selected >= 0) NativeRig.nPaintWeight(layer, selected, p.x, p.y, weightRadius / st.view.scale.coerceAtLeast(0.05f), weightValue)
+            weightCursor = p
+            if (selected >= 0) {
+                val amount = if (removeWeight) -weightValue else weightValue
+                NativeRig.nPaintWeight(layer, selected, p.x, p.y, weightRadius / st.view.scale.coerceAtLeast(0.05f), amount)
+            }
             lastP = p
         } else if (tool == RigTool.IK) {
             if (h[0] >= 0) selected = h[0]
@@ -289,8 +299,10 @@ internal class RigSession {
 
     fun move(p: Point, st: EditorState, rigUi: RigUi) {
         if (tool == RigTool.WEIGHT) {
+            weightCursor = p
             if (selected >= 0 && lastP != p) {
-                NativeRig.nPaintWeight(layer, selected, p.x, p.y, weightRadius / st.view.scale.coerceAtLeast(0.05f), weightValue)
+                val amount = if (removeWeight) -weightValue else weightValue
+                NativeRig.nPaintWeight(layer, selected, p.x, p.y, weightRadius / st.view.scale.coerceAtLeast(0.05f), amount)
                 version++
             }
             lastP = p
@@ -384,6 +396,7 @@ internal class RigSession {
             if (dragBone >= 0 || tool == RigTool.WEIGHT) bump(rigUi)
             dragBone = -1
             lastP = null
+            if (tool == RigTool.WEIGHT) weightCursor = null
         } else {
             val a = dragFrom
             // Primeiro contacto com o desenho: o alvo do rig é inferido automaticamente.
@@ -448,7 +461,7 @@ internal class RigSession {
         }
     }
 
-    fun cancelDrag() { dragFrom = null; dragTo = null; dragBone = -1; dragHandleSide = 0; placingPoleTarget = false; lastP = null }
+    fun cancelDrag() { dragFrom = null; dragTo = null; dragBone = -1; dragHandleSide = 0; placingPoleTarget = false; lastP = null; weightCursor = null }
 
     fun deleteSelected(rigUi: RigUi) {
         if (selected >= 0 && NativeRig.nRemoveBone(layer, selected)) {
@@ -571,6 +584,16 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
             hi+=9
         }
     }
+    if (r.tool == RigTool.WEIGHT && r.selected >= 0) {
+        val cursor = r.weightCursor
+        if (cursor != null) {
+            val center = Offset(cursor.x, cursor.y)
+            val radius = r.weightRadius / scale.coerceAtLeast(0.05f)
+            val color = if (r.removeWeight) Color(0xFFFF667A) else StudioColors.Accent
+            drawCircle(color.copy(alpha = 0.10f), radius, center)
+            drawCircle(color, radius, center, style = Stroke(width = 1.4f / scale))
+        }
+    }
     if(r.tool==RigTool.IK && r.selected>=0){
         val pole=NativeRig.nPoleTarget(r.layer,r.selected)
         if(pole.size>=2){
@@ -682,7 +705,102 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             }
         }
 
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            RigBtn("Elemento", Modifier.weight(1f), selected = r.tool == RigTool.ELEMENT) { r.selectTool(RigTool.ELEMENT, rigUi) }
+            RigBtn("Pesos", Modifier.weight(1f), selected = r.tool == RigTool.WEIGHT, enabled = r.selected >= 0) { r.selectTool(RigTool.WEIGHT, rigUi) }
+        }
+
+        if (r.tool == RigTool.ELEMENT) {
+            Text("ALVO DO PERSONAGEM", style = StudioType.Caption.copy(color = StudioColors.InkDim), modifier = wide)
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                RigBtn("Substituir", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REPLACE) { r.elementSelectionMode = ElementSelectionMode.REPLACE }
+                RigBtn("Adicionar", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.ADD) { r.elementSelectionMode = ElementSelectionMode.ADD }
+                RigBtn("Remover", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REMOVE) { r.elementSelectionMode = ElementSelectionMode.REMOVE }
+            }
+            Text("Toque ou arraste sobre as linhas do personagem; a seleção é aplicada ao levantar o dedo.", style = StudioType.Caption, modifier = wide)
+        }
+
+        val boneTree = NativeRig.nBoneTree(r.layer)
+        if (boneTree.isNotEmpty()) {
+            Text("HIERARQUIA", style = StudioType.Caption.copy(color = StudioColors.InkDim), modifier = wide)
+            val parentById = HashMap<Int, Int>()
+            var treeIndex = 0
+            while (treeIndex + 2 < boneTree.size) {
+                parentById[boneTree[treeIndex]] = boneTree[treeIndex + 1]
+                treeIndex += 3
+            }
+            fun boneDepth(boneId: Int): Int {
+                var parentId = parentById[boneId] ?: -1
+                var depth = 0
+                var guard = 0
+                while (parentId >= 0 && guard++ < boneTree.size / 3) {
+                    depth++
+                    parentId = parentById[parentId] ?: -1
+                }
+                return depth.coerceAtMost(5)
+            }
+            var item = 0
+            while (item + 2 < boneTree.size) {
+                val boneId = boneTree[item]
+                val parentId = boneTree[item + 1]
+                val attachedAtTip = boneTree[item + 2] != 0
+                val indent = boneDepth(boneId) * 8
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RigBtn(
+                        (if (parentId < 0) "● " else if (attachedAtTip) "↳ " else "⌞ ") + "Osso " + boneId,
+                        Modifier.weight(1f).padding(start = indent.dp),
+                        selected = r.selected == boneId,
+                    ) {
+                        r.selected = boneId
+                        r.parentCandidate = boneId
+                        r.influenceRadius = NativeRig.nInfluenceRadius(r.layer, boneId)
+                        r.version++
+                    }
+                }
+                item += 3
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                RigBtn("Subir", Modifier.weight(1f), enabled = r.selected >= 0) { if (NativeRig.nMoveBone(r.layer, r.selected, -1)) { r.version++; rigUi.rev++ } }
+                RigBtn("Descer", Modifier.weight(1f), enabled = r.selected >= 0) { if (NativeRig.nMoveBone(r.layer, r.selected, 1)) { r.version++; rigUi.rev++ } }
+                RigBtn("Apagar", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(rigUi) }
+            }
+        }
+
+        if (r.tool == RigTool.WEIGHT && r.selected >= 0) {
+            LaunchedEffect(r.layer, r.selected) { r.influenceRadius = NativeRig.nInfluenceRadius(r.layer, r.selected) }
+            Text("PINTURA DE PESOS", style = StudioType.Caption.copy(color = StudioColors.InkDim), modifier = wide)
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                RigBtn("Adicionar", Modifier.weight(1f), selected = !r.removeWeight) { r.removeWeight = false }
+                RigBtn("Reduzir", Modifier.weight(1f), selected = r.removeWeight) { r.removeWeight = true }
+                RigBtn("Limpar", Modifier.weight(1f)) { NativeRig.nClearWeights(r.layer, r.selected); r.version++; rigUi.rev++ }
+            }
+            Text("Tamanho do pincel: " + r.weightRadius.toInt() + " px", style = StudioType.Caption, modifier = wide)
+            Slider(value = r.weightRadius, onValueChange = { r.weightRadius = it }, valueRange = 8f..180f)
+            Text("Força: " + (r.weightValue * 100f).toInt() + "%", style = StudioType.Caption, modifier = wide)
+            Slider(value = r.weightValue, onValueChange = { r.weightValue = it }, valueRange = 0.05f..1f)
+            val radiusLabel = if (r.influenceRadius <= 0f) "Automático" else r.influenceRadius.toInt().toString() + " px"
+            Text("Raio de influência: " + radiusLabel, style = StudioType.Caption, modifier = wide)
+            Slider(value = r.influenceRadius, onValueChange = { value ->
+                r.influenceRadius = value
+                NativeRig.nSetInfluenceRadius(r.layer, r.selected, value)
+                r.version++
+                rigUi.rev++
+            }, valueRange = 0f..220f)
+        }
+
+        if (r.tool == RigTool.POSE) {
+            Text("POSE E KEYFRAMES", style = StudioType.Caption.copy(color = StudioColors.InkDim), modifier = wide)
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                RigBtn("Guardar pose completa", Modifier.weight(1f)) { r.keyAll(st, rigUi); toast("Pose guardada no frame " + (st.project.currentFrame + 1)) }
+                RigBtn("Remover chave", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
+            }
+        }
+
         if (r.tool == RigTool.BONE) {
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                RigBtn(if (r.branchMode) "Ramo ativo" else "Ramo livre", Modifier.weight(1f), selected = r.branchMode) { r.updateBranchMode(!r.branchMode); r.version++ }
+                RigBtn(if (r.parentCandidateAtTip) "Ligar à ponta" else "Ligar à base", Modifier.weight(1f), selected = !r.parentCandidateAtTip) { r.toggleBranchAnchor(); r.version++ }
+            }
             val curved=if(r.selected>=0)NativeRig.nIsBendy(r.layer,r.selected) else r.newBoneBendy
             RigBtn(if(r.selected>=0){if(curved)"Osso curvo" else "Osso reto"}else{if(curved)"Novo: curvo" else "Novo: reto"},wide){
                 if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,8);r.handleEditMode=false;r.version++;rigUi.rev++}
