@@ -60,9 +60,14 @@ inline bool pose(const std::vector<mesh::P>& rest,const std::vector<rig::World>&
                 nearest=std::min(nearest,d);rawSum+=1.f/(d*d+16.f);
             }
             if(rawSum<1e-8f)continue;
-            float bw=1.f/(nearest*nearest+16.f);
-            const float radius=bones[bi].influenceRadius;
-            if(radius>0.f){const float q=std::max(0.f,1.f-nearest/radius);bw*=q*q;}
+            // Influência limitada à vizinhança do osso. Sem raio explícito, usa-se
+            // um alcance automático proporcional ao comprimento, limitado para não
+            // puxar partes distantes do personagem para o esqueleto.
+            const float automaticRadius=std::max(24.f,std::min(140.f,bones[bi].len*0.72f));
+            const float radius=bones[bi].influenceRadius>0.f?bones[bi].influenceRadius:automaticRadius;
+            if(nearest>=radius)continue;
+            const float q=std::max(0.f,std::min(1.f,1.f-nearest/radius));
+            float bw=q*q*(3.f-2.f*q); // smoothstep: transição contínua até peso zero.
             if(painted[bi]>0.f)bw=std::max(bw,painted[bi]*4.f);
             else if(painted[bi]<0.f)bw*=1.f+painted[bi];
             for(size_t j=0;j<ids.size();++j){
@@ -72,9 +77,14 @@ inline bool pose(const std::vector<mesh::P>& rest,const std::vector<rig::World>&
             }
         }
         if(total<1e-8f){out[pi]=p;continue;}
-        float x=0.f,y=0.f;
+        // Soma abaixo de 1 conserva uma parcela neutra (posição original). Assim,
+        // pontos longe dos ossos não são arrastados só porque existe um esqueleto.
+        // Acima de 1, os pesos de ossos são normalizados entre si.
+        const float boneScale=1.f/std::max(1.f,total);
+        const float neutralWeight=std::max(0.f,1.f-total);
+        float x=neutralWeight*p.x,y=neutralWeight*p.y;
         for(size_t si=0;si<segs.size();++si){
-            const float weight=weights[si]/total;if(weight<=0.f)continue;
+            const float weight=weights[si]*boneScale;if(weight<=0.f)continue;
             const auto& seg=segs[si];
             const float angle=std::remainder(seg.current.rot-seg.rest.rot,6.2831853071795864769f);
             const float cs=std::cos(angle),sn=std::sin(angle),dx=p.x-seg.rest.x0,dy=p.y-seg.rest.y0;

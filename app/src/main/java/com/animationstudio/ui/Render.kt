@@ -1460,6 +1460,18 @@ internal fun densifyRigPolyline(
 }
 
 /**
+ * Aplica posições deformadas sem descartar os dados de desenho capturados pelo lápis.
+ * Pressão e tempo continuam a alimentar espessura, taper e dinâmica do pincel.
+ */
+internal fun applyRigDeformedPositions(source: List<Point>, deformed: FloatArray, pointOffset: Int = 0): List<Point> {
+    if (pointOffset < 0 || pointOffset * 2L + source.size * 2L > deformed.size.toLong()) return source
+    return source.mapIndexed { index, point ->
+        val at = (pointOffset + index) * 2
+        point.copy(x = deformed[at], y = deformed[at + 1])
+    }
+}
+
+/**
  * Skinning automático diretamente nos pontos do desenho original.
  * Não cria camadas corporais nem uma malha editável: os traços continuam no mesmo cel.
  * A deformação é calculada em tempo de render a partir da distância aos segmentos do bind pose.
@@ -1475,7 +1487,7 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
         else strokes.indices.filter { strokes[it].persistentId in targetIds }
     if (sourceIndices.isEmpty()) return strokes
     val sourceStrokes = sourceIndices.map { strokes[it] }
-    data class WarpItem(val pointOffset: Int, val pointCount: Int, val anchors: List<Point>?)
+    data class WarpItem(val pointOffset: Int, val pointCount: Int, val anchors: List<Point>?, val sourcePoints: List<Point>? = null)
     val items = ArrayList<WarpItem>(strokes.size)
     val flat = ArrayList<Float>()
     for (stroke in sourceStrokes) {
@@ -1502,7 +1514,7 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
                 val dense = densifyRigPolyline(stroke.points)
                 val off = flat.size / 2
                 dense.forEach { flat.add(it.x); flat.add(it.y) }
-                items.add(WarpItem(off, dense.size, null))
+                items.add(WarpItem(off, dense.size, null, dense))
             }
             else -> items.add(WarpItem(-1, 0, null))
         }
@@ -1542,10 +1554,16 @@ private fun skinDrawingStrokes(strokes: List<BrushStroke>, layerId: Long, frame:
                 if(fill==null) stroke else stroke.copy(fill=fill)
             }
             item.pointOffset >= 0 && item.pointCount > 0 -> {
-                val points=ArrayList<Point>(item.pointCount)
-                repeat(item.pointCount) { n ->
-                    val k=(item.pointOffset+n)*2
-                    points.add(Point(deformed[k],deformed[k+1]))
+                val sourcePoints = item.sourcePoints
+                val points = if (sourcePoints != null) {
+                    applyRigDeformedPositions(sourcePoints, deformed, item.pointOffset)
+                } else {
+                    ArrayList<Point>(item.pointCount).also { mapped ->
+                        repeat(item.pointCount) { n ->
+                            val k=(item.pointOffset+n)*2
+                            mapped.add(Point(deformed[k],deformed[k+1]))
+                        }
+                    }
                 }
                 stroke.copy(points=points)
             }

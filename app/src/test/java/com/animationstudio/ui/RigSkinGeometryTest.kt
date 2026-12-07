@@ -24,6 +24,25 @@ class RigSkinGeometryTest {
         assertTrue(middle.t in 0f..100f)
     }
 
+    @Test fun rigDeformationPreservesPressureAndTimestamp() {
+        val source = listOf(
+            Point(10f, 20f, 0.18f, 12f),
+            Point(30f, 40f, 0.72f, 26f),
+            Point(50f, 60f, 1f, 44f),
+        )
+        val warped = applyRigDeformedPositions(
+            source,
+            floatArrayOf(-5f, 25f, 15f, 55f, 35f, 75f),
+        )
+        assertEquals(3, warped.size)
+        assertEquals(-5f, warped[0].x)
+        assertEquals(25f, warped[0].y)
+        for (i in source.indices) {
+            assertEquals(source[i].p, warped[i].p)
+            assertEquals(source[i].t, warped[i].t)
+        }
+    }
+
     @Test fun retainsOriginalVerticesWhenPointBudgetIsReached() {
         val source = List(200) { i -> Point(i.toFloat() * 100f, 0f, 1f, i.toFloat()) }
         val dense = densifyRigPolyline(source, maxSpacing = 1f, maxPoints = 250)

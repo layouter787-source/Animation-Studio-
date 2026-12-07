@@ -49,6 +49,22 @@ int main() {
         assert(std::hypot(out[0].x-point[0].x,out[0].y-point[0].y)>1.f);
         rig::LayerRig loaded;assert(loaded.fromText(l.toText())&&loaded.isBendy(spine));
     }
+    // A influência automática deve deformar o que está perto do osso e preservar
+    // completamente os pontos afastados, sem os forçar a seguir o único osso disponível.
+    {
+        rig::LayerRig local; local.setFrameCount(6);
+        const int bone=local.addBoneWorld(-1,"braço","",0,0,100,0);
+        assert(bone>0 && local.poseDrag(bone,2,0,100));
+        std::vector<mesh::P> sample{{50,0},{50,40},{50,220}};
+        assert(skin::pose(sample,local.pose(2,false),local.pose(2),local.bones(),local.weightStamps(),out));
+        assert(std::hypot(out[0].x, out[0].y-50.f)<0.1f); // ponto no osso acompanha a rotação
+        const float partialMove=std::hypot(out[1].x-sample[1].x,out[1].y-sample[1].y);
+        assert(partialMove>1.f && partialMove<90.f);     // queda suave, sem corte brusco
+        assert(std::hypot(out[2].x-sample[2].x,out[2].y-sample[2].y)<1e-3f); // longe = imóvel
+        assert(local.setInfluenceRadius(bone,30.f));
+        assert(skin::pose(sample,local.pose(2,false),local.pose(2),local.bones(),local.weightStamps(),out));
+        assert(std::hypot(out[1].x-sample[1].x,out[1].y-sample[1].y)<1e-3f); // raio manual respeitado
+    }
     // sem ossos: recusa
     rig::LayerRig e;
     assert(!skin::pose(rest, e.pose(0, false), e.pose(0), out));
