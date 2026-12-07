@@ -245,15 +245,27 @@ internal class RigSession {
                 version++;rigUi.rev++
             }
         } else if (tool == RigTool.IK) {
-            if (!placingPoleTarget && dragBone >= 0 && NativeRig.nSolveIK(layer, dragBone, st.project.currentFrame, p.x, p.y, bendSign)) version++
+            if (!placingPoleTarget && dragBone >= 0 &&
+                NativeRig.nSolveIK(layer, dragBone, st.project.currentFrame, p.x, p.y, bendSign)) {
+                // A pose do osso e a deformação do desenho são renderizadas em canvases distintos.
+                // Invalidar só a overlay atualizava os ossos, mas deixava o desenho com a pose anterior.
+                version++
+                rigUi.rev++
+            }
         } else if (tool == RigTool.POSE) {
             if (dragBone >= 0) {
                 val f = st.project.currentFrame
                 if (dragMode == 2) {
                     val lp = lastP
-                    if (lp != null && NativeRig.nPoseShift(layer, dragBone, f, p.x - lp.x, p.y - lp.y)) version++
+                    if (lp != null && NativeRig.nPoseShift(layer, dragBone, f, p.x - lp.x, p.y - lp.y)) {
+                        version++
+                        rigUi.rev++
+                    }
                     lastP = p
-                } else if (NativeRig.nPoseDrag(layer, dragBone, f, p.x, p.y)) version++
+                } else if (NativeRig.nPoseDrag(layer, dragBone, f, p.x, p.y)) {
+                    version++
+                    rigUi.rev++
+                }
             }
         } else if (dragFrom != null) dragTo = p
     }
