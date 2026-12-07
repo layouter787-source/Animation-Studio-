@@ -201,33 +201,54 @@ internal class RigSession {
      */
     private fun preserveCurrentBendSide(endBone: Int, frame: Int) {
         val tree = NativeRig.nBoneTree(layer)
-        var rootBone = -1
-        var i = 0
-        while (i + 2 < tree.size) {
-            if (tree[i] == endBone) {
-                rootBone = tree[i + 1]
-                break
-            }
-            i += 3
+        val parentById = HashMap<Int, Pair<Int, Boolean>>()
+        var at = 0
+        while (at + 2 < tree.size) {
+            parentById[tree[at]] = tree[at + 1] to (tree[at + 2] != 0)
+            at += 3
         }
-        if (rootBone < 0) return
+
+        // O IK nativo dobra a cadeia até à primeira raiz ou ligação pela base.
+        // Reproduzimos exatamente essa cadeia aqui; usar apenas o pai imediato
+        // fazia o sinal variar incorretamente em braços/pernas com 3+ segmentos.
+        val chain = ArrayList<Int>()
+        var id = endBone
+        var guard = 0
+        while (id >= 0 && guard++ < 256) {
+            chain.add(id)
+            val relation = parentById[id] ?: break
+            val (parent, attachedAtTip) = relation
+            if (parent < 0 || !attachedAtTip) break
+            id = parent
+        }
+        if (chain.size < 2) return
+        chain.reverse()
 
         val pose = NativeRig.nPose(layer, frame)
-        fun worldOf(id: Int): FloatArray? {
-            var at = 0
-            while (at + 4 < pose.size) {
-                if (pose[at].toInt() == id) return pose.copyOfRange(at + 1, at + 5)
-                at += 5
-            }
-            return null
+        val worldById = HashMap<Int, FloatArray>()
+        var poseAt = 0
+        while (poseAt + 4 < pose.size) {
+            worldById[pose[poseAt].toInt()] = pose.copyOfRange(poseAt + 1, poseAt + 5)
+            poseAt += 5
         }
-        val root = worldOf(rootBone) ?: return
-        val end = worldOf(endBone) ?: return
+        val root = worldById[chain.first()] ?: return
+        val end = worldById[endBone] ?: return
         val targetX = end[2]
         val targetY = end[3]
-        val cross = (targetX - root[0]) * (root[3] - root[1]) -
-            (targetY - root[1]) * (root[2] - root[0])
-        if (abs(cross) > 1f) bendSign = if (cross < 0f) 1 else -1
+        val dx = targetX - root[0]
+        val dy = targetY - root[1]
+
+        // Mesmo sideSum usado pelo solver C++: soma a posição de cada
+        // articulação intermédia relativamente à linha raiz -> alvo.
+        var sideSum = 0f
+        for (index in 0 until chain.lastIndex) {
+            val joint = worldById[chain[index]] ?: return
+            sideSum += dx * (joint[3] - root[1]) - dy * (joint[2] - root[0])
+        }
+        if (abs(sideSum) > 1e-3f) {
+            // solveIK associa bendSign > 0 ao lado negativo de sideSum.
+            bendSign = if (sideSum > 0f) -1 else 1
+        }
     }
 
     /** Quantos ossos existem na cadeia ancestral efetiva do osso selecionado. */
