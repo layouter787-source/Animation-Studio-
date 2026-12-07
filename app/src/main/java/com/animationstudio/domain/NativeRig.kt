@@ -92,6 +92,7 @@ object NativeRig {
     @JvmStatic external fun nSetParent(layer: Long, bone: Int, parent: Int, parentAtTip: Boolean): Boolean
     @JvmStatic external fun nMoveBone(layer: Long, bone: Int, direction: Int): Boolean
     @JvmStatic external fun nSolveIK(layer: Long, endBone: Int, frame: Int, x: Float, y: Float, bendSign: Int): Boolean
+    @JvmStatic external fun nSolveIKAdvanced(layer: Long, endBone: Int, frame: Int, x: Float, y: Float, bendSign: Int, chainLength: Int, iterations: Int, influence: Float): Boolean
     @JvmStatic external fun nBoneTree(layer: Long): IntArray
     @JvmStatic external fun nDeformPoints(layer: Long, frame: Int, xy: FloatArray): FloatArray?
     @JvmStatic external fun nSetTargetStrokes(layer: Long, ids: LongArray): Boolean
