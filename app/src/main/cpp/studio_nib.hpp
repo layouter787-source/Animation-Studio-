@@ -49,7 +49,12 @@ inline std::vector<float> dabs(const std::vector<S>& in, const Params& P) {
     std::vector<float> out;
     if (in.empty()) return out;
     const float w = std::max(0.2f, P.width);
-    if (in.size() < 2) { brush::put(out, in[0].x, in[0].y, w, 0.f, 1.f); return out; }
+    if (in.size() < 2) {
+        const float pressure = std::min(1.f, std::max(0.f, in[0].p));
+        const float alpha = 1.f - std::min(1.f, std::max(0.f, P.pressureAlpha)) * (1.f - pressure);
+        brush::put(out, in[0].x, in[0].y, w, 0.f, alpha);
+        return out;
+    }
 
     // Comprimento acumulado e velocidade (px do ecrã por ms) de cada ponto de entrada, suavizada numa janela de ~40 ms.
     const size_t N = in.size();

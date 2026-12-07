@@ -699,7 +699,9 @@ private fun buildStamps(s: BrushStroke, preset: BrushPreset): List<Pair<Float, P
     val levels = 8
     val paths = List(levels) { Path() }
     for (st in flowStamps) {
-        val level = (st.alpha * levels).toInt().coerceIn(1, levels) - 1
+        val bucket = (st.alpha * levels).roundToInt()
+        if (bucket <= 0) continue
+        val level = bucket.coerceIn(1, levels) - 1
         addStamp(paths[level], preset.stamp, st)
     }
     return paths.mapIndexed { i, path -> ((i + 1).toFloat() / levels) to path }
@@ -717,7 +719,9 @@ private fun buildNatureStamps(s: BrushStroke, preset: BrushPreset, nature: Natur
     )
     for ((k, st) in stamps.withIndex()) {
         val pick = (k * 7 + (abs(st.x) * 3f).toInt() + (abs(st.y) * 5f).toInt()) % 3
-        val level = (st.alpha * levels).toInt().coerceIn(1, levels) - 1
+        val bucket = (st.alpha * levels).roundToInt()
+        if (bucket <= 0) continue
+        val level = bucket.coerceIn(1, levels) - 1
         when (nature) {
             Nature.TREE -> addStamp(crown[pick][level], preset.stamp, st, trunks[k % 2][level], bark[level])
             Nature.BRANCH -> addStamp(trunks[k % 2][level], preset.stamp, st)
