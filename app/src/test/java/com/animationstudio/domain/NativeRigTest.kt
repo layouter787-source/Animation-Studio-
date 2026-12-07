@@ -155,7 +155,7 @@ class NativeRigTest {
         assertEquals(movedTorso[1], bone(2, legRight)[1], 1e-3f)
 
         val saved = NativeRig.toText(layer)
-        assertTrue(saved.startsWith("RIG4\n"))
+        assertTrue(saved.startsWith("RIG5\n"))
         assertTrue(NativeRig.fromText(9021L, saved))
         NativeRig.nRemoveLayer(layer)
         val restoredPose = NativeRig.nPose(9021L, 2)
@@ -197,12 +197,32 @@ class NativeRigTest {
         assertEquals(listOf(501L, 502L, 503L), NativeRig.nTargetStrokes(layer).toList())
         assertFalse(NativeRig.nSetTargetStrokes(layer, longArrayOf(501L, 501L)))
         val saved = NativeRig.toText(layer)
-        assertTrue(saved.startsWith("RIG4\n"))
+        assertTrue(saved.startsWith("RIG5\n"))
         assertTrue(NativeRig.fromText(restoredLayer, saved))
         assertEquals(listOf(501L, 502L, 503L), NativeRig.nTargetStrokes(restoredLayer).toList())
         assertEquals(saved, NativeRig.toText(restoredLayer))
         NativeRig.nRemoveLayer(layer)
         NativeRig.nRemoveLayer(restoredLayer)
+    }
+
+    @Test fun bendyBoneCurveIsExposedAndPersisted() {
+        val layer=9040L;val restored=9041L
+        NativeRig.nRemoveLayer(layer);NativeRig.nRemoveLayer(restored)
+        NativeRig.nSetFrames(layer,5)
+        val spine=NativeRig.addBoneWorld(layer,-1,"espinha",0f,0f,100f,0f)
+        val neck=NativeRig.addBoneWorld(layer,spine,"pescoço",100f,0f,100f,70f)
+        assertTrue(spine>0&&neck>0)
+        assertTrue(NativeRig.nSetBendy(layer,spine,true,8))
+        assertTrue(NativeRig.nIsBendy(layer,spine))
+        val curve=NativeRig.nBoneCurves(layer,0)
+        assertTrue(curve.size>=20)
+        assertEquals(spine.toFloat(),curve[0],0.01f)
+        assertEquals(9f,curve[1],0.01f)
+        val saved=NativeRig.toText(layer)
+        assertTrue(saved.startsWith("RIG5\n"))
+        assertTrue(NativeRig.fromText(restored,saved)&&NativeRig.nIsBendy(restored,spine))
+        assertEquals(saved,NativeRig.toText(restored))
+        NativeRig.nRemoveLayer(layer);NativeRig.nRemoveLayer(restored)
     }
 
     @Test fun screenEditing() {

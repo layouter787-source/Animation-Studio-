@@ -79,6 +79,7 @@ internal class RigSession {
     private var manualBendSign = false
     var parentCandidate by mutableIntStateOf(-1)
     var branchMode by mutableStateOf(false)
+    var newBoneBendy by mutableStateOf(false)
     var parentCandidateAtTip by mutableStateOf(true)
     private var newBoneAtTip = true
     private var counter = 0
@@ -269,6 +270,7 @@ internal class RigSession {
             } else if (a != null) {
                 val id = NativeRig.addBoneWorld(layer, parentOfNew, "osso ${++counter}", a.x, a.y, p.x, p.y, newBoneAtTip)
                 if (id > 0) {
+                    if (newBoneBendy) NativeRig.nSetBendy(layer,id,true,8)
                     selected = id
                     if (!branchMode) { parentCandidate = id; parentCandidateAtTip = true }
                     bump(rigUi)
@@ -377,6 +379,16 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
         ti += 3
     }
     val pose = NativeRig.nPose(r.layer, frame)
+    val curveData=NativeRig.nBoneCurves(r.layer,frame)
+    val curves=HashMap<Int,List<Offset>>()
+    var ci=0
+    while(ci+1<curveData.size){
+        val id=curveData[ci++].toInt();val count=curveData[ci++].toInt()
+        if(count<2||count>25||ci+count*2>curveData.size)break
+        val pts=ArrayList<Offset>(count)
+        repeat(count){pts.add(Offset(curveData[ci],curveData[ci+1]));ci+=2}
+        curves[id]=pts
+    }
     var i = 0
     while (i + 4 < pose.size) {
         val id = pose[i].toInt()
@@ -384,8 +396,15 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
         val b = Offset(pose[i + 3], pose[i + 4])
         val sel = id == r.selected
         val col = if (sel) Color(0xFF3DA5FF) else Color(0xFFFFB74D)
-        drawLine(Color.Black.copy(alpha = 0.58f), a, b, strokeWidth = 6f / scale)
-        drawLine(col, a, b, strokeWidth = 3.5f / scale)
+        val curve=curves[id]
+        if(curve!=null&&curve.size>1){
+            val path=Path().apply{moveTo(curve.first().x,curve.first().y);for(pt in curve.drop(1))lineTo(pt.x,pt.y)}
+            drawPath(path,Color.Black.copy(alpha=0.58f),style=Stroke(width=6f/scale))
+            drawPath(path,col,style=Stroke(width=3.5f/scale))
+        }else{
+            drawLine(Color.Black.copy(alpha = 0.58f), a, b, strokeWidth = 6f / scale)
+            drawLine(col, a, b, strokeWidth = 3.5f / scale)
+        }
 
         // C0 é o pivô da raiz. Cada articulação seguinte é desenhada uma só vez
         // na ponta do osso pai, evitando anéis duplicados sobre o mesmo nó.
@@ -482,6 +501,14 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 RigBtn("Novo", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REPLACE) { r.elementSelectionMode = ElementSelectionMode.REPLACE }
                 RigBtn("+", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.ADD) { r.elementSelectionMode = ElementSelectionMode.ADD }
                 RigBtn("−", Modifier.weight(1f), selected = r.elementSelectionMode == ElementSelectionMode.REMOVE) { r.elementSelectionMode = ElementSelectionMode.REMOVE }
+            }
+        }
+
+        if (r.tool == RigTool.BONE) {
+            val curved=if(r.selected>=0)NativeRig.nIsBendy(r.layer,r.selected) else r.newBoneBendy
+            RigBtn(if(r.selected>=0){if(curved)"Osso curvo" else "Osso reto"}else{if(curved)"Novo: curvo" else "Novo: reto"},wide){
+                if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,8);r.version++;rigUi.rev++}
+                else r.newBoneBendy=!r.newBoneBendy
             }
         }
 

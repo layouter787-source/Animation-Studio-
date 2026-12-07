@@ -326,6 +326,28 @@ int main() {
         assert(std::fabs(after[0].y1-after[1].y0)<1e-3f);
         assert(std::fabs(after[1].x0-before[1].x0)>1.f || std::fabs(after[1].y0-before[1].y0)>1.f);
     }
+    // B-Bone: a tangente final acompanha o filho e a geometria é persistida.
+    {
+        LayerRig l;l.setFrameCount(6);
+        const int spine=l.addBoneWorld(-1,"espinha","",0,0,100,0);
+        const int neck=l.addBoneWorld(spine,"pescoço","",100,0,100,70);
+        assert(spine>0&&neck>0&&l.setBendy(spine,true,8));
+        assert(l.isBendy(spine)&&!l.isBendy(neck));
+        const auto rp=l.pose(0,false);
+        const auto path=curvePointsForBone(l.bones()[0],rp,l.bones());
+        assert(path.size()==9&&std::fabs(path[4].second)>1.f);
+        assert(std::hypot(path.front().first,path.front().second)<1e-3f);
+        assert(std::hypot(path.back().first-100.f,path.back().second)<1e-3f);
+        assert(l.poseDrag(neck,2,200,0));
+        const auto moved=curvePointsForBone(l.bones()[0],l.pose(2),l.bones());
+        assert(std::fabs(moved[4].second-path[4].second)>1.f);
+        assert(!l.setBendy(neck,true,1));
+        const auto saved=l.toText();assert(saved.rfind("RIG5\n",0)==0);
+        LayerRig loaded;assert(loaded.fromText(saved)&&loaded.isBendy(spine));
+        assert(loaded.bones()[0].bendSegments==8&&loaded.toText()==saved);
+        LayerRig legacy;assert(legacy.fromText("RIG4\nF 2\nC -1\nO -1\nB 1 -1 0 0 0 10 root ~ -3.14159 3.14159 0 1\n"));
+        assert(legacy.hasBones()&&!legacy.isBendy(1));
+    }
     // desempenho (3.6 / 3.10): projeto grande, detecção completa < 8 ms; cache é quase instantânea
     {
         LayerRig l; l.setFrameCount(2000);

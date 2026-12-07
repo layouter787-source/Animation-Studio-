@@ -17,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace studio::rig {
 
@@ -37,6 +38,8 @@ struct Bone {
     float rx = 0, ry = 0, rot = 0, len = 0;  // repouso: origem, ângulo, comprimento
     float minRot = -3.14159265f, maxRot = 3.14159265f;
     float influenceRadius = 0.f; // 0 = raio automático
+    bool bendy = false;          // B-Bone segmentado
+    int bendSegments = 8;        // 2..24 subdivisões
 };
 struct WeightStamp { int bone = -1; float x = 0, y = 0, radius = 1, value = 1; };
 
@@ -44,6 +47,35 @@ struct Key { float rot = 0, tx = 0, ty = 0; };
 
 /** Posição de um bone no mundo, num frame: origem, ponta e ângulo absoluto (radianos). */
 struct World { int id = 0; float x0 = 0, y0 = 0, x1 = 0, y1 = 0, rot = 0; };
+using CurvePoint = std::pair<float,float>;
+
+/** Traçado central partilhado pelo overlay, hit-test e deformação da malha. */
+inline std::vector<CurvePoint> curvePointsForBone(const Bone& bone,const std::vector<World>& pose,const std::vector<Bone>& bones){
+    const World* w=nullptr;
+    for(const auto& p:pose)if(p.id==bone.id){w=&p;break;}
+    if(!w)return {};
+    const CurvePoint p0{w->x0,w->y0},p3{w->x1,w->y1};
+    const float chord=std::hypot(p3.first-p0.first,p3.second-p0.second);
+    if(!bone.bendy||chord<1e-4f)return {p0,p3};
+    float tx=0.f,ty=0.f;
+    for(const auto& child:bones){
+        if(child.parent!=bone.id||!child.parentAtTip)continue;
+        for(const auto& cp:pose)if(cp.id==child.id){tx+=std::cos(cp.rot);ty+=std::sin(cp.rot);break;}
+    }
+    if(std::hypot(tx,ty)<1e-4f){tx=std::cos(w->rot);ty=std::sin(w->rot);}
+    const float endAngle=std::atan2(ty,tx),handle=chord/3.f;
+    const CurvePoint p1{p0.first+std::cos(w->rot)*handle,p0.second+std::sin(w->rot)*handle};
+    const CurvePoint p2{p3.first-std::cos(endAngle)*handle,p3.second-std::sin(endAngle)*handle};
+    const int count=std::max(2,std::min(24,bone.bendSegments));
+    std::vector<CurvePoint> result;result.reserve(static_cast<size_t>(count+1));
+    for(int i=0;i<=count;++i){
+        const float t=static_cast<float>(i)/count,u=1.f-t;
+        const float a=u*u*u,b=3.f*u*u*t,c=3.f*u*t*t,d=t*t*t;
+        result.emplace_back(a*p0.first+b*p1.first+c*p2.first+d*p3.first,
+                            a*p0.second+b*p1.second+c*p2.second+d*p3.second);
+    }
+    return result;
+}
 
 /** Resultado da deteção (espelha LayerDetectionData da especificação, 3.9). */
 struct Detection {
@@ -130,6 +162,11 @@ public:
         if (!b || !std::isfinite(radius) || radius < 0.f || radius > 5000.f) return false;
         b->influenceRadius = radius; touch(); return true;
     }
+    bool setBendy(int id,bool enabled,int segments=8){
+        Bone* b=findMutable(id);if(!b||segments<2||segments>24)return false;
+        b->bendy=enabled;b->bendSegments=enabled?segments:1;touch();return true;
+    }
+    bool isBendy(int id)const{const Bone* b=find(id);return b&&b->bendy;}
     bool paintWeight(int id, float x, float y, float radius, float value) {
         if (!find(id) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(radius) ||
             !std::isfinite(value) || radius < 1.f || radius > 2000.f) return false;
@@ -424,6 +461,15 @@ public:
         return out;
     }
 
+    /** Dados planos: [id, contagem, x0, y0, ...] por osso curvo. */
+    std::vector<float> boneCurves(int f)const{
+        const auto current=pose(f);std::vector<float> out;
+        for(const auto& b:bones_)if(b.bendy){const auto pts=curvePointsForBone(b,current,bones_);if(pts.size()<2)continue;
+            out.push_back(static_cast<float>(b.id));out.push_back(static_cast<float>(pts.size()));
+            for(const auto& p:pts){out.push_back(p.first);out.push_back(p.second);}}
+        return out;
+    }
+
     /** Cria um bone arrastando de (x0,y0) a (x1,y1) em repouso; com pai, nasce na ponta dele. Devolve o id, ou -1 (curto demais/pai inexistente). */
     int addBoneWorld(int parent, const std::string& name, const std::string& region, float x0, float y0, float x1, float y1, bool parentAtTip = true) {
         float ox = x0, oy = y0, baseRot = 0.f;
@@ -466,7 +512,8 @@ public:
     std::pair<int, int> hit(int f, float x, float y, float tol) const {
         std::pair<int, int> best{-1, 0};
         float bestD = tol;
-        for (const World& w : pose(f)) {
+        const auto posed=pose(f);
+        for (const World& w : posed) {
             const Bone* bone = find(w.id);
             // C0 é o pivô principal da raiz. As articulações intermédias pertencem
             // à ponta do osso pai, para que o filho continue ligado ao mesmo nó.
@@ -480,11 +527,14 @@ public:
             if (dt < bestD || (best.first < 0 && dt <= bestD)) {
                 bestD = dt; best = {w.id, 1}; continue;
             }
-            const float vx = w.x1 - w.x0, vy = w.y1 - w.y0, l2 = vx * vx + vy * vy;
-            float t = l2 > 0 ? ((x - w.x0) * vx + (y - w.y0) * vy) / l2 : 0.f;
-            t = std::max(0.f, std::min(1.f, t));
-            const float d = std::hypot(x - (w.x0 + vx * t), y - (w.y0 + vy * t));
-            if (d < bestD) { bestD = d; best = {w.id, 0}; }
+            const auto path=bone&&bone->bendy?curvePointsForBone(*bone,posed,bones_):std::vector<CurvePoint>{{w.x0,w.y0},{w.x1,w.y1}};
+            for(size_t pi=1;pi<path.size();++pi){
+                const float vx=path[pi].first-path[pi-1].first,vy=path[pi].second-path[pi-1].second,l2=vx*vx+vy*vy;
+                float t=l2>0.f?((x-path[pi-1].first)*vx+(y-path[pi-1].second)*vy)/l2:0.f;
+                t=std::max(0.f,std::min(1.f,t));
+                const float d=std::hypot(x-(path[pi-1].first+vx*t),y-(path[pi-1].second+vy*t));
+                if(d<bestD){bestD=d;best={w.id,0};}
+            }
         }
         return best;
     }
@@ -544,11 +594,12 @@ public:
     // ------------------------------------------------------------ persistência
     std::string toText() const {
         std::ostringstream o;
-        o << "RIG4\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
+        o << "RIG5\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
         for (int64_t id : targetStrokeIds_) o << "S " << id << "\n";
         o << "T " << (targetExplicit_ ? 1 : 0) << "\n";
         for (const auto& b : bones_)
-            o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << ' ' << b.minRot << ' ' << b.maxRot << ' ' << b.influenceRadius << ' ' << (b.parentAtTip ? 1 : 0) << "\n";
+            o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << ' ' << b.minRot << ' ' << b.maxRot << ' ' << b.influenceRadius << ' ' << (b.parentAtTip ? 1 : 0)
+              << ' ' << (b.bendy ? 1 : 0) << ' ' << (b.bendy ? b.bendSegments : 1) << "\n";
         for (const auto& w : weights_) o << "W " << w.bone << ' ' << w.x << ' ' << w.y << ' ' << w.radius << ' ' << w.value << "\n";
         for (const auto& [bone, tr] : keys_) for (const auto& [f, k] : tr) o << "K " << bone << ' ' << f << ' ' << k.rot << ' ' << k.tx << ' ' << k.ty << "\n";
         for (int f = 0; f < frames_; ++f) {
@@ -562,10 +613,11 @@ public:
         *this = LayerRig();
         std::istringstream in(s);
         std::string line;
-        if (!std::getline(in, line) || (line != "RIG1" && line != "RIG2" && line != "RIG3" && line != "RIG4")) return false;
-        const bool v2 = line == "RIG2" || line == "RIG3" || line == "RIG4";
-        const bool v3 = line == "RIG3" || line == "RIG4";
-        const bool v4 = line == "RIG4";
+        if (!std::getline(in, line) || (line != "RIG1" && line != "RIG2" && line != "RIG3" && line != "RIG4" && line != "RIG5")) return false;
+        const bool v2 = line == "RIG2" || line == "RIG3" || line == "RIG4" || line == "RIG5";
+        const bool v3 = line == "RIG3" || line == "RIG4" || line == "RIG5";
+        const bool v4 = line == "RIG4" || line == "RIG5";
+        const bool v5 = line == "RIG5";
         while (std::getline(in, line)) {
             std::istringstream l(line);
             std::string tag;
@@ -579,6 +631,7 @@ public:
                 if (b.parent != -1 && find(b.parent) == nullptr) return fail();
                 if (v2 && !(l >> b.minRot >> b.maxRot >> b.influenceRadius)) return fail();
                 if (v3) { int attach = 1; if (!(l >> attach) || (attach != 0 && attach != 1)) return fail(); b.parentAtTip = attach != 0; }
+                if (v5) { int bendy=0,segments=1; if(!(l>>bendy>>segments)||(bendy!=0&&bendy!=1)||segments<1||segments>24||(bendy==1&&segments<2))return fail(); b.bendy=bendy!=0;b.bendSegments=segments; }
                 if (!std::isfinite(b.rx) || !std::isfinite(b.ry) || !std::isfinite(b.rot) || !std::isfinite(b.len) ||
                     b.len < 0.f || b.minRot > b.maxRot || b.influenceRadius < 0.f) return fail();
                 b.name = unesc(n); b.region = unesc(r);

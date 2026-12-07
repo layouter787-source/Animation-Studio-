@@ -141,6 +141,16 @@ RFN(jboolean, nSetLimits)(JNIEnv*, jclass, jlong layer, jint bone, jfloat lo, jf
 RFN(jboolean, nSetInfluenceRadius)(JNIEnv*, jclass, jlong layer, jint bone, jfloat radius) {
     RLOCK; return g_rig.layer(layer)->setInfluenceRadius(bone,radius) ? JNI_TRUE : JNI_FALSE;
 }
+RFN(jboolean, nSetBendy)(JNIEnv*, jclass, jlong layer, jint bone, jboolean enabled, jint segments) {
+    RLOCK; return g_rig.layer(layer)->setBendy(bone,enabled==JNI_TRUE,segments) ? JNI_TRUE : JNI_FALSE;
+}
+RFN(jboolean, nIsBendy)(JNIEnv*, jclass, jlong layer, jint bone) {
+    RLOCK; return g_rig.layer(layer)->isBendy(bone) ? JNI_TRUE : JNI_FALSE;
+}
+RFN(jfloatArray, nBoneCurves)(JNIEnv* env, jclass, jlong layer, jint frame) {
+    std::vector<float> data; { RLOCK; data=g_rig.layer(layer)->boneCurves(frame); }
+    return floats(env,data);
+}
 RFN(jboolean, nPaintWeight)(JNIEnv*, jclass, jlong layer, jint bone, jfloat x, jfloat y, jfloat radius, jfloat value) {
     RLOCK; return g_rig.layer(layer)->paintWeight(bone,x,y,radius,value) ? JNI_TRUE : JNI_FALSE;
 }

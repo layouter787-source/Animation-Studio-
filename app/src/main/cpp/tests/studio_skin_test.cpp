@@ -30,6 +30,23 @@ int main() {
     assert(skin::pose(rest2, l2.pose(6, false), l2.pose(6), out));
     assert(out[2].x > 220.f);                                  // o ponto do filho foi para a direita
     assert(std::fabs(out[0].x - 100) < 15.f);                  // o ponto da raiz quase não se mexe
+    // B-Bone: a malha segue a curva subdividida em vez da corda reta do osso.
+    {
+        rig::LayerRig l;l.setFrameCount(4);
+        const int spine=l.addBoneWorld(-1,"espinha","",0,0,100,0);
+        const int neck=l.addBoneWorld(spine,"pescoço","",0,0,100,70);
+        assert(spine>0&&neck>0&&l.setBendy(spine,true,8));
+        const auto rp=l.pose(0,false),path=rig::curvePointsForBone(l.bones()[0],rp,l.bones());
+        assert(path.size()==9&&std::fabs(path[4].second)>1.f);
+        assert(l.poseDrag(neck,2,200,0));
+        const auto cp=l.pose(2),moved=rig::curvePointsForBone(l.bones()[0],cp,l.bones());
+        assert(std::fabs(moved[4].second-path[4].second)>1.f);
+        std::vector<mesh::P> point{{50.f,path[4].second}};
+        assert(skin::pose(point,rp,cp,l.bones(),l.weightStamps(),out));
+        assert(out.size()==1&&std::isfinite(out[0].x)&&std::isfinite(out[0].y));
+        assert(std::hypot(out[0].x-point[0].x,out[0].y-point[0].y)>1.f);
+        rig::LayerRig loaded;assert(loaded.fromText(l.toText())&&loaded.isBendy(spine));
+    }
     // sem ossos: recusa
     rig::LayerRig e;
     assert(!skin::pose(rest, e.pose(0, false), e.pose(0), out));

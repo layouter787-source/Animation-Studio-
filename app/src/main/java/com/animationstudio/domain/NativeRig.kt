@@ -75,6 +75,9 @@ object NativeRig {
     @JvmStatic external fun nPoseShift(layer: Long, bone: Int, frame: Int, dx: Float, dy: Float): Boolean
     @JvmStatic external fun nSetLimits(layer: Long, bone: Int, minRadians: Float, maxRadians: Float): Boolean
     @JvmStatic external fun nSetInfluenceRadius(layer: Long, bone: Int, radius: Float): Boolean
+    @JvmStatic external fun nSetBendy(layer: Long, bone: Int, enabled: Boolean, segments: Int): Boolean
+    @JvmStatic external fun nIsBendy(layer: Long, bone: Int): Boolean
+    @JvmStatic external fun nBoneCurves(layer: Long, frame: Int): FloatArray
     @JvmStatic external fun nPaintWeight(layer: Long, bone: Int, x: Float, y: Float, radius: Float, value: Float): Boolean
     @JvmStatic external fun nClearWeights(layer: Long, bone: Int)
     @JvmStatic external fun nSetParent(layer: Long, bone: Int, parent: Int, parentAtTip: Boolean): Boolean
