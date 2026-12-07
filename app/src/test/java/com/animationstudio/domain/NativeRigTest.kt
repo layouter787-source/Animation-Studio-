@@ -155,7 +155,7 @@ class NativeRigTest {
         assertEquals(movedTorso[1], bone(2, legRight)[1], 1e-3f)
 
         val saved = NativeRig.toText(layer)
-        assertTrue(saved.startsWith("RIG5\n"))
+        assertTrue(saved.startsWith("RIG6\n"))
         assertTrue(NativeRig.fromText(9021L, saved))
         NativeRig.nRemoveLayer(layer)
         val restoredPose = NativeRig.nPose(9021L, 2)
@@ -197,7 +197,7 @@ class NativeRigTest {
         assertEquals(listOf(501L, 502L, 503L), NativeRig.nTargetStrokes(layer).toList())
         assertFalse(NativeRig.nSetTargetStrokes(layer, longArrayOf(501L, 501L)))
         val saved = NativeRig.toText(layer)
-        assertTrue(saved.startsWith("RIG5\n"))
+        assertTrue(saved.startsWith("RIG6\n"))
         assertTrue(NativeRig.fromText(restoredLayer, saved))
         assertEquals(listOf(501L, 502L, 503L), NativeRig.nTargetStrokes(restoredLayer).toList())
         assertEquals(saved, NativeRig.toText(restoredLayer))
@@ -219,10 +219,48 @@ class NativeRigTest {
         assertEquals(spine.toFloat(),curve[0],0.01f)
         assertEquals(9f,curve[1],0.01f)
         val saved=NativeRig.toText(layer)
-        assertTrue(saved.startsWith("RIG5\n"))
+        assertTrue(saved.startsWith("RIG6\n"))
         assertTrue(NativeRig.fromText(restored,saved)&&NativeRig.nIsBendy(restored,spine))
         assertEquals(saved,NativeRig.toText(restored))
         NativeRig.nRemoveLayer(layer);NativeRig.nRemoveLayer(restored)
+    }
+
+    @Test fun poleTargetOverridesBendSignAndPersists() {
+        val layer=9050L;val restored=9051L
+        NativeRig.nRemoveLayer(layer);NativeRig.nRemoveLayer(restored);NativeRig.nSetFrames(layer,6)
+        val upper=NativeRig.addBoneWorld(layer,-1,"superior",0f,0f,60f,0f)
+        val lower=NativeRig.addBoneWorld(layer,upper,"inferior",60f,0f,60f,45f)
+        assertTrue(upper>0&&lower>0&&NativeRig.nSetPoleTarget(layer,lower,40f,100f))
+        assertTrue(NativeRig.nHasPoleTarget(layer,lower))
+        assertTrue(NativeRig.nSolveIK(layer,lower,2,80f,30f,1))
+        val pose=NativeRig.nPose(layer,2)
+        fun world(id:Int):FloatArray{var i=0;while(i+4<pose.size){if(pose[i].toInt()==id)return pose.copyOfRange(i+1,i+5);i+=5};error("osso $id não encontrado")}
+        val root=world(upper);val end=world(lower)
+        assertTrue(hypot(end[2]-80f,end[3]-30f)<0.05f)
+        val cross=(80f-root[0])*(root[3]-root[1])-(30f-root[1])*(root[2]-root[0])
+        assertTrue("Pole Target deve controlar o lado da dobra",cross>0f)
+        val saved=NativeRig.toText(layer);assertTrue(saved.startsWith("RIG6\n"))
+        assertTrue(NativeRig.fromText(restored,saved)&&NativeRig.nHasPoleTarget(restored,lower))
+        assertEquals(saved,NativeRig.toText(restored))
+        assertTrue(NativeRig.nClearPoleTarget(restored,lower));assertFalse(NativeRig.nHasPoleTarget(restored,lower))
+        NativeRig.nRemoveLayer(layer);NativeRig.nRemoveLayer(restored)
+    }
+
+    @Test fun bendyHandlesCanBeDraggedAndResetToAutomatic() {
+        val layer=9052L;NativeRig.nRemoveLayer(layer);NativeRig.nSetFrames(layer,4)
+        val spine=NativeRig.addBoneWorld(layer,-1,"espinha",0f,0f,100f,0f)
+        val neck=NativeRig.addBoneWorld(layer,spine,"pescoço",100f,0f,100f,70f)
+        assertTrue(spine>0&&neck>0&&NativeRig.nSetBendy(layer,spine,true,8))
+        val handles=NativeRig.nBendyHandles(layer,0);assertEquals(9,handles.size)
+        assertEquals(spine.toFloat(),handles[0],0.01f)
+        assertEquals(1,NativeRig.nHitBendyHandle(layer,spine,0,handles[3],handles[4],3f))
+        assertTrue(NativeRig.nSetBendyHandleFromPoint(layer,spine,1,0,40f,55f))
+        assertTrue(NativeRig.nHasManualBendyHandles(layer,spine))
+        assertTrue(NativeRig.nBendyHandles(layer,0)[4]>1f)
+        assertTrue(NativeRig.nResetBendyHandles(layer,spine,0))
+        assertFalse(NativeRig.nHasManualBendyHandles(layer,spine))
+        assertTrue(NativeRig.toText(layer).startsWith("RIG6\n"))
+        NativeRig.nRemoveLayer(layer)
     }
 
     @Test fun screenEditing() {

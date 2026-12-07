@@ -151,6 +151,34 @@ RFN(jfloatArray, nBoneCurves)(JNIEnv* env, jclass, jlong layer, jint frame) {
     std::vector<float> data; { RLOCK; data=g_rig.layer(layer)->boneCurves(frame); }
     return floats(env,data);
 }
+RFN(jfloatArray,nBendyHandles)(JNIEnv* env,jclass,jlong layer,jint frame){
+    std::vector<float> data;{RLOCK;data=g_rig.layer(layer)->bendyHandles(frame);}return floats(env,data);
+}
+RFN(jint,nHitBendyHandle)(JNIEnv*,jclass,jlong layer,jint bone,jint frame,jfloat x,jfloat y,jfloat tol){
+    RLOCK;return g_rig.layer(layer)->hitBendyHandle(bone,frame,x,y,tol);
+}
+RFN(jboolean,nSetBendyHandleFromPoint)(JNIEnv*,jclass,jlong layer,jint bone,jint side,jint frame,jfloat x,jfloat y){
+    RLOCK;return g_rig.layer(layer)->setBendyHandleFromPoint(bone,side,frame,x,y)?JNI_TRUE:JNI_FALSE;
+}
+RFN(jboolean,nResetBendyHandles)(JNIEnv*,jclass,jlong layer,jint bone,jint side){
+    RLOCK;return g_rig.layer(layer)->resetBendyHandles(bone,side)?JNI_TRUE:JNI_FALSE;
+}
+RFN(jboolean,nHasManualBendyHandles)(JNIEnv*,jclass,jlong layer,jint bone){
+    RLOCK;return g_rig.layer(layer)->hasManualBendyHandles(bone)?JNI_TRUE:JNI_FALSE;
+}
+RFN(jboolean,nSetPoleTarget)(JNIEnv*,jclass,jlong layer,jint endBone,jfloat x,jfloat y){
+    RLOCK;return g_rig.layer(layer)->setPoleTarget(endBone,x,y)?JNI_TRUE:JNI_FALSE;
+}
+RFN(jboolean,nClearPoleTarget)(JNIEnv*,jclass,jlong layer,jint endBone){
+    RLOCK;return g_rig.layer(layer)->clearPoleTarget(endBone)?JNI_TRUE:JNI_FALSE;
+}
+RFN(jboolean,nHasPoleTarget)(JNIEnv*,jclass,jlong layer,jint endBone){
+    RLOCK;return g_rig.layer(layer)->hasPoleTarget(endBone)?JNI_TRUE:JNI_FALSE;
+}
+RFN(jfloatArray,nPoleTarget)(JNIEnv* env,jclass,jlong layer,jint endBone){
+    std::vector<float> data;{RLOCK;float x=0.f,y=0.f;if(g_rig.layer(layer)->poleTarget(endBone,x,y)){data.push_back(x);data.push_back(y);}}
+    return floats(env,data);
+}
 RFN(jboolean, nPaintWeight)(JNIEnv*, jclass, jlong layer, jint bone, jfloat x, jfloat y, jfloat radius, jfloat value) {
     RLOCK; return g_rig.layer(layer)->paintWeight(bone,x,y,radius,value) ? JNI_TRUE : JNI_FALSE;
 }

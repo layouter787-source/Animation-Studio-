@@ -80,10 +80,14 @@ internal class RigSession {
     var parentCandidate by mutableIntStateOf(-1)
     var branchMode by mutableStateOf(false)
     var newBoneBendy by mutableStateOf(false)
+    var handleEditMode by mutableStateOf(false)
+    var settingPoleTarget by mutableStateOf(false)
     var parentCandidateAtTip by mutableStateOf(true)
     private var newBoneAtTip = true
     private var counter = 0
     private var dragBone = -1
+    private var dragHandleSide = 0
+    private var placingPoleTarget = false
     private var dragMode = 0  // 0 = rodar, 2 = mover a base (osso raiz)
     private var lastP: Point? = null
     private var parentOfNew = -1
@@ -100,6 +104,10 @@ internal class RigSession {
         selected = -1
         bendSign = 1
         manualBendSign = false
+        handleEditMode = false
+        settingPoleTarget = false
+        placingPoleTarget = false
+        dragHandleSide = 0
         dragFrom = null
         dragTo = null
         active = true
@@ -115,6 +123,14 @@ internal class RigSession {
     fun down(p: Point, st: EditorState) {
         if (tool == RigTool.ELEMENT) return
         val f = st.project.currentFrame
+        if(tool==RigTool.BONE && handleEditMode && selected>=0){
+            val side=NativeRig.nHitBendyHandle(layer,selected,f,p.x,p.y,tol(st))
+            if(side!=0){dragBone=selected;dragHandleSide=side;lastP=p;return}
+            return
+        }
+        if(tool==RigTool.IK && settingPoleTarget && selected>=0){
+            placingPoleTarget=true;lastP=p;return
+        }
         val h = NativeRig.nHit(layer, f, p.x, p.y, tol(st))
         if (tool == RigTool.WEIGHT) {
             if (selected >= 0) NativeRig.nPaintWeight(layer, selected, p.x, p.y, weightRadius / st.view.scale.coerceAtLeast(0.05f), weightValue)
@@ -200,8 +216,12 @@ internal class RigSession {
                 version++
             }
             lastP = p
+        } else if (tool == RigTool.BONE && dragHandleSide != 0) {
+            if(dragBone>=0 && NativeRig.nSetBendyHandleFromPoint(layer,dragBone,dragHandleSide,st.project.currentFrame,p.x,p.y)){
+                version++;rigUi.rev++
+            }
         } else if (tool == RigTool.IK) {
-            if (dragBone >= 0 && NativeRig.nSolveIK(layer, dragBone, st.project.currentFrame, p.x, p.y, bendSign)) version++
+            if (!placingPoleTarget && dragBone >= 0 && NativeRig.nSolveIK(layer, dragBone, st.project.currentFrame, p.x, p.y, bendSign)) version++
         } else if (tool == RigTool.POSE) {
             if (dragBone >= 0) {
                 val f = st.project.currentFrame
@@ -256,6 +276,17 @@ internal class RigSession {
             }
             return
         }
+        if(tool==RigTool.IK && placingPoleTarget){
+            placingPoleTarget=false;lastP=null
+            val endBone=selected
+            if(endBone>=0 && NativeRig.nSetPoleTarget(layer,endBone,p.x,p.y)){
+                settingPoleTarget=false;bump(rigUi);toast("Alvo de dobra definido")
+            }else toast("Não foi possível definir o alvo de dobra")
+            return
+        }
+        if(tool==RigTool.BONE && dragHandleSide!=0){
+            dragHandleSide=0;dragBone=-1;lastP=null;bump(rigUi);return
+        }
         if (tool == RigTool.POSE || tool == RigTool.WEIGHT || tool == RigTool.IK) {
             if (dragBone >= 0 || tool == RigTool.WEIGHT) bump(rigUi)
             dragBone = -1
@@ -281,7 +312,7 @@ internal class RigSession {
         }
     }
 
-    fun cancelDrag() { dragFrom = null; dragTo = null; dragBone = -1; lastP = null }
+    fun cancelDrag() { dragFrom = null; dragTo = null; dragBone = -1; dragHandleSide = 0; placingPoleTarget = false; lastP = null }
 
     fun deleteSelected(rigUi: RigUi) {
         if (selected >= 0 && NativeRig.nRemoveBone(layer, selected)) { selected = -1; bump(rigUi) }
@@ -380,6 +411,7 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
     }
     val pose = NativeRig.nPose(r.layer, frame)
     val curveData=NativeRig.nBoneCurves(r.layer,frame)
+    val bendyHandleData=if(r.handleEditMode && r.selected>=0)NativeRig.nBendyHandles(r.layer,frame) else FloatArray(0)
     val curves=HashMap<Int,List<Offset>>()
     var ci=0
     while(ci+1<curveData.size){
@@ -417,6 +449,32 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
         drawCircle(col, 6.2f / scale, b)
         drawCircle(Color.White, 6.2f / scale, b, style = Stroke(1.5f / scale))
         i += 5
+    }
+    if(r.handleEditMode && r.selected>=0){
+        var hi=0
+        while(hi+8<bendyHandleData.size){
+            if(bendyHandleData[hi].toInt()==r.selected){
+                val p0=Offset(bendyHandleData[hi+1],bendyHandleData[hi+2])
+                val h1=Offset(bendyHandleData[hi+3],bendyHandleData[hi+4])
+                val p3=Offset(bendyHandleData[hi+5],bendyHandleData[hi+6])
+                val h2=Offset(bendyHandleData[hi+7],bendyHandleData[hi+8])
+                drawLine(Color.White.copy(alpha=0.85f),p0,h1,strokeWidth=2f/scale)
+                drawLine(Color.White.copy(alpha=0.85f),p3,h2,strokeWidth=2f/scale)
+                drawCircle(Color.Black.copy(alpha=0.7f),8f/scale,h1);drawCircle(StudioColors.Accent,5.5f/scale,h1)
+                drawCircle(Color.Black.copy(alpha=0.7f),8f/scale,h2);drawCircle(StudioColors.Accent,5.5f/scale,h2)
+                break
+            }
+            hi+=9
+        }
+    }
+    if(r.tool==RigTool.IK && r.selected>=0){
+        val pole=NativeRig.nPoleTarget(r.layer,r.selected)
+        if(pole.size>=2){
+            val c=Offset(pole[0],pole[1]);val arm=9f/scale
+            drawLine(Color(0xFFB388FF),Offset(c.x-arm,c.y),Offset(c.x+arm,c.y),strokeWidth=2.2f/scale)
+            drawLine(Color(0xFFB388FF),Offset(c.x,c.y-arm),Offset(c.x,c.y+arm),strokeWidth=2.2f/scale)
+            drawCircle(Color(0xFFB388FF),3.5f/scale,c)
+        }
     }
     val f = r.dragFrom
     val t = r.dragTo
@@ -507,8 +565,24 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         if (r.tool == RigTool.BONE) {
             val curved=if(r.selected>=0)NativeRig.nIsBendy(r.layer,r.selected) else r.newBoneBendy
             RigBtn(if(r.selected>=0){if(curved)"Osso curvo" else "Osso reto"}else{if(curved)"Novo: curvo" else "Novo: reto"},wide){
-                if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,8);r.version++;rigUi.rev++}
+                if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,8);r.handleEditMode=false;r.version++;rigUi.rev++}
                 else r.newBoneBendy=!r.newBoneBendy
+            }
+            if(r.selected>=0 && curved) Row(horizontalArrangement=Arrangement.spacedBy(gap)){
+                RigBtn(if(r.handleEditMode)"Fechar alças" else "Editar alças",Modifier.weight(1f),selected=r.handleEditMode){
+                    r.handleEditMode=!r.handleEditMode
+                }
+                RigBtn("Auto",Modifier.weight(1f),enabled=NativeRig.nHasManualBendyHandles(r.layer,r.selected)){
+                    NativeRig.nResetBendyHandles(r.layer,r.selected,0);r.handleEditMode=false;r.version++;rigUi.rev++
+                }
+            }
+        }
+        if(r.tool==RigTool.IK && r.selected>=0) Row(horizontalArrangement=Arrangement.spacedBy(gap)){
+            RigBtn(if(r.settingPoleTarget)"Toque na folha…" else "Definir polo",Modifier.weight(1f),selected=r.settingPoleTarget){
+                r.settingPoleTarget=!r.settingPoleTarget
+            }
+            RigBtn("Limpar",Modifier.weight(1f),enabled=NativeRig.nHasPoleTarget(r.layer,r.selected)){
+                NativeRig.nClearPoleTarget(r.layer,r.selected);r.settingPoleTarget=false;r.version++;rigUi.rev++
             }
         }
 
@@ -530,9 +604,13 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 ElementSelectionMode.ADD -> "Toque nas partes que pretende adicionar."
                 ElementSelectionMode.REMOVE -> "Toque nas partes que pretende retirar."
             }
-            RigTool.BONE -> if (r.selected >= 0) "Arraste para criar outro osso ligado." else "Arraste sobre o personagem para criar um osso."
+            RigTool.BONE -> when {
+                r.handleEditMode -> "Arraste as alças circulares para ajustar a curvatura."
+                r.selected >= 0 -> "Arraste para criar outro osso ligado."
+                else -> "Arraste sobre o personagem para criar um osso."
+            }
             RigTool.POSE -> "Arraste a ponta ou a base do osso para ajustar a pose."
-            RigTool.IK -> "Arraste a ponta do osso para mover a cadeia."
+            RigTool.IK -> if(r.settingPoleTarget) "Toque na folha para indicar o lado da dobra." else "Arraste a ponta do osso para mover a cadeia."
             RigTool.WEIGHT -> "Ferramenta de pesos."
         }
         Text(instruction, style = StudioType.Caption, modifier = wide)

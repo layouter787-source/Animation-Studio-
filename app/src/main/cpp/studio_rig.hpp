@@ -40,53 +40,60 @@ struct Bone {
     float influenceRadius = 0.f; // 0 = raio automático
     bool bendy = false;          // B-Bone segmentado
     int bendSegments = 8;        // 2..24 subdivisões
+    bool manualStartHandle = false;
+    float startHandleAngle = 0.f, startHandleLength = 1.f/3.f;
+    bool manualEndHandle = false;
+    float endHandleAngle = 0.f, endHandleLength = 1.f/3.f;
 };
 struct WeightStamp { int bone = -1; float x = 0, y = 0, radius = 1, value = 1; };
+struct PoleTarget { float x=0.f,y=0.f; };
 
 struct Key { float rot = 0, tx = 0, ty = 0; };
 
 /** Posição de um bone no mundo, num frame: origem, ponta e ângulo absoluto (radianos). */
 struct World { int id = 0; float x0 = 0, y0 = 0, x1 = 0, y1 = 0, rot = 0; };
 using CurvePoint = std::pair<float,float>;
+struct BendyGeometry { CurvePoint p0,p1,p2,p3; };
 
-/** Traçado central partilhado pelo overlay, hit-test e deformação da malha. */
-inline std::vector<CurvePoint> curvePointsForBone(const Bone& bone,const std::vector<World>& pose,const std::vector<Bone>& bones){
-    const World* w=nullptr;
-    for(const auto& p:pose)if(p.id==bone.id){w=&p;break;}
-    if(!w)return {};
-    const CurvePoint p0{w->x0,w->y0},p3{w->x1,w->y1};
-    const float chord=std::hypot(p3.first-p0.first,p3.second-p0.second);
-    if(!bone.bendy||chord<1e-4f)return {p0,p3};
-
-    // Automatic handles: the connected parent controls the start tangent;
-    // the first connected child controls the end tangent. This is the standard
-    // parent/child handle relationship used by B-Bone style rigs.
-    float startX=std::cos(w->rot),startY=std::sin(w->rot);
+inline bool bendyGeometryForBone(const Bone& bone,const std::vector<World>& pose,const std::vector<Bone>& bones,BendyGeometry& g){
+    const World* w=nullptr;for(const auto& p:pose)if(p.id==bone.id){w=&p;break;}
+    if(!w||!bone.bendy)return false;
+    g.p0={w->x0,w->y0};g.p3={w->x1,w->y1};
+    const float chord=std::hypot(g.p3.first-g.p0.first,g.p3.second-g.p0.second);
+    if(chord<1e-4f)return false;
+    float sx=std::cos(w->rot),sy=std::sin(w->rot);
     if(bone.parent!=-1&&bone.parentAtTip){
-        for(const auto& parentPose:pose)if(parentPose.id==bone.parent){
-            startX=std::cos(parentPose.rot);startY=std::sin(parentPose.rot);break;
-        }
+        for(const auto& pp:pose)if(pp.id==bone.parent){sx=std::cos(pp.rot);sy=std::sin(pp.rot);break;}
     }
-    float endX=std::cos(w->rot),endY=std::sin(w->rot);
+    float ex=std::cos(w->rot),ey=std::sin(w->rot);
     for(const auto& child:bones){
         if(child.parent!=bone.id||!child.parentAtTip)continue;
-        for(const auto& childPose:pose)if(childPose.id==child.id){
-            endX=std::cos(childPose.rot);endY=std::sin(childPose.rot);break;
-        }
+        for(const auto& cp:pose)if(cp.id==child.id){ex=std::cos(cp.rot);ey=std::sin(cp.rot);break;}
         break;
     }
-    const float handle=chord/3.f;
-    const CurvePoint p1{p0.first+startX*handle,p0.second+startY*handle};
-    const CurvePoint p2{p3.first-endX*handle,p3.second-endY*handle};
+    const float sa=bone.manualStartHandle?w->rot+bone.startHandleAngle:std::atan2(sy,sx);
+    const float ea=bone.manualEndHandle?w->rot+bone.endHandleAngle:std::atan2(ey,ex);
+    const float sl=chord*(bone.manualStartHandle?bone.startHandleLength:1.f/3.f);
+    const float el=chord*(bone.manualEndHandle?bone.endHandleLength:1.f/3.f);
+    g.p1={g.p0.first+std::cos(sa)*sl,g.p0.second+std::sin(sa)*sl};
+    g.p2={g.p3.first-std::cos(ea)*el,g.p3.second-std::sin(ea)*el};
+    return true;
+}
+
+inline std::vector<CurvePoint> curvePointsForBone(const Bone& bone,const std::vector<World>& pose,const std::vector<Bone>& bones){
+    const World* w=nullptr;for(const auto& p:pose)if(p.id==bone.id){w=&p;break;}
+    if(!w)return {};
+    if(!bone.bendy)return {{w->x0,w->y0},{w->x1,w->y1}};
+    BendyGeometry g;if(!bendyGeometryForBone(bone,pose,bones,g))return {{w->x0,w->y0},{w->x1,w->y1}};
     const int count=std::max(2,std::min(24,bone.bendSegments));
-    std::vector<CurvePoint> result;result.reserve(static_cast<size_t>(count+1));
+    std::vector<CurvePoint> out;out.reserve(static_cast<size_t>(count+1));
     for(int i=0;i<=count;++i){
         const float t=static_cast<float>(i)/count,u=1.f-t;
         const float a=u*u*u,b=3.f*u*u*t,c=3.f*u*t*t,d=t*t*t;
-        result.emplace_back(a*p0.first+b*p1.first+c*p2.first+d*p3.first,
-                            a*p0.second+b*p1.second+c*p2.second+d*p3.second);
+        out.emplace_back(a*g.p0.first+b*g.p1.first+c*g.p2.first+d*g.p3.first,
+                         a*g.p0.second+b*g.p1.second+c*g.p2.second+d*g.p3.second);
     }
-    return result;
+    return out;
 }
 
 /** Resultado da deteção (espelha LayerDetectionData da especificação, 3.9). */
@@ -179,6 +186,52 @@ public:
         b->bendy=enabled;b->bendSegments=enabled?segments:1;touch();return true;
     }
     bool isBendy(int id)const{const Bone* b=find(id);return b&&b->bendy;}
+    bool hasManualBendyHandles(int id)const{
+        const Bone* b=find(id);return b&&b->bendy&&(b->manualStartHandle||b->manualEndHandle);
+    }
+    bool setBendyHandleFromPoint(int id,int side,int frame,float x,float y){
+        Bone* b=findMutable(id);
+        if(!b||!b->bendy||(side!=1&&side!=2)||frame<0||frame>=frames_||!std::isfinite(x)||!std::isfinite(y))return false;
+        const auto current=pose(frame);const World* w=nullptr;
+        for(const auto& item:current)if(item.id==id){w=&item;break;}
+        if(!w)return false;
+        const float chord=std::hypot(w->x1-w->x0,w->y1-w->y0);if(chord<1e-4f)return false;
+        const float dx=side==1?x-w->x0:w->x1-x,dy=side==1?y-w->y0:w->y1-y;
+        const float len=std::hypot(dx,dy);if(len<chord*0.02f)return false;
+        const float angle=std::remainder(std::atan2(dy,dx)-w->rot,kTau);
+        const float ratio=std::max(0.02f,std::min(1.5f,len/chord));
+        if(side==1){b->manualStartHandle=true;b->startHandleAngle=angle;b->startHandleLength=ratio;}
+        else{b->manualEndHandle=true;b->endHandleAngle=angle;b->endHandleLength=ratio;}
+        touch();return true;
+    }
+    bool resetBendyHandles(int id,int side=0){
+        Bone* b=findMutable(id);if(!b||!b->bendy||side<0||side>2)return false;
+        bool changed=false;
+        if(side==0||side==1){changed=changed||b->manualStartHandle;b->manualStartHandle=false;}
+        if(side==0||side==2){changed=changed||b->manualEndHandle;b->manualEndHandle=false;}
+        if(changed)touch();return changed;
+    }
+    int hitBendyHandle(int id,int frame,float x,float y,float tol)const{
+        const Bone* b=find(id);if(!b||!b->bendy||frame<0||frame>=frames_||!std::isfinite(x)||!std::isfinite(y)||tol<0.f)return 0;
+        BendyGeometry g;if(!bendyGeometryForBone(*b,pose(frame),bones_,g))return 0;
+        const float ds=std::hypot(x-g.p1.first,y-g.p1.second),de=std::hypot(x-g.p2.first,y-g.p2.second);
+        if(ds>tol&&de>tol)return 0;return ds<=de?1:2;
+    }
+    std::vector<float> bendyHandles(int frame)const{
+        const auto current=pose(frame);std::vector<float> out;
+        for(const auto& b:bones_)if(b.bendy){BendyGeometry g;if(!bendyGeometryForBone(b,current,bones_,g))continue;
+            out.insert(out.end(),{static_cast<float>(b.id),g.p0.first,g.p0.second,g.p1.first,g.p1.second,g.p3.first,g.p3.second,g.p2.first,g.p2.second});}
+        return out;
+    }
+    bool setPoleTarget(int endBone,float x,float y){
+        if(!find(endBone)||!std::isfinite(x)||!std::isfinite(y))return false;
+        poleTargets_[endBone]={x,y};touch();return true;
+    }
+    bool clearPoleTarget(int endBone){if(poleTargets_.erase(endBone)==0)return false;touch();return true;}
+    bool hasPoleTarget(int endBone)const{return poleTargets_.find(endBone)!=poleTargets_.end();}
+    bool poleTarget(int endBone,float& x,float& y)const{
+        const auto it=poleTargets_.find(endBone);if(it==poleTargets_.end())return false;x=it->second.x;y=it->second.y;return true;
+    }
     bool paintWeight(int id, float x, float y, float radius, float value) {
         if (!find(id) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(radius) ||
             !std::isfinite(value) || radius < 1.f || radius > 2000.f) return false;
@@ -226,6 +279,7 @@ public:
         bones_.erase(std::remove_if(bones_.begin(), bones_.end(), [&](const Bone& b) { return gone.count(b.id) > 0; }), bones_.end());
         for (int g : gone) keys_.erase(g);
         weights_.erase(std::remove_if(weights_.begin(),weights_.end(),[&](const WeightStamp& w){return gone.count(w.bone)>0;}),weights_.end());
+        for(int g:gone)poleTargets_.erase(g);
         if (bones_.empty()) std::fill(drawn_.begin(), drawn_.end(), 0);
         touch();
         return true;
@@ -267,7 +321,7 @@ public:
         if (chain.empty() || chain.size() > 128) return false;
         std::reverse(chain.begin(), chain.end());
 
-        const float sign = bendSign < 0 ? -1.f : 1.f;
+        float sign = bendSign < 0 ? -1.f : 1.f;
         constexpr float kPi = 3.14159265358979323846f;
         constexpr float kEpsilon = 1e-5f;
         constexpr int kMaxIterations = 48;
@@ -285,6 +339,11 @@ public:
         const float targetDx = tx - rootX, targetDy = ty - rootY;
         const float targetDistance = std::hypot(targetDx, targetDy);
         if (targetDistance < kEpsilon) return false;
+        const auto poleIt=poleTargets_.find(endId);
+        if(poleIt!=poleTargets_.end()){
+            const float poleCross=targetDx*(poleIt->second.y-rootY)-targetDy*(poleIt->second.x-rootX);
+            if(std::fabs(poleCross)>kEpsilon)sign=poleCross>0.f?-1.f:1.f;
+        }
 
         // A drag in IK creates a pose key for every participating bone, even
         // when one joint already happens to be at its final angle. This keeps
@@ -614,12 +673,15 @@ public:
     // ------------------------------------------------------------ persistência
     std::string toText() const {
         std::ostringstream o;
-        o << "RIG5\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
+        o << "RIG6\nF " << frames_ << "\nC " << coverage_ << "\nO " << override_ << "\n";
         for (int64_t id : targetStrokeIds_) o << "S " << id << "\n";
         o << "T " << (targetExplicit_ ? 1 : 0) << "\n";
         for (const auto& b : bones_)
             o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << ' ' << b.minRot << ' ' << b.maxRot << ' ' << b.influenceRadius << ' ' << (b.parentAtTip ? 1 : 0)
-              << ' ' << (b.bendy ? 1 : 0) << ' ' << (b.bendy ? b.bendSegments : 1) << "\n";
+              << ' ' << (b.bendy ? 1 : 0) << ' ' << (b.bendy ? b.bendSegments : 1)
+              << ' ' << (b.manualStartHandle ? 1 : 0) << ' ' << b.startHandleAngle << ' ' << b.startHandleLength
+              << ' ' << (b.manualEndHandle ? 1 : 0) << ' ' << b.endHandleAngle << ' ' << b.endHandleLength << "\n";
+        for(const auto& [bone,pole]:poleTargets_)o<<"P "<<bone<<' '<<pole.x<<' '<<pole.y<<"\n";
         for (const auto& w : weights_) o << "W " << w.bone << ' ' << w.x << ' ' << w.y << ' ' << w.radius << ' ' << w.value << "\n";
         for (const auto& [bone, tr] : keys_) for (const auto& [f, k] : tr) o << "K " << bone << ' ' << f << ' ' << k.rot << ' ' << k.tx << ' ' << k.ty << "\n";
         for (int f = 0; f < frames_; ++f) {
@@ -633,11 +695,12 @@ public:
         *this = LayerRig();
         std::istringstream in(s);
         std::string line;
-        if (!std::getline(in, line) || (line != "RIG1" && line != "RIG2" && line != "RIG3" && line != "RIG4" && line != "RIG5")) return false;
-        const bool v2 = line == "RIG2" || line == "RIG3" || line == "RIG4" || line == "RIG5";
-        const bool v3 = line == "RIG3" || line == "RIG4" || line == "RIG5";
-        const bool v4 = line == "RIG4" || line == "RIG5";
-        const bool v5 = line == "RIG5";
+        if (!std::getline(in, line) || (line != "RIG1" && line != "RIG2" && line != "RIG3" && line != "RIG4" && line != "RIG5" && line != "RIG6")) return false;
+        const bool v2 = line == "RIG2" || line == "RIG3" || line == "RIG4" || line == "RIG5" || line == "RIG6";
+        const bool v3 = line == "RIG3" || line == "RIG4" || line == "RIG5" || line == "RIG6";
+        const bool v4 = line == "RIG4" || line == "RIG5" || line == "RIG6";
+        const bool v5 = line == "RIG5" || line == "RIG6";
+        const bool v6 = line == "RIG6";
         while (std::getline(in, line)) {
             std::istringstream l(line);
             std::string tag;
@@ -652,11 +715,24 @@ public:
                 if (v2 && !(l >> b.minRot >> b.maxRot >> b.influenceRadius)) return fail();
                 if (v3) { int attach = 1; if (!(l >> attach) || (attach != 0 && attach != 1)) return fail(); b.parentAtTip = attach != 0; }
                 if (v5) { int bendy=0,segments=1; if(!(l>>bendy>>segments)||(bendy!=0&&bendy!=1)||segments<1||segments>24||(bendy==1&&segments<2))return fail(); b.bendy=bendy!=0;b.bendSegments=segments; }
+                if (v6) {
+                    int ms=0,me=0;
+                    if(!(l>>ms>>b.startHandleAngle>>b.startHandleLength>>me>>b.endHandleAngle>>b.endHandleLength)||
+                       (ms!=0&&ms!=1)||(me!=0&&me!=1)||!std::isfinite(b.startHandleAngle)||!std::isfinite(b.endHandleAngle)||
+                       !std::isfinite(b.startHandleLength)||!std::isfinite(b.endHandleLength)||
+                       b.startHandleLength<0.02f||b.startHandleLength>1.5f||b.endHandleLength<0.02f||b.endHandleLength>1.5f||
+                       ((ms||me)&&!b.bendy))return fail();
+                    b.manualStartHandle=ms!=0;b.manualEndHandle=me!=0;
+                }
                 if (!std::isfinite(b.rx) || !std::isfinite(b.ry) || !std::isfinite(b.rot) || !std::isfinite(b.len) ||
                     b.len < 0.f || b.minRot > b.maxRot || b.influenceRadius < 0.f) return fail();
                 b.name = unesc(n); b.region = unesc(r);
                 bones_.push_back(b);
                 nextId_ = std::max(nextId_, b.id + 1);
+            } else if (tag == "P") {
+                int bone;PoleTarget p;
+                if(!v6||!(l>>bone>>p.x>>p.y)||!find(bone)||!std::isfinite(p.x)||!std::isfinite(p.y)||poleTargets_.count(bone))return fail();
+                poleTargets_[bone]=p;
             } else if (tag == "W") {
                 WeightStamp w;
                 if (!v2 || !(l >> w.bone >> w.x >> w.y >> w.radius >> w.value) || !find(w.bone) ||
@@ -780,6 +856,7 @@ private:
     int override_ = -1;
     std::vector<Bone> bones_;
     std::vector<WeightStamp> weights_;
+    std::map<int,PoleTarget> poleTargets_;
     std::vector<int64_t> targetStrokeIds_;
     bool targetExplicit_ = false;
     std::map<int, std::map<int, Key>> keys_;

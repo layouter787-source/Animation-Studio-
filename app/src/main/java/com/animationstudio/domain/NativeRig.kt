@@ -78,6 +78,15 @@ object NativeRig {
     @JvmStatic external fun nSetBendy(layer: Long, bone: Int, enabled: Boolean, segments: Int): Boolean
     @JvmStatic external fun nIsBendy(layer: Long, bone: Int): Boolean
     @JvmStatic external fun nBoneCurves(layer: Long, frame: Int): FloatArray
+    @JvmStatic external fun nBendyHandles(layer: Long, frame: Int): FloatArray
+    @JvmStatic external fun nHitBendyHandle(layer: Long, bone: Int, frame: Int, x: Float, y: Float, tolerance: Float): Int
+    @JvmStatic external fun nSetBendyHandleFromPoint(layer: Long, bone: Int, side: Int, frame: Int, x: Float, y: Float): Boolean
+    @JvmStatic external fun nResetBendyHandles(layer: Long, bone: Int, side: Int): Boolean
+    @JvmStatic external fun nHasManualBendyHandles(layer: Long, bone: Int): Boolean
+    @JvmStatic external fun nSetPoleTarget(layer: Long, endBone: Int, x: Float, y: Float): Boolean
+    @JvmStatic external fun nClearPoleTarget(layer: Long, endBone: Int): Boolean
+    @JvmStatic external fun nHasPoleTarget(layer: Long, endBone: Int): Boolean
+    @JvmStatic external fun nPoleTarget(layer: Long, endBone: Int): FloatArray
     @JvmStatic external fun nPaintWeight(layer: Long, bone: Int, x: Float, y: Float, radius: Float, value: Float): Boolean
     @JvmStatic external fun nClearWeights(layer: Long, bone: Int)
     @JvmStatic external fun nSetParent(layer: Long, bone: Int, parent: Int, parentAtTip: Boolean): Boolean

@@ -239,6 +239,22 @@ int main() {
         const float crossB=(80.f-u->x0)*(u->y1-u->y0)-(30.f-u->y0)*(u->x1-u->x0);
         assert(crossB > 0.f);
     }
+    // Pole Target controla o lado da dobra independentemente do bendSign.
+    {
+        LayerRig l;l.setFrameCount(5);
+        const int upper=l.addBoneWorld(-1,"superior","",0,0,60,0);
+        const int lower=l.addBoneWorld(upper,"inferior","",60,0,60,45);
+        assert(upper>0&&lower>0&&l.setPoleTarget(lower,40.f,100.f));
+        assert(l.solveTwoBoneIK(lower,2,80.f,30.f,1));
+        const auto p=l.pose(2);const World *root=nullptr,*end=nullptr;
+        for(const auto& w:p){if(w.id==upper)root=&w;if(w.id==lower)end=&w;}
+        assert(root&&end&&std::hypot(end->x1-80.f,end->y1-30.f)<0.05f);
+        const float cross=(80.f-root->x0)*(root->y1-root->y0)-(30.f-root->y0)*(root->x1-root->x0);
+        assert(cross>0.f);
+        LayerRig restored;assert(restored.fromText(l.toText())&&restored.hasPoleTarget(lower));
+        float x=0.f,y=0.f;assert(restored.poleTarget(lower,x,y));
+        assert(std::fabs(x-40.f)<1e-4f&&std::fabs(y-100.f)<1e-4f);
+    }
     // IK multi-segmento: toda a cadeia ligada participa e mantém os comprimentos.
     {
         LayerRig l; l.setFrameCount(8);
@@ -342,10 +358,26 @@ int main() {
         const auto moved=curvePointsForBone(l.bones()[0],l.pose(2),l.bones());
         assert(std::fabs(moved[4].second-path[4].second)>1.f);
         assert(!l.setBendy(neck,true,1));
-        const auto saved=l.toText();assert(saved.rfind("RIG5\n",0)==0);
+        assert(l.setBendyHandleFromPoint(spine,1,2,40.f,55.f));
+        assert(l.hasManualBendyHandles(spine));
+        assert(l.hitBendyHandle(spine,2,40.f,55.f,2.f)==1);
+        const auto manualHandles=l.bendyHandles(2);
+        assert(manualHandles.size()==9 && manualHandles[0]==static_cast<float>(spine));
+        assert(manualHandles[4]>1.f);
+        assert(l.resetBendyHandles(spine,1));
+        assert(!l.hasManualBendyHandles(spine));
+        assert(l.setBendyHandleFromPoint(spine,2,2,85.f,40.f));
+        assert(l.hasManualBendyHandles(spine));
+        assert(l.setPoleTarget(neck,40.f,120.f));
+        assert(l.hasPoleTarget(neck));
+        float poleX=0.f,poleY=0.f;assert(l.poleTarget(neck,poleX,poleY));
+        assert(std::fabs(poleX-40.f)<1e-4f && std::fabs(poleY-120.f)<1e-4f);
+        const auto saved=l.toText();assert(saved.rfind("RIG6\n",0)==0);
         LayerRig loaded;assert(loaded.fromText(saved)&&loaded.isBendy(spine));
         assert(loaded.bones()[0].bendSegments==8&&loaded.toText()==saved);
-        LayerRig legacy;assert(legacy.fromText("RIG4\nF 2\nC -1\nO -1\nB 1 -1 0 0 0 10 root ~ -3.14159 3.14159 0 1\n"));
+        assert(loaded.hasManualBendyHandles(spine)&&loaded.hasPoleTarget(neck));
+        assert(loaded.clearPoleTarget(neck)&&!loaded.hasPoleTarget(neck));
+        LayerRig legacy;assert(legacy.fromText("RIG5\nF 2\nC -1\nO -1\nB 1 -1 0 0 0 10 root ~ -3.14159 3.14159 0 1 0 8\n"));
         assert(legacy.hasBones()&&!legacy.isBendy(1));
     }
     // desempenho (3.6 / 3.10): projeto grande, detecção completa < 8 ms; cache é quase instantânea
