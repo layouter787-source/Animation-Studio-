@@ -75,6 +75,15 @@ int main() {
         const int fore=weighted.addBoneWorld(base,"fore","",0,0,240,100);
         assert(base>0 && fore>0);
         assert(weighted.setInfluenceRadius(fore,90.f));
+        assert(std::fabs(weighted.influenceRadius(fore)-90.f)<1e-4f);
+        assert(std::fabs(weighted.influenceRadius(base))<1e-4f);
+        // A positive painted weight can extend beyond the automatic radius and remains a partial blend.
+        weighted.clearWeights(fore);
+        assert(weighted.setInfluenceRadius(fore,20.f));
+        assert(weighted.paintWeight(fore,205,135,60,0.5f));
+        std::vector<mesh::P> paintedAway{{205,135}};
+        assert(skin::pose(paintedAway,weighted.pose(5,false),weighted.pose(5),weighted.bones(),weighted.weightStamps(),out));
+        assert(std::hypot(out[0].x-paintedAway[0].x,out[0].y-paintedAway[0].y)>1.f);
         assert(weighted.paintWeight(fore,205,100,65,1.f));
         assert(weighted.poseDrag(fore,5,205,180));
         std::vector<mesh::P> sample{{205,100}};

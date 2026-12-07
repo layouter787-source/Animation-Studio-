@@ -181,6 +181,10 @@ public:
         if (!b || !std::isfinite(radius) || radius < 0.f || radius > 5000.f) return false;
         b->influenceRadius = radius; touch(); return true;
     }
+    float influenceRadius(int id) const {
+        const Bone* b = find(id);
+        return b ? b->influenceRadius : 0.f;
+    }
     bool setBendy(int id,bool enabled,int segments=8){
         Bone* b=findMutable(id);if(!b||segments<2||segments>24)return false;
         b->bendy=enabled;b->bendSegments=enabled?segments:1;

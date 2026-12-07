@@ -183,6 +183,9 @@ RFN(jboolean, nPaintWeight)(JNIEnv*, jclass, jlong layer, jint bone, jfloat x, j
     RLOCK; return g_rig.layer(layer)->paintWeight(bone,x,y,radius,value) ? JNI_TRUE : JNI_FALSE;
 }
 RFN(void, nClearWeights)(JNIEnv*, jclass, jlong layer, jint bone) { RLOCK; g_rig.layer(layer)->clearWeights(bone); }
+RFN(jfloat, nInfluenceRadius)(JNIEnv*, jclass, jlong layer, jint bone) {
+    RLOCK; return g_rig.layer(layer)->influenceRadius(bone);
+}
 RFN(jboolean, nSetParent)(JNIEnv*, jclass, jlong layer, jint bone, jint parent, jboolean parentAtTip) {
     RLOCK; return g_rig.layer(layer)->setParent(bone,parent,parentAtTip == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
 }

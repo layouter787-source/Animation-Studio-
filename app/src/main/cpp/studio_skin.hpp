@@ -65,10 +65,10 @@ inline bool pose(const std::vector<mesh::P>& rest,const std::vector<rig::World>&
             // puxar partes distantes do personagem para o esqueleto.
             const float automaticRadius=std::max(24.f,std::min(140.f,bones[bi].len*0.72f));
             const float radius=bones[bi].influenceRadius>0.f?bones[bi].influenceRadius:automaticRadius;
-            if(nearest>=radius)continue;
+            if(nearest>=radius && painted[bi]<=0.f)continue;
             const float q=std::max(0.f,std::min(1.f,1.f-nearest/radius));
             float bw=q*q*(3.f-2.f*q); // smoothstep: transição contínua até peso zero.
-            if(painted[bi]>0.f)bw=std::max(bw,painted[bi]*4.f);
+            if(painted[bi]>0.f)bw=std::max(bw,painted[bi]);
             else if(painted[bi]<0.f)bw*=1.f+painted[bi];
             for(size_t j=0;j<ids.size();++j){
                 const float d=distToSegment(p.x,p.y,segs[ids[j]].rest);

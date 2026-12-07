@@ -43,6 +43,27 @@ class RigSkinGeometryTest {
         }
     }
 
+    @Test fun skinningMapsBackToOriginalControlPointsWithoutChangingStrokeTopology() {
+        val source = listOf(
+            Point(0f, 0f, 0.2f, 0f),
+            Point(80f, 40f, 0.8f, 100f),
+            Point(120f, 50f, 1f, 180f),
+        )
+        val dense = densifyRigPolylineMapped(source, maxSpacing = 8f)
+        assertTrue(dense.points.size > source.size)
+        assertEquals(source.size, dense.originalIndices.size)
+        val deformed = FloatArray(dense.points.size * 2) { it.toFloat() * 1.5f }
+        val mapped = applyRigDeformedPositions(source, deformed, sourceIndices = dense.originalIndices)
+        assertEquals(source.size, mapped.size)
+        for (index in source.indices) {
+            val denseIndex = dense.originalIndices[index] * 2
+            assertEquals(deformed[denseIndex], mapped[index].x)
+            assertEquals(deformed[denseIndex + 1], mapped[index].y)
+            assertEquals(source[index].p, mapped[index].p)
+            assertEquals(source[index].t, mapped[index].t)
+        }
+    }
+
     @Test fun retainsOriginalVerticesWhenPointBudgetIsReached() {
         val source = List(200) { i -> Point(i.toFloat() * 100f, 0f, 1f, i.toFloat()) }
         val dense = densifyRigPolyline(source, maxSpacing = 1f, maxPoints = 250)
