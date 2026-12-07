@@ -192,9 +192,13 @@ int main() {
         assert(mid.y1 < 100.f - 1.f && mid.y1 > 0.f + 1.f);
         // seleção: ponta tem prioridade; corpo; longe = nada
         auto h = l.hit(7, 200, 100, 8);   assert(h.first == a && h.second == 1);  // ponta do pai controla a articulação partilhada
-        const auto rootCurve = curvePointsForBone(l.bones()[0], l.pose(7), l.bones());
-        const auto& bodyPoint = rootCurve[rootCurve.size()/2];
-        h = l.hit(7, bodyPoint.first, bodyPoint.second, 8);
+        // Ossos retos têm apenas dois pontos na geometria; testa o corpo no
+        // ponto médio geométrico, sem assumir uma subdivisão própria de B-Bone.
+        const auto rootPose = l.pose(7);
+        const World& rootWorld = rootPose[0];
+        const float bodyX = (rootWorld.x0 + rootWorld.x1) * 0.5f;
+        const float bodyY = (rootWorld.y0 + rootWorld.y1) * 0.5f;
+        h = l.hit(7, bodyX, bodyY, 8);
         assert(h.first == a && h.second == 0);
         h = l.hit(7, 500, 500, 8);        assert(h.first == -1);
         assert(!l.poseDrag(99, 0, 0, 0) && !l.poseDrag(a, 99, 0, 0));
