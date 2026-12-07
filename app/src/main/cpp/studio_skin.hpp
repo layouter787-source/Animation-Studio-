@@ -8,98 +8,190 @@
 #include "studio_rig.hpp"
 
 namespace studio::skin {
-inline float distToSegment(float px,float py,const rig::World& w){
-    const float vx=w.x1-w.x0,vy=w.y1-w.y0,l2=vx*vx+vy*vy;
-    float t=l2>0.f?((px-w.x0)*vx+(py-w.y0)*vy)/l2:0.f;
-    t=std::max(0.f,std::min(1.f,t));
-    return std::hypot(px-(w.x0+vx*t),py-(w.y0+vy*t));
-}
-struct Segment{size_t boneIndex=0;rig::World rest,current;};
+constexpr float kTwoPi = 6.2831853071795864769f;
 
-inline bool pose(const std::vector<mesh::P>& rest,const std::vector<rig::World>& restPose,
-                 const std::vector<rig::World>& currentPose,const std::vector<rig::Bone>& bones,
-                 const std::vector<rig::WeightStamp>& stamps,std::vector<mesh::P>& out){
-    if(restPose.empty()||currentPose.empty()||bones.empty())return false;
-    std::map<int,const rig::World*> restById,currentById;
-    for(const auto& w:restPose)restById[w.id]=&w;
-    for(const auto& w:currentPose)currentById[w.id]=&w;
-    std::vector<Segment> segs;std::vector<std::vector<size_t>> byBone(bones.size());
-    for(size_t bi=0;bi<bones.size();++bi){
-        if(!restById.count(bones[bi].id)||!currentById.count(bones[bi].id))continue;
-        const auto rp=rig::curvePointsForBone(bones[bi],restPose,bones);
-        const auto cp=rig::curvePointsForBone(bones[bi],currentPose,bones);
-        if(rp.size()<2||rp.size()!=cp.size())continue;
-        for(size_t j=1;j<rp.size();++j){
-            rig::World a{},b{};a.id=b.id=bones[bi].id;
-            a.x0=rp[j-1].first;a.y0=rp[j-1].second;a.x1=rp[j].first;a.y1=rp[j].second;
-            b.x0=cp[j-1].first;b.y0=cp[j-1].second;b.x1=cp[j].first;b.y1=cp[j].second;
-            a.rot=std::atan2(a.y1-a.y0,a.x1-a.x0);b.rot=std::atan2(b.y1-b.y0,b.x1-b.x0);
-            byBone[bi].push_back(segs.size());segs.push_back({bi,a,b});
-        }
+struct BoneCurve {
+    size_t boneIndex = 0;
+    std::vector<rig::CurvePoint> rest;
+    std::vector<rig::CurvePoint> current;
+    std::vector<float> restTangents;
+    std::vector<float> currentTangents;
+};
+
+struct Correspondence {
+    float distance = std::numeric_limits<float>::max();
+    float restX = 0.f;
+    float restY = 0.f;
+    float currentX = 0.f;
+    float currentY = 0.f;
+    float angleDelta = 0.f;
+};
+
+inline float interpolateAngle(float a, float b, float t) {
+    return a + std::remainder(b - a, kTwoPi) * t;
+}
+
+inline std::vector<float> curveTangents(const std::vector<rig::CurvePoint>& points) {
+    std::vector<float> tangents(points.size(), 0.f);
+    if (points.size() < 2) return tangents;
+    for (size_t i = 0; i < points.size(); ++i) {
+        const size_t before = i == 0 ? 0 : i - 1;
+        const size_t after = std::min(points.size() - 1, i + 1);
+        const float dx = points[after].first - points[before].first;
+        const float dy = points[after].second - points[before].second;
+        tangents[i] = std::atan2(dy, dx);
     }
-    if(segs.empty())return false;
-    std::map<int,size_t> indexById;for(size_t i=0;i<bones.size();++i)indexById[bones[i].id]=i;
+    return tangents;
+}
+
+/**
+ * Encontra a posição correspondente nas curvas de repouso e de pose.
+ *
+ * Importante: a curva inteira pertence a um único osso lógico. As suas
+ * subdivisões servem apenas para localizar e interpolar a transformação
+ * local; nunca são tratadas como ossos independentes nem acumulam pesos.
+ */
+inline Correspondence correspondenceAt(float px, float py, const BoneCurve& curve) {
+    Correspondence best;
+    if (curve.rest.size() < 2 || curve.rest.size() != curve.current.size()) return best;
+
+    for (size_t i = 0; i + 1 < curve.rest.size(); ++i) {
+        const auto& r0 = curve.rest[i];
+        const auto& r1 = curve.rest[i + 1];
+        const float vx = r1.first - r0.first;
+        const float vy = r1.second - r0.second;
+        const float length2 = vx * vx + vy * vy;
+        float t = length2 > 1e-8f ?
+            ((px - r0.first) * vx + (py - r0.second) * vy) / length2 : 0.f;
+        t = std::max(0.f, std::min(1.f, t));
+
+        const float rx = r0.first + vx * t;
+        const float ry = r0.second + vy * t;
+        const float distance = std::hypot(px - rx, py - ry);
+        if (distance >= best.distance) continue;
+
+        const auto& c0 = curve.current[i];
+        const auto& c1 = curve.current[i + 1];
+        const float restTangent = interpolateAngle(curve.restTangents[i], curve.restTangents[i + 1], t);
+        const float currentTangent = interpolateAngle(curve.currentTangents[i], curve.currentTangents[i + 1], t);
+        best.distance = distance;
+        best.restX = rx;
+        best.restY = ry;
+        best.currentX = c0.first + (c1.first - c0.first) * t;
+        best.currentY = c0.second + (c1.second - c0.second) * t;
+        best.angleDelta = std::remainder(currentTangent - restTangent, kTwoPi);
+    }
+    return best;
+}
+
+inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>& restPose,
+                 const std::vector<rig::World>& currentPose, const std::vector<rig::Bone>& bones,
+                 const std::vector<rig::WeightStamp>& stamps, std::vector<mesh::P>& out) {
+    if (restPose.empty() || currentPose.empty() || bones.empty()) return false;
+
+    std::map<int, const rig::World*> restById, currentById;
+    for (const auto& w : restPose) restById[w.id] = &w;
+    for (const auto& w : currentPose) currentById[w.id] = &w;
+
+    std::vector<BoneCurve> curves;
+    std::vector<std::vector<size_t>> curveIndicesByBone(bones.size());
+    for (size_t bi = 0; bi < bones.size(); ++bi) {
+        if (!restById.count(bones[bi].id) || !currentById.count(bones[bi].id)) continue;
+        BoneCurve curve;
+        curve.boneIndex = bi;
+        curve.rest = rig::curvePointsForBone(bones[bi], restPose, bones);
+        curve.current = rig::curvePointsForBone(bones[bi], currentPose, bones);
+        if (curve.rest.size() < 2 || curve.rest.size() != curve.current.size()) continue;
+        curve.restTangents = curveTangents(curve.rest);
+        curve.currentTangents = curveTangents(curve.current);
+        curveIndicesByBone[bi].push_back(curves.size());
+        curves.push_back(std::move(curve));
+    }
+    if (curves.empty()) return false;
+
+    std::map<int, size_t> indexById;
+    for (size_t i = 0; i < bones.size(); ++i) indexById[bones[i].id] = i;
+
     out.resize(rest.size());
-    std::vector<float> weights(segs.size(),0.f),painted(bones.size(),0.f);
-    for(size_t pi=0;pi<rest.size();++pi){
-        const auto p=rest[pi];
-        std::fill(weights.begin(),weights.end(),0.f);
-        std::fill(painted.begin(),painted.end(),0.f);
-        for(const auto& stamp:stamps){
-            auto it=indexById.find(stamp.bone);if(it==indexById.end())continue;
-            const float d=std::hypot(p.x-stamp.x,p.y-stamp.y);if(d>=stamp.radius||stamp.value==0.f)continue;
-            const float q=1.f-d/stamp.radius;
-            painted[it->second]=std::max(-1.f,std::min(1.f,painted[it->second]+stamp.value*q*q));
+    std::vector<float> boneWeights(curves.size(), 0.f);
+    std::vector<float> painted(bones.size(), 0.f);
+    std::vector<Correspondence> matches(curves.size());
+
+    for (size_t pi = 0; pi < rest.size(); ++pi) {
+        const auto p = rest[pi];
+        std::fill(boneWeights.begin(), boneWeights.end(), 0.f);
+        std::fill(painted.begin(), painted.end(), 0.f);
+        for (const auto& stamp : stamps) {
+            const auto it = indexById.find(stamp.bone);
+            if (it == indexById.end() || stamp.radius <= 0.f || stamp.value == 0.f) continue;
+            const float d = std::hypot(p.x - stamp.x, p.y - stamp.y);
+            if (d >= stamp.radius) continue;
+            const float q = 1.f - d / stamp.radius;
+            painted[it->second] = std::max(-1.f, std::min(1.f, painted[it->second] + stamp.value * q * q));
         }
-        float total=0.f;
-        for(size_t bi=0;bi<bones.size();++bi){
-            const auto& ids=byBone[bi];if(ids.empty())continue;
-            float nearest=std::numeric_limits<float>::max(),rawSum=0.f;
-            for(size_t j=0;j<ids.size();++j){
-                const float d=distToSegment(p.x,p.y,segs[ids[j]].rest);
-                nearest=std::min(nearest,d);rawSum+=1.f/(d*d+16.f);
-            }
-            if(rawSum<1e-8f)continue;
-            // Influência limitada à vizinhança do osso. Sem raio explícito, usa-se
-            // um alcance automático proporcional ao comprimento, limitado para não
-            // puxar partes distantes do personagem para o esqueleto.
-            const float automaticRadius=std::max(24.f,std::min(140.f,bones[bi].len*0.72f));
-            const float radius=bones[bi].influenceRadius>0.f?bones[bi].influenceRadius:automaticRadius;
-            if(nearest>=radius && painted[bi]<=0.f)continue;
-            const float q=std::max(0.f,std::min(1.f,1.f-nearest/radius));
-            float bw=q*q*(3.f-2.f*q); // smoothstep: transição contínua até peso zero.
-            if(painted[bi]>0.f)bw=std::max(bw,painted[bi]);
-            else if(painted[bi]<0.f)bw*=1.f+painted[bi];
-            for(size_t j=0;j<ids.size();++j){
-                const float d=distToSegment(p.x,p.y,segs[ids[j]].rest);
-                const float raw=1.f/(d*d+16.f);
-                weights[ids[j]]=bw*raw/rawSum;total+=weights[ids[j]];
-            }
+
+        float total = 0.f;
+        for (size_t ci = 0; ci < curves.size(); ++ci) {
+            const auto& curve = curves[ci];
+            const auto& bone = bones[curve.boneIndex];
+            const Correspondence match = correspondenceAt(p.x, p.y, curve);
+            matches[ci] = match;
+            if (!std::isfinite(match.distance)) continue;
+
+            // Influência automática limitada à vizinhança do osso.
+            const float automaticRadius = std::max(24.f, std::min(140.f, bone.len * 0.72f));
+            const float radius = bone.influenceRadius > 0.f ? bone.influenceRadius : automaticRadius;
+            if (match.distance >= radius && painted[curve.boneIndex] <= 0.f) continue;
+
+            const float q = std::max(0.f, std::min(1.f, 1.f - match.distance / radius));
+            float weight = q * q * (3.f - 2.f * q);
+            if (painted[curve.boneIndex] > 0.f) weight = std::max(weight, painted[curve.boneIndex]);
+            else if (painted[curve.boneIndex] < 0.f) weight *= 1.f + painted[curve.boneIndex];
+            boneWeights[ci] = weight;
+            total += weight;
         }
-        if(total<1e-8f){out[pi]=p;continue;}
-        // Soma abaixo de 1 conserva uma parcela neutra (posição original). Assim,
-        // pontos longe dos ossos não são arrastados só porque existe um esqueleto.
-        // Acima de 1, os pesos de ossos são normalizados entre si.
-        const float boneScale=1.f/std::max(1.f,total);
-        const float neutralWeight=std::max(0.f,1.f-total);
-        float x=neutralWeight*p.x,y=neutralWeight*p.y;
-        for(size_t si=0;si<segs.size();++si){
-            const float weight=weights[si]*boneScale;if(weight<=0.f)continue;
-            const auto& seg=segs[si];
-            const float angle=std::remainder(seg.current.rot-seg.rest.rot,6.2831853071795864769f);
-            const float cs=std::cos(angle),sn=std::sin(angle),dx=p.x-seg.rest.x0,dy=p.y-seg.rest.y0;
-            x+=weight*(seg.current.x0+dx*cs-dy*sn);y+=weight*(seg.current.y0+dx*sn+dy*cs);
+
+        if (total < 1e-8f) {
+            out[pi] = p;
+            continue;
         }
-        out[pi]={x,y};
+
+        // Mantém a influência neutra fora da zona dos ossos; dentro dela,
+        // mistura apenas ossos lógicos, nunca segmentos internos de uma curva.
+        const float boneScale = 1.f / std::max(1.f, total);
+        const float neutralWeight = std::max(0.f, 1.f - total);
+        float x = neutralWeight * p.x;
+        float y = neutralWeight * p.y;
+
+        for (size_t ci = 0; ci < curves.size(); ++ci) {
+            const float weight = boneWeights[ci] * boneScale;
+            if (weight <= 0.f) continue;
+            const auto& match = matches[ci];
+            const float cs = std::cos(match.angleDelta);
+            const float sn = std::sin(match.angleDelta);
+            const float dx = p.x - match.restX;
+            const float dy = p.y - match.restY;
+            const float mappedX = match.currentX + dx * cs - dy * sn;
+            const float mappedY = match.currentY + dx * sn + dy * cs;
+            x += weight * mappedX;
+            y += weight * mappedY;
+        }
+        out[pi] = {x, y};
     }
     return true;
 }
 
 // Compatibilidade com a API antiga: sem metadados, todos os segmentos são retos.
-inline bool pose(const std::vector<mesh::P>& rest,const std::vector<rig::World>& rp,
-                 const std::vector<rig::World>& cp,std::vector<mesh::P>& out){
-    std::vector<rig::Bone> bones;bones.reserve(rp.size());
-    for(const auto& w:rp){rig::Bone b;b.id=w.id;b.len=std::hypot(w.x1-w.x0,w.y1-w.y0);bones.push_back(b);}
-    return pose(rest,rp,cp,bones,{},out);
+inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>& rp,
+                 const std::vector<rig::World>& cp, std::vector<mesh::P>& out) {
+    std::vector<rig::Bone> bones;
+    bones.reserve(rp.size());
+    for (const auto& w : rp) {
+        rig::Bone b;
+        b.id = w.id;
+        b.len = std::hypot(w.x1 - w.x0, w.y1 - w.y0);
+        bones.push_back(b);
+    }
+    return pose(rest, rp, cp, bones, {}, out);
 }
 } // namespace studio::skin
