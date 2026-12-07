@@ -292,8 +292,11 @@ int main() {
         assert(a>0 && b>0);
         assert(far.solveTwoBoneIK(b,1,1000,50,1));
         p=far.pose(1);
-        assert(std::isfinite(p[3]) && std::isfinite(p[4]) && std::isfinite(p[8]) && std::isfinite(p[9]));
-        const float reach=std::hypot(p[8],p[9]);
+        const World *farRoot=nullptr,*farEnd=nullptr;
+        for(const auto& w:p){if(w.id==a)farRoot=&w;if(w.id==b)farEnd=&w;}
+        assert(farRoot && farEnd);
+        assert(std::isfinite(farEnd->x1) && std::isfinite(farEnd->y1));
+        const float reach=std::hypot(farEnd->x1-farRoot->x0,farEnd->y1-farRoot->y0);
         assert(std::fabs(reach-110.f)<0.2f);
     }
     // Os limites angulares continuam a ser respeitados durante o IK.
