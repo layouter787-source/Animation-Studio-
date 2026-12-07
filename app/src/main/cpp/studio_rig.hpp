@@ -198,37 +198,177 @@ public:
     }
     int keyCount() const { int n = 0; for (const auto& [b, t] : keys_) n += static_cast<int>(t.size()); return n; }
 
-    // IK planar de dois segmentos. O osso terminal e o seu pai são a cadeia.
+    // IK planar de cadeia: resolve todos os ossos ligados até à primeira raiz
+    // (ou até uma ligação feita pela base). Usa CCD com limites locais e preserva
+    // o lado de dobra atual; apenas cria/atualiza rotações no frame editado.
     bool solveTwoBoneIK(int endId, int frame, float tx, float ty, int bendSign = 1) {
+        if (frame < 0 || frame >= frames_ || !std::isfinite(tx) || !std::isfinite(ty)) return false;
         const Bone* end = find(endId);
-        if (!end || end->parent == -1 || !end->parentAtTip || frame < 0 || frame >= frames_ || !std::isfinite(tx) || !std::isfinite(ty)) return false;
-        const Bone* root = find(end->parent); if (!root) return false;
-        const auto world = pose(frame);
-        const World* rw = nullptr; const World* pw = nullptr;
-        for (const auto& w : world) { if (w.id == root->id) rw=&w; if (w.id == root->parent) pw=&w; }
-        if (!rw || root->len < 1.f || end->len < 1.f) return false;
-        const float dx=tx-rw->x0, dy=ty-rw->y0, raw=std::hypot(dx,dy);
-        if (raw < 1e-4f) return false;
-        const float d=std::max(std::fabs(root->len-end->len)+0.001f,std::min(root->len+end->len-0.001f,raw));
-        const float target=std::atan2(dy,dx);
-        const float c1=std::max(-1.f,std::min(1.f,(root->len*root->len+d*d-end->len*end->len)/(2.f*root->len*d)));
-        const float c2=std::max(-1.f,std::min(1.f,(root->len*root->len+end->len*end->len-d*d)/(2.f*root->len*end->len)));
-        const float sign=bendSign<0?-1.f:1.f, parentRot=pw?pw->rot:0.f;
-        const float alpha=std::acos(c1), beta=std::acos(c2);
-        Key rk=sample(root->id,frame);
-        const float rootLocal = target-sign*alpha-parentRot-root->rot;
-        rk.rot=clampEquivalent(*root,rootLocal,rk.rot);
-        if (!setKey(root->id,frame,rk)) return false;
+        if (!end) return false;
 
-        // beta é o ângulo INTERNO no cotovelo. A rotação mundial do segmento
-        // terminal usa o seu suplemento (π-beta), no lado indicado pelo sinal.
-        // Converte a direção mundial para local relativamente ao osso pai e
-        // subtrai também o ângulo de repouso do terminal.
-        const float rootWorld=parentRot+root->rot+rk.rot;
-        const float endWorld = rootWorld+sign*(3.14159265358979323846f-beta);
-        Key ek=sample(end->id,frame);
-        ek.rot=clampEquivalent(*end,endWorld-rootWorld-end->rot,ek.rot);
-        return setKey(end->id,frame,ek);
+        // Recolhe a cadeia terminal -> raiz. Uma ligação à base encerra a cadeia:
+        // o osso continua a herdar o pai, mas esse pai não é dobrado pelo IK.
+        std::vector<const Bone*> chain;
+        const Bone* cursor = end;
+        while (cursor && chain.size() <= bones_.size()) {
+            chain.push_back(cursor);
+            if (cursor->parent == -1 || !cursor->parentAtTip) break;
+            cursor = find(cursor->parent);
+        }
+        if (chain.empty() || chain.size() > 128) return false;
+        std::reverse(chain.begin(), chain.end());
+
+        const float sign = bendSign < 0 ? -1.f : 1.f;
+        constexpr float kPi = 3.14159265358979323846f;
+        constexpr float kEpsilon = 1e-5f;
+        constexpr int kMaxIterations = 48;
+
+        auto findWorld = [](const std::vector<World>& ws, int id) -> const World* {
+            for (const auto& w : ws) if (w.id == id) return &w;
+            return nullptr;
+        };
+
+        std::vector<World> current = pose(frame);
+        const World* rootWorld = findWorld(current, chain.front()->id);
+        const World* endWorld = findWorld(current, endId);
+        if (!rootWorld || !endWorld) return false;
+        const float rootX = rootWorld->x0, rootY = rootWorld->y0;
+        const float targetDx = tx - rootX, targetDy = ty - rootY;
+        const float targetDistance = std::hypot(targetDx, targetDy);
+        if (targetDistance < kEpsilon) return false;
+
+        float totalLength = 0.f;
+        std::vector<float> lengths;
+        lengths.reserve(chain.size());
+        std::vector<std::pair<float,float>> joints;
+        joints.reserve(chain.size() + 1);
+        joints.emplace_back(rootX, rootY);
+        for (const Bone* b : chain) {
+            if (!(b->len > kEpsilon) || !std::isfinite(b->len)) return false;
+            lengths.push_back(b->len);
+            totalLength += b->len;
+            const World* w = findWorld(current, b->id);
+            if (!w) return false;
+            joints.emplace_back(w->x1, w->y1);
+        }
+
+        // Se a cadeia começou perfeitamente reta, cria uma pequena preferência
+        // de dobra para o lado pedido. Sem esta perturbação, uma cadeia colinear
+        // pode ficar presa numa solução singular do CCD.
+        if (chain.size() > 1 && targetDistance < totalLength - 0.01f) {
+            const float lineLen = targetDistance;
+            float sideSum = 0.f;
+            for (size_t i = 1; i < joints.size() - 1; ++i) {
+                const float px = joints[i].first - rootX;
+                const float py = joints[i].second - rootY;
+                sideSum += targetDx * py - targetDy * px;
+            }
+            if (std::fabs(sideSum) < 0.01f * lineLen * totalLength) {
+                const Bone* seed = chain.front();
+                const World* parentWorld = seed->parent == -1 ? nullptr : findWorld(current, seed->parent);
+                Key k = sample(seed->id, frame);
+                const float wanted = k.rot - sign * 0.14f;
+                const float seeded = clampEquivalent(*seed, wanted, k.rot);
+                if (std::fabs(seeded - k.rot) > kEpsilon) {
+                    k.rot = seeded;
+                    setKey(seed->id, frame, k);
+                    current = pose(frame);
+                    joints.clear();
+                    const World* rw = findWorld(current, chain.front()->id);
+                    if (!rw) return false;
+                    joints.emplace_back(rw->x0, rw->y0);
+                    for (const Bone* b : chain) {
+                        const World* w = findWorld(current, b->id);
+                        if (!w) return false;
+                        joints.emplace_back(w->x1, w->y1);
+                    }
+                }
+                (void)parentWorld;
+            } else {
+                // As duas soluções espelhadas são válidas. Se a orientação pedida
+                // diferir da pose atual, espelha a cadeia em relação à linha raiz-alvo.
+                const float wantedSide = sign > 0.f ? -1.f : 1.f;
+                if (sideSum * wantedSide < 0.f) {
+                    const float ux = targetDx / lineLen, uy = targetDy / lineLen;
+                    const float nx = -uy, ny = ux;
+                    std::vector<std::pair<float,float>> mirrored = joints;
+                    for (size_t i = 1; i < mirrored.size(); ++i) {
+                        const float vx = joints[i].first - rootX;
+                        const float vy = joints[i].second - rootY;
+                        const float along = vx * ux + vy * uy;
+                        const float across = vx * nx + vy * ny;
+                        mirrored[i] = {rootX + along * ux - across * nx,
+                                       rootY + along * uy - across * ny};
+                    }
+                    float parentAngle = 0.f;
+                    const Bone* first = chain.front();
+                    if (first->parent != -1) {
+                        const World* pw = findWorld(current, first->parent);
+                        if (pw) parentAngle = pw->rot;
+                    }
+                    for (size_t i = 0; i < chain.size(); ++i) {
+                        const Bone* b = chain[i];
+                        const float ax = mirrored[i+1].first - mirrored[i].first;
+                        const float ay = mirrored[i+1].second - mirrored[i].second;
+                        const float desiredWorld = std::atan2(ay, ax);
+                        Key k = sample(b->id, frame);
+                        k.rot = clampEquivalent(*b, desiredWorld - parentAngle - b->rot, k.rot);
+                        setKey(b->id, frame, k);
+                        parentAngle = desiredWorld;
+                    }
+                    current = pose(frame);
+                }
+            }
+        }
+
+        // Cyclic Coordinate Descent: roda cada osso do terminal para a raiz,
+        // sempre em torno do seu próprio pivô. Os limites são aplicados no espaço
+        // local de cada osso, e os comprimentos permanecem constantes.
+        const float tolerance = std::max(0.02f, totalLength * 0.0002f);
+        for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
+            current = pose(frame);
+            const World* effector = findWorld(current, endId);
+            if (!effector) return false;
+            const float ex = tx - effector->x1, ey = ty - effector->y1;
+            if (std::hypot(ex, ey) <= tolerance) return true;
+
+            bool changed = false;
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+                const Bone* b = *it;
+                current = pose(frame);
+                const World* joint = findWorld(current, b->id);
+                const World* tip = findWorld(current, endId);
+                if (!joint || !tip) return false;
+
+                const float ax = tip->x1 - joint->x0;
+                const float ay = tip->y1 - joint->y0;
+                const float bx = tx - joint->x0;
+                const float by = ty - joint->y0;
+                if (std::hypot(ax, ay) < kEpsilon || std::hypot(bx, by) < kEpsilon) continue;
+
+                const float dot = ax * bx + ay * by;
+                const float cross = ax * by - ay * bx;
+                const float delta = std::atan2(cross, dot);
+                if (std::fabs(delta) < 1e-7f) continue;
+
+                float parentAngle = 0.f;
+                if (b->parent != -1) {
+                    const World* pw = findWorld(current, b->parent);
+                    if (pw) parentAngle = pw->rot;
+                }
+                Key k = sample(b->id, frame);
+                const float desiredLocal = joint->rot + delta - parentAngle - b->rot;
+                const float constrained = clampEquivalent(*b, desiredLocal, k.rot);
+                if (std::fabs(constrained - k.rot) > 1e-7f) {
+                    k.rot = constrained;
+                    if (!setKey(b->id, frame, k)) return false;
+                    changed = true;
+                }
+                if (std::hypot(tx - tip->x1, ty - tip->y1) <= tolerance) return true;
+            }
+            if (!changed) break;
+        }
+        return true; // Também devolve sucesso para alvos fora do alcance: a cadeia fica no limite possível.
     }
 
     /** Deformação de malha ativa neste frame (conta como pose). */
