@@ -274,6 +274,78 @@ int main() {
         assert(std::fabs(std::hypot(b->x1-b->x0,b->y1-b->y0)-50.f)<1e-3f);
         assert(std::fabs(std::hypot(c->x1-c->x0,c->y1-c->y0)-50.f)<1e-3f);
     }
+    // Cadeias longas: oito segmentos mantêm comprimentos, ligações e alcançam o alvo.
+    {
+        LayerRig l; l.setFrameCount(8);
+        int parent=-1;
+        std::vector<int> ids;
+        for(int i=0;i<8;++i){
+            const float endX=40.f+30.f*static_cast<float>(i);
+            const int id=i==0
+                ? l.addBoneWorld(-1,"segmento_0","",10.f,30.f,40.f,30.f)
+                : l.addBoneWorld(parent,"segmento_"+std::to_string(i),"",0.f,0.f,endX,30.f);
+            assert(id>0);
+            ids.push_back(id); parent=id;
+        }
+        assert(l.setPoleTarget(ids.back(),65.f,125.f));
+        assert(l.solveIK(ids.back(),4,160.f,90.f,1,0,192,1.f));
+        const auto posed=l.pose(4);
+        const World *first=nullptr,*last=nullptr;
+        for(const auto& w:posed){if(w.id==ids.front())first=&w;if(w.id==ids.back())last=&w;}
+        assert(first&&last);
+        assert(std::hypot(last->x1-160.f,last->y1-90.f)<0.5f);
+        for(size_t i=0;i<ids.size();++i){
+            const World* current=nullptr;
+            for(const auto& w:posed)if(w.id==ids[i])current=&w;
+            assert(current);
+            assert(std::fabs(std::hypot(current->x1-current->x0,current->y1-current->y0)-30.f)<1e-3f);
+            if(i>0){
+                const World* previous=nullptr;
+                for(const auto& w:posed)if(w.id==ids[i-1])previous=&w;
+                assert(previous);
+                assert(std::hypot(previous->x1-current->x0,previous->y1-current->y0)<1e-3f);
+            }
+        }
+    }
+    // Comprimento configurável: apenas os últimos três ossos participam; os pais ficam em FK.
+    {
+        LayerRig l; l.setFrameCount(6);
+        const int root=l.addBoneWorld(-1,"root","",0.f,0.f,30.f,0.f);
+        const int a=l.addBoneWorld(root,"a","",0.f,0.f,60.f,0.f);
+        const int b=l.addBoneWorld(a,"b","",0.f,0.f,90.f,0.f);
+        const int c=l.addBoneWorld(b,"c","",0.f,0.f,120.f,0.f);
+        const int end=l.addBoneWorld(c,"end","",0.f,0.f,150.f,0.f);
+        assert(root>0&&a>0&&b>0&&c>0&&end>0);
+        const auto before=l.pose(3);
+        assert(l.solveIK(end,3,120.f,45.f,1,3,160,1.f));
+        const auto after=l.pose(3);
+        const World *beforeA=nullptr,*afterA=nullptr,*afterEnd=nullptr;
+        for(const auto& w:before)if(w.id==a)beforeA=&w;
+        for(const auto& w:after){if(w.id==a)afterA=&w;if(w.id==end)afterEnd=&w;}
+        assert(beforeA&&afterA&&afterEnd);
+        assert(std::fabs(beforeA->rot-afterA->rot)<1e-5f);
+        assert(!l.hasKey(root,3)&&!l.hasKey(a,3));
+        assert(l.hasKey(b,3)&&l.hasKey(c,3)&&l.hasKey(end,3));
+        assert(std::hypot(afterEnd->x1-120.f,afterEnd->y1-45.f)<0.5f);
+    }
+    // Influência zero preserva FK; influência parcial mistura a pose sem saltos.
+    {
+        LayerRig l; l.setFrameCount(6);
+        const int a=l.addBoneWorld(-1,"a","",0.f,0.f,50.f,0.f);
+        const int b=l.addBoneWorld(a,"b","",0.f,0.f,100.f,0.f);
+        const int c=l.addBoneWorld(b,"c","",0.f,0.f,150.f,0.f);
+        assert(a>0&&b>0&&c>0);
+        const auto before=l.pose(2);
+        assert(!l.solveIK(c,2,90.f,80.f,1,0,96,0.f));
+        const auto unchanged=l.pose(2);
+        for(size_t i=0;i<before.size();++i)assert(std::fabs(before[i].rot-unchanged[i].rot)<1e-6f);
+        assert(l.solveIK(c,2,90.f,80.f,1,0,160,0.5f));
+        const auto blended=l.pose(2);
+        bool moved=false;
+        for(size_t i=0;i<before.size();++i)if(std::fabs(blended[i].rot-before[i].rot)>1e-4f)moved=true;
+        assert(moved);
+        for(const auto& w:blended)assert(std::isfinite(w.x0)&&std::isfinite(w.y0)&&std::isfinite(w.x1)&&std::isfinite(w.y1));
+    }
     // Cadeia inicialmente reta: o IK deve sair da singularidade para ambos os lados.
     {
         auto solveSide=[](int sign) {
