@@ -376,7 +376,7 @@ internal class RigSession {
             val a = dragFrom
             // Primeiro contacto com o desenho: o alvo do rig é inferido automaticamente.
             // Um simples toque fixa o personagem; um arrasto também cria logo o primeiro osso.
-            val needsAutomaticTarget = startedOnEmpty && selectedStrokeIds.isEmpty() && !NativeRig.nHasBones(layer)
+            val needsAutomaticTarget = selectedStrokeIds.isEmpty() && !NativeRig.nHasExplicitTarget(layer)
             if (a != null && needsAutomaticTarget) {
                 val snapshot = st.project
                 val hitRadius = tol(st)
@@ -424,7 +424,7 @@ internal class RigSession {
             } else if (a != null) {
                 val id = NativeRig.addBoneWorld(layer, parentOfNew, "osso ${++counter}", a.x, a.y, p.x, p.y, newBoneAtTip)
                 if (id > 0) {
-                    if (newBoneBendy) NativeRig.nSetBendy(layer,id,true,8)
+                    NativeRig.nSetBendy(layer,id,newBoneBendy,16)
                     selected = id
                     handleEditMode = false
                     if (!branchMode) { parentCandidate = id; parentCandidateAtTip = true }
@@ -502,16 +502,20 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
         ti += 3
     }
     val pose = NativeRig.nPose(r.layer, frame)
-    val curveData=NativeRig.nBoneCurves(r.layer,frame)
-    val bendyHandleData=if(r.handleEditMode && r.selected>=0)NativeRig.nBendyHandles(r.layer,frame) else FloatArray(0)
-    val curves=HashMap<Int,List<Offset>>()
+    // A curva de cada osso é desenhada a partir dos controlos Bézier reais,
+    // não de uma polilinha aproximada. O mesmo buffer fornece as alças de edição.
+    val bendyHandleData=NativeRig.nBendyHandles(r.layer,frame)
+    val curves=HashMap<Int,Array<Offset>>()
     var ci=0
-    while(ci+1<curveData.size){
-        val id=curveData[ci++].toInt();val count=curveData[ci++].toInt()
-        if(count<2||count>25||ci+count*2>curveData.size)break
-        val pts=ArrayList<Offset>(count)
-        repeat(count){pts.add(Offset(curveData[ci],curveData[ci+1]));ci+=2}
-        curves[id]=pts
+    while(ci+8<bendyHandleData.size){
+        val id=bendyHandleData[ci].toInt()
+        curves[id]=arrayOf(
+            Offset(bendyHandleData[ci+1],bendyHandleData[ci+2]),
+            Offset(bendyHandleData[ci+3],bendyHandleData[ci+4]),
+            Offset(bendyHandleData[ci+5],bendyHandleData[ci+6]),
+            Offset(bendyHandleData[ci+7],bendyHandleData[ci+8])
+        )
+        ci+=9
     }
     var i = 0
     while (i + 4 < pose.size) {
@@ -521,8 +525,11 @@ internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
         val sel = id == r.selected
         val col = if (sel) Color(0xFFFFD180) else Color(0xFFFFB74D)
         val curve=curves[id]
-        if(curve!=null&&curve.size>1){
-            val path=Path().apply{moveTo(curve.first().x,curve.first().y);for(pt in curve.drop(1))lineTo(pt.x,pt.y)}
+        if(curve!=null){
+            val path=Path().apply{
+                moveTo(curve[0].x,curve[0].y)
+                cubicTo(curve[1].x,curve[1].y,curve[3].x,curve[3].y,curve[2].x,curve[2].y)
+            }
             drawPath(path,Color.Black.copy(alpha=0.58f),style=Stroke(width=6f/scale))
             drawPath(path,col,style=Stroke(width=3.5f/scale))
         }else{
@@ -768,7 +775,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             }
             val curved=if(r.selected>=0)NativeRig.nIsBendy(r.layer,r.selected) else r.newBoneBendy
             RigBtn(if (curved) "Curva automática" else "Ativar curva", wide){
-                if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,8);r.handleEditMode=false;r.version++;rigUi.rev++}
+                if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,16);r.handleEditMode=false;r.version++;rigUi.rev++}
                 else r.newBoneBendy=!r.newBoneBendy
             }
             if(r.selected>=0 && curved) Row(horizontalArrangement=Arrangement.spacedBy(gap)){
