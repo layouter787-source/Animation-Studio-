@@ -114,19 +114,43 @@ internal class RigSession {
         bump(rigUi)
     }
 
-    fun close() { active = false; dragFrom = null; dragTo = null; selected = -1 }
+    fun close() {
+        active = false
+        dragFrom = null; dragTo = null; selected = -1
+        dragBone = -1; dragHandleSide = 0; placingPoleTarget = false; lastP = null
+        handleEditMode = false; settingPoleTarget = false
+    }
 
     private fun bump(rigUi: RigUi) { version++; rigUi.rev++ }
+
+    /** Troca de ferramenta sem deixar estados transitórios da ferramenta anterior ativos. */
+    fun selectTool(next: RigTool, rigUi: RigUi) {
+        if (tool == next) return
+        tool = next
+        dragFrom = null; dragTo = null
+        dragBone = -1; dragHandleSide = 0; placingPoleTarget = false; lastP = null
+        handleEditMode = false
+        settingPoleTarget = false
+        manualBendSign = false
+        bump(rigUi)
+    }
 
     private fun tol(st: EditorState): Float = 22f / st.view.scale.coerceAtLeast(0.05f)
 
     fun down(p: Point, st: EditorState) {
         if (tool == RigTool.ELEMENT) return
         val f = st.project.currentFrame
-        if(tool==RigTool.BONE && handleEditMode && selected>=0){
-            val side=NativeRig.nHitBendyHandle(layer,selected,f,p.x,p.y,tol(st))
-            if(side!=0){dragBone=selected;dragHandleSide=side;lastP=p;return}
-            return
+        if (tool == RigTool.BONE && handleEditMode) {
+            val side = if (selected >= 0 && NativeRig.nIsBendy(layer, selected))
+                NativeRig.nHitBendyHandle(layer, selected, f, p.x, p.y, tol(st))
+            else 0
+            if (side != 0) {
+                dragBone = selected; dragHandleSide = side; lastP = p
+                return
+            }
+            // Toque fora das alças (ou seleção já não curva): sai do modo de alças
+            // e deixa o mesmo toque continuar para a seleção normal de ossos.
+            handleEditMode = false
         }
         if(tool==RigTool.IK && settingPoleTarget && selected>=0){
             placingPoleTarget=true;lastP=p;return
@@ -306,6 +330,7 @@ internal class RigSession {
                 if (id > 0) {
                     if (newBoneBendy) NativeRig.nSetBendy(layer,id,true,8)
                     selected = id
+                    handleEditMode = false
                     if (!branchMode) { parentCandidate = id; parentCandidateAtTip = true }
                     bump(rigUi)
                 } else toast("Arraste mais para criar o osso")
@@ -318,7 +343,15 @@ internal class RigSession {
     fun cancelDrag() { dragFrom = null; dragTo = null; dragBone = -1; dragHandleSide = 0; placingPoleTarget = false; lastP = null }
 
     fun deleteSelected(rigUi: RigUi) {
-        if (selected >= 0 && NativeRig.nRemoveBone(layer, selected)) { selected = -1; bump(rigUi) }
+        if (selected >= 0 && NativeRig.nRemoveBone(layer, selected)) {
+            selected = -1
+            handleEditMode = false
+            settingPoleTarget = false
+            placingPoleTarget = false
+            dragBone = -1; dragHandleSide = 0; lastP = null
+            parentCandidate = -1
+            bump(rigUi)
+        }
     }
 
     fun removeKey(st: EditorState, rigUi: RigUi) {
@@ -546,15 +579,15 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
             RigBtn("Fechar") { r.close() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn("Elemento", Modifier.weight(1f), selected = r.tool == RigTool.ELEMENT) { r.tool = RigTool.ELEMENT }
+            RigBtn("Elemento", Modifier.weight(1f), selected = r.tool == RigTool.ELEMENT) { r.selectTool(RigTool.ELEMENT, rigUi) }
             RigBtn("Ossos", Modifier.weight(1f), selected = r.tool == RigTool.BONE,
-                enabled = r.selectedStrokeIds.isNotEmpty() || NativeRig.nHasBones(r.layer)) { r.tool = RigTool.BONE }
+                enabled = r.selectedStrokeIds.isNotEmpty() || NativeRig.nHasBones(r.layer)) { r.selectTool(RigTool.BONE, rigUi) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE,
-                enabled = NativeRig.nHasBones(r.layer)) { r.tool = RigTool.POSE }
+                enabled = NativeRig.nHasBones(r.layer)) { r.selectTool(RigTool.POSE, rigUi) }
             RigBtn("IK", Modifier.weight(1f), selected = r.tool == RigTool.IK,
-                enabled = NativeRig.nHasBones(r.layer)) { r.tool = RigTool.IK }
+                enabled = NativeRig.nHasBones(r.layer)) { r.selectTool(RigTool.IK, rigUi) }
         }
 
         if (r.tool == RigTool.ELEMENT) {
