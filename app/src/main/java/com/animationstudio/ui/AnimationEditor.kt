@@ -797,6 +797,11 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                         val v = st.view
                         val proj = st.project
                         val fid = proj.currentFrameId
+                        // O overlay dos ossos e o desenho usam canvases distintos.
+                        // Esta leitura inscreve o Canvas do desenho nas alterações da pose,
+                        // forçando skinDrawingStrokes a usar a pose nativa mais recente.
+                        @Suppress("UNUSED_VARIABLE")
+                        val rigPoseRevision = rig.version
                         val live = if (!st.gpuLiveOn && st.isInkTool && st.activePoints.isNotEmpty()) st.makeStroke(st.activePoints.toList()) else null
                         val fl = st.floating
                         val qd = st.quad
