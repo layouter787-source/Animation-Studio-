@@ -236,7 +236,7 @@ val testNativeRig by tasks.registering(Exec::class) {
     doFirst { executable.get().asFile.parentFile.mkdirs() }
     commandLine(
         "bash", "-lc",
-        "g++ -std=c++17 -O1 '${source.absolutePath}' -o '${executable.get().asFile.absolutePath}' && '${executable.get().asFile.absolutePath}'",
+        "g++ -std=c++17 -O1 -I'${file("src/main/cpp").absolutePath}' '${source.absolutePath}' -o '${executable.get().asFile.absolutePath}' && '${executable.get().asFile.absolutePath}'",
     )
 }
 
@@ -249,7 +249,7 @@ val testNativeSkin by tasks.registering(Exec::class) {
     doFirst { executable.get().asFile.parentFile.mkdirs() }
     commandLine(
         "bash", "-lc",
-        "g++ -std=c++17 -O1 '${source.absolutePath}' -o '${executable.get().asFile.absolutePath}' && '${executable.get().asFile.absolutePath}'",
+        "g++ -std=c++17 -O1 -I'${file("src/main/cpp").absolutePath}' '${source.absolutePath}' -o '${executable.get().asFile.absolutePath}' && '${executable.get().asFile.absolutePath}'",
     )
 }
 
