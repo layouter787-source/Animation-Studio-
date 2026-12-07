@@ -79,8 +79,14 @@ inline bool bendyGeometryForBone(const Bone& bone,const std::vector<World>& pose
     }
     const float sa=bone.manualStartHandle?w->rot+bone.startHandleAngle:startAngle;
     const float ea=bone.manualEndHandle?w->rot+bone.endHandleAngle:endAngle;
-    const float sl=chord*(bone.manualStartHandle?bone.startHandleLength:1.f/3.f);
-    const float el=chord*(bone.manualEndHandle?bone.endHandleLength:1.f/3.f);
+    // Comprimento automático de alça inspirado na construção de arcos cúbicos:
+    // quanto maior a mudança de tangente, maior a alça, até 2/3 da corda.
+    const float tangentDelta=std::fabs(std::remainder(sa-ea,6.28318530718f));
+    const float cosQuarter=std::cos(tangentDelta*0.25f);
+    const float autoHandleRatio=std::max(1.f/3.f,std::min(2.f/3.f,
+        1.f/(3.f*std::max(0.25f,cosQuarter*cosQuarter))));
+    const float sl=chord*(bone.manualStartHandle?bone.startHandleLength:autoHandleRatio);
+    const float el=chord*(bone.manualEndHandle?bone.endHandleLength:autoHandleRatio);
     g.p1={g.p0.first+std::cos(sa)*sl,g.p0.second+std::sin(sa)*sl};
     g.p2={g.p3.first-std::cos(ea)*el,g.p3.second-std::sin(ea)*el};
     return true;
