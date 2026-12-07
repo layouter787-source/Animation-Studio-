@@ -43,9 +43,14 @@ public:
     /** Uma amostra real da caneta. Acrescenta a [out] as amostras já suavizadas e curvas (pode ficar vazio). */
     void add(float x, float y, float pressure, float dt, std::vector<PathSample>& out) {
         dt = std::min(0.1f, std::max(0.001f, dt));
+        const float rawSpeed = std::hypot(x - rx_, y - ry_) / dt;
+        const float speed01 = std::min(1.f, std::max(0.f, rawSpeed / 2.5f));
+        // A mão lenta recebe mais estabilização; a mão rápida conserva resposta e detalhe.
+        const float streamline = cfg_.streamline * (1.35f - 0.75f * speed01);
+        const float pressureSmooth = cfg_.pressureSmoothing * (1.1f - 0.3f * speed01);
         rx_ = x; ry_ = y; rp_ = pressure;
-        const float ka = follow(dt, tau(cfg_.streamline, 0.09f));
-        const float kp = follow(dt, tau(cfg_.pressureSmoothing, 0.12f));
+        const float ka = follow(dt, tau(streamline, 0.09f));
+        const float kp = follow(dt, tau(pressureSmooth, 0.12f));
         sx_ += (x - sx_) * ka;
         sy_ += (y - sy_) * ka;
         sp_ += (pressure - sp_) * kp;
