@@ -183,6 +183,7 @@ internal fun StudioBottomBar(
     onMoveLayer: (Long, Int) -> Unit,
     onFrameOptions: (Int) -> Unit,
     rigged: Boolean = false,
+    rigActive: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val gap = StudioDims.Gap
@@ -239,16 +240,18 @@ internal fun StudioBottomBar(
 
             ToolCell(selected = cameraActive, onClick = onCamera) { Icon(Icons.Default.Videocam, "Câmara", tint = it, modifier = ic) }
 
-            ToolCell(
-                selected = st.tool == Tool.BRUSH, onLongClick = { onToolLibrary(Tool.BRUSH) },
-                onDoubleClick = { onToolSettings(Tool.BRUSH) }, onClick = { onToolTap(Tool.BRUSH) },
-            ) { Icon(Icons.Default.Brush, "Pincel", tint = it, modifier = ic) }
-            ToolCell(
-                selected = st.tool == Tool.ERASER, onLongClick = { onToolLibrary(Tool.ERASER) },
-                onDoubleClick = { onToolSettings(Tool.ERASER) }, onClick = { onToolTap(Tool.ERASER) },
-            ) { EraserGlyph(it, ic) }
-            ToolCell(selected = st.tool == Tool.LASSO, onClick = { onToolTap(Tool.LASSO) }) { LassoGlyph(it, ic) }
-            InkSwatch(st, onColor, onSwatchDrag, onSwatchDrop, onSwatchCancel)
+            if (!rigActive) {
+                ToolCell(
+                    selected = st.tool == Tool.BRUSH, onLongClick = { onToolLibrary(Tool.BRUSH) },
+                    onDoubleClick = { onToolSettings(Tool.BRUSH) }, onClick = { onToolTap(Tool.BRUSH) },
+                ) { Icon(Icons.Default.Brush, "Pincel", tint = it, modifier = ic) }
+                ToolCell(
+                    selected = st.tool == Tool.ERASER, onLongClick = { onToolLibrary(Tool.ERASER) },
+                    onDoubleClick = { onToolSettings(Tool.ERASER) }, onClick = { onToolTap(Tool.ERASER) },
+                ) { EraserGlyph(it, ic) }
+                ToolCell(selected = st.tool == Tool.LASSO, onClick = { onToolTap(Tool.LASSO) }) { LassoGlyph(it, ic) }
+                InkSwatch(st, onColor, onSwatchDrag, onSwatchDrop, onSwatchCancel)
+            }
         }
         Layers2(st, sw, sh, expanded, cameraKeys, onLayerOptions, onMoveLayer, onFrameOptions, rigged)
     }

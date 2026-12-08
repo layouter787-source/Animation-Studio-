@@ -668,9 +668,9 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
     var tutorialTrack by remember { mutableIntStateOf(0) }
     var tutorialStep by remember { mutableIntStateOf(0) }
     val rigLessons = listOf(
-        "Preparar o desenho" to "Mantém o personagem numa camada de desenho. Traços separados e linhas legíveis ajudam o reconhecimento automático, sobretudo quando há personagens próximos.",
-        "Reconhecimento automático" to "Com a ferramenta Ossos ativa, toca ou começa a arrastar diretamente sobre uma linha do personagem. O Animation Studio identifica o grupo de traços; já não precisas de abrir Elemento nem de o marcar a azul.",
-        "Criar a primeira cadeia" to "Arrasta do ponto de origem até à primeira articulação. Depois continua a partir da ponta do osso anterior para ligar braço, antebraço, mão, perna e pé.",
+        "Preparar o desenho" to if (locked) "Usa as camadas de braço e perna como cadeias completas: desenha os segmentos dessa peça na mesma camada. Cabeça, pescoço e tronco ficam em camadas separadas. O motor atual mantém um rig independente por camada." else "Mantém o personagem numa camada de desenho. Traços separados e linhas legíveis ajudam o reconhecimento automático, sobretudo quando há personagens próximos.",
+        "Reconhecimento automático" to "Com a ferramenta Ossos ativa, toca ou começa a arrastar diretamente sobre uma linha da camada selecionada. O Animation Studio identifica os traços ligados dessa peça; já não precisas de abrir Elemento nem de o marcar a azul.",
+        "Criar a primeira cadeia" to if (locked) "Na camada ativa, arrasta do ponto de origem até à primeira articulação e continua pela ponta do osso anterior. Braços e pernas podem ter cadeias de vários ossos dentro da própria camada; peças noutras camadas mantêm rigs independentes." else "Arrasta do ponto de origem até à primeira articulação. Depois continua a partir da ponta do osso anterior para ligar braço, antebraço, mão, perna e pé.",
         "Ossos retos e curvos" to "Os ossos começam retos. A dobra do cotovelo e do joelho é criada pela articulação e pelo IK. Ativa B-Bone apenas quando precisares de curvar o próprio segmento; depois ajusta as alças.",
         "Posar o personagem" to "Abre Pose e arrasta as pontas ou as bases dos ossos. O desenho acompanha a estrutura através dos pesos de deformação.",
         "Animar com IK" to "Abre IK e arrasta a ponta da cadeia. A solução usa os ancestrais ligados, preserva os comprimentos e permite ajustar o comprimento da cadeia e a influência.",
