@@ -1,8 +1,10 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <sstream>
 #include <cstdio>
 #include "../studio_rig.hpp"
+#include "../studio_skin.hpp"
 using namespace studio::rig;
 
 static int bone(LayerRig& l, const char* name = "b", const char* region = "") { return l.addBone(-1, name, region, 0, 0, 0, 10); }
@@ -462,6 +464,40 @@ int main() {
         l.setFrameCount(0); assert(l.bindFrame() == -1);
         // sem ossos: tudo Traditional e sem natureza de frame
         LayerRig z; z.setFrameCount(3); z.setBindFrame(1); assert(z.detect().mode == Mode::Traditional && z.frameKinds()[2] == 0);
+    }
+    // ---- stretch: escala do comprimento do osso
+    {
+        LayerRig l; l.setFrameCount(10);
+        const int a = l.addBoneWorld(-1, "a", "", 0, 0, 100, 0);
+        const int b = l.addBoneWorld(a, "b", "", 0, 0, 200, 0); assert(a > 0 && b > 0);
+        assert(l.stretchAt(a, 3) == 1.f);
+        assert(l.setStretch(a, 0, 1.f) && l.setStretch(a, 4, 2.f));
+        assert(std::fabs(l.stretchAt(a, 2) - 1.5f) < 1e-4f);              // interpola
+        auto w = l.pose(4);
+        assert(std::fabs(w[0].x1 - 200.f) < 1e-3f && std::fabs(w[1].x0 - 200.f) < 1e-3f && std::fabs(w[1].x1 - 300.f) < 1e-3f);  // o filho segue a ponta
+        assert(l.setStretch(a, 4, 99.f) && l.stretchAt(a, 4) == kMaxStretch);   // limitado
+        assert(l.setStretch(a, 4, 0.f) && l.stretchAt(a, 4) == kMinStretch);
+        assert(!l.setStretch(a, 4, NAN) && !l.setStretch(99, 4, 1.f) && !l.setStretch(a, 40, 1.f));
+        // arrastar a ponta estica e roda
+        assert(l.poseStretch(a, 6, 0, 150));
+        w = l.pose(6);
+        assert(std::fabs(w[0].x1) < 0.5f && std::fabs(w[0].y1 - 150.f) < 0.5f && std::fabs(l.stretchAt(a, 6) - 1.5f) < 1e-3f);
+        // IK usa o comprimento esticado: alvo a 250 (alcance 150+... ) é atingido só com o stretch
+        assert(l.setStretch(a, 7, 2.f) && l.setStretch(b, 7, 1.f));
+        assert(l.solveTwoBoneIK(b, 7, 250, 100, 1));
+        w = l.pose(7);
+        assert(std::hypot(w[1].x1 - 250.f, w[1].y1 - 100.f) < 0.6f);
+        // persistência: o stretch volta igual; texto antigo (K sem coluna de escala) lê-se com escala 1
+        const std::string t = l.toText();
+        LayerRig r; assert(r.fromText(t)); assert(std::fabs(r.stretchAt(a, 7) - 2.f) < 1e-4f && r.toText() == t);
+        std::string legacy; { std::istringstream in(t); std::string ln; while (std::getline(in, ln)) { if (ln.rfind("K ", 0) == 0) ln.erase(ln.rfind(' ')); legacy += ln + "\n"; } }
+        LayerRig old; assert(old.fromText(legacy)); assert(old.stretchAt(a, 7) == 1.f && std::fabs(old.stretchAt(b, 7) - 1.f) < 1e-6f);
+        // skinning: o ponto na ponta acompanha o stretch; sem stretch o resultado é o antigo
+        LayerRig k2; k2.setFrameCount(4); const int c = k2.addBoneWorld(-1, "c", "", 0, 0, 100, 0);
+        assert(k2.setStretch(c, 2, 2.f));
+        std::vector<studio::mesh::P> rest{{100.f, 0.f}, {50.f, 10.f}}, out;
+        assert(studio::skin::pose(rest, k2.pose(-1, false), k2.pose(2), out));
+        assert(std::fabs(out[0].x - 200.f) < 1.f && std::fabs(out[1].x - 100.f) < 1.f && std::fabs(out[1].y - 10.f) < 0.5f);
     }
     std::puts("rig ok");
 }

@@ -41,7 +41,10 @@ struct Bone {
 struct WeightStamp { int bone = -1; float x = 0, y = 0, radius = 1, value = 1; };
 
 /** Keyframe de um osso. [ease] decide a curva até ao keyframe seguinte: 0 linear, 1 suave, 2 parado (hold), 3 entrada lenta, 4 saída lenta. */
-struct Key { float rot = 0, tx = 0, ty = 0; int ease = 0; };
+/** Pose local de um osso num keyframe: rotação, deslocamento da base, curva de saída e escala do comprimento (stretch; 1 = repouso). */
+struct Key { float rot = 0, tx = 0, ty = 0; int ease = 0; float sc = 1.f; };
+inline constexpr float kMinStretch = 0.2f, kMaxStretch = 4.f;
+inline float segLen(float x0, float y0, float x1, float y1) { return std::hypot(x1 - x0, y1 - y0); }
 
 /** Curva de interpolação (t em 0..1) para o modo [ease] do keyframe de partida. */
 inline float easeCurve(int ease, float t) {
@@ -197,8 +200,9 @@ public:
 
     bool setKey(int bone, int frame, const Key& k) {
         if (find(bone) == nullptr || frame < 0 || frame >= frames_ ||
-            !std::isfinite(k.rot) || !std::isfinite(k.tx) || !std::isfinite(k.ty)) return false;
-        keys_[bone][frame] = k;
+            !std::isfinite(k.rot) || !std::isfinite(k.tx) || !std::isfinite(k.ty) || !std::isfinite(k.sc)) return false;
+        Key c = k; c.sc = std::max(kMinStretch, std::min(kMaxStretch, c.sc));
+        keys_[bone][frame] = c;
         touch();
         return true;
     }
@@ -217,15 +221,16 @@ public:
         if (!end || end->parent == -1 || !end->parentAtTip || frame < 0 || frame >= frames_ || !std::isfinite(tx) || !std::isfinite(ty)) return false;
         const Bone* root = find(end->parent); if (!root) return false;
         const auto world = pose(frame);
-        const World* rw = nullptr; const World* pw = nullptr;
-        for (const auto& w : world) { if (w.id == root->id) rw=&w; if (w.id == root->parent) pw=&w; }
-        if (!rw || root->len < 1.f || end->len < 1.f) return false;
+        const World* rw = nullptr; const World* pw = nullptr; const World* ew = nullptr;
+        for (const auto& w : world) { if (w.id == root->id) rw=&w; if (w.id == root->parent) pw=&w; if (w.id == end->id) ew=&w; }
+        if (!rw || !ew || root->len < 1.f || end->len < 1.f) return false;
+        const float rl = segLen(rw->x0, rw->y0, rw->x1, rw->y1), el = segLen(ew->x0, ew->y0, ew->x1, ew->y1);
         const float dx=tx-rw->x0, dy=ty-rw->y0, raw=std::hypot(dx,dy);
         if (raw < 1e-4f) return false;
-        const float d=std::max(std::fabs(root->len-end->len)+0.001f,std::min(root->len+end->len-0.001f,raw));
+        const float d=std::max(std::fabs(rl-el)+0.001f,std::min(rl+el-0.001f,raw));
         const float target=std::atan2(dy,dx);
-        const float c1=std::max(-1.f,std::min(1.f,(root->len*root->len+d*d-end->len*end->len)/(2.f*root->len*d)));
-        const float c2=std::max(-1.f,std::min(1.f,(root->len*root->len+end->len*end->len-d*d)/(2.f*root->len*end->len)));
+        const float c1=std::max(-1.f,std::min(1.f,(rl*rl+d*d-el*el)/(2.f*rl*d)));
+        const float c2=std::max(-1.f,std::min(1.f,(rl*rl+el*el-d*d)/(2.f*rl*el)));
         const float sign=bendSign<0?-1.f:1.f, parentRot=pw?pw->rot:0.f;
         const float alpha=std::acos(c1), beta=std::acos(c2);
         Key rk=sample(root->id,frame);
@@ -270,7 +275,7 @@ public:
         for (size_t i = 0; i < n; ++i) { const World* w = at[chain[i]->id]; if (!w) return false; p[i + 1] = {w->x1, w->y1}; }
         std::vector<float> len(n);
         float reach = 0.f;
-        for (size_t i = 0; i < n; ++i) { len[i] = chain[i]->len; reach += len[i]; }
+        for (size_t i = 0; i < n; ++i) { { const World* w = at[chain[i]->id]; len[i] = segLen(w->x0, w->y0, w->x1, w->y1); } reach += len[i]; }
         const float bx = p[0].first, by = p[0].second;
         const float dx = tx - bx, dy = ty - by, dist = std::hypot(dx, dy);
         if (dist < 1e-4f) return false;
@@ -409,8 +414,9 @@ public:
             if (pi != at.end()) { const World& p = out[pi->second]; bx = b.parentAtTip ? p.x1 : p.x0; by = b.parentAtTip ? p.y1 : p.y0; base = p.rot; }
             w.x0 = bx + k.tx; w.y0 = by + k.ty;
             w.rot = base + b.rot + k.rot;
-            w.x1 = w.x0 + b.len * std::cos(w.rot);
-            w.y1 = w.y0 + b.len * std::sin(w.rot);
+            const float L = b.len * k.sc;
+            w.x1 = w.x0 + L * std::cos(w.rot);
+            w.y1 = w.y0 + L * std::sin(w.rot);
             at[b.id] = out.size();
             out.push_back(w);
         }
@@ -453,6 +459,29 @@ public:
         Key k = sample(bone, f);
         k.tx += dx; k.ty += dy;
         return setKey(bone, f, k);
+    }
+
+    /** Escala do comprimento do osso no frame [f] (interpolada). */
+    float stretchAt(int bone, int f) const { return sample(bone, f).sc; }
+    /** Define só a escala do comprimento (stretch) do osso no frame [f], mantendo o resto da pose. */
+    bool setStretch(int bone, int f, float sc) {
+        if (find(bone) == nullptr || f < 0 || f >= frames_ || !std::isfinite(sc)) return false;
+        Key k = sample(bone, f);
+        k.sc = sc;
+        return setKey(bone, f, k);
+    }
+    /** Estica o osso para a ponta chegar a (x,y) no frame [f] (a rotação segue o dedo; o comprimento vai de kMinStretch a kMaxStretch vezes o repouso). */
+    bool poseStretch(int bone, int f, float x, float y) {
+        const Bone* b = find(bone);
+        if (!b || b->len < 1.f || f < 0 || f >= frames_ || !std::isfinite(x) || !std::isfinite(y)) return false;
+        if (!poseDrag(bone, f, x, y)) return false;
+        for (const World& w : pose(f)) {
+            if (w.id != bone) continue;
+            Key k = sample(bone, f);
+            k.sc = std::hypot(x - w.x0, y - w.y0) / b->len;
+            return setKey(bone, f, k);
+        }
+        return false;
     }
 
     /** Bone sob (x,y) no frame [f]: [id, parte] (parte 2 = base de osso raiz, 1 = ponta, 0 = corpo), ou {-1,0}. [tol] = tolerância, mesma unidade de x,y. */
@@ -569,7 +598,7 @@ public:
         for (const auto& b : bones_)
             o << "B " << b.id << ' ' << b.parent << ' ' << b.rx << ' ' << b.ry << ' ' << b.rot << ' ' << b.len << ' ' << esc(b.name) << ' ' << esc(b.region) << ' ' << b.minRot << ' ' << b.maxRot << ' ' << b.influenceRadius << ' ' << (b.parentAtTip ? 1 : 0) << "\n";
         for (const auto& w : weights_) o << "W " << w.bone << ' ' << w.x << ' ' << w.y << ' ' << w.radius << ' ' << w.value << "\n";
-        for (const auto& [bone, tr] : keys_) for (const auto& [f, k] : tr) o << "K " << bone << ' ' << f << ' ' << k.rot << ' ' << k.tx << ' ' << k.ty << ' ' << k.ease << "\n";
+        for (const auto& [bone, tr] : keys_) for (const auto& [f, k] : tr) o << "K " << bone << ' ' << f << ' ' << k.rot << ' ' << k.tx << ' ' << k.ty << ' ' << k.ease << ' ' << k.sc << "\n";
         for (int f = 0; f < frames_; ++f) {
             if (mesh_[static_cast<size_t>(f)]) o << "M " << f << "\n";
             if (drawn_[static_cast<size_t>(f)]) o << "D " << f << "\n";
@@ -624,6 +653,7 @@ public:
                 int bone, f; Key k;
                 if (!(l >> bone >> f >> k.rot >> k.tx >> k.ty) || find(bone) == nullptr || f < 0 || f >= frames_) return fail();
                 if (v5 && (!(l >> k.ease) || k.ease < 0 || k.ease > 4)) return fail();
+                if (v5) { float sc; if (l >> sc) { if (!std::isfinite(sc)) return fail(); k.sc = std::max(kMinStretch, std::min(kMaxStretch, sc)); } }
                 keys_[bone][f] = k;
             } else if (tag == "M" || tag == "D") {
                 int f;
@@ -650,7 +680,7 @@ private:
         // quando um keyframe passa de +179° para -179° (ou vice-versa).
         const float deltaRot = std::remainder(hi->second.rot - lo->second.rot, kTau);
         return {lo->second.rot + deltaRot * t, lo->second.tx + (hi->second.tx - lo->second.tx) * t,
-                lo->second.ty + (hi->second.ty - lo->second.ty) * t};
+                lo->second.ty + (hi->second.ty - lo->second.ty) * t, 0, lo->second.sc + (hi->second.sc - lo->second.sc) * t};
     }
     const Bone* find(int id) const {
         for (const auto& b : bones_) if (b.id == id) return &b;
