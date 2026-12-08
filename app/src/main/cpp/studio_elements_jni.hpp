@@ -11,7 +11,7 @@
 
 SEFN(jlongArray, nSelectAt)(JNIEnv* env, jclass, jlongArray idsArray, jintArray offsetsArray,
                             jfloatArray xyArray, jfloatArray widthsArray,
-                            jfloat tapX, jfloat tapY, jfloat hitRadius, jfloat touchGap, jfloat ambiguityDelta) {
+                            jfloat tapX, jfloat tapY, jfloat hitRadius, jfloat touchGap, jfloat ambiguityDelta, jfloat visibleJoinScale) {
     auto empty = [&]() -> jlongArray {
         jlong values[6] = {0,0,0,0,0,0};
         jlongArray out = env->NewLongArray(6);
@@ -59,6 +59,7 @@ SEFN(jlongArray, nSelectAt)(JNIEnv* env, jclass, jlongArray idsArray, jintArray 
     cfg.hitRadius = hitRadius;
     cfg.touchGap = touchGap;
     cfg.ambiguityDelta = ambiguityDelta;
+    cfg.visibleJoinScale = visibleJoinScale;
     const auto result = studio::elements::selectAt(strokes, {tapX, tapY}, cfg);
 
     std::vector<jlong> values;
