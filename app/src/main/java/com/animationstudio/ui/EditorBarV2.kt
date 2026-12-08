@@ -300,7 +300,7 @@ private fun Layers2(
                 .clip(RoundedCornerShape(8.dp))
                 .clickable { if (!st.playing) st.edit { p -> p.insertFrameAt(p.frameCount) } },
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Default.Add, "Novo frame", tint = StudioColors.Ink, modifier = Modifier.size(StudioDims.Icon)) }
+        ) { Icon(Icons.Default.Add, if (rigged) "Nova pose" else "Novo frame", tint = StudioColors.Ink, modifier = Modifier.size(StudioDims.Icon)) }
     }
     Row(
         Modifier.fillMaxWidth().heightIn(max = rowH * 5).verticalScroll(vScroll),
@@ -345,7 +345,7 @@ private fun Layers2(
         Box(Modifier.weight(1f).onSizeChanged { viewport = it.width }.horizontalScroll(hScroll)) {
             Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                 rows.forEachIndexed { idx, l ->
-                    FrameRow2(st, l, sw, sh, cellH, cameraKeys, onFrameOptions, if (idx == 0) addCell else null)
+                    FrameRow2(st, l, sw, sh, cellH, cameraKeys, onFrameOptions, if (idx == 0) addCell else null, rigged)
                 }
             }
             if (!st.playing) {
@@ -383,6 +383,7 @@ private fun FrameRow2(
     cameraKeys: Set<Long>,
     onFrameOptions: (Int) -> Unit,
     trailing: (@Composable () -> Unit)?,
+    rigged: Boolean = false,
 ) {
     Row(Modifier.height(cellH), verticalAlignment = Alignment.CenterVertically) {
         st.project.frameIds.forEachIndexed { i, fid ->
