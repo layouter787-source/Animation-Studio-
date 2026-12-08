@@ -95,6 +95,9 @@ object NativeRig {
     @JvmStatic external fun nKeyAll(layer: Long, frame: Int): Int
     @JvmStatic external fun nCopyPose(layer: Long, src: Int, dst: Int): Int
     @JvmStatic external fun nSetEase(layer: Long, bone: Int, frame: Int, ease: Int): Boolean
+    @JvmStatic external fun nSetStretch(layer: Long, bone: Int, frame: Int, scale: Float): Boolean
+    @JvmStatic external fun nPoseStretch(layer: Long, bone: Int, frame: Int, x: Float, y: Float): Boolean
+    @JvmStatic external fun nStretchAt(layer: Long, bone: Int, frame: Int): Float
     @JvmStatic external fun nEaseAt(layer: Long, bone: Int, frame: Int): Int
     @JvmStatic external fun nKeyFrames(layer: Long, bone: Int): IntArray
     @JvmStatic external fun nRenameBone(layer: Long, bone: Int, name: ByteArray): Boolean

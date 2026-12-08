@@ -273,4 +273,24 @@ class NativeRigTest {
         assertTrue(hypot(moved!![0] - 190f, moved[1]) > 5f)
         NativeRig.nRemoveLayer(l)
     }
+
+    @Test fun stretchBridge() {
+        val l = 9040L
+        NativeRig.nRemoveLayer(l)
+        NativeRig.nSetFrames(l, 8)
+        val a = NativeRig.addBoneWorld(l, -1, "osso", 0f, 0f, 100f, 0f)
+        assertTrue(a > 0)
+        assertEquals(1f, NativeRig.nStretchAt(l, a, 3), 1e-6f)
+        assertTrue(NativeRig.nSetStretch(l, a, 3, 2f))
+        assertEquals(2f, NativeRig.nStretchAt(l, a, 3), 1e-6f)
+        assertEquals(200f, NativeRig.nPose(l, 3)[3], 1e-3f)
+        assertTrue(NativeRig.nSetStretch(l, a, 3, 50f))
+        assertEquals(4f, NativeRig.nStretchAt(l, a, 3), 1e-6f)
+        assertTrue(NativeRig.nPoseStretch(l, a, 5, 0f, 150f))
+        assertEquals(1.5f, NativeRig.nStretchAt(l, a, 5), 1e-3f)
+        val text = NativeRig.toText(l)
+        assertTrue(NativeRig.fromText(9041L, text))
+        assertEquals(1.5f, NativeRig.nStretchAt(9041L, a, 5), 1e-3f)
+        NativeRig.nRemoveLayer(l); NativeRig.nRemoveLayer(9041L)
+    }
 }

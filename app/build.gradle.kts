@@ -223,6 +223,32 @@ tasks.withType<Test>().configureEach {
     systemProperty("studio.native.path", layout.buildDirectory.file("host/libstudio_host.so").get().asFile.absolutePath)
 }
 
+// Testes C++ do motor de rigging (ossos, pesos, malha): compila e corre cada um no computador do CI. Falha o build se algum falhar.
+val testNativeCpp by tasks.registering {
+    val cpp = file("src/main/cpp")
+    val outDir = layout.buildDirectory.dir("host-tests")
+    inputs.files(fileTree(cpp) { include("studio_*.hpp", "tests/studio_rig_test.cpp", "tests/studio_skin_test.cpp", "tests/studio_mesh_test.cpp") })
+    outputs.dir(outDir)
+    doLast {
+        outDir.get().asFile.mkdirs()
+        for (name in listOf("studio_rig_test", "studio_skin_test", "studio_mesh_test")) {
+            val exe = outDir.get().file(name).asFile
+            val build = ProcessBuilder("g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-I..", "tests/$name.cpp", "-o", exe.absolutePath)
+                .directory(cpp).redirectErrorStream(true).start()
+            val buildLog = build.inputStream.bufferedReader().readText()
+            if (build.waitFor() != 0) throw GradleException("Falhou a compilar $name:\n$buildLog")
+            val run = ProcessBuilder(exe.absolutePath).redirectErrorStream(true).start()
+            val runLog = run.inputStream.bufferedReader().readText()
+            if (run.waitFor() != 0) throw GradleException("Teste C++ $name falhou:\n$runLog")
+            logger.lifecycle("C++ $name: ${runLog.trim().lines().lastOrNull() ?: "ok"}")
+        }
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(testNativeCpp)
+}
+
 tasks.named("preBuild") {
     dependsOn(generateLauncherIcon)
     dependsOn(copyAnimBrushPack)

@@ -29,8 +29,13 @@ inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>
     if (!nb) return false;
     std::map<int,const rig::Bone*> boneById;
     for (const auto& b:bones) boneById[b.id]=&b;
-    std::vector<float> cs(nb),sn(nb);
-    for(size_t b=0;b<nb;++b){const float a=cur[b].rot-restPose[b].rot;cs[b]=std::cos(a);sn[b]=std::sin(a);}
+    // Por osso: base de repouso (cr,sr), base atual (cc,sc) e escala do comprimento (stretch); com escala 1 é só uma rotação.
+    std::vector<float> cr(nb),sr(nb),cc(nb),sc(nb),st(nb);
+    for(size_t b=0;b<nb;++b){
+        cr[b]=std::cos(restPose[b].rot);sr[b]=std::sin(restPose[b].rot);cc[b]=std::cos(cur[b].rot);sc[b]=std::sin(cur[b].rot);
+        const float lr=std::hypot(restPose[b].x1-restPose[b].x0,restPose[b].y1-restPose[b].y0),lc=std::hypot(cur[b].x1-cur[b].x0,cur[b].y1-cur[b].y0);
+        st[b]=lr>1e-4f?std::max(0.05f,std::min(20.f,lc/lr)):1.f;
+    }
     out.resize(rest.size());
     // Osso de cada marca de peso, resolvido uma vez (antes era procurado para cada ponto).
     std::vector<int> stampBone(stamps.size(),-1);
@@ -74,8 +79,9 @@ inline bool pose(const std::vector<mesh::P>& rest, const std::vector<rig::World>
             const float w=weights[b]/total;
             if(w<=0.f)continue;
             const float dx=p.x-restPose[b].x0,dy=p.y-restPose[b].y0;
-            x+=w*(cur[b].x0+dx*cs[b]-dy*sn[b]);
-            y+=w*(cur[b].y0+dx*sn[b]+dy*cs[b]);
+            const float u=(dx*cr[b]+dy*sr[b])*st[b],v=-dx*sr[b]+dy*cr[b];
+            x+=w*(cur[b].x0+u*cc[b]-v*sc[b]);
+            y+=w*(cur[b].y0+u*sc[b]+v*cc[b]);
         }
         out[i]={x,y};
     }

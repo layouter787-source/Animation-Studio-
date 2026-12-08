@@ -227,6 +227,9 @@ RFN(jint, nCopyPose)(JNIEnv*, jclass, jlong layer, jint src, jint dst) { RLOCK; 
 RFN(jboolean, nSetEase)(JNIEnv*, jclass, jlong layer, jint bone, jint frame, jint ease) {
     RLOCK; return g_rig.layer(layer)->setEase(bone, frame, ease) ? JNI_TRUE : JNI_FALSE;
 }
+RFN(jboolean, nSetStretch)(JNIEnv*, jclass, jlong layer, jint bone, jint frame, jfloat sc) { RLOCK; return g_rig.layer(layer)->setStretch(bone, frame, sc) ? JNI_TRUE : JNI_FALSE; }
+RFN(jboolean, nPoseStretch)(JNIEnv*, jclass, jlong layer, jint bone, jint frame, jfloat x, jfloat y) { RLOCK; return g_rig.layer(layer)->poseStretch(bone, frame, x, y) ? JNI_TRUE : JNI_FALSE; }
+RFN(jfloat, nStretchAt)(JNIEnv*, jclass, jlong layer, jint bone, jint frame) { RLOCK; return g_rig.layer(layer)->stretchAt(bone, frame); }
 RFN(jint, nEaseAt)(JNIEnv*, jclass, jlong layer, jint bone, jint frame) { RLOCK; return g_rig.layer(layer)->easeAt(bone, frame); }
 RFN(jintArray, nKeyFrames)(JNIEnv* env, jclass, jlong layer, jint bone) {
     std::vector<jint> out;
