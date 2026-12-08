@@ -155,7 +155,7 @@ class NativeRigTest {
         assertEquals(movedTorso[1], bone(2, legRight)[1], 1e-3f)
 
         val saved = NativeRig.toText(layer)
-        assertTrue(saved.startsWith("RIG5\\n"))
+        assertTrue(saved.startsWith("RIG5\n"))
         assertTrue(NativeRig.fromText(9021L, saved))
         NativeRig.nRemoveLayer(layer)
         val restoredPose = NativeRig.nPose(9021L, 2)
@@ -197,7 +197,7 @@ class NativeRigTest {
         assertEquals(listOf(501L, 502L, 503L), NativeRig.nTargetStrokes(layer).toList())
         assertFalse(NativeRig.nSetTargetStrokes(layer, longArrayOf(501L, 501L)))
         val saved = NativeRig.toText(layer)
-        assertTrue(saved.startsWith("RIG5\\n"))
+        assertTrue(saved.startsWith("RIG5\n"))
         assertTrue(NativeRig.fromText(restoredLayer, saved))
         assertEquals(listOf(501L, 502L, 503L), NativeRig.nTargetStrokes(restoredLayer).toList())
         assertEquals(saved, NativeRig.toText(restoredLayer))
