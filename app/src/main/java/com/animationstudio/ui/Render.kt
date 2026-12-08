@@ -1444,14 +1444,19 @@ internal fun DrawScope.drawFrameLayers(
     for (l in project.layers) {
         if (!l.visible) continue
         if (kind != null && l.kind != kind) continue
-        val strokes = l.drawingAt(frameId)?.strokes ?: emptyList()
+        // Layers com rig vivo mostram, nos frames vazios, o desenho do bind deformado pelos ossos (ver RigArt).
+        val warp = RigArt.warpFor(project, l, frameId, sw.roundToInt(), sh.roundToInt())
+        val strokes = if (warp != null) warp.art else l.drawingAt(frameId)?.strokes ?: emptyList()
         val hasLive = live != null && l.id == liveLayerId
         if (strokes.isEmpty() && !hasLive) continue
         val paint = Paint()
         paint.alpha = l.opacityPercent / 100f
         drawContext.canvas.saveLayer(Rect(0f, 0f, sw, sh), paint)
         val cacheable = useCache && cleanZoom && strokes.isNotEmpty() && (selected == null || l.id != selLayerId)
-        if (cacheable) {
+        if (warp != null) {
+            val bmp = rasterFor(l.id, warp.bindFrameId, warp.art, sw.roundToInt(), sh.roundToInt()).bmp
+            drawWarpedRaster(bmp, warp, sw, sh, tint)
+        } else if (cacheable) {
             val r = rasterFor(l.id, frameId, strokes, sw.roundToInt(), sh.roundToInt())
             val filter = if (tint != null) ColorFilter.tint(tint, BlendMode.SrcIn) else null
             drawImage(
