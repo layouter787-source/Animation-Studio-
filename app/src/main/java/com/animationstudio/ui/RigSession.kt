@@ -104,13 +104,20 @@ internal class RigSession {
 
     fun open(st: EditorState, rigUi: RigUi) {
         layer = st.activeLayerId
-        val partNames = st.project.layers.filter { it.kind == LayerKind.DRAWING }.map { it.name }.toSet()
-        sharedCharacterRig = setOf(
+        val drawingLayersInProject = st.project.layers.filter { it.kind == LayerKind.DRAWING }
+        val partNames = drawingLayersInProject.map { it.name }.toSet()
+        val expectedBodyParts = setOf(
             "Cabeça", "Pescoço", "Tronco",
-            "Braço superior esquerdo", "Braço superior direito",
-            "Perna esquerda", "Perna direita",
-        ).all { it in partNames }
-        val drawingLayers = st.project.layers.filter { it.kind == LayerKind.DRAWING }.map { it.id }.toLongArray()
+            "Braço superior esquerdo", "Antebraço esquerdo", "Mão esquerda",
+            "Braço superior direito", "Antebraço direito", "Mão direita",
+            "Coxa esquerda", "Perna esquerda", "Pé esquerdo",
+            "Coxa direita", "Perna direita", "Pé direito",
+        )
+        // Reconhece o preset mesmo depois de algumas renomeações ou remoções,
+        // sem converter projetos antigos comuns com poucas camadas genéricas.
+        sharedCharacterRig = drawingLayersInProject.size >= 8 &&
+            expectedBodyParts.count { it in partNames } >= 5
+        val drawingLayers = drawingLayersInProject.map { it.id }.toLongArray()
         if (sharedCharacterRig) {
             val hadLocalSkeleton = NativeRig.nHasBones(layer)
             for (drawingLayer in drawingLayers) {
