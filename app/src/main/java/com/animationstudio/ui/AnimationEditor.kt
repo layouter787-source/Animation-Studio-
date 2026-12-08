@@ -106,7 +106,6 @@ import com.animationstudio.domain.CameraTrack
 import com.animationstudio.domain.ImageData
 import com.animationstudio.domain.Lasso
 import com.animationstudio.domain.NativeRig
-import com.animationstudio.domain.RigPolicy
 import com.animationstudio.domain.LayerKind
 import com.animationstudio.domain.PlayMode
 import com.animationstudio.domain.Point
@@ -226,7 +225,7 @@ private suspend fun persist(store: ProjectStore, meta: ProjectMeta, fps: Int, pr
 /** Ossos e keyframes dos layers de desenho que têm ossos (texto do motor C++). */
 private fun rigTexts(project: Project): Map<Long, String> {
     val out = LinkedHashMap<Long, String>()
-    for (l in project.layers) if (NativeRig.nHasBones(l.id)) out[l.id] = NativeRig.toText(l.id)
+    for (l in project.layers) if (NativeRig.nHasBones(l.id)) out[l.id] = RigArt.withBind(l.id, NativeRig.toText(l.id))
     return out
 }
 
@@ -311,19 +310,28 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     val mesh = remember { MeshSession() }
     val rigUi = rememberRigUi(st)
     val rig = remember { RigSession() }
-    // Projeto de rigging: os frames novos continuam o desenho do anterior. Os ossos guardados voltam ao abrir.
-    DisposableEffect(meta.type) {
-        RigPolicy.holdAll = meta.type == ProjectType.RIGGED
-        onDispose { RigPolicy.holdAll = false }
-    }
+    // Rig vivo (ver RigArt): o estado do motor é global, por isso limpa-se ao abrir e ao fechar o projeto; os ossos guardados voltam ao abrir.
+    var rigLoaded by remember(meta.id) { mutableStateOf(false) }
+    DisposableEffect(meta.id) { onDispose { RigArt.clearAll(st.project) } }
     LaunchedEffect(meta.id) {
         val saved = withContext(Dispatchers.IO) { store.loadRig(meta.id) }
-        if (saved.isNotEmpty()) {
-            withContext(Dispatchers.Default) { for ((id, t) in saved) NativeRig.fromText(id, t) }
-            rigUi.rev++
+        withContext(Dispatchers.Default) {
+            RigArt.clearAll(st.project)
+            for ((id, t) in saved) NativeRig.fromText(id, RigArt.splitBind(id, t))
+            for (l in st.project.layers) RigArt.ensureBind(st.project, l)
+        }
+        rigLoaded = true
+        rigUi.rev++
+    }
+    // Se o frame de bind for apagado, o primeiro frame com desenho passa a ser o bind.
+    LaunchedEffect(st.project.frameIds) {
+        for (l in st.project.layers) {
+            val b = RigArt.bindOf(l.id)
+            if (b != null && b !in st.project.frameIds) { RigArt.clear(l.id); RigArt.ensureBind(st.project, l) }
         }
     }
     LaunchedEffect(rigUi.rev) {
+        if (!rigLoaded) return@LaunchedEffect
         delay(400)
         withContext(Dispatchers.IO) { try { store.saveRig(meta.id, rigTexts(st.project)) } catch (e: Exception) { } }
     }
@@ -915,7 +923,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 drawCircle(StudioColors.Accent, hr, Offset(rh.x, rh.y), style = Stroke(width = 2f / v.scale))
                             }
                             if (previewMatrix == null && mesh.active) drawMeshOverlay(mesh, v.scale)
-                            if (previewMatrix == null && rig.active) drawRigOverlay(rig, v.scale, st.project.currentFrame)
+                            if (previewMatrix == null && rig.active) drawRigOverlay(rig, v.scale, RigArt.poseIndex(rig.layer, st.project), st.project.frameCount, RigArt.bindIndex(rig.layer, st.project))
                             if (previewMatrix == null && sel.mask != null) {
                                 drawPath(selPath, Color.Black, style = Stroke(width = 2.5f / v.scale))
                                 drawPath(selPath, Color.White, style = Stroke(width = 1.2f / v.scale, pathEffect = dash))
@@ -1255,14 +1263,14 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             Box(
                 Modifier.fillMaxSize().padding(top = if (tablet) 64.dp else 64.dp + (if (!barBottom) barDp else 0.dp), bottom = if (barBottom) barDp else 0.dp),
                 contentAlignment = if (!tablet && !st.toolsRight) Alignment.CenterEnd else Alignment.CenterStart,
-            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { MeshPanel(mesh) { toast(it) } } }
+            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { MeshPanel(mesh) } }
         }
         if (rig.active) {
             // Painel do rigging: no mesmo sítio que o da malha.
             Box(
                 Modifier.fillMaxSize().padding(top = if (tablet) 64.dp else 64.dp + (if (!barBottom) barDp else 0.dp), bottom = if (barBottom) barDp else 0.dp),
                 contentAlignment = if (!tablet && !st.toolsRight) Alignment.CenterEnd else Alignment.CenterStart,
-            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st, onDeform = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH, quick = true) { toast(it) } }) { toast(it) } } }
+            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st) { toast(it) } } }
         }
         if (tablet) {
             // Painel da seleção (laço): flutua à esquerda, por cima da folha e acima da barra de baixo; entra e sai suavemente.
