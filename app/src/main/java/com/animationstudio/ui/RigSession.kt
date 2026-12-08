@@ -159,10 +159,17 @@ internal class RigSession {
     private fun bump(rigUi: RigUi) { version++; rigUi.rev++ }
 
     /** Sincroniza o esqueleto ativo para as camadas de desenho sem misturar pesos/alvos locais. */
+    private fun sharedLayerIds(st: EditorState): LongArray =
+        st.project.layers.filter { it.kind == LayerKind.DRAWING }.map { it.id }.toLongArray()
+
     private fun syncSharedStructure(st: EditorState) {
         if (!sharedCharacterRig) return
-        val targets = st.project.layers.filter { it.kind == LayerKind.DRAWING }.map { it.id }.toLongArray()
-        NativeRig.nSyncStructure(layer, targets)
+        NativeRig.nSyncStructure(layer, sharedLayerIds(st))
+    }
+
+    private fun syncSharedPoseFrame(st: EditorState, frame: Int) {
+        if (!sharedCharacterRig) return
+        NativeRig.nSyncPoseAtFrame(layer, sharedLayerIds(st), frame)
     }
 
     fun syncShared(st: EditorState, rigUi: RigUi) {
@@ -353,7 +360,8 @@ internal class RigSession {
     fun toggleBranchAnchor() { parentCandidateAtTip = !parentCandidateAtTip }
 
     fun move(p: Point, st: EditorState, rigUi: RigUi) {
-        var sharedChanged = false
+        var sharedPoseChanged = false
+        var sharedStructureChanged = false
         if (tool == RigTool.WEIGHT) {
             weightCursor = p
             if (selected >= 0 && lastP != p) {
@@ -364,7 +372,7 @@ internal class RigSession {
             lastP = p
         } else if (tool == RigTool.BONE && dragHandleSide != 0) {
             if (dragBone >= 0 && NativeRig.nSetBendyHandleFromPoint(layer, dragBone, dragHandleSide, st.project.currentFrame, p.x, p.y)) {
-                version++; rigUi.rev++; sharedChanged = true
+                version++; rigUi.rev++; sharedStructureChanged = true
             }
         } else if (tool == RigTool.IK) {
             if (!placingPoleTarget && dragBone >= 0 &&
@@ -372,7 +380,7 @@ internal class RigSession {
                     layer, dragBone, st.project.currentFrame, p.x, p.y, bendSign,
                     ikChainLength, ikIterations, ikInfluence
                 )) {
-                version++; rigUi.rev++; sharedChanged = true
+                version++; rigUi.rev++; sharedPoseChanged = true
             }
         } else if (tool == RigTool.POSE) {
             if (dragBone >= 0) {
@@ -380,16 +388,17 @@ internal class RigSession {
                 if (dragMode == 2) {
                     val lp = lastP
                     if (lp != null && NativeRig.nPoseShift(layer, dragBone, f, p.x - lp.x, p.y - lp.y)) {
-                        version++; rigUi.rev++; sharedChanged = true
+                        version++; rigUi.rev++; sharedPoseChanged = true
                     }
                     lastP = p
                 } else if (NativeRig.nPoseDrag(layer, dragBone, f, p.x, p.y)) {
-                    version++; rigUi.rev++; sharedChanged = true
+                    version++; rigUi.rev++; sharedPoseChanged = true
                 }
             }
         } else if (dragFrom != null) dragTo = p
 
-        if (sharedChanged) syncSharedStructure(st)
+        if (sharedPoseChanged) syncSharedPoseFrame(st, st.project.currentFrame)
+        else if (sharedStructureChanged) syncSharedStructure(st)
     }
 
     suspend fun up(p: Point, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
@@ -406,7 +415,7 @@ internal class RigSession {
             dragHandleSide=0;dragBone=-1;lastP=null;syncSharedStructure(st);bump(rigUi);return
         }
         if (tool == RigTool.POSE || tool == RigTool.WEIGHT || tool == RigTool.IK) {
-            if (dragBone >= 0 && tool != RigTool.WEIGHT) syncSharedStructure(st)
+            if (dragBone >= 0 && tool != RigTool.WEIGHT) syncSharedPoseFrame(st, st.project.currentFrame)
             if (dragBone >= 0 || tool == RigTool.WEIGHT) bump(rigUi)
             dragBone = -1
             lastP = null
@@ -494,7 +503,7 @@ internal class RigSession {
 
     fun removeKey(st: EditorState, rigUi: RigUi) {
         if (selected >= 0 && NativeRig.nRemoveKey(layer, selected, st.project.currentFrame)) {
-            syncSharedStructure(st)
+            syncSharedPoseFrame(st, st.project.currentFrame)
             bump(rigUi)
         }
     }
@@ -508,7 +517,7 @@ internal class RigSession {
             NativeRig.nPoseDrag(layer, pose[i].toInt(), f, pose[i + 3], pose[i + 4])
             i += 5
         }
-        syncSharedStructure(st)
+        syncSharedPoseFrame(st, f)
         bump(rigUi)
     }
 

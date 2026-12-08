@@ -37,6 +37,16 @@ RFN(jboolean, nSyncStructure)(JNIEnv* env, jclass, jlong source, jlongArray targ
     RLOCK;
     return g_rig.syncStructure(source, targets) ? JNI_TRUE : JNI_FALSE;
 }
+RFN(jboolean, nSyncPoseAtFrame)(JNIEnv* env, jclass, jlong source, jlongArray targetArray, jint frame) {
+    if (targetArray == nullptr) return JNI_FALSE;
+    const jsize count = env->GetArrayLength(targetArray);
+    if (count < 0 || count > 10000) return JNI_FALSE;
+    std::vector<jlong> raw(static_cast<size_t>(count));
+    if (count > 0) env->GetLongArrayRegion(targetArray, 0, count, raw.data());
+    std::vector<int64_t> targets(raw.begin(), raw.end());
+    RLOCK;
+    return g_rig.syncPoseAtFrame(source, targets, frame) ? JNI_TRUE : JNI_FALSE;
+}
 RFN(jint, nAddBone)(JNIEnv* env, jclass, jlong layer, jint parent, jbyteArray name, jbyteArray region, jfloat rx, jfloat ry, jfloat rot, jfloat len) {
     const std::string n = utf8(env, name), r = utf8(env, region);
     RLOCK;

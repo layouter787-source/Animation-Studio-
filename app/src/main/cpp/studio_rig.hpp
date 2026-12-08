@@ -193,6 +193,38 @@ public:
         touch();
     }
 
+    /** Sincroniza apenas as chaves de [frame], preservando os restantes frames e os dados locais. */
+    bool copyPoseAtFrameFrom(const LayerRig& source, int frame) {
+        if (frame < 0 || frame >= source.frames_) return false;
+        if (frames_ != source.frames_) setFrameCount(source.frames_);
+        bool changed = false;
+        for (auto it = keys_.begin(); it != keys_.end();) {
+            const auto sourceTrack = source.keys_.find(it->first);
+            const bool hasSourceKey = sourceTrack != source.keys_.end() &&
+                                      sourceTrack->second.find(frame) != sourceTrack->second.end();
+            if (!hasSourceKey) changed = it->second.erase(frame) > 0 || changed;
+            if (it->second.empty()) it = keys_.erase(it);
+            else ++it;
+        }
+        for (const auto& [boneId, sourceTrack] : source.keys_) {
+            if (find(boneId) == nullptr) continue;
+            const auto sourceKey = sourceTrack.find(frame);
+            if (sourceKey == sourceTrack.end()) continue;
+            auto& destinationTrack = keys_[boneId];
+            const auto destinationKey = destinationTrack.find(frame);
+            const Key& value = sourceKey->second;
+            if (destinationKey == destinationTrack.end() ||
+                destinationKey->second.rot != value.rot ||
+                destinationKey->second.tx != value.tx ||
+                destinationKey->second.ty != value.ty) {
+                destinationTrack[frame] = value;
+                changed = true;
+            }
+        }
+        if (changed) touch();
+        return changed;
+    }
+
     const std::vector<Bone>& bones() const { return bones_; }
     const std::vector<WeightStamp>& weightStamps() const { return weights_; }
 
@@ -980,6 +1012,16 @@ public:
         }
         return true;
     }
+    bool syncPoseAtFrame(int64_t sourceId, const std::vector<int64_t>& targetIds, int frame) {
+        LayerRig* source = layer(sourceId, false);
+        if (source == nullptr || frame < 0 || frame >= source->frameCount()) return false;
+        for (int64_t targetId : targetIds) {
+            if (targetId <= 0 || targetId == sourceId) continue;
+            layer(targetId)->copyPoseAtFrameFrom(*source, frame);
+        }
+        return true;
+    }
+
     std::mutex& mutex() { return mu_; }
 
     std::vector<std::pair<int64_t, Detection>> detectVisible(int64_t active, const std::vector<int64_t>& visible) {

@@ -630,6 +630,19 @@ int main() {
         assert(manager.layer(3, false)->bones().size() == 2);
         assert(manager.layer(2, false)->targetStrokeIds() == std::vector<int64_t>({302}));
         assert(manager.layer(3, false)->targetStrokeIds() == std::vector<int64_t>({303}));
+        // Sincronização incremental: atualiza a pose deste frame, preservando as chaves dos outros frames.
+        assert(manager.layer(1, false)->setKey(root, 5, {0.7f, 2.f, 3.f}));
+        assert(manager.layer(2, false)->setKey(root, 5, {-0.3f, -2.f, -3.f}));
+        assert(manager.layer(2, false)->setKey(root, 8, {0.2f, 1.f, 1.f}));
+        assert(manager.syncPoseAtFrame(1, {1, 2, 3}, 5));
+        assert(manager.layer(2, false)->hasKey(root, 5));
+        assert(manager.layer(3, false)->hasKey(root, 5));
+        assert(manager.layer(2, false)->hasKey(root, 8));
+        const auto masterPose = manager.layer(1, false)->pose(5);
+        const auto partPose = manager.layer(2, false)->pose(5);
+        assert(masterPose.size() == partPose.size());
+        assert(std::fabs(masterPose[0].x1 - partPose[0].x1) < 1e-5f);
+        assert(std::fabs(masterPose[0].y1 - partPose[0].y1) < 1e-5f);
     }
 
     // Rig avançado: limites, hierarquia, reordenação e IK de dois segmentos.
