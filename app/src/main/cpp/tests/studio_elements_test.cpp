@@ -59,6 +59,30 @@ int main() {
         assert(r.found && r.strokeIds.size()==1);
     }
 
+    // No rigging, pontas grossas que se sobrepõem visualmente são reconhecidas
+    // como um só elemento, mesmo com uma pequena folga entre as centerlines.
+    {
+        std::vector<StrokeView> s{
+            line(50, {{0,0},{0,50}}, 40.f),
+            line(51, {{10,0},{10,-50}}, 40.f)
+        };
+        Config rigConfig{24.f, 1.f, 3.f, 0.4f};
+        auto r = selectAt(s, {0,20}, rigConfig);
+        assert(r.found && !r.ambiguous);
+        assert((r.strokeIds == std::vector<int64_t>{50,51}));
+    }
+
+    // Traços finos de personagens vizinhos continuam separados no modo rigging.
+    {
+        std::vector<StrokeView> s{
+            line(60, {{0,0},{0,40}}, 4.f),
+            line(61, {{9,0},{9,40}}, 4.f)
+        };
+        Config rigConfig{24.f, 1.f, 3.f, 0.4f};
+        auto r = selectAt(s, {0,20}, rigConfig);
+        assert(r.found && !r.ambiguous && r.strokeIds.size() == 1);
+    }
+
     // Cruzamento no interior de dois traços não cria uma ligação implícita.
     {
         std::vector<StrokeView> s{
