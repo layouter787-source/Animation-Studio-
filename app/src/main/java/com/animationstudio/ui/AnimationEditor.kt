@@ -318,11 +318,11 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         onDispose { RigPolicy.holdAll = false; rig.close() }
     }
     // Num projeto riggado o painel abre logo. Ao mudar de parte/camada, o rig ativo acompanha a camada.
-    LaunchedEffect(isRiggedProject, st.activeLayerId) {
+    LaunchedEffect(isRiggedProject, meta.id) {
         if (isRiggedProject) rig.open(st, rigUi)
     }
-    LaunchedEffect(isRiggedProject, st.activeLayerId, st.project.frameCount) {
-        if (isRiggedProject) NativeRig.nSetFrames(st.activeLayerId, st.project.frameCount)
+    LaunchedEffect(isRiggedProject, st.activeLayerId, st.project.frameCount, rig.active) {
+        if (isRiggedProject && rig.active) NativeRig.nSetFrames(st.activeLayerId, st.project.frameCount)
     }
     LaunchedEffect(meta.id) {
         val saved = withContext(Dispatchers.IO) { store.loadRig(meta.id) }
@@ -650,7 +650,13 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     }
 
     BackHandler { if (mesh.active) mesh.cancel() else if (rig.active) rig.close() else close() }
-    LaunchedEffect(st.activeLayerId) { if (rig.active && rig.layer != st.activeLayerId) rig.close() }
+    // Ao trocar de peça durante o rigging, muda para o rig daquela camada. Em modo de desenho,
+    // mantém o rig fechado até o utilizador voltar a tocar no alternador.
+    LaunchedEffect(st.activeLayerId) {
+        if (rig.active && rig.layer != st.activeLayerId) {
+            if (isRiggedProject) rig.open(st, rigUi) else rig.close()
+        }
+    }
 
     // Se o frame muda com a malha aberta, a deformação fica fixa no frame onde começou e a malha fecha.
     LaunchedEffect(st.project.currentFrame) {
@@ -1223,6 +1229,13 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 .padding(horizontal = 8.dp, vertical = 8.dp + (if (!barBottom) barDp else 0.dp)),
                             menuAlignEnd = !st.toolsRight,
                         )
+                    } else if (isRiggedProject && !tablet && !cameraMode) {
+                        RigWorkspaceButton(
+                            active = rig.active,
+                            onToggle = { if (rig.active) rig.close() else rig.open(st, rigUi) },
+                            modifier = Modifier.align(if (st.toolsRight) Alignment.TopStart else Alignment.TopEnd)
+                                .padding(horizontal = 8.dp, vertical = 8.dp + (if (!barBottom) barDp else 0.dp)),
+                        )
                     }
                     // Câmara: painel por cima da folha, fora das barras.
                     if (cameraMode) {
@@ -1298,6 +1311,12 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                     onMesh = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH) { toast(it) } },
                     onRig = { sel.clear(); sidePanel = null; rig.open(st, rigUi) },
                     onExit = { if (mesh.active) mesh.cancel() else rig.close() },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                )
+            } else {
+                RigWorkspaceButton(
+                    active = rig.active,
+                    onToggle = { if (rig.active) rig.close() else rig.open(st, rigUi) },
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
                 )
             }

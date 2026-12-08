@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -474,6 +475,27 @@ internal class RigSession {
     }
 }
 
+/** Alterna entre o painel exclusivo de rigging e o modo normal de desenho do projeto. */
+@Composable
+internal fun RigWorkspaceButton(active: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(10.dp)
+    val tint = if (active) Color.White else StudioColors.Ink
+    Box(
+        modifier.size(48.dp).clip(shape)
+            .background(if (active) StudioColors.Accent else StudioColors.Surface)
+            .border(1.dp, if (active) StudioColors.Accent else StudioColors.Outline, shape)
+            .clickable(onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Default.AccountTree,
+            if (active) "Sair do rigging e desenhar" else "Entrar no rigging",
+            tint = tint,
+            modifier = Modifier.size(22.dp),
+        )
+    }
+}
+
 /** Ossos: cada osso é uma linha com a articulação à esquerda e a ponta (alça) à direita. */
 internal fun DrawScope.drawRigOverlay(r: RigSession, scale: Float, frame: Int) {
     @Suppress("UNUSED_VARIABLE")
@@ -673,7 +695,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
             Text(if (locked) "RIGGING WORKSPACE" else "Rigging", style = StudioType.Caption.copy(color = StudioColors.Accent), modifier = Modifier.weight(1f))
-            if (locked) RigBtn("ATIVO", enabled = false) {} else RigBtn("Fechar") { r.close() }
+            RigBtn(if (locked) "DESENHAR" else "Fechar") { r.close() }
         }
         if (locked) {
             val activeName = st.project.layers.firstOrNull { it.id == r.layer }?.name ?: "Camada"
