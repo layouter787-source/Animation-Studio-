@@ -891,19 +891,6 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
             modifier = wide,
         )
 
-        val instruction = when (r.tool) {
-            RigTool.BONE -> when {
-                r.handleEditMode -> "Arraste as alças circulares para ajustar a curvatura."
-                r.selected >= 0 -> "Arraste para criar outro osso ligado."
-                r.selectedStrokeIds.isEmpty() -> "Arraste diretamente sobre o desenho: o personagem será reconhecido automaticamente e o primeiro osso será criado."
-                else -> "Arraste sobre o personagem para criar outro osso ligado." 
-            }
-            RigTool.POSE -> "Arraste a ponta ou a base do osso para ajustar a pose."
-            RigTool.IK -> if(r.settingPoleTarget) "Toque na folha para indicar o lado da dobra." else "Arraste a ponta do último osso. A cadeia pode incluir todos os ancestrais ou um comprimento definido."
-            RigTool.WEIGHT -> "Ferramenta de pesos."
-        }
-        Text(instruction, style = StudioType.Caption, modifier = wide)
-
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Apagar osso", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(st, rigUi) }
             RigBtn("Limpar pose", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
