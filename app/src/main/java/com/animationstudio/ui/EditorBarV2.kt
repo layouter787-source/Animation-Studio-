@@ -182,6 +182,7 @@ internal fun StudioBottomBar(
     onLayerOptions: (Layer) -> Unit,
     onMoveLayer: (Long, Int) -> Unit,
     onFrameOptions: (Int) -> Unit,
+    rigged: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val gap = StudioDims.Gap
@@ -202,12 +203,12 @@ internal fun StudioBottomBar(
         ) {
             ToolCell(width = NameW2, onClick = onLayerMenu) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("CAMADAS", style = StudioType.Label.copy(fontSize = 9.sp, color = it), maxLines = 1)
+                    Text(if (rigged) "PARTES" else "CAMADAS", style = StudioType.Label.copy(fontSize = 9.sp, color = it), maxLines = 1)
                     Icon(Icons.Default.Add, "Adicionar camada", tint = it, modifier = Modifier.size(12.dp))
                 }
             }
             ToolCell(width = 64.dp, onClick = {}) {
-                Text("FRAME ${cur + 1}/$count", style = StudioType.Label.copy(fontSize = 9.sp, color = it), maxLines = 1)
+                Text("${if (rigged) "POSE" else "FRAME"} ${cur + 1}/$count", style = StudioType.Label.copy(fontSize = 9.sp, color = it), maxLines = 1)
             }
             ToolCell(width = 46.dp, onClick = onFps) {
                 Text("$fps fps", style = StudioType.Label.copy(fontSize = 9.sp, color = it), maxLines = 1)
@@ -218,16 +219,18 @@ internal fun StudioBottomBar(
             }
             ToolCell(enabled = cur < count - 1 && idle, onClick = { st.go(1) }) { TriangleGlyph(it, false, ic) }
 
-            ToolCell(onClick = { if (idle) st.edit { p -> p.duplicateCurrentFrame() } }) {
-                Icon(Icons.Default.ControlPointDuplicate, "Duplicar frame", tint = it, modifier = ic)
+            if (!rigged) {
+                ToolCell(onClick = { if (idle) st.edit { p -> p.duplicateCurrentFrame() } }) {
+                    Icon(Icons.Default.ControlPointDuplicate, "Duplicar frame", tint = it, modifier = ic)
+                }
+                ToolCell(onClick = { st.clip = st.project.frameClip(st.project.currentFrame) }) {
+                    Icon(Icons.Default.ContentCopy, "Copiar frame", tint = it, modifier = ic)
+                }
+                ToolCell(enabled = st.clip != null && idle, onClick = {
+                    val c = st.clip
+                    if (c != null && idle) st.edit { p -> p.insertFrameAt(p.currentFrame + 1, c) }
+                }) { Icon(Icons.Default.ContentPaste, "Colar frame", tint = it, modifier = ic) }
             }
-            ToolCell(onClick = { st.clip = st.project.frameClip(st.project.currentFrame) }) {
-                Icon(Icons.Default.ContentCopy, "Copiar frame", tint = it, modifier = ic)
-            }
-            ToolCell(enabled = st.clip != null && idle, onClick = {
-                val c = st.clip
-                if (c != null && idle) st.edit { p -> p.insertFrameAt(p.currentFrame + 1, c) }
-            }) { Icon(Icons.Default.ContentPaste, "Colar frame", tint = it, modifier = ic) }
             ToolCell(onClick = { if (idle) st.edit { p -> p.insertFrameAt(p.currentFrame) } }) { FrameAddGlyph(it, true, ic) }
             ToolCell(onClick = { if (idle) st.edit { p -> p.insertFrameAt(p.currentFrame + 1) } }) { FrameAddGlyph(it, false, ic) }
 
@@ -247,7 +250,7 @@ internal fun StudioBottomBar(
             ToolCell(selected = st.tool == Tool.LASSO, onClick = { onToolTap(Tool.LASSO) }) { LassoGlyph(it, ic) }
             InkSwatch(st, onColor, onSwatchDrag, onSwatchDrop, onSwatchCancel)
         }
-        Layers2(st, sw, sh, expanded, cameraKeys, onLayerOptions, onMoveLayer, onFrameOptions)
+        Layers2(st, sw, sh, expanded, cameraKeys, onLayerOptions, onMoveLayer, onFrameOptions, rigged)
     }
 }
 
@@ -261,6 +264,7 @@ private fun Layers2(
     onLayerOptions: (Layer) -> Unit,
     onMoveLayer: (Long, Int) -> Unit,
     onFrameOptions: (Int) -> Unit,
+    rigged: Boolean = false,
 ) {
     val all = st.project.layers.asReversed()
     val rows = if (expanded) all else all.take(2)
@@ -387,7 +391,7 @@ private fun FrameRow2(
             val shape = RoundedCornerShape(8.dp)
             Box(
                 Modifier.padding(horizontal = 1.5.dp).size(width = FrameW2, height = cellH).clip(shape)
-                    .background(if (strokes != null) Color.White else StudioColors.Surface2)
+                    .background(if (rigged) StudioColors.Surface2 else if (strokes != null) Color.White else StudioColors.Surface2)
                     .border(if (isCurrent) 2.dp else 1.dp, if (isCurrent) StudioColors.Accent else StudioColors.Outline, shape)
                     .clickable {
                         if (isCurrent) {
@@ -399,7 +403,10 @@ private fun FrameRow2(
                         }
                     },
             ) {
-                if (strokes != null) {
+                if (rigged) {
+                    Text("P${i + 1}", style = StudioType.Caption.copy(color = if (isCurrent) StudioColors.Accent else StudioColors.InkDim),
+                        modifier = Modifier.align(Alignment.Center))
+                } else if (strokes != null) {
                     Canvas(Modifier.fillMaxSize()) { drawThumbnail(strokes, sw.toFloat(), sh.toFloat()) }
                 }
                 if (fid in cameraKeys) {

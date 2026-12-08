@@ -169,6 +169,7 @@ internal fun TopBar(
     modifier: Modifier = Modifier,
     cameraActive: Boolean = false,
     cameraKeys: Set<Long> = emptySet(),
+    rigged: Boolean = false,
 ) {
     val gap = StudioDims.Gap
     Row(
@@ -181,7 +182,7 @@ internal fun TopBar(
             ToolCell(onClick = onMenu) { MenuGlyph(it, Modifier.size(StudioDims.Icon)) }
             ToolCell(onClick = onLayerMenu) { Icon(Icons.Default.MoreVert, "Camada, cenário e onion", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
         }
-        TopBarLayers(st, sw, sh, expanded, onLayerOptions, onMoveLayer, onFrameOptions, cameraKeys, Modifier.weight(1f, fill = false))
+        TopBarLayers(st, sw, sh, expanded, onLayerOptions, onMoveLayer, onFrameOptions, cameraKeys, Modifier.weight(1f, fill = false), rigged)
         Column(verticalArrangement = Arrangement.spacedBy(gap)) {
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 ToolCell(selected = cameraActive, onClick = onCamera) { Icon(Icons.Default.Videocam, "Câmara", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
@@ -216,6 +217,7 @@ private fun TopBarLayers(
     onFrameOptions: (Int) -> Unit,
     cameraKeys: Set<Long>,
     modifier: Modifier,
+    rigged: Boolean = false,
 ) {
     val all = st.project.layers.asReversed()
     val rows = if (expanded) all else all.take(2)
@@ -326,7 +328,7 @@ private fun TopBarLayers(
             Box(Modifier.horizontalScroll(hScroll)) {
                 Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                     rows.forEachIndexed { idx, l ->
-                        FrameRow(st, l, idx, sw, sh, cellH, cameraKeys, onFrameOptions, dragFrom, dragRow, padPx, onLift, onDragTo, onDrop, onCancel)
+                        FrameRow(st, l, idx, sw, sh, cellH, cameraKeys, onFrameOptions, dragFrom, dragRow, padPx, onLift, onDragTo, onDrop, onCancel, rigged)
                     }
                 }
                 if (!st.playing && dragFrom < 0) {
@@ -390,6 +392,7 @@ private fun FrameRow(
     onDragTo: (Float) -> Unit,
     onDrop: () -> Unit,
     onCancel: () -> Unit,
+    rigged: Boolean = false,
 ) {
     val stepPx = with(LocalDensity.current) { (FrameW + 3.dp).toPx() }
     Row(Modifier.height(cellH), verticalAlignment = Alignment.CenterVertically) {
@@ -401,7 +404,7 @@ private fun FrameRow(
             Box(
                 Modifier.padding(horizontal = 1.5.dp).size(width = FrameW, height = cellH).clip(shape)
                     .graphicsLayer { alpha = if (lifted) 0.3f else 1f }
-                    .background(if (strokes != null) Color.White else StudioColors.Surface2)
+                    .background(if (rigged) StudioColors.Surface2 else if (strokes != null) Color.White else StudioColors.Surface2)
                     .border(if (isCurrent) 2.dp else 1.dp, if (isCurrent) StudioColors.Accent else StudioColors.Outline, shape)
                     // isCurrent entra na chave: sem isso o toque lia o valor de quando o frame foi criado e as opções nunca abriam.
                     .pointerInput(i, l.id, isCurrent) {
@@ -424,7 +427,10 @@ private fun FrameRow(
                         )
                     },
             ) {
-                if (strokes != null) {
+                if (rigged) {
+                    Text("P${i + 1}", style = StudioType.Caption.copy(color = if (isCurrent) StudioColors.Accent else StudioColors.InkDim),
+                        modifier = Modifier.align(Alignment.Center))
+                } else if (strokes != null) {
                     Canvas(Modifier.fillMaxSize()) { drawThumbnail(strokes, sw.toFloat(), sh.toFloat()) }
                 }
                 if (fid in cameraKeys) {
@@ -446,12 +452,13 @@ internal fun LayerMenuDialog(
     onDuplicate: () -> Unit,
     onOnion: () -> Unit,
     onDismiss: () -> Unit,
+    rigged: Boolean = false,
 ) {
-    StudioDialog("Camadas", onDismiss) {
-        LayerMenuLine("Adicionar camada", onLayer)
+    StudioDialog(if (rigged) "Partes do personagem" else "Camadas", onDismiss) {
+        LayerMenuLine(if (rigged) "Adicionar parte do corpo" else "Adicionar camada", onLayer)
         LayerMenuLine("Adicionar cenário", onScenery)
-        LayerMenuLine("Duplicar a camada ativa", onDuplicate)
-        LayerMenuLine("Configurar onion", onOnion)
+        LayerMenuLine(if (rigged) "Duplicar parte ativa" else "Duplicar a camada ativa", onDuplicate)
+        if (!rigged) LayerMenuLine("Configurar onion", onOnion)
     }
 }
 
@@ -557,6 +564,7 @@ internal fun ToolPanel(
     onSwatchDrag: (Offset) -> Unit,
     onSwatchDrop: (Offset) -> Unit,
     onSwatchCancel: () -> Unit,
+    rigged: Boolean = false,
 ) {
     val gap = StudioDims.Gap
     Column(Modifier.padding(6.dp)) {
@@ -579,7 +587,7 @@ internal fun ToolPanel(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 ToolCell(width = StudioDims.PanelCell, selected = st.tool == Tool.LASSO, onClick = { onToolTap(Tool.LASSO) }) { LassoGlyph(it, Modifier.size(StudioDims.Icon)) }
-                ToolCell(width = StudioDims.PanelCell, onClick = onAddFrame) { Icon(Icons.Default.Add, "Novo frame", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
+                ToolCell(width = StudioDims.PanelCell, onClick = onAddFrame) { Icon(Icons.Default.Add, if (rigged) "Nova pose" else "Novo frame", tint = it, modifier = Modifier.size(StudioDims.Icon)) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 ToolCell(width = StudioDims.PanelCell, enabled = st.history.canUndo && !st.playing, onClick = { st.undo() }) { Icon(Icons.Default.Undo, "Desfazer", tint = it, modifier = Modifier.size(StudioDims.Icon)) }

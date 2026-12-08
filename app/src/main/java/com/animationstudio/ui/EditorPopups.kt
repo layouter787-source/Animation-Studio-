@@ -244,6 +244,7 @@ internal fun FrameActionsDialog(
     onPasteRight: () -> Unit,
     onDuplicate: () -> Unit,
     onDismiss: () -> Unit,
+    rigged: Boolean = false,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -251,16 +252,23 @@ internal fun FrameActionsDialog(
             modifier = Modifier.border(1.dp, StudioColors.Outline, RoundedCornerShape(16.dp)),
         ) {
             Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("FRAME ${index + 1}", style = StudioType.Caption, modifier = Modifier.padding(bottom = 4.dp))
+                Text("${if (rigged) "POSE" else "FRAME"} ${index + 1}", style = StudioType.Caption, modifier = Modifier.padding(bottom = 4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    ActionButton("Colar", canPaste, onPasteLeft) { FrameActionGlyph(it, toRight = false, paste = true) }
-                    ActionButton("Novo", true, onNewLeft) { FrameActionGlyph(it, toRight = false, paste = false) }
-                    ActionButton("Copiar", true, onCopy) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.ContentCopy, null, tint = it, modifier = Modifier.size(22.dp)) }
-                    ActionButton("PNG", true, onPng) { Text("PNG", style = StudioType.Label.copy(color = it, fontSize = 12.sp), modifier = Modifier.size(width = 26.dp, height = 22.dp)) }
-                    ActionButton("Duplicar", true, onDuplicate) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.ContentCopy, null, tint = it, modifier = Modifier.size(22.dp)) }
-                    ActionButton("Apagar", canDelete, onDelete) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Delete, null, tint = it, modifier = Modifier.size(22.dp)) }
-                    ActionButton("Novo", true, onNewRight) { FrameActionGlyph(it, toRight = true, paste = false) }
-                    ActionButton("Colar", canPaste, onPasteRight) { FrameActionGlyph(it, toRight = true, paste = true) }
+                    if (rigged) {
+                        ActionButton("Nova", true, onNewLeft) { FrameActionGlyph(it, toRight = false, paste = false) }
+                        ActionButton("PNG", true, onPng) { Text("PNG", style = StudioType.Label.copy(color = it, fontSize = 12.sp), modifier = Modifier.size(width = 26.dp, height = 22.dp)) }
+                        ActionButton("Apagar", canDelete, onDelete) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Delete, null, tint = it, modifier = Modifier.size(22.dp)) }
+                        ActionButton("Nova", true, onNewRight) { FrameActionGlyph(it, toRight = true, paste = false) }
+                    } else {
+                        ActionButton("Colar", canPaste, onPasteLeft) { FrameActionGlyph(it, toRight = false, paste = true) }
+                        ActionButton("Novo", true, onNewLeft) { FrameActionGlyph(it, toRight = false, paste = false) }
+                        ActionButton("Copiar", true, onCopy) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.ContentCopy, null, tint = it, modifier = Modifier.size(22.dp)) }
+                        ActionButton("PNG", true, onPng) { Text("PNG", style = StudioType.Label.copy(color = it, fontSize = 12.sp), modifier = Modifier.size(width = 26.dp, height = 22.dp)) }
+                        ActionButton("Duplicar", true, onDuplicate) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.ContentCopy, null, tint = it, modifier = Modifier.size(22.dp)) }
+                        ActionButton("Apagar", canDelete, onDelete) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Delete, null, tint = it, modifier = Modifier.size(22.dp)) }
+                        ActionButton("Novo", true, onNewRight) { FrameActionGlyph(it, toRight = true, paste = false) }
+                        ActionButton("Colar", canPaste, onPasteRight) { FrameActionGlyph(it, toRight = true, paste = true) }
+                    }
                 }
             }
         }

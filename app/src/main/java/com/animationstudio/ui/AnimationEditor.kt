@@ -311,10 +311,18 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     val mesh = remember { MeshSession() }
     val rigUi = rememberRigUi(st)
     val rig = remember { RigSession() }
+    val isRiggedProject = meta.type == ProjectType.RIGGED
     // Projeto de rigging: os frames novos continuam o desenho do anterior. Os ossos guardados voltam ao abrir.
     DisposableEffect(meta.type) {
-        RigPolicy.holdAll = meta.type == ProjectType.RIGGED
-        onDispose { RigPolicy.holdAll = false }
+        RigPolicy.holdAll = isRiggedProject
+        onDispose { RigPolicy.holdAll = false; rig.close() }
+    }
+    // Num projeto riggado o painel abre logo. Ao mudar de parte/camada, o rig ativo acompanha a camada.
+    LaunchedEffect(isRiggedProject, st.activeLayerId) {
+        if (isRiggedProject) rig.open(st, rigUi)
+    }
+    LaunchedEffect(isRiggedProject, st.activeLayerId, st.project.frameCount) {
+        if (isRiggedProject) NativeRig.nSetFrames(st.activeLayerId, st.project.frameCount)
     }
     LaunchedEffect(meta.id) {
         val saved = withContext(Dispatchers.IO) { store.loadRig(meta.id) }
@@ -808,7 +816,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                         val dash = PathEffect.dashPathEffect(floatArrayOf(10f / v.scale, 6f / v.scale))
                         val drawWorld: DrawScope.() -> Unit = {
                             drawFrameLayers(proj, fid, sw, sh, LayerKind.SCENERY, null, true, live, st.activeLayerId)
-                            if (st.onionOn && !st.playing && previewMatrix == null) {
+                            if (st.onionOn && !isRiggedProject && !st.playing && previewMatrix == null) {
                                 val cur = proj.currentFrame
                                 for (k in st.onionBefore downTo 1) {
                                     val i = cur - k
@@ -1205,7 +1213,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                         )
                     }
                     // Telemóvel: botão único de Malha/Rigging num canto livre (o oposto ao das ferramentas), longe da régua.
-                    if (!tablet && !cameraMode) {
+                    if (!isRiggedProject && !tablet && !cameraMode) {
                         MeshRigButton(
                             meshActive = mesh.active, rigActive = rig.active, rigLabel = rigUi.label(), rigColor = Color(rigUi.color),
                             onMesh = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH) { toast(it) } },
@@ -1269,7 +1277,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             Box(
                 Modifier.fillMaxSize().padding(top = if (tablet) 64.dp else 64.dp + (if (!barBottom) barDp else 0.dp), bottom = if (barBottom) barDp else 0.dp),
                 contentAlignment = if (!tablet && !st.toolsRight) Alignment.CenterEnd else Alignment.CenterStart,
-            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st) { toast(it) } } }
+            ) { Box(Modifier.padding(horizontal = 6.dp).verticalScroll(rememberScrollState())) { RigPanel(rig, rigUi, st, locked = isRiggedProject) { toast(it) } } }
         }
         if (tablet) {
             // Painel da seleção (laço): flutua à esquerda, por cima da folha e acima da barra de baixo; entra e sai suavemente.
@@ -1284,16 +1292,19 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             FloatingCell(Modifier.align(Alignment.TopCenter).padding(8.dp), onClick = { st.view = fitFree(sw, sh) }) {
                 Icon(Icons.Default.FitScreen, "Centrar a folha", tint = it, modifier = Modifier.size(StudioDims.Icon))
             }
-            MeshRigButton(
-                meshActive = mesh.active, rigActive = rig.active, rigLabel = rigUi.label(), rigColor = Color(rigUi.color),
-                onMesh = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH) { toast(it) } },
-                onRig = { sel.clear(); sidePanel = null; rig.open(st, rigUi) },
-                onExit = { if (mesh.active) mesh.cancel() else rig.close() },
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-            )
+            if (!isRiggedProject) {
+                MeshRigButton(
+                    meshActive = mesh.active, rigActive = rig.active, rigLabel = rigUi.label(), rigColor = Color(rigUi.color),
+                    onMesh = { rig.close(); sel.clear(); sidePanel = null; mesh.begin(st, scope, sheetW, sheetH) { toast(it) } },
+                    onRig = { sel.clear(); sidePanel = null; rig.open(st, rigUi) },
+                    onExit = { if (mesh.active) mesh.cancel() else rig.close() },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                )
+            }
             StudioBottomBar(
                 st = st, sw = sheetW, sh = sheetH, fps = fps, expanded = expanded,
                 cameraActive = cameraMode, cameraKeys = camera.keys.keys,
+                rigged = isRiggedProject,
                 onLayerMenu = { dialog = EditorDialog.AddLayer },
                 onFps = { dialog = EditorDialog.FpsEdit },
                 onCamera = toggleCamera,
@@ -1330,6 +1341,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                     modifier = Modifier.onSizeChanged { topBarHeightPx = it.height },
                     cameraActive = cameraMode,
                     cameraKeys = camera.keys.keys,
+                    rigged = isRiggedProject,
                 )
                 // Pega para mover a barra: na ponta direita, a meio da altura, sobre a linha da borda.
                 val barTotal = topBarHeightPx + with(density) { barPad.toPx() * 2f }
@@ -1372,6 +1384,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                         st = st,
                         onToolTap = onToolTap, onToolLibrary = onToolLibrary, onToolSettings = onToolSettings,
                         onAddFrame = { st.edit { p -> p.insertFrameAt(p.currentFrame + 1) } },
+                        rigged = isRiggedProject,
                         onPlayLong = { dialog = EditorDialog.FpsEdit },
                         onColor = { dialog = EditorDialog.ColorPicker(it) },
                         onSwatchDrag = { dragPos = it },
@@ -1450,7 +1463,16 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             onDismiss = { dialog = null },
         )
         EditorDialog.AddLayer -> LayerMenuDialog(
-            onLayer = { st.addLayer(LayerKind.DRAWING); dialog = null },
+            rigged = isRiggedProject,
+            onLayer = {
+                if (isRiggedProject) {
+                    val id = st.project.nextId
+                    val partNumber = st.project.layers.count { it.kind == LayerKind.DRAWING } + 1
+                    st.edit { it.addLayer(LayerKind.DRAWING).renameLayer(id, "Parte $partNumber") }
+                    st.activeLayerId = id
+                } else st.addLayer(LayerKind.DRAWING)
+                dialog = null
+            },
             onScenery = { st.addLayer(LayerKind.SCENERY); dialog = null },
             onDuplicate = { st.duplicateLayer(st.activeLayerId); dialog = null },
             onOnion = { dialog = EditorDialog.Onion },
@@ -1481,6 +1503,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             val i = d.index
             FrameActionsDialog(
                 index = i, canPaste = st.clip != null, canDelete = st.project.frameCount > 1,
+                rigged = isRiggedProject,
                 onPasteLeft = { st.edit { p -> p.insertFrameAt(i, st.clip ?: emptyMap()) }; dialog = null },
                 onNewLeft = { st.edit { p -> p.insertFrameAt(i) }; dialog = null },
                 onCopy = { st.clip = st.project.frameClip(i); dialog = null },

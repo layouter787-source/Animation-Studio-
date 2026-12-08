@@ -181,7 +181,7 @@ private fun StudioApp(store: ProjectStore, onProjectOpened: () -> Unit) {
                 onCreate = { name, fps, w, h, type ->
                     val now = System.currentTimeMillis()
                     val meta = ProjectMeta(UUID.randomUUID().toString(), name, fps, w, h, now, now, type)
-                    val project = Project.initial()
+                    val project = if (type == ProjectType.RIGGED) Project.initialRigged() else Project.initial()
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
                             try { store.save(meta, project); true } catch (e: Exception) { false }
@@ -269,7 +269,7 @@ private fun HomeScreen(store: ProjectStore, onNew: () -> Unit, onOpen: (String) 
             }
             Spacer(Modifier.height(12.dp))
             Text("Animation Studio", style = StudioType.Title.copy(fontSize = 22.sp))
-            Text("ANIMAÇÃO 2D FRAME A FRAME", style = StudioType.Caption)
+            Text("ANIMAÇÃO 2D · FRAME A FRAME E RIGGING", style = StudioType.Caption)
             Spacer(Modifier.height(18.dp))
             Button(onClick = onNew, modifier = Modifier.fillMaxWidth(0.85f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
                 Icon(Icons.Default.Add, null)
@@ -344,10 +344,10 @@ private fun NewProjectScreen(onCancel: () -> Unit, onCreate: (String, Int, Int, 
                     fps, { fps = it.filter { c -> c.isDigit() }.take(3) }, label = { Text("FPS (1–120)") }, singleLine = true,
                     isError = fpsV == null || fpsV !in 1..120, keyboardOptions = number, modifier = Modifier.fillMaxWidth()
                 )
-                Text("TIPO DE ANIMAÇÃO", style = StudioType.Caption)
+                Text("PRESET DE ANIMAÇÃO", style = StudioType.Caption)
                 for ((t, title, desc) in listOf(
-                    Triple(ProjectType.TRADITIONAL, "Tradicional", "Frame a frame: cada frame é um desenho novo."),
-                    Triple(ProjectType.RIGGED, "Rigging", "Ossos: o desenho continua em todos os frames e a pose dos ossos move-o."),
+                    Triple(ProjectType.TRADITIONAL, "Tradicional · Frame a frame", "Cada frame contém um desenho independente. Ideal para animação desenhada à mão."),
+                    Triple(ProjectType.RIGGED, "Rigging 2D · Personagem articulado", "Cria camadas para as partes do corpo. Desenha cada peça uma vez, cria ossos e anima poses com IK e keyframes."),
                 )) {
                     val selected = type == t
                     val shape = RoundedCornerShape(10.dp)

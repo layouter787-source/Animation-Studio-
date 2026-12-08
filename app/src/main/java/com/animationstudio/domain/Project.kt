@@ -166,6 +166,27 @@ class Project private constructor(internal val handle: Long) {
 
         /** Um frame, um cenário (por baixo) e uma camada de desenho (por cima). */
         fun initial(): Project = Project(NativeStudio.nInitial())
+
+        /**
+         * Preset de rigging 2D por peças: cada parte do corpo começa numa camada própria.
+         * O motor atual associa o rig à camada ativa, permitindo criar ossos e pesos por peça.
+         */
+        fun initialRigged(): Project {
+            var project = initial()
+            project = project.renameLayer(2L, "Esboço")
+            val parts = listOf(
+                "Pé direito", "Perna direita", "Coxa direita",
+                "Pé esquerdo", "Perna esquerda", "Coxa esquerda",
+                "Mão direita", "Antebraço direito", "Braço direito",
+                "Mão esquerda", "Antebraço esquerdo", "Braço esquerdo",
+                "Cabeça", "Pescoço", "Tronco",
+            )
+            for (part in parts) {
+                val layerId = project.nextId
+                project = project.addLayer(LayerKind.DRAWING).renameLayer(layerId, part)
+            }
+            return project
+        }
     }
 }
 

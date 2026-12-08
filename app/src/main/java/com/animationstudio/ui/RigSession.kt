@@ -639,7 +639,7 @@ private fun RigBtn(label: String, modifier: Modifier = Modifier, selected: Boole
 
 /** Painel simples de rigging: seleção do elemento, ossos, pose e IK. */
 @Composable
-internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (String) -> Unit) {
+internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Boolean = false, toast: (String) -> Unit) {
     val gap = StudioDims.Gap
     val wide = Modifier.width(StudioDims.PanelWidth + 40.dp)
     var tutorialOpen by remember { mutableStateOf(false) }
@@ -663,7 +663,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         "Enquadrar com a câmara" to "Ativa o modo Câmara para ajustar posição, zoom e rotação do enquadramento. Cria keyframes de câmara para movimentos de plano.",
         "Exportar" to "Usa Exportar sequência para imagens ou Exportar vídeo para gerar uma pré-visualização final. Confirma FPS e resolução antes de exportar."
     )
-    val lessons = if (tutorialTrack == 0) rigLessons else animationLessons
+    val lessons = if (locked || tutorialTrack == 0) rigLessons else animationLessons
     tutorialStep = tutorialStep.coerceIn(0, lessons.lastIndex)
 
     Column(
@@ -672,8 +672,13 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
         verticalArrangement = Arrangement.spacedBy(gap),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
-            Text("Rigging", style = StudioType.Caption.copy(color = StudioColors.Accent), modifier = Modifier.weight(1f))
-            RigBtn("Fechar") { r.close() }
+            Text(if (locked) "RIGGING WORKSPACE" else "Rigging", style = StudioType.Caption.copy(color = StudioColors.Accent), modifier = Modifier.weight(1f))
+            if (locked) RigBtn("ATIVO", enabled = false) {} else RigBtn("Fechar") { r.close() }
+        }
+        if (locked) {
+            val activeName = st.project.layers.firstOrNull { it.id == r.layer }?.name ?: "Camada"
+            Text(activeName.uppercase(), style = StudioType.Label.copy(color = StudioColors.InkDim), modifier = wide)
+            Text("Cada peça do personagem fica numa camada própria. Desenha a peça na camada ativa e cria aqui os seus ossos, pesos e poses.", style = StudioType.Caption, modifier = wide)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Ossos", Modifier.weight(1f), selected = r.tool == RigTool.BONE) { r.selectTool(RigTool.BONE, rigUi) }
@@ -855,7 +860,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("GUIA INTERATIVO", style = StudioType.Caption.copy(color = StudioColors.Accent))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!locked) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     RigBtn("Rigging", Modifier.weight(1f), selected = tutorialTrack == 0) {
                         tutorialTrack = 0; tutorialStep = 0
                     }
