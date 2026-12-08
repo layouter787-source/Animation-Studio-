@@ -128,13 +128,11 @@ internal class MeshSession {
     private var rendering = false
     private var again = false
     private var counter = 0
-    private var autoPose = false
-    private var toaster: ((String) -> Unit)? = null
 
     // ---- entrada e saída ----
 
     /** Levanta o desenho da camada ativa (frame atual) e abre a malha, já gerada com o espaçamento atual. */
-    fun begin(state: EditorState, sc: CoroutineScope, sw: Int, sh: Int, quick: Boolean = false, toast: (String) -> Unit) {
+    fun begin(state: EditorState, sc: CoroutineScope, sw: Int, sh: Int, toast: (String) -> Unit) {
         if (active || busy) return
         val layer = state.project.layers.firstOrNull { it.id == state.activeLayerId }
         if (layer == null || !layer.visible || layer.kind != LayerKind.DRAWING) {
@@ -178,8 +176,6 @@ internal class MeshSession {
             state.edit { it.addStroke(lid, prep.eraser) }
             state.beginFloating(img, lid)
             NativeMesh.nClear(key)
-            toaster = toast
-            autoPose = quick
             active = true
             tool = MeshTool.SMUDGE
             hasMesh = false
@@ -255,37 +251,7 @@ internal class MeshSession {
             hasMesh = n > 0
             refresh()
             busy = false
-            if (autoPose) {
-                // "Deformar este frame": malha automática + pose dos ossos + aplicar, num só passo.
-                autoPose = false
-                val ok = hasMesh && withContext(Dispatchers.Default) { NativeMesh.nSkin(key, frameIndex) }
-                if (ok) {
-                    refresh()
-                    apply()
-                } else {
-                    toaster?.invoke(if (hasMesh) "Crie ossos no Rigging primeiro" else "Não foi possível gerar a malha")
-                    cancel()
-                }
-                return@launch
-            }
             requestRender()
-        }
-    }
-
-    /** Skinning: a malha toma a pose que os ossos do layer têm no frame onde a sessão começou (ver Rigging). */
-    fun poseFromBones(toast: (String) -> Unit) {
-        val sc = scope ?: return
-        if (!active || busy) return
-        if (!hasMesh) { toast("Gere a malha primeiro"); return }
-        busy = true
-        sc.launch {
-            val ok = withContext(Dispatchers.Default) { NativeMesh.nSkin(key, frameIndex) }
-            if (!ok) toast("Crie ossos no Rigging primeiro")
-            else {
-                refresh()
-                requestRender()
-            }
-            busy = false
         }
     }
 
@@ -544,7 +510,7 @@ private fun MeshSlider(label: String, value: Float, range: ClosedFloatingPointRa
 
 /** Painel da malha: ferramentas (Desenhar, Esfumar, Cortar), Gerar malha, espaçamento, tamanho, força, Repor, Cancelar e Aplicar. */
 @Composable
-internal fun MeshPanel(m: MeshSession, toast: (String) -> Unit) {
+internal fun MeshPanel(m: MeshSession) {
     val gap = StudioDims.Gap
     Column(
         Modifier.width(StudioDims.PanelWidth + 56.dp).studioCard(12.dp).padding(StudioDims.Pad),
@@ -558,7 +524,6 @@ internal fun MeshPanel(m: MeshSession, toast: (String) -> Unit) {
             MeshButton("Cortar", Modifier.weight(1f), selected = m.tool == MeshTool.CUT) { m.tool = MeshTool.CUT }
         }
         MeshButton("Gerar malha", Modifier.width(StudioDims.PanelWidth + 40.dp), enabled = !m.busy) { m.generate() }
-        MeshButton("Pose dos ossos", Modifier.width(StudioDims.PanelWidth + 40.dp), enabled = m.hasMesh && !m.busy) { m.poseFromBones(toast) }
         MeshSlider("ESPAÇAMENTO", m.spacing, 10f..80f, "${m.spacing.toInt()}") { m.spacing = it }
         if (m.tool == MeshTool.SMUDGE) {
             MeshSlider("TAMANHO", m.radius, 15f..250f, "${m.radius.toInt()}") { m.radius = it }
@@ -614,10 +579,20 @@ internal fun rememberRigUi(st: EditorState): RigUi {
     val frames = st.project.frameCount
     val forced = ui.overrides[layerId] ?: -1
     val rev = ui.rev
-    LaunchedEffect(layerId, frames, forced, rev) {
+    val project = st.project
+    LaunchedEffect(layerId, frames, forced, rev, project) {
         val d = withContext(Dispatchers.Default) {
             NativeRig.nSetFrames(layerId, frames)
             NativeRig.nSetOverride(layerId, forced)
+            // Rig vivo: o motor híbrido precisa de saber qual é o frame de bind e que frames têm desenho próprio (à mão).
+            val layer = project.layers.firstOrNull { it.id == layerId }
+            if (layer != null && NativeRig.nHasBones(layerId)) {
+                val bind = RigArt.bindIndex(layerId, project)
+                NativeRig.nSetBind(layerId, bind)
+                for ((i, fid) in project.frameIds.withIndex()) {
+                    NativeRig.nMarkDrawn(layerId, i, i != bind && !layer.drawingAt(fid)?.strokes.isNullOrEmpty())
+                }
+            }
             NativeRig.detect(layerId)
         }
         ui.mode = d.mode
