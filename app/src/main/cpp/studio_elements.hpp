@@ -24,6 +24,7 @@ struct Config {
     float hitRadius = 24.f;       // distância máxima para tocar num traço
     float touchGap = 1.f;         // tolerância de ligação entre pontas/articulações
     float ambiguityDelta = 3.f;   // empate entre dois elementos diferentes
+    float visibleJoinScale = 0.f;  // 0 = estrito; >0 liga pontas com sobreposição visual
 };
 struct Selection {
     bool found = false;
@@ -115,7 +116,9 @@ inline Selection selectAt(const std::vector<StrokeView>& strokes, Point tap, con
                           const OwnershipMap* ownership = nullptr) {
     Selection out;
     if (strokes.empty() || !std::isfinite(tap.x) || !std::isfinite(tap.y) ||
-        !std::isfinite(cfg.hitRadius) || cfg.hitRadius <= 0.f) return out;
+        !std::isfinite(cfg.hitRadius) || cfg.hitRadius <= 0.f ||
+        !std::isfinite(cfg.touchGap) || !std::isfinite(cfg.ambiguityDelta) ||
+        !std::isfinite(cfg.visibleJoinScale) || cfg.visibleJoinScale < 0.f || cfg.visibleJoinScale > 1.f) return out;
 
     const size_t n = strokes.size();
     std::vector<Bounds> boxes(n);
@@ -132,18 +135,30 @@ inline Selection selectAt(const std::vector<StrokeView>& strokes, Point tap, con
     }
 
     // Sweep simples por caixas: evita comparar geometria de traços espacialmente distantes.
+    // A margem máxima é só um limite de pesquisa; a ligação real usa a largura
+    // do par de traços, para não fundir strokes finos de personagens vizinhos.
+    float broadGap = std::max(cfg.touchGap, 0.5f);
+    if (cfg.visibleJoinScale > 0.f) {
+        float widest = 0.f;
+        for (const auto& stroke : strokes) widest = std::max(widest, stroke.width);
+        broadGap = std::max(broadGap, widest * cfg.visibleJoinScale);
+    }
     std::vector<size_t> order(n);
     std::iota(order.begin(), order.end(), size_t{0});
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return boxes[a].minX < boxes[b].minX; });
 
     DisjointSet groups(n);
-    const float broadGap = std::max(cfg.touchGap, 0.5f);
     for (size_t oi = 0; oi < n; ++oi) {
         const size_t i = order[oi];
         for (size_t oj = oi + 1; oj < n; ++oj) {
             const size_t j = order[oj];
-            // Espessura não amplia a tolerância topológica: dois traços apenas próximos não devem fundir personagens.
-            const float linkGap = broadGap;
+            // Na seleção normal, touchGap permanece estrito. O rigging pode
+            // incluir a sobreposição visual das pontas, mas nunca liga cruzamentos
+            // no interior dos traços nem ignora a distância entre as extremidades.
+            const float visibleGap = cfg.visibleJoinScale > 0.f
+                ? 0.5f * (strokes[i].width + strokes[j].width) * cfg.visibleJoinScale
+                : 0.f;
+            const float linkGap = std::max({cfg.touchGap, 0.5f, visibleGap});
             if (boxes[j].minX > boxes[i].maxX + linkGap) break;
             if (boxes[j].minY > boxes[i].maxY + linkGap || boxes[j].maxY < boxes[i].minY - linkGap) continue;
 
