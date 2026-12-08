@@ -174,11 +174,12 @@ class Project private constructor(internal val handle: Long) {
             var project = initial()
             project = project.renameLayer(2L, "Esboço")
             val parts = listOf(
-                "Cabeça", "Pescoço", "Tronco",
+                "Cabeça", "Pescoço",
                 "Braço superior esquerdo", "Antebraço esquerdo", "Mão esquerda",
                 "Braço superior direito", "Antebraço direito", "Mão direita",
                 "Coxa esquerda", "Perna esquerda", "Pé esquerdo",
                 "Coxa direita", "Perna direita", "Pé direito",
+                "Tronco",
             )
             for (part in parts) {
                 val layerId = project.nextId

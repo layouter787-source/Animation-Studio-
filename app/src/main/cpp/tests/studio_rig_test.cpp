@@ -603,6 +603,7 @@ int main() {
         partA.addBone(-1, "old1", "", 0, 0, 0, 10);
         partA.addBone(-1, "old2", "", 0, 0, 0, 10);
         partA.addBone(-1, "old3", "", 0, 0, 0, 10);
+        assert(partA.paintWeight(1, 20, 30, 32, 0.55f));
         assert(partA.paintWeight(3, 50, 50, 32, 0.8f));
         partA.copySharedStructureFrom(source);
         partB.copySharedStructureFrom(source);
@@ -610,7 +611,10 @@ int main() {
         assert(partA.keyCount() == 2 && partB.keyCount() == 2);
         assert(partA.targetStrokeIds() == std::vector<int64_t>({101, 102}));
         assert(partB.targetStrokeIds() == std::vector<int64_t>({201}));
-        assert(partA.weightStamps().empty() && partB.weightStamps().empty());
+        assert(partA.weightStamps().size() == 1); // peso local do osso global 1 é preservado
+        assert(partA.weightStamps()[0].bone == 1);
+        assert(std::fabs(partA.weightStamps()[0].value - 0.55f) < 1e-6f);
+        assert(partB.weightStamps().empty());
         const auto poseA = partA.pose(4);
         const auto poseB = partB.pose(4);
         assert(poseA.size() == poseB.size());
