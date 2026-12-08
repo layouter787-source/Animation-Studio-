@@ -322,7 +322,12 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         if (isRiggedProject) rig.open(st, rigUi)
     }
     LaunchedEffect(isRiggedProject, st.activeLayerId, st.project.frameCount, rig.active) {
-        if (isRiggedProject && rig.active) NativeRig.nSetFrames(st.activeLayerId, st.project.frameCount)
+        if (isRiggedProject && rig.active) {
+            // Todas as peças partilham a mesma timeline: cada layer precisa da mesma contagem de poses.
+            st.project.layers.filter { it.kind == LayerKind.DRAWING }.forEach { layer ->
+                NativeRig.nSetFrames(layer.id, st.project.frameCount)
+            }
+        }
     }
     LaunchedEffect(meta.id) {
         val saved = withContext(Dispatchers.IO) { store.loadRig(meta.id) }
