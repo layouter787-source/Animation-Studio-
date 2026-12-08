@@ -42,6 +42,7 @@ object NativeSmartElements {
         hitRadius: Float,
         touchGap: Float,
         ambiguityDelta: Float,
+        visibleJoinScale: Float,
     ): LongArray
 
     fun selectAt(
@@ -50,6 +51,7 @@ object NativeSmartElements {
         hitRadius: Float = 24f,
         touchGap: Float = 1f,
         ambiguityDelta: Float = 3f,
+        visibleJoinScale: Float = 0f,
     ): SmartElementSelectionResult {
         if (strokes.isEmpty()) return SmartElementSelectionResult(false, false, 0f, 0, 0, emptyList())
         val ids = LongArray(strokes.size)
@@ -77,7 +79,7 @@ object NativeSmartElements {
         }
         offsets[strokes.size] = pointCursor
 
-        val raw = nSelectAt(ids, offsets, xy, widths, tap.x, tap.y, hitRadius, touchGap, ambiguityDelta)
+        val raw = nSelectAt(ids, offsets, xy, widths, tap.x, tap.y, hitRadius, touchGap, ambiguityDelta, visibleJoinScale)
         if (raw.size < 6) return SmartElementSelectionResult(false, false, 0f, 0, 0, emptyList())
         val count = raw[5].toInt().coerceIn(0, raw.size - 6)
         return SmartElementSelectionResult(
