@@ -72,6 +72,7 @@ internal class RigSession {
     var selectionAmbiguous by mutableStateOf(false)
     var version by mutableIntStateOf(0)
     var layer = 0L
+    var sharedCharacterRig by mutableStateOf(false)
     var dragFrom by mutableStateOf<Point?>(null)
     var dragTo by mutableStateOf<Point?>(null)
     var weightRadius by mutableStateOf(42f)
@@ -103,19 +104,30 @@ internal class RigSession {
 
     fun open(st: EditorState, rigUi: RigUi) {
         layer = st.activeLayerId
+        val partNames = st.project.layers.filter { it.kind == LayerKind.DRAWING }.map { it.name }.toSet()
+        sharedCharacterRig = setOf(
+            "Cabeça", "Pescoço", "Tronco",
+            "Braço superior esquerdo", "Braço superior direito",
+            "Perna esquerda", "Perna direita",
+        ).all { it in partNames }
         val drawingLayers = st.project.layers.filter { it.kind == LayerKind.DRAWING }.map { it.id }.toLongArray()
-        val hadLocalSkeleton = NativeRig.nHasBones(layer)
-        for (drawingLayer in drawingLayers) {
-            NativeRig.nSetFrames(drawingLayer, st.project.frameCount)
-            // Novas peças começam sem associação; rigs antigos com bones mantêm o seu alvo legacy.
-            if (!NativeRig.nHasBones(drawingLayer) && !NativeRig.nHasExplicitTarget(drawingLayer)) {
-                NativeRig.nSetTargetStrokes(drawingLayer, longArrayOf())
+        if (sharedCharacterRig) {
+            val hadLocalSkeleton = NativeRig.nHasBones(layer)
+            for (drawingLayer in drawingLayers) {
+                NativeRig.nSetFrames(drawingLayer, st.project.frameCount)
+                // Novas peças começam sem associação; os alvos de rigs existentes são preservados.
+                if (!NativeRig.nHasBones(drawingLayer) && !NativeRig.nHasExplicitTarget(drawingLayer)) {
+                    NativeRig.nSetTargetStrokes(drawingLayer, longArrayOf())
+                }
             }
-        }
-        val sourceLayer = if (hadLocalSkeleton) layer
-            else drawingLayers.firstOrNull { NativeRig.nHasBones(it) } ?: layer
-        if (drawingLayers.any { NativeRig.nHasBones(it) }) {
-            NativeRig.nSyncStructure(sourceLayer, drawingLayers)
+            val sourceLayer = if (hadLocalSkeleton) layer
+                else drawingLayers.firstOrNull { NativeRig.nHasBones(it) } ?: layer
+            if (drawingLayers.any { NativeRig.nHasBones(it) }) {
+                NativeRig.nSyncStructure(sourceLayer, drawingLayers)
+            }
+        } else {
+            // Mantém a estrutura dos projetos antigos com rigs independentes por camada.
+            NativeRig.nSetFrames(layer, st.project.frameCount)
         }
         selectedStrokeIds = NativeRig.nTargetStrokes(layer).toSet()
         selectionAmbiguous = false
@@ -148,6 +160,7 @@ internal class RigSession {
 
     /** Sincroniza o esqueleto ativo para as camadas de desenho sem misturar pesos/alvos locais. */
     private fun syncSharedStructure(st: EditorState) {
+        if (!sharedCharacterRig) return
         val targets = st.project.layers.filter { it.kind == LayerKind.DRAWING }.map { it.id }.toLongArray()
         NativeRig.nSyncStructure(layer, targets)
     }
@@ -708,8 +721,15 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
             val activeName = st.project.layers.firstOrNull { it.id == r.layer }?.name ?: "Camada"
             Text(activeName.uppercase(), style = StudioType.Label.copy(color = StudioColors.InkDim), modifier = wide)
             val partLayers = st.project.layers.count { it.kind == LayerKind.DRAWING }
-            Text("Esqueleto partilhado · $partLayers camadas de peças", style = StudioType.Label.copy(color = StudioColors.Accent), modifier = wide)
-            Text("Os ossos e keyframes movem o personagem inteiro. Cada camada mantém os seus próprios traços e pesos.", style = StudioType.Caption, modifier = wide)
+            Text(
+                if (r.sharedCharacterRig) "Esqueleto partilhado · $partLayers camadas de peças" else "Rigging por camada",
+                style = StudioType.Label.copy(color = StudioColors.Accent), modifier = wide
+            )
+            Text(
+                if (r.sharedCharacterRig) "Os ossos e keyframes movem o personagem inteiro. Cada camada mantém os seus próprios traços e pesos."
+                else "Este projeto mantém os rigs independentes de cada camada.",
+                style = StudioType.Caption, modifier = wide
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Ossos", Modifier.weight(1f), selected = r.tool == RigTool.BONE) { r.selectTool(RigTool.BONE, rigUi) }

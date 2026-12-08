@@ -333,6 +333,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         val saved = withContext(Dispatchers.IO) { store.loadRig(meta.id) }
         if (saved.isNotEmpty()) {
             withContext(Dispatchers.Default) { for ((id, t) in saved) NativeRig.fromText(id, t) }
+            if (isRiggedProject) rig.open(st, rigUi)
             rigUi.rev++
         }
     }
