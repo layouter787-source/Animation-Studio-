@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.animationstudio.domain.NativeRig
 import com.animationstudio.domain.NativeSmartElements
+import com.animationstudio.domain.LayerKind
 import com.animationstudio.domain.Point
 import com.animationstudio.domain.smartElementStrokes
 import kotlinx.coroutines.CoroutineScope
@@ -58,8 +59,8 @@ import kotlin.math.hypot
 enum class RigTool { BONE, POSE, WEIGHT, IK }
 
 /**
- * Sessão de rigging do layer ativo. Os ossos, as poses e os keyframes vivem no motor C++ (NativeRig); aqui só há o estado do
- * ecrã: ferramenta, osso selecionado e o osso que está a ser arrastado. Coordenadas em unidades da folha.
+ * Sessão do esqueleto partilhado do personagem. Hierarquia/keyframes são sincronizados entre camadas;
+ * alvos de traços e pesos continuam próprios de cada camada. Coordenadas em unidades da folha.
  * As poses, o IK e a deformação do desenho são calculados no motor nativo; aqui fica apenas o estado dos controlos.
  */
 @Stable
@@ -102,7 +103,20 @@ internal class RigSession {
 
     fun open(st: EditorState, rigUi: RigUi) {
         layer = st.activeLayerId
-        NativeRig.nSetFrames(layer, st.project.frameCount)
+        val drawingLayers = st.project.layers.filter { it.kind == LayerKind.DRAWING }.map { it.id }.toLongArray()
+        val hadLocalSkeleton = NativeRig.nHasBones(layer)
+        for (drawingLayer in drawingLayers) {
+            NativeRig.nSetFrames(drawingLayer, st.project.frameCount)
+            // Novas peças começam sem associação; rigs antigos com bones mantêm o seu alvo legacy.
+            if (!NativeRig.nHasBones(drawingLayer) && !NativeRig.nHasExplicitTarget(drawingLayer)) {
+                NativeRig.nSetTargetStrokes(drawingLayer, longArrayOf())
+            }
+        }
+        val sourceLayer = if (hadLocalSkeleton) layer
+            else drawingLayers.firstOrNull { NativeRig.nHasBones(it) } ?: layer
+        if (drawingLayers.any { NativeRig.nHasBones(it) }) {
+            NativeRig.nSyncStructure(sourceLayer, drawingLayers)
+        }
         selectedStrokeIds = NativeRig.nTargetStrokes(layer).toSet()
         selectionAmbiguous = false
         tool = RigTool.BONE
@@ -131,6 +145,17 @@ internal class RigSession {
     }
 
     private fun bump(rigUi: RigUi) { version++; rigUi.rev++ }
+
+    /** Sincroniza o esqueleto ativo para as camadas de desenho sem misturar pesos/alvos locais. */
+    private fun syncSharedStructure(st: EditorState) {
+        val targets = st.project.layers.filter { it.kind == LayerKind.DRAWING }.map { it.id }.toLongArray()
+        NativeRig.nSyncStructure(layer, targets)
+    }
+
+    fun syncShared(st: EditorState, rigUi: RigUi) {
+        syncSharedStructure(st)
+        bump(rigUi)
+    }
 
     /** Troca de ferramenta sem deixar estados transitórios da ferramenta anterior ativos. */
     fun selectTool(next: RigTool, rigUi: RigUi) {
@@ -315,6 +340,7 @@ internal class RigSession {
     fun toggleBranchAnchor() { parentCandidateAtTip = !parentCandidateAtTip }
 
     fun move(p: Point, st: EditorState, rigUi: RigUi) {
+        var sharedChanged = false
         if (tool == RigTool.WEIGHT) {
             weightCursor = p
             if (selected >= 0 && lastP != p) {
@@ -324,8 +350,8 @@ internal class RigSession {
             }
             lastP = p
         } else if (tool == RigTool.BONE && dragHandleSide != 0) {
-            if(dragBone>=0 && NativeRig.nSetBendyHandleFromPoint(layer,dragBone,dragHandleSide,st.project.currentFrame,p.x,p.y)){
-                version++;rigUi.rev++
+            if (dragBone >= 0 && NativeRig.nSetBendyHandleFromPoint(layer, dragBone, dragHandleSide, st.project.currentFrame, p.x, p.y)) {
+                version++; rigUi.rev++; sharedChanged = true
             }
         } else if (tool == RigTool.IK) {
             if (!placingPoleTarget && dragBone >= 0 &&
@@ -333,10 +359,7 @@ internal class RigSession {
                     layer, dragBone, st.project.currentFrame, p.x, p.y, bendSign,
                     ikChainLength, ikIterations, ikInfluence
                 )) {
-                // A pose do osso e a deformação do desenho são renderizadas em canvases distintos.
-                // Invalidar só a overlay atualizava os ossos, mas deixava o desenho com a pose anterior.
-                version++
-                rigUi.rev++
+                version++; rigUi.rev++; sharedChanged = true
             }
         } else if (tool == RigTool.POSE) {
             if (dragBone >= 0) {
@@ -344,16 +367,16 @@ internal class RigSession {
                 if (dragMode == 2) {
                     val lp = lastP
                     if (lp != null && NativeRig.nPoseShift(layer, dragBone, f, p.x - lp.x, p.y - lp.y)) {
-                        version++
-                        rigUi.rev++
+                        version++; rigUi.rev++; sharedChanged = true
                     }
                     lastP = p
                 } else if (NativeRig.nPoseDrag(layer, dragBone, f, p.x, p.y)) {
-                    version++
-                    rigUi.rev++
+                    version++; rigUi.rev++; sharedChanged = true
                 }
             }
         } else if (dragFrom != null) dragTo = p
+
+        if (sharedChanged) syncSharedStructure(st)
     }
 
     suspend fun up(p: Point, st: EditorState, rigUi: RigUi, toast: (String) -> Unit) {
@@ -361,14 +384,16 @@ internal class RigSession {
             placingPoleTarget=false;lastP=null
             val endBone=selected
             if(endBone>=0 && NativeRig.nSetPoleTarget(layer,endBone,p.x,p.y)){
+                syncSharedStructure(st)
                 settingPoleTarget=false;bump(rigUi);toast("Alvo de dobra definido")
             }else toast("Não foi possível definir o alvo de dobra")
             return
         }
         if(tool==RigTool.BONE && dragHandleSide!=0){
-            dragHandleSide=0;dragBone=-1;lastP=null;bump(rigUi);return
+            dragHandleSide=0;dragBone=-1;lastP=null;syncSharedStructure(st);bump(rigUi);return
         }
         if (tool == RigTool.POSE || tool == RigTool.WEIGHT || tool == RigTool.IK) {
+            if (dragBone >= 0 && tool != RigTool.WEIGHT) syncSharedStructure(st)
             if (dragBone >= 0 || tool == RigTool.WEIGHT) bump(rigUi)
             dragBone = -1
             lastP = null
@@ -430,6 +455,7 @@ internal class RigSession {
                     selected = id
                     handleEditMode = false
                     if (!branchMode) { parentCandidate = id; parentCandidateAtTip = true }
+                    syncSharedStructure(st)
                     bump(rigUi)
                 } else toast("Arraste mais para criar o osso")
             }
@@ -440,7 +466,7 @@ internal class RigSession {
 
     fun cancelDrag() { dragFrom = null; dragTo = null; dragBone = -1; dragHandleSide = 0; placingPoleTarget = false; lastP = null; weightCursor = null }
 
-    fun deleteSelected(rigUi: RigUi) {
+    fun deleteSelected(st: EditorState, rigUi: RigUi) {
         if (selected >= 0 && NativeRig.nRemoveBone(layer, selected)) {
             selected = -1
             handleEditMode = false
@@ -448,12 +474,16 @@ internal class RigSession {
             placingPoleTarget = false
             dragBone = -1; dragHandleSide = 0; lastP = null
             parentCandidate = -1
+            syncSharedStructure(st)
             bump(rigUi)
         }
     }
 
     fun removeKey(st: EditorState, rigUi: RigUi) {
-        if (selected >= 0 && NativeRig.nRemoveKey(layer, selected, st.project.currentFrame)) bump(rigUi)
+        if (selected >= 0 && NativeRig.nRemoveKey(layer, selected, st.project.currentFrame)) {
+            syncSharedStructure(st)
+            bump(rigUi)
+        }
     }
 
     /** Guarda a pose atual de todos os ossos como keyframe neste frame (o frame passa a contar como pose completa). */
@@ -465,6 +495,7 @@ internal class RigSession {
             NativeRig.nPoseDrag(layer, pose[i].toInt(), f, pose[i + 3], pose[i + 4])
             i += 5
         }
+        syncSharedStructure(st)
         bump(rigUi)
     }
 
@@ -664,30 +695,6 @@ private fun RigBtn(label: String, modifier: Modifier = Modifier, selected: Boole
 internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Boolean = false, toast: (String) -> Unit) {
     val gap = StudioDims.Gap
     val wide = Modifier.width(StudioDims.PanelWidth + 40.dp)
-    var tutorialOpen by remember { mutableStateOf(false) }
-    var tutorialTrack by remember { mutableIntStateOf(0) }
-    var tutorialStep by remember { mutableIntStateOf(0) }
-    val rigLessons = listOf(
-        "Preparar o desenho" to if (locked) "Usa as camadas de braço e perna como cadeias completas: desenha os segmentos dessa peça na mesma camada. Cabeça, pescoço e tronco ficam em camadas separadas. O motor atual mantém um rig independente por camada." else "Mantém o personagem numa camada de desenho. Traços separados e linhas legíveis ajudam o reconhecimento automático, sobretudo quando há personagens próximos.",
-        "Reconhecimento automático" to "Com a ferramenta Ossos ativa, toca ou começa a arrastar diretamente sobre uma linha da camada selecionada. O Animation Studio identifica os traços ligados dessa peça; já não precisas de abrir Elemento nem de o marcar a azul.",
-        "Criar a primeira cadeia" to if (locked) "Na camada ativa, arrasta do ponto de origem até à primeira articulação e continua pela ponta do osso anterior. Braços e pernas podem ter cadeias de vários ossos dentro da própria camada; peças noutras camadas mantêm rigs independentes." else "Arrasta do ponto de origem até à primeira articulação. Depois continua a partir da ponta do osso anterior para ligar braço, antebraço, mão, perna e pé.",
-        "Ossos retos e curvos" to "Os ossos começam retos. A dobra do cotovelo e do joelho é criada pela articulação e pelo IK. Ativa B-Bone apenas quando precisares de curvar o próprio segmento; depois ajusta as alças.",
-        "Posar o personagem" to "Abre Pose e arrasta as pontas ou as bases dos ossos. O desenho acompanha a estrutura através dos pesos de deformação.",
-        "Animar com IK" to "Abre IK e arrasta a ponta da cadeia. A solução usa os ancestrais ligados, preserva os comprimentos e permite ajustar o comprimento da cadeia e a influência.",
-        "Guardar a pose" to "Usa Guardar pose para criar os keyframes dos ossos no frame atual. Repete noutras posições da timeline para construir o movimento."
-    )
-    val animationLessons = listOf(
-        "Organizar a cena" to "Separa personagens, cenários e elementos que precisem de movimentos independentes em camadas próprias. Dá nomes claros às camadas.",
-        "Criar frames" to "Na timeline, cria um frame vazio para desenhar uma nova pose ou duplica o frame atual para preservar o desenho e alterar apenas o movimento.",
-        "Usar onion skin" to "Ativa a pele de cebola para ver os frames anteriores e seguintes. Usa-a como referência para manter volume, proporção e continuidade.",
-        "Criar movimento" to "Desenha poses-chave primeiro. Depois acrescenta frames intermédios para controlar aceleração, desaceleração, arcos e espaçamento.",
-        "Rever a animação" to "Reproduz em loop e verifica silhueta, contacto com o chão, antecipação e continuidade. Corrige os frames que provocam saltos.",
-        "Enquadrar com a câmara" to "Ativa o modo Câmara para ajustar posição, zoom e rotação do enquadramento. Cria keyframes de câmara para movimentos de plano.",
-        "Exportar" to "Usa Exportar sequência para imagens ou Exportar vídeo para gerar uma pré-visualização final. Confirma FPS e resolução antes de exportar."
-    )
-    val lessons = if (locked || tutorialTrack == 0) rigLessons else animationLessons
-    tutorialStep = tutorialStep.coerceIn(0, lessons.lastIndex)
-
     Column(
         Modifier.width(StudioDims.PanelWidth + 40.dp).studioCard(12.dp).padding(StudioDims.Pad),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -700,20 +707,17 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
         if (locked) {
             val activeName = st.project.layers.firstOrNull { it.id == r.layer }?.name ?: "Camada"
             Text(activeName.uppercase(), style = StudioType.Label.copy(color = StudioColors.InkDim), modifier = wide)
-            Text("Cada peça do personagem fica numa camada própria. Desenha a peça na camada ativa e cria aqui os seus ossos, pesos e poses.", style = StudioType.Caption, modifier = wide)
+            val partLayers = st.project.layers.count { it.kind == LayerKind.DRAWING }
+            Text("Esqueleto partilhado · $partLayers camadas de peças", style = StudioType.Label.copy(color = StudioColors.Accent), modifier = wide)
+            Text("Os ossos e keyframes movem o personagem inteiro. Cada camada mantém os seus próprios traços e pesos.", style = StudioType.Caption, modifier = wide)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Ossos", Modifier.weight(1f), selected = r.tool == RigTool.BONE) { r.selectTool(RigTool.BONE, rigUi) }
             RigBtn("Pose", Modifier.weight(1f), selected = r.tool == RigTool.POSE,
                 enabled = NativeRig.nHasBones(r.layer)) { r.selectTool(RigTool.POSE, rigUi) }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn("IK", Modifier.weight(1f), selected = r.tool == RigTool.IK,
-                enabled = NativeRig.nHasBones(r.layer)) { r.selectTool(RigTool.IK, rigUi) }
-            RigBtn(if (tutorialOpen) "Fechar guia" else "Aprender", Modifier.weight(1f), selected = tutorialOpen) {
-                tutorialOpen = !tutorialOpen
-            }
-        }
+        RigBtn("IK", wide, selected = r.tool == RigTool.IK,
+            enabled = NativeRig.nHasBones(r.layer)) { r.selectTool(RigTool.IK, rigUi) }
 
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             RigBtn("Pesos", Modifier.weight(1f), selected = r.tool == RigTool.WEIGHT,
@@ -760,9 +764,9 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
                 item += 3
             }
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                RigBtn("Subir", Modifier.weight(1f), enabled = r.selected >= 0) { if (NativeRig.nMoveBone(r.layer, r.selected, -1)) { r.version++; rigUi.rev++ } }
-                RigBtn("Descer", Modifier.weight(1f), enabled = r.selected >= 0) { if (NativeRig.nMoveBone(r.layer, r.selected, 1)) { r.version++; rigUi.rev++ } }
-                RigBtn("Apagar", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(rigUi) }
+                RigBtn("Subir", Modifier.weight(1f), enabled = r.selected >= 0) { if (NativeRig.nMoveBone(r.layer, r.selected, -1)) r.syncShared(st, rigUi) }
+                RigBtn("Descer", Modifier.weight(1f), enabled = r.selected >= 0) { if (NativeRig.nMoveBone(r.layer, r.selected, 1)) r.syncShared(st, rigUi) }
+                RigBtn("Apagar", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(st, rigUi) }
             }
         }
 
@@ -783,8 +787,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
             Slider(value = r.influenceRadius, onValueChange = { value ->
                 r.influenceRadius = value
                 NativeRig.nSetInfluenceRadius(r.layer, r.selected, value)
-                r.version++
-                rigUi.rev++
+                r.syncShared(st, rigUi)
             }, valueRange = 0f..220f)
         }
 
@@ -803,7 +806,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
             }
             val curved=if(r.selected>=0)NativeRig.nIsBendy(r.layer,r.selected) else r.newBoneBendy
             RigBtn(if (curved) "B-Bone ativo · tornar reto" else "Ativar B-Bone", wide){
-                if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,16);r.handleEditMode=false;r.version++;rigUi.rev++}
+                if(r.selected>=0){NativeRig.nSetBendy(r.layer,r.selected,!curved,16);r.handleEditMode=false;r.syncShared(st,rigUi)}
                 else r.newBoneBendy=!r.newBoneBendy
             }
             if(r.selected>=0 && curved) Row(horizontalArrangement=Arrangement.spacedBy(gap)){
@@ -811,7 +814,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
                     r.handleEditMode=!r.handleEditMode
                 }
                 RigBtn("Auto",Modifier.weight(1f),enabled=NativeRig.nHasManualBendyHandles(r.layer,r.selected)){
-                    NativeRig.nResetBendyHandles(r.layer,r.selected,0);r.handleEditMode=false;r.version++;rigUi.rev++
+                    NativeRig.nResetBendyHandles(r.layer,r.selected,0);r.handleEditMode=false;r.syncShared(st,rigUi)
                 }
             }
         }
@@ -821,7 +824,7 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
                     r.settingPoleTarget=!r.settingPoleTarget
                 }
                 RigBtn("Limpar",Modifier.weight(1f),enabled=NativeRig.nHasPoleTarget(r.layer,r.selected)){
-                    NativeRig.nClearPoleTarget(r.layer,r.selected);r.settingPoleTarget=false;r.version++;rigUi.rev++
+                    NativeRig.nClearPoleTarget(r.layer,r.selected);r.settingPoleTarget=false;r.syncShared(st,rigUi)
                 }
             }
             Row(horizontalArrangement=Arrangement.spacedBy(gap)){
@@ -866,43 +869,12 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, locked: Bool
         Text(instruction, style = StudioType.Caption, modifier = wide)
 
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-            RigBtn("Apagar osso", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(rigUi) }
+            RigBtn("Apagar osso", Modifier.weight(1f), enabled = r.selected >= 0) { r.deleteSelected(st, rigUi) }
             RigBtn("Limpar pose", Modifier.weight(1f), enabled = r.hasKeyHere(st)) { r.removeKey(st, rigUi) }
         }
         RigBtn("Guardar pose", wide) { r.keyAll(st, rigUi); toast("Pose guardada") }
 
-        if (tutorialOpen) {
-            val lesson = lessons[tutorialStep]
-            Column(
-                Modifier.width(StudioDims.PanelWidth + 40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(StudioColors.Surface2)
-                    .border(1.dp, StudioColors.Outline, RoundedCornerShape(12.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("GUIA INTERATIVO", style = StudioType.Caption.copy(color = StudioColors.Accent))
-                if (!locked) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RigBtn("Rigging", Modifier.weight(1f), selected = tutorialTrack == 0) {
-                        tutorialTrack = 0; tutorialStep = 0
-                    }
-                    RigBtn("Animação", Modifier.weight(1f), selected = tutorialTrack == 1) {
-                        tutorialTrack = 1; tutorialStep = 0
-                    }
-                }
-                Text("PASSO ${tutorialStep + 1} DE ${lessons.size}", style = StudioType.Caption.copy(color = StudioColors.InkDim))
-                Text(lesson.first, style = StudioType.Title.copy(color = StudioColors.Ink))
-                Text(lesson.second, style = StudioType.Body.copy(color = StudioColors.Ink))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RigBtn("Anterior", Modifier.weight(1f), enabled = tutorialStep > 0) {
-                        tutorialStep = (tutorialStep - 1).coerceAtLeast(0)
-                    }
-                    RigBtn(if (tutorialStep == lessons.lastIndex) "Recomeçar" else "Próximo", Modifier.weight(1f)) {
-                        tutorialStep = if (tutorialStep == lessons.lastIndex) 0 else tutorialStep + 1
-                    }
-                }
-            }
-        }
+
     }
 }
 
