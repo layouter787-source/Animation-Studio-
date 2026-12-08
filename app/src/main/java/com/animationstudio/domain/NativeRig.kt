@@ -50,6 +50,7 @@ object NativeRig {
 
     @JvmStatic external fun nRemoveLayer(layer: Long)
     @JvmStatic external fun nSetFrames(layer: Long, n: Int)
+    @JvmStatic external fun nSyncStructure(sourceLayer: Long, targetLayers: LongArray): Boolean
     @JvmStatic external fun nAddBone(layer: Long, parent: Int, name: ByteArray, region: ByteArray, rx: Float, ry: Float, rot: Float, len: Float): Int
     @JvmStatic external fun nRemoveBone(layer: Long, bone: Int): Boolean
     @JvmStatic external fun nSetKey(layer: Long, bone: Int, frame: Int, rot: Float, tx: Float, ty: Float): Boolean

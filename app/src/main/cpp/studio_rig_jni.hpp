@@ -27,6 +27,16 @@ jbyteArray utf8Out(JNIEnv* env, const std::string& s) {
 
 RFN(void, nRemoveLayer)(JNIEnv*, jclass, jlong layer) { RLOCK; g_rig.remove(layer); }
 RFN(void, nSetFrames)(JNIEnv*, jclass, jlong layer, jint n) { RLOCK; g_rig.layer(layer)->setFrameCount(n); }
+RFN(jboolean, nSyncStructure)(JNIEnv* env, jclass, jlong source, jlongArray targetArray) {
+    if (targetArray == nullptr) return JNI_FALSE;
+    const jsize count = env->GetArrayLength(targetArray);
+    if (count < 0 || count > 10000) return JNI_FALSE;
+    std::vector<jlong> raw(static_cast<size_t>(count));
+    if (count > 0) env->GetLongArrayRegion(targetArray, 0, count, raw.data());
+    std::vector<int64_t> targets(raw.begin(), raw.end());
+    RLOCK;
+    return g_rig.syncStructure(source, targets) ? JNI_TRUE : JNI_FALSE;
+}
 RFN(jint, nAddBone)(JNIEnv* env, jclass, jlong layer, jint parent, jbyteArray name, jbyteArray region, jfloat rx, jfloat ry, jfloat rot, jfloat len) {
     const std::string n = utf8(env, name), r = utf8(env, region);
     RLOCK;

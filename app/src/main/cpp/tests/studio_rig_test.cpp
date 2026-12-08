@@ -587,6 +587,47 @@ int main() {
         assert(restoredTorso&&restoredLeg);
         assert(std::hypot(restoredLeg->x0-restoredTorso->x0,restoredLeg->y0-restoredTorso->y0)<1e-3f);
     }
+    // Esqueleto partilhado: hierarquia/keyframes comuns, pesos e alvos de traços independentes por camada.
+    {
+        LayerRig source, partA, partB;
+        source.setFrameCount(12);
+        partA.setFrameCount(12);
+        partB.setFrameCount(12);
+        const int root = source.addBone(-1, "raiz", "", 20, 30, 0, 40);
+        const int child = source.addBone(root, "filho", "", 0, 0, 0, 25);
+        assert(root > 0 && child > 0);
+        assert(source.setKey(root, 4, {0.5f, 3.f, 2.f}));
+        assert(source.setKey(child, 4, {-0.2f, 0.f, 0.f}));
+        assert(partA.setTargetStrokeIds({101, 102}));
+        assert(partB.setTargetStrokeIds({201}));
+        partA.addBone(-1, "old1", "", 0, 0, 0, 10);
+        partA.addBone(-1, "old2", "", 0, 0, 0, 10);
+        partA.addBone(-1, "old3", "", 0, 0, 0, 10);
+        assert(partA.paintWeight(3, 50, 50, 32, 0.8f));
+        partA.copySharedStructureFrom(source);
+        partB.copySharedStructureFrom(source);
+        assert(partA.bones().size() == 2 && partB.bones().size() == 2);
+        assert(partA.keyCount() == 2 && partB.keyCount() == 2);
+        assert(partA.targetStrokeIds() == std::vector<int64_t>({101, 102}));
+        assert(partB.targetStrokeIds() == std::vector<int64_t>({201}));
+        assert(partA.weightStamps().empty() && partB.weightStamps().empty());
+        const auto poseA = partA.pose(4);
+        const auto poseB = partB.pose(4);
+        assert(poseA.size() == poseB.size());
+        assert(std::fabs(poseA[0].x1 - poseB[0].x1) < 1e-5f);
+        assert(std::fabs(poseA[1].y1 - poseB[1].y1) < 1e-5f);
+
+        Rig manager;
+        assert(manager.layer(1)->fromText(source.toText()));
+        assert(manager.layer(2)->setTargetStrokeIds({302}));
+        assert(manager.layer(3)->setTargetStrokeIds({303}));
+        assert(manager.syncStructure(1, {1, 2, 3}));
+        assert(manager.layer(2, false)->bones().size() == 2);
+        assert(manager.layer(3, false)->bones().size() == 2);
+        assert(manager.layer(2, false)->targetStrokeIds() == std::vector<int64_t>({302}));
+        assert(manager.layer(3, false)->targetStrokeIds() == std::vector<int64_t>({303}));
+    }
+
     // Rig avançado: limites, hierarquia, reordenação e IK de dois segmentos.
     {
         LayerRig l; l.setFrameCount(12);

@@ -178,6 +178,21 @@ public:
     // ------------------------------------------------------------------ modelo
     int frameCount() const { return frames_; }
     bool hasBones() const { return !bones_.empty(); }
+
+    /** Copia o esqueleto/keyframes globais, preservando os pesos e alvos locais da camada. */
+    void copySharedStructureFrom(const LayerRig& source) {
+        if (this == &source) return;
+        if (frames_ != source.frames_) setFrameCount(source.frames_);
+        bones_ = source.bones_;
+        keys_ = source.keys_;
+        poleTargets_ = source.poleTargets_;
+        nextId_ = source.nextId_;
+        weights_.erase(std::remove_if(weights_.begin(), weights_.end(), [&](const WeightStamp& w) {
+            return find(w.bone) == nullptr;
+        }), weights_.end());
+        touch();
+    }
+
     const std::vector<Bone>& bones() const { return bones_; }
     const std::vector<WeightStamp>& weightStamps() const { return weights_; }
 
@@ -956,6 +971,15 @@ public:
         return create ? &layers_[id] : nullptr;
     }
     void remove(int64_t id) { layers_.erase(id); }
+    bool syncStructure(int64_t sourceId, const std::vector<int64_t>& targetIds) {
+        LayerRig* source = layer(sourceId, false);
+        if (source == nullptr) return false;
+        for (int64_t targetId : targetIds) {
+            if (targetId <= 0 || targetId == sourceId) continue;
+            layer(targetId)->copySharedStructureFrom(*source);
+        }
+        return true;
+    }
     std::mutex& mutex() { return mu_; }
 
     std::vector<std::pair<int64_t, Detection>> detectVisible(int64_t active, const std::vector<int64_t>& visible) {
