@@ -383,7 +383,8 @@ internal class RigSession {
                 val result = withContext(Dispatchers.Default) {
                     NativeSmartElements.selectAt(
                         snapshot.smartElementStrokes(layer), a,
-                        hitRadius = hitRadius, touchGap = 1.5f, ambiguityDelta = 4f
+                        hitRadius = hitRadius, touchGap = 1.5f, ambiguityDelta = 4f,
+                        visibleJoinScale = 0.4f
                     )
                 }
                 if (!result.found) {
