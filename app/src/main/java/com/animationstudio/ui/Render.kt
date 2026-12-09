@@ -1449,27 +1449,35 @@ internal fun DrawScope.drawFrameLayers(
         val strokes = if (warp != null) warp.art else l.drawingAt(frameId)?.strokes ?: emptyList()
         val hasLive = live != null && l.id == liveLayerId
         if (strokes.isEmpty() && !hasLive) continue
-        val paint = Paint()
-        paint.alpha = l.opacityPercent / 100f
-        drawContext.canvas.saveLayer(Rect(0f, 0f, sw, sh), paint)
+        val opacity = l.opacityPercent / 100f
         val cacheable = useCache && cleanZoom && strokes.isNotEmpty() && (selected == null || l.id != selLayerId)
+        // Camada de composição (um buffer do tamanho da folha, limpo e fundido a cada imagem) só quando é preciso: um traço ao vivo
+        // (a borracha apaga contra a camada) ou desenho em vetor. Uma imagem já composta (cache ou deformada pelos ossos) desenha-se
+        // direto com a opacidade da camada: o resultado é igual e poupa-se a largura de banda do ecrã em 720p/HD.
+        val needLayer = hasLive || !(warp != null || cacheable)
+        val a = if (needLayer) 1f else opacity
+        if (needLayer) {
+            val paint = Paint()
+            paint.alpha = opacity
+            drawContext.canvas.saveLayer(Rect(0f, 0f, sw, sh), paint)
+        }
         if (warp != null) {
             val bmp = rasterFor(l.id, warp.bindFrameId, warp.art, sw.roundToInt(), sh.roundToInt()).bmp
-            drawWarpedRaster(bmp, warp, sw, sh, tint)
+            drawWarpedRaster(bmp, warp, sw, sh, tint, a)
         } else if (cacheable) {
             val r = rasterFor(l.id, frameId, strokes, sw.roundToInt(), sh.roundToInt())
             val filter = if (tint != null) ColorFilter.tint(tint, BlendMode.SrcIn) else null
             drawImage(
                 r.bmp, srcOffset = IntOffset.Zero, srcSize = IntSize(r.bmp.width, r.bmp.height),
                 dstOffset = IntOffset.Zero, dstSize = IntSize(r.sw, r.sh),
-                colorFilter = filter, filterQuality = FilterQuality.Medium,
+                alpha = a, colorFilter = filter, filterQuality = FilterQuality.Medium,
             )
         } else {
             val shown = if (useCache && selected == null) cullStrokes(strokes) else strokes
             drawElements(shown, tint, useCache, if (l.id == selLayerId) selected else null, selTransform)
         }
         if (live != null && hasLive) drawLiveStroke(live, tint, useCache && cleanZoom, sw.roundToInt(), sh.roundToInt(), l.id)
-        drawContext.canvas.restore()
+        if (needLayer) drawContext.canvas.restore()
     }
 }
 
@@ -1482,18 +1490,38 @@ internal fun DrawScope.drawOnionFrame(project: Project, frameId: Long, sw: Float
     drawContext.canvas.restore()
 }
 
-/** Miniatura de um desenho (para as células da timeline). O DrawScope deve ter o tamanho da miniatura. */
+private class Thumb(val strokes: List<BrushStroke>, val w: Int, val h: Int, val bmp: ImageBitmap)
+
+/** Miniaturas já desenhadas (LRU): a timeline redesenha-se ao rolar/tocar e não deve refazer cada desenho em vetor de cada vez. */
+private val thumbCache = object : LinkedHashMap<Int, Thumb>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Thumb>?): Boolean = size > 400
+}
+
+/** Miniatura de um desenho (para as células da timeline). O DrawScope deve ter o tamanho da miniatura. Desenha-se uma vez por lista de traços. */
 internal fun DrawScope.drawThumbnail(strokes: List<BrushStroke>, sw: Float, sh: Float) {
-    val k = size.width / sw
-    ImageScale.with(k) {
-        withTransform({ scale(k, k, Offset.Zero) }) {
-            clipRect(0f, 0f, sw, sh) {
-                drawContext.canvas.saveLayer(Rect(0f, 0f, sw, sh), Paint())
-                drawElements(strokes, null, true)
-                drawContext.canvas.restore()
+    val w = max(1, size.width.roundToInt())
+    val h = max(1, size.height.roundToInt())
+    if (strokes.isEmpty() || sw <= 0f || sh <= 0f) return
+    val key = System.identityHashCode(strokes) * 31 + w * 7 + h
+    var t = thumbCache[key]
+    if (t == null || t.strokes !== strokes || t.w != w || t.h != h) {
+        val k = w / sw
+        val bmp = ImageBitmap(w, h)
+        ImageScale.with(k) {
+            CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, GfxCanvas(bmp), Size(w.toFloat(), h.toFloat())) {
+                withTransform({ scale(k, k, Offset.Zero) }) {
+                    clipRect(0f, 0f, sw, sh) {
+                        drawContext.canvas.saveLayer(Rect(0f, 0f, sw, sh), Paint())
+                        drawElements(strokes, null, true)
+                        drawContext.canvas.restore()
+                    }
+                }
             }
         }
+        t = Thumb(strokes, w, h, bmp)
+        thumbCache[key] = t
     }
+    drawImage(t.bmp, srcOffset = IntOffset.Zero, srcSize = IntSize(w, h), dstOffset = IntOffset.Zero, dstSize = IntSize(w, h), filterQuality = FilterQuality.Medium)
 }
 
 /** Renderiza o frame (todas as camadas visíveis) para um bitmap. Seguro fora da thread principal com useCache=false. */
