@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,8 +44,9 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /**
- * Janela de referência flutuante: arrasta-se pela barra, redimensiona-se pelo canto, aproxima-se com dois dedos
- * (até 8×) e tem três níveis de opacidade para ver o desenho por baixo. Fica por cima de tudo, fora da folha.
+ * Janela de referência flutuante. Mover: arraste a barra (alta, 40 dp) OU a própria imagem com um dedo. Redimensionar: arraste a alça
+ * do canto (zona de toque de 56 dp, segue o dedo na diagonal). Zoom da imagem: pinça (até 8×); duplo toque repõe. Três níveis de
+ * opacidade. Fica sempre dentro do ecrã (o limite aplica-se ao movimento, por isso nunca "prende" fora da área).
  */
 @Composable
 internal fun ReferenceWindow(
@@ -65,36 +67,47 @@ internal fun ReferenceWindow(
     val widthDp = with(density) { widthPx.toDp() }
     val heightDp = widthDp * aspect
     val curMove by rememberUpdatedState(onMove)
+    val curOffset by rememberUpdatedState(offset)
     val curResize by rememberUpdatedState(onResize)
     val maxX = (container.width - widthPx).coerceAtLeast(0f)
     val maxY = (container.height - 60f).coerceAtLeast(0f)
+    val curMax by rememberUpdatedState(Offset(maxX, maxY))
+    // Mover: o deslocamento guardado nunca sai da área visível (se saísse, o dedo teria de "desfazer" o excesso antes da janela voltar a mexer).
+    val moveBy: (Offset) -> Unit = { d ->
+        val o = curOffset
+        val m = curMax
+        val nx = (o.x.coerceIn(0f, m.x) + d.x).coerceIn(0f, m.x)
+        val ny = (o.y.coerceIn(0f, m.y) + d.y).coerceIn(0f, m.y)
+        curMove(Offset(nx - o.x, ny - o.y))
+    }
 
     Column(
         Modifier.offset { IntOffset(offset.x.coerceIn(0f, maxX).roundToInt(), offset.y.coerceIn(0f, maxY).roundToInt()) }
             .width(widthDp).graphicsLayer { alpha = opacity }.studioCard(12.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().height(26.dp).background(StudioColors.Surface2)
-                .pointerInput(Unit) { detectDragGestures { change, d -> change.consume(); curMove(d) } },
+            Modifier.fillMaxWidth().height(40.dp).background(StudioColors.Surface2)
+                .pointerInput(Unit) { detectDragGestures { change, d -> change.consume(); moveBy(d) } },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(Modifier.padding(start = 4.dp)) { GripGlyph(StudioColors.InkDim, Modifier.size(16.dp)) }
             Text("REFERÊNCIA", style = StudioType.Caption.copy(fontSize = 9.sp), modifier = Modifier.weight(1f))
             Box(
-                Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onCycleOpacity).padding(horizontal = 6.dp, vertical = 2.dp),
+                Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onCycleOpacity).padding(horizontal = 10.dp, vertical = 8.dp),
             ) { Text("${(opacity * 100).roundToInt()}%", style = StudioType.Number.copy(fontSize = 10.sp)) }
             Box(
-                Modifier.size(width = 26.dp, height = 26.dp).clickable(onClick = onClose),
+                Modifier.size(width = 44.dp, height = 40.dp).clickable(onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) { Text("✕", style = StudioType.Label.copy(fontSize = 12.sp)) }
         }
         Box(
             Modifier.fillMaxWidth().height(heightDp).background(Color.White)
+                .pointerInput(Unit) { detectTapGestures(onDoubleTap = { zoom = 1f; pan = Offset.Zero }) }
                 .pointerInput(Unit) {
                     detectTransformGestures { _, p, z, _ ->
                         zoom = (zoom * z).coerceIn(1f, 8f)
-                        pan = if (zoom <= 1.001f) Offset.Zero else pan + p
+                        if (zoom <= 1.001f) { pan = Offset.Zero; if (z == 1f) moveBy(p) } else pan += p
                     }
                 },
         ) {
@@ -105,12 +118,12 @@ internal fun ReferenceWindow(
                 }
             }
             Box(
-                Modifier.align(Alignment.BottomEnd).size(28.dp)
-                    .pointerInput(Unit) { detectDragGestures { change, d -> change.consume(); curResize(d.x) } },
+                Modifier.align(Alignment.BottomEnd).size(56.dp)
+                    .pointerInput(Unit) { detectDragGestures { change, d -> change.consume(); curResize((d.x + d.y / aspect) / 2f) } },
                 contentAlignment = Alignment.BottomEnd,
             ) {
                 Box(
-                    Modifier.padding(4.dp).size(14.dp).clip(RoundedCornerShape(4.dp))
+                    Modifier.padding(8.dp).size(20.dp).clip(RoundedCornerShape(6.dp))
                         .background(StudioColors.Accent).border(1.dp, Color.White, RoundedCornerShape(4.dp))
                 )
             }
