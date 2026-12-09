@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.asImageBitmap
@@ -207,7 +208,8 @@ internal fun DrawScope.drawAnimBrush(img: AnimBrushImage, rgb: Color, mono: Bool
         translate(img.x, img.y)
         scale(k, k, Offset.Zero)
     }) {
-        drawImage(img.image, colorFilter = filter, blendMode = blend)
+        // Medium (mipmaps): o traço é um bitmap em 1:1 da folha; ao reduzir para o ecrã sem isto os bordos ficam serrilhados/pixelizados.
+        drawImage(img.image, colorFilter = filter, blendMode = blend, filterQuality = FilterQuality.Medium)
     }
 }
 
