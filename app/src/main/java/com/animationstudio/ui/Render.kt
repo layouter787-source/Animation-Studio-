@@ -151,7 +151,19 @@ private const val RASTER_PLAY_SIDE = 1280
 
 private fun rasterMaxSide(): Int = if (StudioRender.playing) RASTER_PLAY_SIDE else RASTER_MAX_SIDE
 
-private fun rasterWidth(sw: Int, sh: Int): Int = max(1, (sw * min(1f, rasterMaxSide() / max(sw, sh).toFloat())).roundToInt())
+/** Escala da imagem em cache: reduz folhas grandes ([up] falso) ou, para o rig, sobreamostra até [side] (ver [rigSide]). */
+private fun rasterScale(sw: Int, sh: Int, side: Int, up: Boolean): Float {
+    val k = side / max(sw, sh).toFloat()
+    return if (up) k else min(1f, k)
+}
+
+private fun rasterWidth(sw: Int, sh: Int, side: Int = rasterMaxSide(), up: Boolean = false): Int = max(1, (sw * rasterScale(sw, sh, side, up)).roundToInt())
+
+/**
+ * Imagem do desenho de bind que os ossos deformam: sobreamostrada (até 2× e 3072 px) e independente da reprodução, porque a
+ * malha estica e reduz esta imagem e uma imagem em 1:1 ficava mole/pixelizada depois de deformada.
+ */
+private fun rigSide(sw: Int, sh: Int): Int = min(3072, 2 * max(sw, sh))
 
 /** Memória máxima das imagens em cache (as menos usadas saem primeiro): 3/4 do limite da app (o manifesto pede heap grande), entre 192 e 448 MB. */
 private val RASTER_MAX_BYTES: Long = (Runtime.getRuntime().maxMemory() * 3L / 4L).coerceIn(192L * 1024L * 1024L, 448L * 1024L * 1024L)
@@ -160,8 +172,8 @@ private val rasterCache = LinkedHashMap<Long, LayerRaster>(16, 0.75f, true)
 
 private fun rasterBytes(r: LayerRaster): Long = r.bmp.width.toLong() * r.bmp.height.toLong() * 4L
 
-private fun renderRaster(strokes: List<BrushStroke>, sw: Int, sh: Int, base: LayerRaster?): LayerRaster {
-    val k = min(1f, rasterMaxSide() / max(sw, sh).toFloat())
+private fun renderRaster(strokes: List<BrushStroke>, sw: Int, sh: Int, base: LayerRaster?, side: Int, up: Boolean): LayerRaster {
+    val k = rasterScale(sw, sh, side, up)
     val rw = max(1, (sw * k).roundToInt())
     val rh = max(1, (sh * k).roundToInt())
     // Ao acrescentar um traço, desenha-se direto na imagem anterior (sem criar outra de ~8 MB e copiar a antiga a cada traço:
@@ -190,6 +202,96 @@ private fun renderRaster(strokes: List<BrushStroke>, sw: Int, sh: Int, base: Lay
     return LayerRaster(strokes, sw, sh, bmp)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Imagem da zona visível (zoom acima de 100%)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Parte da folha ([x],[y],[w],[h], em unidades da folha) desenhada à escala [scale] (píxeis por unidade). Acima de 100% de zoom a
+ * imagem em cache da folha inteira ficaria pixelizada e o desenho passava a vetor a cada imagem do ecrã (traços, texturas, carimbos
+ * de todos os pincéis, a cada gesto), o que travava a app. Agora só a zona visível (com margem) é desenhada à escala do zoom, uma vez,
+ * e a seguir mostra-se como imagem; refaz-se apenas quando o zoom muda bastante ou o ecrã sai da margem.
+ */
+private class ViewRaster(
+    val strokes: List<BrushStroke>, val sw: Int, val sh: Int,
+    val x: Float, val y: Float, val w: Float, val h: Float, val scale: Float, val bmp: ImageBitmap,
+)
+
+private val viewRasterCache = LinkedHashMap<Long, ViewRaster>(8, 0.75f, true)
+private const val VIEW_RASTER_MAX_PIXELS = 8_000_000.0
+private const val VIEW_RASTER_MAX_BYTES = 160L * 1024L * 1024L
+
+private fun renderViewRaster(
+    strokes: List<BrushStroke>, sw: Int, sh: Int, x: Float, y: Float, w: Float, h: Float, pxPerUnit: Float, base: ViewRaster?,
+): ViewRaster {
+    val bw = max(1, ceil(w * pxPerUnit).toInt())
+    val bh = max(1, ceil(h * pxPerUnit).toInt())
+    val reuse = base != null && base.bmp.width == bw && base.bmp.height == bh && base.x == x && base.y == y && base.scale == pxPerUnit
+    val bmp = if (reuse) base!!.bmp else ImageBitmap(bw, bh)
+    val kx = bw / w
+    val ky = bh / h
+    ImageScale.with(kx) {
+        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, GfxCanvas(bmp), Size(bw.toFloat(), bh.toFloat())) {
+            withTransform({ scale(kx, ky, Offset.Zero); translate(-x, -y) }) {
+                clipRect(0f, 0f, sw.toFloat(), sh.toFloat()) {
+                    if (reuse) drawElement(strokes.last(), null, true) else drawElements(strokes, null, true)
+                }
+            }
+        }
+    }
+    if (reuse) releaseInk(strokes.last()) else for (st in strokes) releaseInk(st)
+    return ViewRaster(strokes, sw, sh, x, y, w, h, pxPerUnit, bmp)
+}
+
+/** Imagem da zona visível [vx0,vy0,vx1,vy1] (unidades da folha) ao zoom [zoom]; null se a zona visível não toca a folha. */
+private fun viewRasterFor(
+    layerId: Long, frameId: Long, strokes: List<BrushStroke>, sw: Int, sh: Int,
+    vx0: Float, vy0: Float, vx1: Float, vy1: Float, zoom: Float,
+): ViewRaster? {
+    val cx0 = max(vx0, 0f)
+    val cy0 = max(vy0, 0f)
+    val cx1 = min(vx1, sw.toFloat())
+    val cy1 = min(vy1, sh.toFloat())
+    if (cx1 - cx0 < 1f || cy1 - cy0 < 1f || zoom <= 0f) return null
+    val key = layerId * 1_000_003L + frameId
+    val cur = viewRasterCache[key]
+    var viewOk = false
+    if (cur != null && cur.sw == sw && cur.sh == sh) {
+        val ratio = zoom / cur.scale
+        viewOk = ratio in 0.5f..1.25f && cx0 >= cur.x && cy0 >= cur.y && cx1 <= cur.x + cur.w && cy1 <= cur.y + cur.h
+        if (viewOk && cur.strokes === strokes) return cur
+    }
+    val canExtend = viewOk && cur != null && cur.strokes.isNotEmpty() && strokes.size == cur.strokes.size + 1 &&
+        strokes[strokes.size - 2] === cur.strokes[cur.strokes.size - 1] && strokes.last().fill == null
+    val next = if (canExtend) {
+        renderViewRaster(strokes, sw, sh, cur!!.x, cur.y, cur.w, cur.h, cur.scale, cur)
+    } else {
+        val mx = (cx1 - cx0) * 0.25f
+        val my = (cy1 - cy0) * 0.25f
+        val x0 = max(0f, cx0 - mx)
+        val y0 = max(0f, cy0 - my)
+        val x1 = min(sw.toFloat(), cx1 + mx)
+        val y1 = min(sh.toFloat(), cy1 + my)
+        var sc = zoom
+        val px = (x1 - x0).toDouble() * sc * (y1 - y0) * sc
+        if (px > VIEW_RASTER_MAX_PIXELS) sc *= Math.sqrt(VIEW_RASTER_MAX_PIXELS / px).toFloat()
+        renderViewRaster(strokes, sw, sh, x0, y0, x1 - x0, y1 - y0, sc, null)
+    }
+    viewRasterCache[key] = next
+    var total = 0L
+    for (r in viewRasterCache.values) total += r.bmp.width.toLong() * r.bmp.height.toLong() * 4L
+    if (total > VIEW_RASTER_MAX_BYTES) {
+        val it = viewRasterCache.entries.iterator()
+        while (total > VIEW_RASTER_MAX_BYTES && it.hasNext()) {
+            val e = it.next()
+            if (e.key == key) continue
+            total -= e.value.bmp.width.toLong() * e.value.bmp.height.toLong() * 4L
+            it.remove()
+        }
+    }
+    return next
+}
+
 private fun releaseInk(s: BrushStroke) {
     val c = s.renderCache as? InkRender ?: return
     if (c.myDabs != null) return  // AnimBrush: guarda o seu próprio estado
@@ -201,14 +303,15 @@ private fun releaseInk(s: BrushStroke) {
  * Imagem em cache da camada. Se a lista de traços é a mesma, devolve-a; se só foi acrescentado um traço (sem
  * preenchimento), acrescenta-o à imagem anterior; caso contrário (desfazer, apagar, preenchimento…) redesenha.
  */
-private fun rasterFor(layerId: Long, frameId: Long, strokes: List<BrushStroke>, sw: Int, sh: Int): LayerRaster {
-    val key = layerId * 1_000_003L + frameId
+private fun rasterFor(layerId: Long, frameId: Long, strokes: List<BrushStroke>, sw: Int, sh: Int, rig: Boolean = false): LayerRaster {
+    val key = layerId * 1_000_003L + frameId + (if (rig) 1L shl 60 else 0L)
+    val side = if (rig) rigSide(sw, sh) else rasterMaxSide()
     val cur = rasterCache[key]
-    if (cur != null && cur.strokes === strokes && cur.sw == sw && cur.sh == sh && cur.bmp.width == rasterWidth(sw, sh)) return cur
+    if (cur != null && cur.strokes === strokes && cur.sw == sw && cur.sh == sh && cur.bmp.width == rasterWidth(sw, sh, side, rig)) return cur
     val canExtend = cur != null && cur.sw == sw && cur.sh == sh && cur.strokes.isNotEmpty() &&
         strokes.size == cur.strokes.size + 1 && strokes[strokes.size - 2] === cur.strokes[cur.strokes.size - 1] &&
         strokes.last().fill == null
-    val next = renderRaster(strokes, sw, sh, if (canExtend) cur else null)
+    val next = renderRaster(strokes, sw, sh, if (canExtend) cur else null, side, rig)
     rasterCache[key] = next
     var total = 0L
     for (r in rasterCache.values) total += rasterBytes(r)
@@ -1448,6 +1551,23 @@ internal fun DrawScope.drawFrameLayers(
     // Resolução da imagem em cache, em pixels por unidade da folha, e zoom a partir do qual ficaria pixelizada.
     val rasterScale = min(1f, RASTER_MAX_SIDE.toFloat() / max(sw, sh))
     val cleanZoom = StudioRender.view.scale <= rasterScale * 1.02f
+    // Zona visível em unidades da folha (só usada acima de 100% de zoom, no ecrã).
+    var visX0 = 0f
+    var visY0 = 0f
+    var visX1 = 0f
+    var visY1 = 0f
+    if (useCache && !cleanZoom && size.width > 0f && size.height > 0f) {
+        val v = StudioRender.view
+        val c = listOf(
+            v.screenToProject(Point(0f, 0f)), v.screenToProject(Point(size.width, 0f)),
+            v.screenToProject(Point(0f, size.height)), v.screenToProject(Point(size.width, size.height)),
+        )
+        visX0 = c.minOf { it.x }
+        visX1 = c.maxOf { it.x }
+        visY0 = c.minOf { it.y }
+        visY1 = c.maxOf { it.y }
+    }
+    val zoomRaster = useCache && !cleanZoom && visX1 > visX0 && visY1 > visY0
     for (l in project.layers) {
         if (!l.visible) continue
         if (kind != null && l.kind != kind) continue
@@ -1461,7 +1581,8 @@ internal fun DrawScope.drawFrameLayers(
         // Camada de composição (um buffer do tamanho da folha, limpo e fundido a cada imagem) só quando é preciso: um traço ao vivo
         // (a borracha apaga contra a camada) ou desenho em vetor. Uma imagem já composta (cache ou deformada pelos ossos) desenha-se
         // direto com a opacidade da camada: o resultado é igual e poupa-se a largura de banda do ecrã em 720p/HD.
-        val needLayer = hasLive || !(warp != null || cacheable)
+        val zoomPath = zoomRaster && warp == null && strokes.isNotEmpty() && (selected == null || l.id != selLayerId)
+        val needLayer = hasLive || !(warp != null || cacheable || zoomPath)
         val a = if (needLayer) 1f else opacity
         if (needLayer) {
             val paint = Paint()
@@ -1469,7 +1590,7 @@ internal fun DrawScope.drawFrameLayers(
             drawContext.canvas.saveLayer(Rect(0f, 0f, sw, sh), paint)
         }
         if (warp != null) {
-            val bmp = rasterFor(l.id, warp.bindFrameId, warp.art, sw.roundToInt(), sh.roundToInt()).bmp
+            val bmp = rasterFor(l.id, warp.bindFrameId, warp.art, sw.roundToInt(), sh.roundToInt(), rig = true).bmp
             drawWarpedRaster(bmp, warp, sw, sh, tint, a)
         } else if (cacheable) {
             val r = rasterFor(l.id, frameId, strokes, sw.roundToInt(), sh.roundToInt())
@@ -1479,6 +1600,14 @@ internal fun DrawScope.drawFrameLayers(
                 dstOffset = IntOffset.Zero, dstSize = IntSize(r.sw, r.sh),
                 alpha = a, colorFilter = filter, filterQuality = FilterQuality.Medium,
             )
+        } else if (zoomPath) {
+            val vr = viewRasterFor(l.id, frameId, strokes, sw.roundToInt(), sh.roundToInt(), visX0, visY0, visX1, visY1, StudioRender.view.scale)
+            if (vr != null) {
+                val filter = if (tint != null) ColorFilter.tint(tint, BlendMode.SrcIn) else null
+                withTransform({ translate(vr.x, vr.y); scale(vr.w / vr.bmp.width, vr.h / vr.bmp.height, Offset.Zero) }) {
+                    drawImage(vr.bmp, alpha = a, colorFilter = filter, filterQuality = FilterQuality.Medium)
+                }
+            }
         } else {
             val shown = if (useCache && selected == null) cullStrokes(strokes) else strokes
             drawElements(shown, tint, useCache, if (l.id == selLayerId) selected else null, selTransform)
