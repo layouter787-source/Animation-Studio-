@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,6 +19,10 @@ import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,13 +60,14 @@ private fun PanelButton(
 }
 
 /**
- * Painel da ferramenta de seleção. Ocupa o lugar da barra de ferramentas: ao tocar no laço a barra fecha e este painel abre;
- * tocar no ícone do laço, no topo, fecha o painel e volta à barra.
+ * Painel da ferramenta de seleção, simples: mostra só o que serve ao estado atual (nada selecionado / selecionado / imagem
+ * levantada) e uma frase de ajuda; as operações avançadas ficam atrás de "Mais". Ocupa o lugar da barra de ferramentas: ao tocar
+ * no laço a barra fecha e este painel abre; tocar no ícone do laço, no topo, fecha o painel e volta à barra.
  *
  * Forma: laço, retângulo, elipse ou varinha mágica (toque numa cor; tolerância e contígua/global). Modo: nova, somar ou
- * subtrair da seleção que já existe. A seleção aparece como contorno; tocar dentro dela (ou em "Levantar") passa-a a
+ * subtrair da seleção que já existe. A seleção aparece como contorno; tocar dentro dela (ou em "Mover") passa-a a
  * imagem flutuante, que se move, amplia, roda, copia ou deforma. Inverter, expandir, contrair e suavizar atuam na máscara.
- * A seleção fixa-se ao tocar fora dela, em "Selec. nada" ou ao mudar de ferramenta.
+ * A seleção fixa-se ao tocar fora dela, em "Desselecionar"/"Fixar" ou ao mudar de ferramenta.
  */
 @Composable
 internal fun SelectionPanel(
@@ -88,6 +94,14 @@ internal fun SelectionPanel(
 ) {
     val hasMask = sel.mask != null
     val gap = StudioDims.Gap
+    var more by remember { mutableStateOf(false) }
+    val hint = when {
+        hasFloating -> "Imagem levantada: mova-a e toque fora para fixar."
+        hasMask -> "Toque dentro da seleção para a mover."
+        sel.mode == SelMode.WAND -> "Toque numa cor para a selecionar."
+        sel.mode == SelMode.LASSO -> "Desenhe à volta do que quer selecionar."
+        else -> "Arraste para marcar a área."
+    }
     Column(
         Modifier.width(StudioDims.PanelWidth + 56.dp).padding(horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -101,6 +115,8 @@ internal fun SelectionPanel(
                 Modifier.size(StudioDims.Cell).clip(RoundedCornerShape(9.dp)).background(StudioColors.Accent).clickable(onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) { LassoGlyph(Color.White, Modifier.size(22.dp)) }
+            Text(hint, style = StudioType.Caption, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            // Forma: sempre visível (é a única escolha que se faz antes de selecionar).
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 PanelButton("Laço", Modifier.weight(1f), selected = sel.mode == SelMode.LASSO, onClick = { sel.mode = SelMode.LASSO })
                 PanelButton("Retângulo", Modifier.weight(1f), selected = sel.mode == SelMode.RECT, onClick = { sel.mode = SelMode.RECT })
@@ -118,38 +134,56 @@ internal fun SelectionPanel(
                     PanelButton(if (sel.contiguous) "Contígua" else "Global", Modifier.weight(1f), onClick = { sel.contiguous = !sel.contiguous })
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Nova", Modifier.weight(1f), selected = sel.op == SelOp.REPLACE, onClick = { sel.op = SelOp.REPLACE })
-                PanelButton("Somar", Modifier.weight(1f), selected = sel.op == SelOp.ADD, onClick = { sel.op = SelOp.ADD })
-                PanelButton("Subtrair", Modifier.weight(1f), selected = sel.op == SelOp.SUBTRACT, onClick = { sel.op = SelOp.SUBTRACT })
+            // Nova/Somar/Subtrair só fazem sentido quando já existe uma seleção.
+            if (hasMask && !hasFloating) {
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    PanelButton("Nova", Modifier.weight(1f), selected = sel.op == SelOp.REPLACE, onClick = { sel.op = SelOp.REPLACE })
+                    PanelButton("Somar", Modifier.weight(1f), selected = sel.op == SelOp.ADD, onClick = { sel.op = SelOp.ADD })
+                    PanelButton("Subtrair", Modifier.weight(1f), selected = sel.op == SelOp.SUBTRACT, onClick = { sel.op = SelOp.SUBTRACT })
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Selec. todos", Modifier.weight(1f), enabled = !busy, onClick = onSelectAll)
-                PanelButton("Selec. nada", Modifier.weight(1f), enabled = hasFloating || hasMask, onClick = onSelectNone)
+            // Ações principais conforme o estado: nada selecionado, selecionado, ou imagem levantada.
+            if (hasMask && !hasFloating) {
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    PanelButton("Mover", Modifier.weight(1f), enabled = !busy, onClick = onLift)
+                    PanelButton("Apagar", Modifier.weight(1f), enabled = !busy, onClick = onDeleteInside)
+                }
+                PanelButton("Desselecionar", Modifier.fillMaxWidth(), onClick = onSelectNone)
+                PanelButton(if (more) "Menos ▴" else "Mais ▾", Modifier.fillMaxWidth(), onClick = { more = !more })
+                if (more) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        PanelButton("Inverter", Modifier.weight(1f), enabled = !busy, onClick = onInvert)
+                        PanelButton("Suavizar", Modifier.weight(1f), enabled = !busy, onClick = onSmooth)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        PanelButton("Expandir", Modifier.weight(1f), enabled = !busy, onClick = onGrow)
+                        PanelButton("Contrair", Modifier.weight(1f), enabled = !busy, onClick = onShrink)
+                    }
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Inverter", Modifier.weight(1f), enabled = hasMask && !busy, onClick = onInvert)
-                PanelButton("Suavizar", Modifier.weight(1f), enabled = hasMask && !busy, onClick = onSmooth)
+            if (hasFloating) {
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    PanelButton("Copiar", Modifier.weight(1f), onClick = onCopy)
+                    PanelButton("Fixar", Modifier.weight(1f), selected = true, onClick = onSelectNone)
+                }
+                PanelButton(if (more) "Menos ▴" else "Mais ▾", Modifier.fillMaxWidth(), onClick = { more = !more })
+                if (more) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        PanelButton("Flip horizontal", Modifier.weight(1f), onClick = onFlipH)
+                        PanelButton("Flip vertical", Modifier.weight(1f), onClick = onFlipV)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        PanelButton("Perspetiva", Modifier.weight(1f), selected = perspectiveOn, icon = Icons.Default.Transform, onClick = onPerspective)
+                        PanelButton("Malha", Modifier.weight(1f), enabled = !busy, icon = Icons.Default.GridOn, onClick = onMesh)
+                    }
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Expandir", Modifier.weight(1f), enabled = hasMask && !busy, onClick = onGrow)
-                PanelButton("Contrair", Modifier.weight(1f), enabled = hasMask && !busy, onClick = onShrink)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Levantar", Modifier.weight(1f), enabled = hasMask && !busy, onClick = onLift)
-                PanelButton("Apagar", Modifier.weight(1f), enabled = hasMask && !busy, onClick = onDeleteInside)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Copiar", Modifier.weight(1f), enabled = hasFloating, onClick = onCopy)
-                PanelButton("Colar", Modifier.weight(1f), enabled = canPaste, onClick = onPaste)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Flip horizontal", Modifier.weight(1f), enabled = hasFloating, onClick = onFlipH)
-                PanelButton("Flip vertical", Modifier.weight(1f), enabled = hasFloating, onClick = onFlipV)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Perspetiva", Modifier.weight(1f), enabled = hasFloating, selected = perspectiveOn, icon = Icons.Default.Transform, onClick = onPerspective)
-                PanelButton("Malha", Modifier.weight(1f), enabled = !busy, icon = Icons.Default.GridOn, onClick = onMesh)
+            if (!hasMask && !hasFloating) {
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    PanelButton("Selec. todos", Modifier.weight(1f), enabled = !busy, onClick = onSelectAll)
+                    if (canPaste) PanelButton("Colar", Modifier.weight(1f), onClick = onPaste)
+                    else PanelButton("Malha", Modifier.weight(1f), enabled = !busy, icon = Icons.Default.GridOn, onClick = onMesh)
+                }
             }
         }
     }
