@@ -547,6 +547,17 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         }
     }
 
+    // Fluxo simples: ao terminar a forma (laço, retângulo, elipse, varinha, "selecionar todos") a seleção levanta-se sozinha e já aparece a
+    // caixa de transformação. Com Somar/Subtrair a máscara fica, para juntar mais áreas antes de tocar em "Mover".
+    var autoLifted by remember { mutableStateOf<ByteArray?>(null) }
+    LaunchedEffect(sel.mask, st.busyLift) {
+        val m = sel.mask
+        if (m != null && m !== autoLifted && !st.busyLift && st.floating == null && st.tool == Tool.LASSO && sel.op == SelOp.REPLACE) {
+            autoLifted = m
+            requestLiftMarquee()
+        }
+    }
+
     /** Apaga da camada ativa o que a seleção cobre. */
     fun deleteInsideMarquee() {
         if (st.busyLift || sel.mask == null) return
