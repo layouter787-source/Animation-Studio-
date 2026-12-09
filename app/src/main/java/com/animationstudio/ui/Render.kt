@@ -146,15 +146,22 @@ private class LayerRaster(val strokes: List<BrushStroke>, val sw: Int, val sh: I
 /** Lado maior da imagem de cada camada (folhas maiores são reduzidas: Full HD fica 1:1, 4K e 8K ficam em 1920). */
 private const val RASTER_MAX_SIDE = 1920
 
-/** Memória máxima das imagens em cache (as menos usadas saem primeiro). */
-private const val RASTER_MAX_BYTES = 192L * 1024L * 1024L
+/** Lado maior das imagens em cache durante a reprodução: Full HD cai de 1920 para 1280 (2,25× menos memória e tempo por frame). */
+private const val RASTER_PLAY_SIDE = 1280
+
+private fun rasterMaxSide(): Int = if (StudioRender.playing) RASTER_PLAY_SIDE else RASTER_MAX_SIDE
+
+private fun rasterWidth(sw: Int, sh: Int): Int = max(1, (sw * min(1f, rasterMaxSide() / max(sw, sh).toFloat())).roundToInt())
+
+/** Memória máxima das imagens em cache (as menos usadas saem primeiro): 3/4 do limite da app (o manifesto pede heap grande), entre 192 e 448 MB. */
+private val RASTER_MAX_BYTES: Long = (Runtime.getRuntime().maxMemory() * 3L / 4L).coerceIn(192L * 1024L * 1024L, 448L * 1024L * 1024L)
 
 private val rasterCache = LinkedHashMap<Long, LayerRaster>(16, 0.75f, true)
 
 private fun rasterBytes(r: LayerRaster): Long = r.bmp.width.toLong() * r.bmp.height.toLong() * 4L
 
 private fun renderRaster(strokes: List<BrushStroke>, sw: Int, sh: Int, base: LayerRaster?): LayerRaster {
-    val k = min(1f, RASTER_MAX_SIDE / max(sw, sh).toFloat())
+    val k = min(1f, rasterMaxSide() / max(sw, sh).toFloat())
     val rw = max(1, (sw * k).roundToInt())
     val rh = max(1, (sh * k).roundToInt())
     // Ao acrescentar um traço, desenha-se direto na imagem anterior (sem criar outra de ~8 MB e copiar a antiga a cada traço:
@@ -197,7 +204,7 @@ private fun releaseInk(s: BrushStroke) {
 private fun rasterFor(layerId: Long, frameId: Long, strokes: List<BrushStroke>, sw: Int, sh: Int): LayerRaster {
     val key = layerId * 1_000_003L + frameId
     val cur = rasterCache[key]
-    if (cur != null && cur.strokes === strokes && cur.sw == sw && cur.sh == sh) return cur
+    if (cur != null && cur.strokes === strokes && cur.sw == sw && cur.sh == sh && cur.bmp.width == rasterWidth(sw, sh)) return cur
     val canExtend = cur != null && cur.sw == sw && cur.sh == sh && cur.strokes.isNotEmpty() &&
         strokes.size == cur.strokes.size + 1 && strokes[strokes.size - 2] === cur.strokes[cur.strokes.size - 1] &&
         strokes.last().fill == null
