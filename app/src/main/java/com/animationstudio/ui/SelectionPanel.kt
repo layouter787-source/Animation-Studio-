@@ -60,14 +60,14 @@ private fun PanelButton(
 }
 
 /**
- * Painel da ferramenta de seleção, simples: mostra só o que serve ao estado atual (nada selecionado / selecionado / imagem
- * levantada) e uma frase de ajuda; as operações avançadas ficam atrás de "Mais". Ocupa o lugar da barra de ferramentas: ao tocar
+ * Painel da ferramenta de seleção, simples: ao terminar a forma a seleção já é levantada e aparece a caixa de transformação
+ * (mover, ampliar, rodar) com Perspetiva/Malha à mão; as operações avançadas (somar, subtrair, inverter, flip…) ficam atrás de "Mais". Ocupa o lugar da barra de ferramentas: ao tocar
  * no laço a barra fecha e este painel abre; tocar no ícone do laço, no topo, fecha o painel e volta à barra.
  *
  * Forma: laço, retângulo, elipse ou varinha mágica (toque numa cor; tolerância e contígua/global). Modo: nova, somar ou
- * subtrair da seleção que já existe. A seleção aparece como contorno; tocar dentro dela (ou em "Mover") passa-a a
+ * subtrair da seleção que já existe. A seleção aparece como contorno; tocar dentro dela (ou em "Levantar") passa-a a
  * imagem flutuante, que se move, amplia, roda, copia ou deforma. Inverter, expandir, contrair e suavizar atuam na máscara.
- * A seleção fixa-se ao tocar fora dela, em "Desselecionar"/"Fixar" ou ao mudar de ferramenta.
+ * A seleção fixa-se ao tocar fora dela, em "Selec. nada" ou ao mudar de ferramenta.
  */
 @Composable
 internal fun SelectionPanel(
@@ -96,10 +96,10 @@ internal fun SelectionPanel(
     val gap = StudioDims.Gap
     var more by remember { mutableStateOf(false) }
     val hint = when {
-        hasFloating -> "Imagem levantada: mova-a e toque fora para fixar."
+        hasFloating -> "Arraste para mover. Cantos: ampliar. Ponto de cima: rodar."
         hasMask -> "Toque dentro da seleção para a mover."
         sel.mode == SelMode.WAND -> "Toque numa cor para a selecionar."
-        sel.mode == SelMode.LASSO -> "Desenhe à volta do que quer selecionar."
+        sel.mode == SelMode.LASSO -> "Desenhe à volta do que quer mover."
         else -> "Arraste para marcar a área."
     }
     Column(
@@ -116,52 +116,12 @@ internal fun SelectionPanel(
                 contentAlignment = Alignment.Center,
             ) { LassoGlyph(Color.White, Modifier.size(22.dp)) }
             Text(hint, style = StudioType.Caption, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-            // Forma: sempre visível (é a única escolha que se faz antes de selecionar).
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Laço", Modifier.weight(1f), selected = sel.mode == SelMode.LASSO, onClick = { sel.mode = SelMode.LASSO })
-                PanelButton("Retângulo", Modifier.weight(1f), selected = sel.mode == SelMode.RECT, onClick = { sel.mode = SelMode.RECT })
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                PanelButton("Elipse", Modifier.weight(1f), selected = sel.mode == SelMode.ELLIPSE, onClick = { sel.mode = SelMode.ELLIPSE })
-                PanelButton("Varinha", Modifier.weight(1f), selected = sel.mode == SelMode.WAND, onClick = { sel.mode = SelMode.WAND })
-            }
-            if (sel.mode == SelMode.WAND) {
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    PanelButton(
-                        "Tolerância ${sel.tol}", Modifier.weight(1f),
-                        onClick = { sel.tol = when { sel.tol < 8 -> 8; sel.tol < 32 -> 32; sel.tol < 64 -> 64; sel.tol < 128 -> 128; else -> 0 } },
-                    )
-                    PanelButton(if (sel.contiguous) "Contígua" else "Global", Modifier.weight(1f), onClick = { sel.contiguous = !sel.contiguous })
-                }
-            }
-            // Nova/Somar/Subtrair só fazem sentido quando já existe uma seleção.
-            if (hasMask && !hasFloating) {
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    PanelButton("Nova", Modifier.weight(1f), selected = sel.op == SelOp.REPLACE, onClick = { sel.op = SelOp.REPLACE })
-                    PanelButton("Somar", Modifier.weight(1f), selected = sel.op == SelOp.ADD, onClick = { sel.op = SelOp.ADD })
-                    PanelButton("Subtrair", Modifier.weight(1f), selected = sel.op == SelOp.SUBTRACT, onClick = { sel.op = SelOp.SUBTRACT })
-                }
-            }
-            // Ações principais conforme o estado: nada selecionado, selecionado, ou imagem levantada.
-            if (hasMask && !hasFloating) {
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    PanelButton("Mover", Modifier.weight(1f), enabled = !busy, onClick = onLift)
-                    PanelButton("Apagar", Modifier.weight(1f), enabled = !busy, onClick = onDeleteInside)
-                }
-                PanelButton("Desselecionar", Modifier.fillMaxWidth(), onClick = onSelectNone)
-                PanelButton(if (more) "Menos ▴" else "Mais ▾", Modifier.fillMaxWidth(), onClick = { more = !more })
-                if (more) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        PanelButton("Inverter", Modifier.weight(1f), enabled = !busy, onClick = onInvert)
-                        PanelButton("Suavizar", Modifier.weight(1f), enabled = !busy, onClick = onSmooth)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        PanelButton("Expandir", Modifier.weight(1f), enabled = !busy, onClick = onGrow)
-                        PanelButton("Contrair", Modifier.weight(1f), enabled = !busy, onClick = onShrink)
-                    }
-                }
-            }
             if (hasFloating) {
+                // Já com a caixa de transformação: perspetiva e malha são alternâncias da própria caixa.
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    PanelButton("Perspetiva", Modifier.weight(1f), selected = perspectiveOn, icon = Icons.Default.Transform, onClick = onPerspective)
+                    PanelButton("Malha", Modifier.weight(1f), enabled = !busy, icon = Icons.Default.GridOn, onClick = onMesh)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                     PanelButton("Copiar", Modifier.weight(1f), onClick = onCopy)
                     PanelButton("Fixar", Modifier.weight(1f), selected = true, onClick = onSelectNone)
@@ -172,17 +132,57 @@ internal fun SelectionPanel(
                         PanelButton("Flip horizontal", Modifier.weight(1f), onClick = onFlipH)
                         PanelButton("Flip vertical", Modifier.weight(1f), onClick = onFlipV)
                     }
+                }
+            } else {
+                // Forma: a única escolha antes de selecionar. Ao terminar o desenho da forma a seleção já vem com a caixa de transformação.
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    PanelButton("Laço", Modifier.weight(1f), selected = sel.mode == SelMode.LASSO, onClick = { sel.mode = SelMode.LASSO })
+                    PanelButton("Retângulo", Modifier.weight(1f), selected = sel.mode == SelMode.RECT, onClick = { sel.mode = SelMode.RECT })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    PanelButton("Elipse", Modifier.weight(1f), selected = sel.mode == SelMode.ELLIPSE, onClick = { sel.mode = SelMode.ELLIPSE })
+                    PanelButton("Varinha", Modifier.weight(1f), selected = sel.mode == SelMode.WAND, onClick = { sel.mode = SelMode.WAND })
+                }
+                if (sel.mode == SelMode.WAND) {
                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        PanelButton("Perspetiva", Modifier.weight(1f), selected = perspectiveOn, icon = Icons.Default.Transform, onClick = onPerspective)
-                        PanelButton("Malha", Modifier.weight(1f), enabled = !busy, icon = Icons.Default.GridOn, onClick = onMesh)
+                        PanelButton(
+                            "Tolerância ${sel.tol}", Modifier.weight(1f),
+                            onClick = { sel.tol = when { sel.tol < 8 -> 8; sel.tol < 32 -> 32; sel.tol < 64 -> 64; sel.tol < 128 -> 128; else -> 0 } },
+                        )
+                        PanelButton(if (sel.contiguous) "Contígua" else "Global", Modifier.weight(1f), onClick = { sel.contiguous = !sel.contiguous })
                     }
                 }
-            }
-            if (!hasMask && !hasFloating) {
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    PanelButton("Selec. todos", Modifier.weight(1f), enabled = !busy, onClick = onSelectAll)
-                    if (canPaste) PanelButton("Colar", Modifier.weight(1f), onClick = onPaste)
-                    else PanelButton("Malha", Modifier.weight(1f), enabled = !busy, icon = Icons.Default.GridOn, onClick = onMesh)
+                if (hasMask) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        PanelButton("Mover", Modifier.weight(1f), enabled = !busy, onClick = onLift)
+                        PanelButton("Apagar", Modifier.weight(1f), enabled = !busy, onClick = onDeleteInside)
+                    }
+                    PanelButton("Desselecionar", Modifier.fillMaxWidth(), onClick = onSelectNone)
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        PanelButton("Selec. todos", Modifier.weight(1f), enabled = !busy, onClick = onSelectAll)
+                        if (canPaste) PanelButton("Colar", Modifier.weight(1f), onClick = onPaste)
+                        else PanelButton("Malha", Modifier.weight(1f), enabled = !busy, icon = Icons.Default.GridOn, onClick = onMesh)
+                    }
+                }
+                PanelButton(if (more) "Menos ▴" else "Mais ▾", Modifier.fillMaxWidth(), onClick = { more = !more })
+                if (more) {
+                    // Somar/Subtrair: com eles a seleção não levanta sozinha, para se poder juntar mais áreas antes de "Mover".
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        PanelButton("Nova", Modifier.weight(1f), selected = sel.op == SelOp.REPLACE, onClick = { sel.op = SelOp.REPLACE })
+                        PanelButton("Somar", Modifier.weight(1f), selected = sel.op == SelOp.ADD, onClick = { sel.op = SelOp.ADD })
+                        PanelButton("Subtrair", Modifier.weight(1f), selected = sel.op == SelOp.SUBTRACT, onClick = { sel.op = SelOp.SUBTRACT })
+                    }
+                    if (hasMask) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            PanelButton("Inverter", Modifier.weight(1f), enabled = !busy, onClick = onInvert)
+                            PanelButton("Suavizar", Modifier.weight(1f), enabled = !busy, onClick = onSmooth)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            PanelButton("Expandir", Modifier.weight(1f), enabled = !busy, onClick = onGrow)
+                            PanelButton("Contrair", Modifier.weight(1f), enabled = !busy, onClick = onShrink)
+                        }
+                    }
                 }
             }
         }

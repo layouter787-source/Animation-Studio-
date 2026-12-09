@@ -198,6 +198,9 @@ internal fun DrawScope.drawWarpedRaster(bmp: ImageBitmap, w: RigWarp, sw: Float,
     }
     val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
+    paint.isDither = false
     if (tint != null) paint.colorFilter = PorterDuffColorFilter(tint.toArgb(), PorterDuff.Mode.SRC_IN)
-    drawContext.canvas.nativeCanvas.drawBitmapMesh(bmp.asAndroidBitmap(), w.cols, w.rows, v, 0, null, 0, paint)
+    val ab = bmp.asAndroidBitmap()
+    if (!ab.hasMipMap()) ab.setHasMipMap(true)
+    drawContext.canvas.nativeCanvas.drawBitmapMesh(ab, w.cols, w.rows, v, 0, null, 0, paint)
 }
