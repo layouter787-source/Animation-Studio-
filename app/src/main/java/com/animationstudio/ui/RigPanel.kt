@@ -146,10 +146,13 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 )
                 RigBtn(if (r.attachTip) "Novo osso: na ponta do pai" else "Novo osso: na base do pai", wide) { r.attachTip = !r.attachTip }
             }
-            RigTool.POSE -> Text(
-                "Arraste um osso para o rodar. A base da raiz move o esqueleto todo. Cada pose fica guardada como keyframe neste frame.",
-                style = StudioType.Caption, modifier = wide,
-            )
+            RigTool.POSE -> {
+                Text(
+                    "Arraste um osso para o rodar. A base da raiz move o esqueleto todo. Cada pose fica guardada como keyframe neste frame.",
+                    style = StudioType.Caption, modifier = wide,
+                )
+                RigBtn(if (r.stretch) "Ponta: roda e estica" else "Ponta: só roda", wide, selected = r.stretch) { r.stretch = !r.stretch; r.version++ }
+            }
             RigTool.WEIGHT -> {
                 Text("Pinte a influência do osso selecionado sobre o desenho.", style = StudioType.Caption, modifier = wide)
                 Text("Raio: ${r.weightRadius.roundToInt()} px", style = StudioType.Caption, modifier = wide)
@@ -219,6 +222,17 @@ internal fun RigPanel(r: RigSession, rigUi: RigUi, st: EditorState, toast: (Stri
                 onValueChangeFinished = { r.bump(rigUi) },
                 valueRange = 0f..180f, modifier = wide,
             )
+            if (!atBind) {
+                val pf = RigArt.poseIndex(r.layer, st.project)
+                val sc = NativeRig.nStretchAt(r.layer, info.id, pf)
+                Text("Esticar: ${(sc * 100).roundToInt()}%", style = StudioType.Caption, modifier = wide)
+                Slider(
+                    value = sc.coerceIn(0.2f, 4f),
+                    onValueChange = { if (NativeRig.nSetStretch(r.layer, info.id, pf, it)) { r.version++; RigArt.touch() } },
+                    onValueChangeFinished = { r.bump(rigUi) },
+                    valueRange = 0.2f..4f, modifier = wide,
+                )
+            }
             Text(if (info.influence <= 0f) "Influência: automática" else "Influência: ${info.influence.roundToInt()} px", style = StudioType.Caption, modifier = wide)
             Slider(
                 value = info.influence.coerceIn(0f, 400f),

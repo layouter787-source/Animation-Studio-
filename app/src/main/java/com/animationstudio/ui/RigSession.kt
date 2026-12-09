@@ -75,6 +75,8 @@ internal class RigSession {
     /** Nº de ossos da cadeia IK (2..6), contados a partir do osso terminal para os pais, e lado da dobra (se a cadeia está esticada). */
     var ikChain by mutableIntStateOf(2)
     var bendSign by mutableIntStateOf(1)
+    /** Transformar: arrastar a ponta também estica o osso (stretch). */
+    var stretch by mutableStateOf(false)
     /** Novos ossos nascem na ponta do pai (articulação) ou na base dele (ramo paralelo). */
     var attachTip by mutableStateOf(true)
     /** O próximo toque num osso define-o como pai do osso selecionado. */
@@ -217,7 +219,7 @@ internal class RigSession {
                     val lp = lastP
                     if (lp != null && NativeRig.nPoseShift(layer, dragBone, f, p.x - lp.x, p.y - lp.y)) live()
                     lastP = p
-                } else if (NativeRig.nPoseDrag(layer, dragBone, f, p.x, p.y)) live()
+                } else if ((if (stretch) NativeRig.nPoseStretch(layer, dragBone, f, p.x, p.y) else NativeRig.nPoseDrag(layer, dragBone, f, p.x, p.y))) live()
             }
             RigTool.BONE -> if (dragFrom != null) dragTo = p
         }
