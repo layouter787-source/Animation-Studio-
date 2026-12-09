@@ -84,7 +84,10 @@ internal class EditorState(initial: Project) {
     var timelineBottom by mutableStateOf(false)
     var toolsRight by mutableStateOf(false)
 
-    var playing by mutableStateOf(false)
+    private var playingState by mutableStateOf(false)
+    var playing: Boolean
+        get() = playingState
+        set(v) { playingState = v; StudioRender.playing = v }
     var playMode by mutableStateOf(PlayMode.LOOP)
     var clip by mutableStateOf<Map<Long, List<BrushStroke>>?>(null)
     val activePoints = mutableStateListOf<Point>()

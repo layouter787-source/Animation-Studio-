@@ -18,6 +18,9 @@ internal object StudioRender {
     @Volatile var inkPercent: Int = 35
     @Volatile var view: ViewTransform = ViewTransform()
 
+    /** A reproduzir: as imagens em cache das camadas usam resolução menor (mais frames cabem na memória e cada um custa menos a criar). */
+    @Volatile var playing: Boolean = false
+
     private var warmed = false
 
     /** Gera as texturas em segundo plano, uma só vez por arranque da app. */
