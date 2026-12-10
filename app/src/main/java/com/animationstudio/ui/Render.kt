@@ -264,7 +264,7 @@ private fun viewRasterFor(
     val canExtend = viewOk && cur != null && cur.strokes.isNotEmpty() && strokes.size == cur.strokes.size + 1 &&
         strokes[strokes.size - 2] === cur.strokes[cur.strokes.size - 1] && strokes.last().fill == null
     val next = if (canExtend) {
-        renderViewRaster(strokes, sw, sh, cur!!.x, cur.y, cur.w, cur.h, cur.scale, cur)
+        PerfStats.time("Imagem do zoom (acrescentar traço)") { renderViewRaster(strokes, sw, sh, cur!!.x, cur.y, cur.w, cur.h, cur.scale, cur) }
     } else {
         val mx = (cx1 - cx0) * 0.25f
         val my = (cy1 - cy0) * 0.25f
@@ -275,7 +275,7 @@ private fun viewRasterFor(
         var sc = zoom
         val px = (x1 - x0).toDouble() * sc * (y1 - y0) * sc
         if (px > VIEW_RASTER_MAX_PIXELS) sc *= Math.sqrt(VIEW_RASTER_MAX_PIXELS / px).toFloat()
-        renderViewRaster(strokes, sw, sh, x0, y0, x1 - x0, y1 - y0, sc, null)
+        PerfStats.time("Imagem do zoom (criar)") { renderViewRaster(strokes, sw, sh, x0, y0, x1 - x0, y1 - y0, sc, null) }
     }
     viewRasterCache[key] = next
     var total = 0L
@@ -311,7 +311,7 @@ private fun rasterFor(layerId: Long, frameId: Long, strokes: List<BrushStroke>, 
     val canExtend = cur != null && cur.sw == sw && cur.sh == sh && cur.strokes.isNotEmpty() &&
         strokes.size == cur.strokes.size + 1 && strokes[strokes.size - 2] === cur.strokes[cur.strokes.size - 1] &&
         strokes.last().fill == null
-    val next = renderRaster(strokes, sw, sh, if (canExtend) cur else null, side, rig)
+    val next = PerfStats.time(if (rig) "Imagem do rig (criar)" else "Imagem da camada (criar)") { renderRaster(strokes, sw, sh, if (canExtend) cur else null, side, rig) }
     rasterCache[key] = next
     var total = 0L
     for (r in rasterCache.values) total += rasterBytes(r)
@@ -1549,6 +1549,7 @@ internal fun DrawScope.drawFrameLayers(
     selTransform: ((DrawTransform) -> Unit)? = null,
 ) {
     // Resolução da imagem em cache, em pixels por unidade da folha, e zoom a partir do qual ficaria pixelizada.
+    val perfT0 = System.nanoTime()
     val rasterScale = min(1f, RASTER_MAX_SIDE.toFloat() / max(sw, sh))
     val cleanZoom = StudioRender.view.scale <= rasterScale * 1.02f
     // Zona visível em unidades da folha (só usada acima de 100% de zoom, no ecrã).
@@ -1615,6 +1616,7 @@ internal fun DrawScope.drawFrameLayers(
         if (live != null && hasLive) drawLiveStroke(live, tint, useCache && cleanZoom, sw.roundToInt(), sh.roundToInt(), l.id)
         if (needLayer) drawContext.canvas.restore()
     }
+    if (useCache) PerfStats.record("Folha: desenhar camadas", System.nanoTime() - perfT0)
 }
 
 /** Onion skin: o frame vizinho desenhado numa só camada colorida com opacidade [alpha] (uma composição por frame). */
@@ -1641,6 +1643,7 @@ internal fun DrawScope.drawThumbnail(strokes: List<BrushStroke>, sw: Float, sh: 
     val key = System.identityHashCode(strokes) * 31 + w * 7 + h
     var t = thumbCache[key]
     if (t == null || t.strokes !== strokes || t.w != w || t.h != h) {
+        val perfT0 = System.nanoTime()
         val k = w / sw
         val bmp = ImageBitmap(w, h)
         ImageScale.with(k) {
@@ -1654,6 +1657,7 @@ internal fun DrawScope.drawThumbnail(strokes: List<BrushStroke>, sw: Float, sh: 
                 }
             }
         }
+        PerfStats.record("Miniatura da timeline (criar)", System.nanoTime() - perfT0)
         t = Thumb(strokes, w, h, bmp)
         thumbCache[key] = t
     }
