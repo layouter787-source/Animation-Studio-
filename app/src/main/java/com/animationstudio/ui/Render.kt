@@ -218,6 +218,47 @@ private class ViewRaster(
 )
 
 private val viewRasterCache = LinkedHashMap<Long, ViewRaster>(8, 0.75f, true)
+
+/**
+ * Imagem do zoom em construção, feita aos poucos: cada imagem do ecrã desenha traços durante [VIEW_SLICE_NS] e continua na seguinte,
+ * em vez de bloquear o ecrã 1 a 3 segundos. Enquanto não está pronta mostra-se a imagem da folha (mais mole mas instantânea).
+ * Tudo na thread principal (a cache dos traços e as pincéis da AnimBrush não são seguros para várias threads).
+ */
+private class ViewBuild(
+    val strokes: List<BrushStroke>, val sw: Int, val sh: Int,
+    val x: Float, val y: Float, val w: Float, val h: Float, val scale: Float,
+) {
+    val bmp = ImageBitmap(max(1, ceil(w * scale).toInt()), max(1, ceil(h * scale).toInt()))
+    val kx = bmp.width / w
+    val ky = bmp.height / h
+    var next = 0
+    val done: Boolean get() = next >= strokes.size
+}
+
+private val viewBuilds = HashMap<Long, ViewBuild>()
+private const val VIEW_SLICE_NS = 10_000_000L
+
+/** Verdadeiro se a última chamada de [viewRasterFor] devolveu a imagem completa para a vista atual. */
+private var viewReady = false
+
+private fun stepViewBuild(b: ViewBuild, budgetNs: Long) {
+    val t0 = System.nanoTime()
+    ImageScale.with(b.kx) {
+        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, GfxCanvas(b.bmp), Size(b.bmp.width.toFloat(), b.bmp.height.toFloat())) {
+            withTransform({ scale(b.kx, b.ky, Offset.Zero); translate(-b.x, -b.y) }) {
+                clipRect(0f, 0f, b.sw.toFloat(), b.sh.toFloat()) {
+                    while (b.next < b.strokes.size) {
+                        val s = b.strokes[b.next]
+                        drawElement(s, null, true)
+                        releaseInk(s)
+                        b.next++
+                        if (System.nanoTime() - t0 > budgetNs) break
+                    }
+                }
+            }
+        }
+    }
+}
 private const val VIEW_RASTER_MAX_PIXELS = 8_000_000.0
 private const val VIEW_RASTER_MAX_BYTES = 160L * 1024L * 1024L
 
@@ -248,6 +289,7 @@ private fun viewRasterFor(
     layerId: Long, frameId: Long, strokes: List<BrushStroke>, sw: Int, sh: Int,
     vx0: Float, vy0: Float, vx1: Float, vy1: Float, zoom: Float,
 ): ViewRaster? {
+    viewReady = true
     val cx0 = max(vx0, 0f)
     val cy0 = max(vy0, 0f)
     val cx1 = min(vx1, sw.toFloat())
@@ -266,16 +308,38 @@ private fun viewRasterFor(
     val next = if (canExtend) {
         PerfStats.time("Imagem do zoom (acrescentar traço)") { renderViewRaster(strokes, sw, sh, cur!!.x, cur.y, cur.w, cur.h, cur.scale, cur) }
     } else {
-        val mx = (cx1 - cx0) * 0.25f
-        val my = (cy1 - cy0) * 0.25f
-        val x0 = max(0f, cx0 - mx)
-        val y0 = max(0f, cy0 - my)
-        val x1 = min(sw.toFloat(), cx1 + mx)
-        val y1 = min(sh.toFloat(), cy1 + my)
-        var sc = zoom
-        val px = (x1 - x0).toDouble() * sc * (y1 - y0) * sc
-        if (px > VIEW_RASTER_MAX_PIXELS) sc *= Math.sqrt(VIEW_RASTER_MAX_PIXELS / px).toFloat()
-        PerfStats.time("Imagem do zoom (criar)") { renderViewRaster(strokes, sw, sh, x0, y0, x1 - x0, y1 - y0, sc, null) }
+        var b = viewBuilds[key]
+        if (b != null && !(b.strokes === strokes && b.sw == sw && b.sh == sh && zoom / b.scale in 0.5f..1.25f &&
+                cx0 >= b.x && cy0 >= b.y && cx1 <= b.x + b.w && cy1 <= b.y + b.h)
+        ) {
+            viewBuilds.remove(key)
+            b = null
+        }
+        if (b == null) {
+            val mx = (cx1 - cx0) * 0.25f
+            val my = (cy1 - cy0) * 0.25f
+            val x0 = max(0f, cx0 - mx)
+            val y0 = max(0f, cy0 - my)
+            val x1 = min(sw.toFloat(), cx1 + mx)
+            val y1 = min(sh.toFloat(), cy1 + my)
+            var sc = zoom
+            val px = (x1 - x0).toDouble() * sc * (y1 - y0) * sc
+            if (px > VIEW_RASTER_MAX_PIXELS) sc *= Math.sqrt(VIEW_RASTER_MAX_PIXELS / px).toFloat()
+            if (viewBuilds.size > 8) viewBuilds.clear()
+            b = ViewBuild(strokes, sw, sh, x0, y0, x1 - x0, y1 - y0, sc)
+            viewBuilds[key] = b
+        }
+        // Com preenchimentos a ordem de desenho tem duas passagens: faz-se de uma vez (raro).
+        val budget = if (strokes.any { it.fill != null }) Long.MAX_VALUE else VIEW_SLICE_NS
+        val bb = b
+        PerfStats.time("Imagem do zoom (fatia)") { stepViewBuild(bb, budget) }
+        if (!b.done) {
+            viewReady = false
+            StudioRender.requestRedraw()
+            return if (cur != null && cur.strokes === strokes && cur.sw == sw && cur.sh == sh) cur else null
+        }
+        viewBuilds.remove(key)
+        ViewRaster(strokes, sw, sh, b.x, b.y, b.w, b.h, b.scale, b.bmp)
     }
     viewRasterCache[key] = next
     var total = 0L
@@ -1569,6 +1633,7 @@ internal fun DrawScope.drawFrameLayers(
         visY1 = c.maxOf { it.y }
     }
     val zoomRaster = useCache && !cleanZoom && visX1 > visX0 && visY1 > visY0
+    if (zoomRaster) StudioRender.redrawTick  // lido para o ecrã se redesenhar enquanto a imagem do zoom se faz
     for (l in project.layers) {
         if (!l.visible) continue
         if (kind != null && l.kind != kind) continue
@@ -1603,7 +1668,17 @@ internal fun DrawScope.drawFrameLayers(
             )
         } else if (zoomPath) {
             val vr = viewRasterFor(l.id, frameId, strokes, sw.roundToInt(), sh.roundToInt(), visX0, visY0, visX1, visY1, StudioRender.view.scale)
-            if (vr != null) {
+            if (!viewReady) {
+                // Imagem do zoom ainda a ser feita aos poucos: mostra-se a imagem da folha (nítida só até 100%) por baixo.
+                val r = rasterFor(l.id, frameId, strokes, sw.roundToInt(), sh.roundToInt())
+                val filter = if (tint != null) ColorFilter.tint(tint, BlendMode.SrcIn) else null
+                drawImage(
+                    r.bmp, srcOffset = IntOffset.Zero, srcSize = IntSize(r.bmp.width, r.bmp.height),
+                    dstOffset = IntOffset.Zero, dstSize = IntSize(r.sw, r.sh),
+                    alpha = a, colorFilter = filter, filterQuality = FilterQuality.Medium,
+                )
+            }
+            if (vr != null && (viewReady || a >= 0.999f)) {
                 val filter = if (tint != null) ColorFilter.tint(tint, BlendMode.SrcIn) else null
                 withTransform({ translate(vr.x, vr.y); scale(vr.w / vr.bmp.width, vr.h / vr.bmp.height, Offset.Zero) }) {
                     drawImage(vr.bmp, alpha = a, colorFilter = filter, filterQuality = FilterQuality.Medium)

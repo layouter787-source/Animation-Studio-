@@ -1,5 +1,10 @@
 package com.animationstudio.ui
 
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import com.animationstudio.domain.ViewTransform
 
 /**
@@ -20,6 +25,21 @@ internal object StudioRender {
 
     /** A reproduzir: as imagens em cache das camadas usam resolução menor (mais frames cabem na memória e cada um custa menos a criar). */
     @Volatile var playing: Boolean = false
+
+    /** Muda para o ecrã se redesenhar (lido por quem desenha, ver [requestRedraw]). */
+    var redrawTick by mutableIntStateOf(0)
+
+    private var redrawPosted = false
+
+    /** Pede mais uma imagem do ecrã (para continuar uma imagem feita aos poucos). Pode ser chamado durante o desenho. */
+    fun requestRedraw() {
+        if (redrawPosted) return
+        redrawPosted = true
+        Handler(Looper.getMainLooper()).post {
+            redrawPosted = false
+            redrawTick++
+        }
+    }
 
     private var warmed = false
 
