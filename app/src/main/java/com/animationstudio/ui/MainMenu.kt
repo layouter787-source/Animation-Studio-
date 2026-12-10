@@ -20,6 +20,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -100,6 +105,15 @@ internal fun MainMenu(
                     "Traço na GPU (mais rápido)",
                     trailing = { Switch(checked = gpuInk, onCheckedChange = onGpuInk, colors = SwitchDefaults.colors(checkedTrackColor = StudioColors.Accent)) },
                 ) { onGpuInk(!gpuInk) }
+                MmSection("DIAGNÓSTICO")
+                var perfOpen by remember { mutableStateOf(false) }
+                var perfTick by remember { mutableIntStateOf(0) }
+                MmRow("Desempenho (tempos medidos neste aparelho)") { perfOpen = !perfOpen; perfTick++ }
+                if (perfOpen) {
+                    perfTick.let { Text(PerfStats.report(), style = StudioType.Caption.copy(fontSize = 9.sp), modifier = Modifier.padding(4.dp)) }
+                    MmRow("Atualizar") { perfTick++ }
+                    MmRow("Zerar medições") { PerfStats.reset(); perfTick++ }
+                }
                 MmRow("Voltar aos projetos") { onBack() }
             }
         }
