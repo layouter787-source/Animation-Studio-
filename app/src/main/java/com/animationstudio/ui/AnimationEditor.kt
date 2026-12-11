@@ -100,6 +100,7 @@ import com.animationstudio.data.ProjectType
 import com.animationstudio.domain.Affine
 import com.animationstudio.domain.BrushLibrary
 import com.animationstudio.domain.BrushStroke
+import com.animationstudio.domain.CameraChannel
 import com.animationstudio.domain.CameraKey
 import com.animationstudio.domain.CameraMath
 import com.animationstudio.domain.CameraTrack
@@ -1239,6 +1240,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                             smooth = curKey?.smooth ?: false,
                             turns = curKey?.turns ?: 0,
                             shakeLevel = CameraMath.shakeLevel(camera, st.project.currentFrameId),
+                            channels = curKey?.channels ?: CameraChannel.ALL,
+                            cycle = curKey?.cycle ?: false,
                             recording = camRec,
                             onAddKey = {
                                 val fid = st.project.currentFrameId
@@ -1250,6 +1253,13 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                             onSmooth = { camera = camera.updateKey(st.project.currentFrameId) { it.copy(smooth = !it.smooth) } },
                             onTurns = { d -> camera = camera.updateKey(st.project.currentFrameId) { it.copy(turns = (it.turns + d).coerceIn(-8, 8)) } },
                             onShake = { camera = CameraMath.cycleShake(st.project.frameIds, camera, st.project.currentFrameId) },
+                            onChannel = { bit ->
+                                camera = camera.updateKey(st.project.currentFrameId) {
+                                    val n = it.channels xor bit
+                                    if (n and CameraChannel.ALL == 0) it else it.copy(channels = n)
+                                }
+                            },
+                            onCycle = { camera = camera.updateKey(st.project.currentFrameId) { it.copy(cycle = !it.cycle) } },
                             onReset = { camera = camera.updateKey(st.project.currentFrameId) { it.copy(cx = sw / 2f, cy = sh / 2f, zoom = 1f, rotation = 0f) } },
                             onRecord = { if (camRec) stopCamRecord() else startCamRecord() },
                             onClose = { stopCamRecord(); cameraMode = false; camView = false },
