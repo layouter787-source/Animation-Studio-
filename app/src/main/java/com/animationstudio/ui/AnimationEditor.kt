@@ -101,7 +101,6 @@ import com.animationstudio.data.ProjectType
 import com.animationstudio.domain.Affine
 import com.animationstudio.domain.BrushLibrary
 import com.animationstudio.domain.BrushStroke
-import com.animationstudio.domain.CameraChannel
 import com.animationstudio.domain.CameraKey
 import com.animationstudio.domain.read
 import com.animationstudio.domain.with
