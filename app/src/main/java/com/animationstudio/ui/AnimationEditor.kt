@@ -1098,7 +1098,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 val downPos = down.position
                                 var lastScreen = downPos
                                 var lastRawS = Point(downPos.x, downPos.y)
-                                // Pressão real do ponteiro (caneta). Os pontos intermédios do Compose não trazem pressão: interpolam-se entre as duas leituras reais vizinhas.
+                                // Pressão real do ponteiro (caneta). Os pontos intermediários do Compose não trazem pressão: interpolam-se entre as duas leituras reais vizinhas.
                                 var curP = down.pressure.coerceIn(0f, 1f)
                                 var lastP = curP
                                 val startProj = st.view.screenToProject(Point(downPos.x, downPos.y))
