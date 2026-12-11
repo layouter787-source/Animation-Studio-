@@ -145,6 +145,40 @@ int main() {
         std::vector<Key> back = keysFromFlat(flat.data(), 1);
         CHECK(back.size() == 1 && back[0].interp == BEZIER && back[0].turns == -2 && back[0].smooth && near(back[0].by2, 0.4f));
     }
+    {  // canais independentes: o zoom tem chaves em frames diferentes dos da posição
+        Key a = key(0, 0, 0, 1, 0), b = key(10, 100, 0, 1, 0), c = key(20, 200, 0, 1, 0);
+        a.channels = CH_POS; b.channels = CH_ZOOM; c.channels = CH_POS | CH_ZOOM;
+        b.zoom = 3.f;
+        c.zoom = 1.f;
+        const std::vector<Key> K = normalized({a, b, c});
+        // posição: só a e c (0 → 200 em 20 frames); em 10 está a meio, não em 100
+        CHECK(near(evalKeys(K, 10, 800, 600).cx, 100));
+        CHECK(near(evalKeys(K, 5, 800, 600).cx, 50));
+        // zoom: só b e c; antes de b fica em 3 (o canal ainda não tem chave anterior), em 15 está a meio (log)
+        CHECK(near(evalKeys(K, 3, 800, 600).zoom, 3));
+        CHECK(near(evalKeys(K, 15, 800, 600).zoom, std::sqrt(3.f), 1e-2f));
+        // rotação sem nenhuma chave: valor base
+        CHECK(near(evalKeys(K, 7, 800, 600).rot, 0));
+        // o caminho só usa as chaves de posição
+        CHECK(pathPoints({a, b, c}, 2).size() == 2 * (1 + 2));
+        // ida e volta pela lista plana conserva canais e ciclo
+        c.cycle = true;
+        std::vector<Key> back = keysFromFlat(keysToFlat({a, c}).data(), 2);
+        CHECK(back[0].channels == CH_POS && back[1].channels == (CH_POS | CH_ZOOM) && !back[0].cycle && back[1].cycle);
+        // lista antiga sem canais (0) conta como todos
+        float old[kKeyStride] = {0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        CHECK(keysFromFlat(old, 1)[0].channels == CH_ALL);
+    }
+    {  // ciclo: depois do último keyframe o movimento repete-se
+        Key a = key(0, 0, 0, 1, 0), b = key(10, 100, 0, 1, 0);
+        b.cycle = true;
+        const std::vector<Key> K = normalized({a, b});
+        CHECK(near(evalKeys(K, 10, 800, 600).cx, 100));
+        CHECK(near(evalKeys(K, 14, 800, 600).cx, 40));
+        CHECK(near(evalKeys(K, 25, 800, 600).cx, 50));
+        b.cycle = false;
+        CHECK(near(evalKeys(normalized({a, b}), 25, 800, 600).cx, 100));  // sem ciclo: fica no último
+    }
     {  // entradas inválidas não rebentam
         std::vector<Key> k{key(0, 0, 0, 0.f, 0), key(5, 10, 10, std::nanf(""), 0)};
         State s = evalKeys(normalized(k), 2, 800, 600);

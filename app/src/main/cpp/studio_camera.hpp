@@ -36,8 +36,12 @@ struct Key {
     float bx1 = 0.42f, by1 = 0.f, bx2 = 0.58f, by2 = 1.f;  // curva própria (Interp::BEZIER), como cubic-bezier do CSS
     int turns = 0;                  // voltas completas extra no troço (negativo = sentido contrário)
     bool smooth = false;            // trajetória suave por este keyframe
+    int channels = 7;               // canais que este keyframe fixa (CH_POS | CH_ZOOM | CH_ROT): cada canal tem as suas próprias chaves
+    bool cycle = false;             // só vale no último keyframe: depois dele o movimento repete-se desde o primeiro
 };
-constexpr int kKeyStride = 12;      // pos cx cy zoom rot interp bx1 by1 bx2 by2 turns smooth
+/** Canais da câmera com chaves independentes (como os canais X/Y, escala e ângulo do OpenToonz). */
+enum Channel : int { CH_POS = 1, CH_ZOOM = 2, CH_ROT = 4, CH_ALL = 7 };
+constexpr int kKeyStride = 13;      // pos cx cy zoom rot interp bx1 by1 bx2 by2 turns smooth flags (canais | ciclo << 3)
 
 /** Tremor: ruído suave entre [start, end] (índices de frame), com entrada e saída progressivas. */
 struct Shake {
@@ -149,8 +153,8 @@ inline Pt segmentPoint(const std::vector<Key>& K, size_t i, float u) {
     return {h00 * a.cx + h10 * m0x + h01 * b.cx + h11 * m1x, h00 * a.cy + h10 * m0y + h01 * b.cy + h11 * m1y};
 }
 
-/** Câmera só pelos keyframes (sem tremor) na posição [p]. Sem keyframes: a folha inteira. Fora do intervalo: o mais próximo. */
-inline State evalKeys(const std::vector<Key>& K, float p, float sw, float sh) {
+/** Troços de uma só lista de chaves (todos os canais juntos). Sem keyframes: a folha inteira. Fora do intervalo: o mais próximo. */
+inline State evalSingle(const std::vector<Key>& K, float p, float sw, float sh) {
     if (K.empty()) return {sw / 2.f, sh / 2.f, 1.f, 0.f};
     if (K.size() == 1 || p <= K.front().pos) return fromKey(K.front());
     if (p >= K.back().pos) return fromKey(K.back());
@@ -163,6 +167,31 @@ inline State evalKeys(const std::vector<Key>& K, float p, float sw, float sh) {
     const float lz = lerpf(std::log(safeZoom(a.zoom)), std::log(safeZoom(b.zoom)), u);   // zoom proporcional
     const float dr = wrapAngle(b.rot - a.rot) + static_cast<float>(a.turns) * 2.f * kPi;
     return {c.x, c.y, safeZoom(std::exp(lz)), a.rot + dr * u};
+}
+
+/**
+ * Câmera só pelos keyframes (sem tremor) na posição [p]. Cada canal (posição, zoom, rotação) usa só os keyframes que o fixam,
+ * por isso o zoom pode ter chaves em frames diferentes dos da posição. Um canal sem nenhuma chave fica no valor base (folha
+ * inteira, zoom 1, sem rotação). Se o último keyframe tem [Key::cycle], depois dele o movimento repete-se desde o primeiro.
+ */
+inline State evalKeys(const std::vector<Key>& K, float p, float sw, float sh) {
+    if (K.empty()) return evalSingle(K, p, sw, sh);
+    if (K.back().cycle && K.size() >= 2) {
+        const float a = K.front().pos, span = K.back().pos - a;
+        if (span > 1e-6f && p > K.back().pos) p = a + std::fmod(p - a, span);
+    }
+    bool all = true;
+    for (const Key& k : K) all = all && (k.channels & CH_ALL) == CH_ALL;
+    if (all) return evalSingle(K, p, sw, sh);
+    auto subset = [&](int ch) {
+        std::vector<Key> o;
+        for (const Key& k : K) if (k.channels & ch) o.push_back(k);
+        return o;
+    };
+    const State pos = evalSingle(subset(CH_POS), p, sw, sh);
+    const State zm = evalSingle(subset(CH_ZOOM), p, sw, sh);
+    const State rt = evalSingle(subset(CH_ROT), p, sw, sh);
+    return {pos.cx, pos.cy, zm.zoom, rt.rot};
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -245,7 +274,9 @@ inline std::vector<float> corners(const State& s, float sw, float sh) {
 
 /** Pontos da trajetória do centro (x, y, ...) de um keyframe ao último, [perSegment] pontos por troço; a forma não depende do easing. */
 inline std::vector<float> pathPoints(const std::vector<Key>& keys, int perSegment) {
-    const std::vector<Key> K = normalized(keys);
+    std::vector<Key> posKeys;
+    for (const Key& k : keys) if (k.channels & CH_POS) posKeys.push_back(k);
+    const std::vector<Key> K = normalized(posKeys);
     std::vector<float> out;
     if (K.size() < 2) return out;
     const int n = std::max(1, perSegment);
@@ -357,6 +388,9 @@ inline std::vector<Key> keysFromFlat(const float* a, int n) {
         x.bx1 = p[6]; x.by1 = p[7]; x.bx2 = p[8]; x.by2 = p[9];
         x.turns = static_cast<int>(p[10]);
         x.smooth = p[11] > 0.5f;
+        const int flags = static_cast<int>(p[12]);
+        x.channels = (flags & CH_ALL) == 0 ? CH_ALL : (flags & CH_ALL);
+        x.cycle = (flags & 8) != 0;
         k.push_back(x);
     }
     return k;
@@ -367,7 +401,7 @@ inline std::vector<float> keysToFlat(const std::vector<Key>& keys) {
     o.reserve(keys.size() * kKeyStride);
     for (const Key& x : keys) {
         const float v[kKeyStride] = {x.pos, x.cx, x.cy, x.zoom, x.rot, static_cast<float>(x.interp), x.bx1, x.by1, x.bx2, x.by2,
-                                     static_cast<float>(x.turns), x.smooth ? 1.f : 0.f};
+                                     static_cast<float>(x.turns), x.smooth ? 1.f : 0.f, static_cast<float>((x.channels & CH_ALL) | (x.cycle ? 8 : 0))};
         o.insert(o.end(), v, v + kKeyStride);
     }
     return o;

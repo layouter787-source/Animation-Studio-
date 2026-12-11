@@ -227,13 +227,13 @@ tasks.withType<Test>().configureEach {
 val testNativeCpp by tasks.registering {
     val cpp = file("src/main/cpp")
     val outDir = layout.buildDirectory.dir("host-tests")
-    inputs.files(fileTree(cpp) { include("studio_*.hpp", "tests/studio_rig_test.cpp", "tests/studio_skin_test.cpp", "tests/studio_mesh_test.cpp") })
+    inputs.files(fileTree(cpp) { include("studio_*.hpp", "tests/studio_rig_test.cpp", "tests/studio_skin_test.cpp", "tests/studio_mesh_test.cpp", "tests/studio_camera_test.cpp") })
     outputs.dir(outDir)
     doLast {
         outDir.get().asFile.mkdirs()
-        for (name in listOf("studio_rig_test", "studio_skin_test", "studio_mesh_test")) {
+        for (name in listOf("studio_rig_test", "studio_skin_test", "studio_mesh_test", "studio_camera_test")) {
             val exe = outDir.get().file(name).asFile
-            val build = ProcessBuilder("g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-I..", "tests/$name.cpp", "-o", exe.absolutePath)
+            val build = ProcessBuilder("g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-I..", "-I.", "tests/$name.cpp", "-o", exe.absolutePath)
                 .directory(cpp).redirectErrorStream(true).start()
             val buildLog = build.inputStream.bufferedReader().readText()
             if (build.waitFor() != 0) throw GradleException("Falhou a compilar $name:\n$buildLog")

@@ -111,6 +111,24 @@ class CameraTest {
         assertEquals(0, CameraMath.pathPoints(ids, CameraTrack().withKey(10L, CameraKey(0f, 0f, 1f, 0f)), 8).size)
     }
 
+    @Test fun channelsAreIndependentAndCycleRepeats() {
+        // posição: chaves nos frames 10 e 40; zoom: chaves só nos frames 20 e 40.
+        val t = CameraTrack()
+            .withKey(10L, CameraKey(0f, 300f, 1f, 0f, channels = CameraChannel.POS))
+            .withKey(20L, CameraKey(999f, 999f, 3f, 0f, channels = CameraChannel.ZOOM))
+            .withKey(40L, CameraKey(300f, 300f, 1f, 0f, channels = CameraChannel.POS or CameraChannel.ZOOM))
+        val mid = CameraMath.at(ids, t, 1f, 800f, 600f)  // frame 20 (índice 1)
+        assertEquals(100f, mid.cx, 1f)  // posição ignora a chave do zoom
+        assertEquals(3f, mid.zoom, tol)
+        val flat = CameraMath.flatKeys(ids, t)
+        assertEquals(3 * NativeCamera.KEY_STRIDE, flat.size)
+        val cyc = CameraTrack()
+            .withKey(10L, CameraKey(0f, 0f, 1f, 0f))
+            .withKey(20L, CameraKey(100f, 0f, 1f, 0f, cycle = true))
+        assertEquals(40f, CameraMath.at(ids, cyc, 1.4f, 800f, 600f).cx, 1f)
+        assertEquals(50f, CameraMath.at(ids, cyc, 2.5f, 800f, 600f).cx, 1f)
+    }
+
     @Test fun importImagesCreatesOneFrameEach() {
         val p0 = Project.initial()
         val dl = p0.layers[1].id

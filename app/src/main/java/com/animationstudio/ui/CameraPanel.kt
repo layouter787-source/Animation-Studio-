@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.animationstudio.domain.CameraChannel
 import com.animationstudio.domain.CameraEase
 
 /** Botão compacto e arredondado do painel (mesma medida em todos). */
@@ -114,6 +115,8 @@ internal fun CameraPanel(
     smooth: Boolean,
     turns: Int,
     shakeLevel: Int,
+    channels: Int,
+    cycle: Boolean,
     recording: Boolean,
     onAddKey: () -> Unit,
     onDeleteKey: () -> Unit,
@@ -122,6 +125,8 @@ internal fun CameraPanel(
     onSmooth: () -> Unit,
     onTurns: (Int) -> Unit,
     onShake: () -> Unit,
+    onChannel: (Int) -> Unit,
+    onCycle: () -> Unit,
     onReset: () -> Unit,
     onRecord: () -> Unit,
     onClose: () -> Unit,
@@ -157,6 +162,13 @@ internal fun CameraPanel(
                     Text(if (shakeLevel == 0) "~" else "~".repeat(shakeLevel), style = StudioType.Number.copy(fontSize = 14.sp, color = it))
                 }
                 CamChip(onClick = onReset) { Text("1:1", style = StudioType.Number.copy(fontSize = 12.sp, color = it)) }
+            }
+            // Canais deste keyframe: o que ele fixa. Zoom e rotação podem ter chaves em frames diferentes dos da posição.
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                CamChip(selected = channels and CameraChannel.POS != 0, onClick = { onChannel(CameraChannel.POS) }) { Text("XY", style = StudioType.Number.copy(fontSize = 12.sp, color = it)) }
+                CamChip(selected = channels and CameraChannel.ZOOM != 0, onClick = { onChannel(CameraChannel.ZOOM) }) { Text("Z", style = StudioType.Number.copy(fontSize = 12.sp, color = it)) }
+                CamChip(selected = channels and CameraChannel.ROT != 0, onClick = { onChannel(CameraChannel.ROT) }) { Text("R", style = StudioType.Number.copy(fontSize = 12.sp, color = it)) }
+                CamChip(selected = cycle, onClick = onCycle) { Text("∞", style = StudioType.Number.copy(fontSize = 15.sp, color = it)) }
             }
         }
     }

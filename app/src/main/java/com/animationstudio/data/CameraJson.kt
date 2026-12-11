@@ -1,5 +1,6 @@
 package com.animationstudio.data
 
+import com.animationstudio.domain.CameraChannel
 import com.animationstudio.domain.CameraKey
 import com.animationstudio.domain.CameraShake
 import com.animationstudio.domain.CameraTrack
@@ -25,6 +26,8 @@ object CameraJson {
             o.put("b", JSONArray(listOf(k.bx1.toDouble(), k.by1.toDouble(), k.bx2.toDouble(), k.by2.toDouble())))
             o.put("t", k.turns)
             o.put("s", k.smooth)
+            if (k.channels != CameraChannel.ALL) o.put("ch", k.channels)
+            if (k.cycle) o.put("cy", true)
             cam.put(o)
         }
         root.put("cam", cam)
@@ -63,6 +66,8 @@ object CameraJson {
                 by2 = b?.optDouble(3, d.by2.toDouble())?.toFloat() ?: d.by2,
                 turns = o.optInt("t", 0),
                 smooth = o.optBoolean("s", false),
+                channels = o.optInt("ch", CameraChannel.ALL).and(CameraChannel.ALL).let { if (it == 0) CameraChannel.ALL else it },
+                cycle = o.optBoolean("cy", false),
             )
         }
         val shakes = ArrayList<CameraShake>()

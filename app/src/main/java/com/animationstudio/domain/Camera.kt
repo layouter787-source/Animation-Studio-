@@ -8,6 +8,9 @@ import kotlin.math.max
  * trajetória, giros, tremor, suavização, afim e enquadramento) são feitos no C++; o Kotlin só guarda os dados e desenha.
  */
 object NativeCamera {
+    /** Números por keyframe na lista plana (ver kKeyStride em studio_camera.hpp). */
+    const val KEY_STRIDE = 13
+
     init {
         val path = System.getProperty("studio.native.path")
         if (path != null) System.load(path) else System.loadLibrary("animation_engine")
@@ -22,6 +25,14 @@ object NativeCamera {
     @JvmStatic external fun nSmooth(keys: FloatArray, n: Int, from: Float, to: Float, radius: Int): FloatArray
     @JvmStatic external fun nSimplify(keys: FloatArray, n: Int, from: Float, to: Float, tol: Float, scale: Float): FloatArray
     @JvmStatic external fun nEase(interp: Int, x1: Float, y1: Float, x2: Float, y2: Float, t: Float): Float
+}
+
+/** Canais da câmera com chaves independentes (iguais aos de studio_camera.hpp). */
+object CameraChannel {
+    const val POS = 1
+    const val ZOOM = 2
+    const val ROT = 4
+    const val ALL = 7
 }
 
 /** Interpolação do troço que sai de um keyframe. */
@@ -56,6 +67,10 @@ data class CameraKey(
     val by2: Float = 1f,
     val turns: Int = 0,
     val smooth: Boolean = false,
+    /** Canais que este keyframe fixa (CameraChannel.*): cada canal (posição, zoom, rotação) tem as suas próprias chaves. */
+    val channels: Int = CameraChannel.ALL,
+    /** Só vale no último keyframe: depois dele o movimento repete-se desde o primeiro. */
+    val cycle: Boolean = false,
 ) {
     private fun state(sw: Float, sh: Float): FloatArray {
         val out = FloatArray(14)
@@ -133,6 +148,7 @@ object CameraMath {
             list.add(i.toFloat()); list.add(k.cx); list.add(k.cy); list.add(k.zoom); list.add(k.rotation)
             list.add(k.ease.toFloat()); list.add(k.bx1); list.add(k.by1); list.add(k.bx2); list.add(k.by2)
             list.add(k.turns.toFloat()); list.add(if (k.smooth) 1f else 0f)
+            list.add(((k.channels and CameraChannel.ALL) or (if (k.cycle) 8 else 0)).toFloat())
         }
         return list.toFloatArray()
     }
@@ -156,7 +172,7 @@ object CameraMath {
         val shakes = flatShakes(frameIds, track)
         val out = FloatArray(18)
         // fps = 1: a frequência do tremor está em oscilações por frame, então a câmera não depende do fps do projeto.
-        NativeCamera.nEval(keys, keys.size / 12, shakes, shakes.size / 8, position, 1f, sw, sh, out)
+        NativeCamera.nEval(keys, keys.size / NativeCamera.KEY_STRIDE, shakes, shakes.size / 8, position, 1f, sw, sh, out)
         val key = CameraKey(out[0], out[1], out[2], out[3])
         val corners = if (out.copyOfRange(10, 18).all { it == 0f }) emptyList() else List(4) { Point(out[10 + 2 * it], out[11 + 2 * it]) }
         return CameraEval(key, Affine(out[4], out[5], out[6], out[7], out[8], out[9]), corners)
@@ -169,21 +185,23 @@ object CameraMath {
     /** Pontos (x, y, ...) da trajetória do centro entre os keyframes, [perSegment] por troço (vazio com menos de 2 keyframes). */
     fun pathPoints(frameIds: List<Long>, track: CameraTrack, perSegment: Int = 14): FloatArray {
         val keys = flatKeys(frameIds, track)
-        return NativeCamera.nPath(keys, keys.size / 12, perSegment)
+        return NativeCamera.nPath(keys, keys.size / NativeCamera.KEY_STRIDE, perSegment)
     }
 
     private fun fromFlat(frameIds: List<Long>, flat: FloatArray, base: CameraTrack): CameraTrack {
         val keys = LinkedHashMap<Long, CameraKey>()
         var i = 0
-        while (i + 12 <= flat.size) {
+        while (i + NativeCamera.KEY_STRIDE <= flat.size) {
             val pos = flat[i].toInt()
             if (pos in frameIds.indices) {
                 keys[frameIds[pos]] = CameraKey(
                     flat[i + 1], flat[i + 2], flat[i + 3], flat[i + 4], flat[i + 5].toInt(),
                     flat[i + 6], flat[i + 7], flat[i + 8], flat[i + 9], flat[i + 10].toInt(), flat[i + 11] > 0.5f,
+                    channels = (flat[i + 12].toInt() and CameraChannel.ALL).let { if (it == 0) CameraChannel.ALL else it },
+                    cycle = (flat[i + 12].toInt() and 8) != 0,
                 )
             }
-            i += 12
+            i += NativeCamera.KEY_STRIDE
         }
         // Os keyframes de frames que já não existem mantêm-se como estavam (não fazem parte do cálculo).
         for ((id, k) in base.keys) if (id !in frameIds && id !in keys) keys[id] = k
@@ -210,9 +228,9 @@ object CameraMath {
         val lo = a.toFloat()
         val hi = b.toFloat()
         var keys = flatKeys(frameIds, track)
-        if (smoothing > 0) keys = NativeCamera.nSmooth(keys, keys.size / 12, lo, hi, smoothing)
+        if (smoothing > 0) keys = NativeCamera.nSmooth(keys, keys.size / NativeCamera.KEY_STRIDE, lo, hi, smoothing)
         val diag = hypot(sw, sh)
-        keys = NativeCamera.nSimplify(keys, keys.size / 12, lo, hi, max(0.5f, diag * 0.0015f), diag / 2f)
+        keys = NativeCamera.nSimplify(keys, keys.size / NativeCamera.KEY_STRIDE, lo, hi, max(0.5f, diag * 0.0015f), diag / 2f)
         // Tira os keyframes do intervalo que ficaram de fora, depois põe os que sobraram.
         val inRange = frameIds.subList(a, b + 1).toSet()
         val kept = track.copy(keys = track.keys.filterKeys { it !in inRange })
