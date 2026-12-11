@@ -111,22 +111,16 @@ class CameraTest {
         assertEquals(0, CameraMath.pathPoints(ids, CameraTrack().withKey(10L, CameraKey(0f, 0f, 1f, 0f)), 8).size)
     }
 
-    @Test fun channelsAreIndependentAndCycleRepeats() {
-        // posição: chaves nos frames 10 e 40; zoom: chaves só nos frames 20 e 40.
-        val t = CameraTrack()
-            .withKey(10L, CameraKey(0f, 300f, 1f, 0f, channels = CameraChannel.POS))
-            .withKey(20L, CameraKey(999f, 999f, 3f, 0f, channels = CameraChannel.ZOOM))
-            .withKey(40L, CameraKey(300f, 300f, 1f, 0f, channels = CameraChannel.POS or CameraChannel.ZOOM))
-        val mid = CameraMath.at(ids, t, 1f, 800f, 600f)  // frame 20 (índice 1)
-        assertEquals(100f, mid.cx, 1f)  // posição ignora a chave do zoom
-        assertEquals(3f, mid.zoom, tol)
-        val flat = CameraMath.flatKeys(ids, t)
-        assertEquals(3 * NativeCamera.KEY_STRIDE, flat.size)
-        val cyc = CameraTrack()
-            .withKey(10L, CameraKey(0f, 0f, 1f, 0f))
-            .withKey(20L, CameraKey(100f, 0f, 1f, 0f, cycle = true))
-        assertEquals(40f, CameraMath.at(ids, cyc, 1.4f, 800f, 600f).cx, 1f)
-        assertEquals(50f, CameraMath.at(ids, cyc, 2.5f, 800f, 600f).cx, 1f)
+    @Test fun panelFieldsReadAndWriteTheKey() {
+        val k = CameraKey(500f, 300f, 1.9f, 0f)
+        assertEquals(100f, k.read(CameraField.X, 800f, 600f), tol)   // 500 - 400
+        assertEquals(0f, k.read(CameraField.Y, 800f, 600f), tol)
+        assertEquals(190f, k.read(CameraField.SCALE, 800f, 600f), tol)
+        val r = k.with(CameraField.ROTATE, 90f, 800f, 600f)
+        assertEquals(90f, r.read(CameraField.ROTATE, 800f, 600f), 0.01f)
+        assertEquals(1.9f, r.zoom, tol)
+        assertEquals(350f, k.with(CameraField.Y, 50f, 800f, 600f).cy, tol)
+        assertEquals(10f, k.with(CameraField.SCALE, 1f, 800f, 600f).zoom * 100f, tol)  // limite mínimo: 10%
     }
 
     @Test fun importImagesCreatesOneFrameEach() {

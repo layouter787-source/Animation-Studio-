@@ -9,7 +9,7 @@ import kotlin.math.max
  */
 object NativeCamera {
     /** Números por keyframe na lista plana (ver kKeyStride em studio_camera.hpp). */
-    const val KEY_STRIDE = 13
+    const val KEY_STRIDE = 12
 
     init {
         val path = System.getProperty("studio.native.path")
@@ -25,14 +25,6 @@ object NativeCamera {
     @JvmStatic external fun nSmooth(keys: FloatArray, n: Int, from: Float, to: Float, radius: Int): FloatArray
     @JvmStatic external fun nSimplify(keys: FloatArray, n: Int, from: Float, to: Float, tol: Float, scale: Float): FloatArray
     @JvmStatic external fun nEase(interp: Int, x1: Float, y1: Float, x2: Float, y2: Float, t: Float): Float
-}
-
-/** Canais da câmera com chaves independentes (iguais aos de studio_camera.hpp). */
-object CameraChannel {
-    const val POS = 1
-    const val ZOOM = 2
-    const val ROT = 4
-    const val ALL = 7
 }
 
 /** Interpolação do troço que sai de um keyframe. */
@@ -67,10 +59,6 @@ data class CameraKey(
     val by2: Float = 1f,
     val turns: Int = 0,
     val smooth: Boolean = false,
-    /** Canais que este keyframe fixa (CameraChannel.*): cada canal (posição, zoom, rotação) tem as suas próprias chaves. */
-    val channels: Int = CameraChannel.ALL,
-    /** Só vale no último keyframe: depois dele o movimento repete-se desde o primeiro. */
-    val cycle: Boolean = false,
 ) {
     private fun state(sw: Float, sh: Float): FloatArray {
         val out = FloatArray(14)
@@ -126,6 +114,23 @@ data class CameraTrack(val keys: Map<Long, CameraKey> = emptyMap(), val shakes: 
     }
 }
 
+/** Valores do painel da câmera: deslocamento X e Y (px da folha, a partir do centro), rotação (graus) e escala (%). */
+enum class CameraField { X, Y, ROTATE, SCALE }
+
+fun CameraKey.read(f: CameraField, sw: Float, sh: Float): Float = when (f) {
+    CameraField.X -> cx - sw / 2f
+    CameraField.Y -> cy - sh / 2f
+    CameraField.ROTATE -> Math.toDegrees(rotation.toDouble()).toFloat()
+    CameraField.SCALE -> zoom * 100f
+}
+
+fun CameraKey.with(f: CameraField, value: Float, sw: Float, sh: Float): CameraKey = when (f) {
+    CameraField.X -> copy(cx = sw / 2f + value)
+    CameraField.Y -> copy(cy = sh / 2f + value)
+    CameraField.ROTATE -> copy(rotation = Math.toRadians(value.toDouble()).toFloat())
+    CameraField.SCALE -> copy(zoom = (value / 100f).coerceIn(0.1f, 20f))
+}
+
 /** Resultado de avaliar a câmera num instante: estado final, transformação de saída e enquadramento na folha. */
 class CameraEval(val key: CameraKey, val affine: Affine, val corners: List<Point>)
 
@@ -148,7 +153,6 @@ object CameraMath {
             list.add(i.toFloat()); list.add(k.cx); list.add(k.cy); list.add(k.zoom); list.add(k.rotation)
             list.add(k.ease.toFloat()); list.add(k.bx1); list.add(k.by1); list.add(k.bx2); list.add(k.by2)
             list.add(k.turns.toFloat()); list.add(if (k.smooth) 1f else 0f)
-            list.add(((k.channels and CameraChannel.ALL) or (if (k.cycle) 8 else 0)).toFloat())
         }
         return list.toFloatArray()
     }
@@ -197,8 +201,6 @@ object CameraMath {
                 keys[frameIds[pos]] = CameraKey(
                     flat[i + 1], flat[i + 2], flat[i + 3], flat[i + 4], flat[i + 5].toInt(),
                     flat[i + 6], flat[i + 7], flat[i + 8], flat[i + 9], flat[i + 10].toInt(), flat[i + 11] > 0.5f,
-                    channels = (flat[i + 12].toInt() and CameraChannel.ALL).let { if (it == 0) CameraChannel.ALL else it },
-                    cycle = (flat[i + 12].toInt() and 8) != 0,
                 )
             }
             i += NativeCamera.KEY_STRIDE
