@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
@@ -102,6 +103,8 @@ import com.animationstudio.domain.BrushLibrary
 import com.animationstudio.domain.BrushStroke
 import com.animationstudio.domain.CameraChannel
 import com.animationstudio.domain.CameraKey
+import com.animationstudio.domain.read
+import com.animationstudio.domain.with
 import com.animationstudio.domain.CameraMath
 import com.animationstudio.domain.CameraTrack
 import com.animationstudio.domain.ImageData
@@ -306,6 +309,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
     var camRec by remember { mutableStateOf(false) }
     var camRecFrom by remember { mutableStateOf(0L) }
     var camRecKey by remember { mutableStateOf<CameraKey?>(null) }
+    var camClip by remember { mutableStateOf<CameraKey?>(null) }
     // Seleção por máscara (laço, retângulo, elipse, varinha): contorno até ser levantada (ver Selection.kt).
     val sel = remember { SelectionState() }
     val mesh = remember { MeshSession() }
@@ -874,13 +878,27 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                     for (i in 1..3) outline.lineTo(rect[i].x, rect[i].y)
                                     outline.close()
                                     drawPath(outline, StudioColors.Amber, style = Stroke(width = 2.5f / v.scale))
-                                    val hr = 6f / v.scale
+                                    val hr = 7f / v.scale
+                                    val cx = (rect[0].x + rect[2].x) / 2f
+                                    val cy = (rect[0].y + rect[2].y) / 2f
                                     for (c in rect) {
                                         drawCircle(Color.White, hr, Offset(c.x, c.y))
                                         drawCircle(StudioColors.Amber, hr, Offset(c.x, c.y), style = Stroke(width = 2f / v.scale))
+                                        // Alça de rodar: seta curva fora do canto, na direção do centro para o canto.
+                                        val dx = c.x - cx
+                                        val dy = c.y - cy
+                                        val len = hypot(dx, dy).coerceAtLeast(1e-3f)
+                                        val off = 34.dp.toPx() / v.scale
+                                        val hx = c.x + dx / len * off
+                                        val hy = c.y + dy / len * off
+                                        val ar = 8f / v.scale
+                                        val start = Math.toDegrees(Math.atan2(dy.toDouble(), dx.toDouble())).toFloat() + 135f
+                                        drawCircle(Color.Black.copy(alpha = 0.45f), ar + 3f / v.scale, Offset(hx, hy))
+                                        drawArc(
+                                            Color.White, start, 250f, false, Offset(hx - ar, hy - ar), androidx.compose.ui.geometry.Size(ar * 2f, ar * 2f),
+                                            style = Stroke(width = 2.2f / v.scale, cap = StrokeCap.Round),
+                                        )
                                     }
-                                    val cx = (rect[0].x + rect[2].x) / 2f
-                                    val cy = (rect[0].y + rect[2].y) / 2f
                                     val arm = 10f / v.scale
                                     drawLine(StudioColors.Amber, Offset(cx - arm, cy), Offset(cx + arm, cy), strokeWidth = 2f / v.scale)
                                     drawLine(StudioColors.Amber, Offset(cx, cy - arm), Offset(cx, cy + arm), strokeWidth = 2f / v.scale)
@@ -980,10 +998,47 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 if (cameraMode) {
                                     var last = down.position
                                     down.consume()
+                                    // Alças do enquadramento (como no Rough Animator): cantos esticam (escala), setas fora dos cantos rodam; o resto move.
+                                    var handle = 0  // 1 = escala, 2 = rodar
+                                    var pivot = Offset.Zero
+                                    val ck = CameraMath.at(st.project.frameIds, camera, st.project.currentFrame.toFloat(), sw, sh)
+                                    val rc = ck.rect(sw, sh)
+                                    if (rc.size == 4) {
+                                        val sc = rc.map { st.view.projectToScreen(it) }
+                                        val mid = Offset((sc[0].x + sc[2].x) / 2f, (sc[0].y + sc[2].y) / 2f)
+                                        pivot = mid
+                                        val rHit = 26.dp.toPx()
+                                        for (c in sc) {
+                                            if (hypot(down.position.x - c.x, down.position.y - c.y) <= rHit) handle = 1
+                                            val dx = c.x - mid.x
+                                            val dy = c.y - mid.y
+                                            val len = hypot(dx, dy).coerceAtLeast(1e-3f)
+                                            val hx = c.x + dx / len * 34.dp.toPx()
+                                            val hy = c.y + dy / len * 34.dp.toPx()
+                                            if (handle == 0 && hypot(down.position.x - hx, down.position.y - hy) <= rHit) handle = 2
+                                        }
+                                    }
                                     do {
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes.count { it.pressed }
-                                        if (pressed >= 2) {
+                                        if (handle != 0 && pressed == 1) {
+                                            val ch = event.changes.firstOrNull { it.pressed }
+                                            if (ch != null) {
+                                                val dPrev = hypot(last.x - pivot.x, last.y - pivot.y).coerceAtLeast(1f)
+                                                val dCur = hypot(ch.position.x - pivot.x, ch.position.y - pivot.y).coerceAtLeast(1f)
+                                                if (handle == 1) {
+                                                    editCamera(0f, 0f, dCur / dPrev, 0f)
+                                                } else {
+                                                    val a0 = Math.atan2((last.y - pivot.y).toDouble(), (last.x - pivot.x).toDouble())
+                                                    val a1 = Math.atan2((ch.position.y - pivot.y).toDouble(), (ch.position.x - pivot.x).toDouble())
+                                                    var da = (a1 - a0).toFloat()
+                                                    if (da > Math.PI.toFloat()) da -= 2f * Math.PI.toFloat()
+                                                    if (da < -Math.PI.toFloat()) da += 2f * Math.PI.toFloat()
+                                                    editCamera(0f, 0f, 1f, da)
+                                                }
+                                                last = ch.position
+                                            }
+                                        } else if (pressed >= 2) {
                                             val c = event.calculateCentroid(useCurrent = true)
                                             if (c.isSpecified) {
                                                 val pan = event.calculatePan()
@@ -1043,7 +1098,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 val downPos = down.position
                                 var lastScreen = downPos
                                 var lastRawS = Point(downPos.x, downPos.y)
-                                // Pressão real do ponteiro (caneta). Os pontos intermediários do Compose não trazem pressão: interpolam-se entre as duas leituras reais vizinhas.
+                                // Pressão real do ponteiro (caneta). Os pontos intermédios do Compose não trazem pressão: interpolam-se entre as duas leituras reais vizinhas.
                                 var curP = down.pressure.coerceIn(0f, 1f)
                                 var lastP = curP
                                 val startProj = st.view.screenToProject(Point(downPos.x, downPos.y))
@@ -1232,34 +1287,38 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                     // Câmara: painel por cima da folha, fora das barras.
                     if (cameraMode) {
                         val curKey = camera.keys[st.project.currentFrameId]
+                        val shown = curKey ?: camKey
                         CameraPanel(
                             hasKey = curKey != null,
-                            zoomPercent = (camKey.zoom * 100f).roundToInt(),
+                            values = { f -> shown.read(f, sw, sh) },
                             viewThroughCamera = camView,
                             ease = curKey?.ease ?: 0,
                             smooth = curKey?.smooth ?: false,
                             turns = curKey?.turns ?: 0,
                             shakeLevel = CameraMath.shakeLevel(camera, st.project.currentFrameId),
-                            channels = curKey?.channels ?: CameraChannel.ALL,
-                            cycle = curKey?.cycle ?: false,
                             recording = camRec,
+                            canPaste = camClip != null,
                             onAddKey = {
                                 val fid = st.project.currentFrameId
                                 camera = CameraMath.withKeyAtStart(st.project.frameIds, camera, fid, camera.keys[fid] ?: camKey, sw, sh)
                             },
                             onDeleteKey = { camera = camera.withoutKey(st.project.currentFrameId) },
+                            onCopyKey = { camClip = camera.keys[st.project.currentFrameId] },
+                            onPasteKey = {
+                                val k = camClip
+                                if (k != null) camera = CameraMath.withKeyAtStart(st.project.frameIds, camera, st.project.currentFrameId, k, sw, sh)
+                            },
+                            onDelta = { f, d ->
+                                val fid = st.project.currentFrameId
+                                val cur = camera.keys[fid]
+                                    ?: CameraMath.at(st.project.frameIds, camera, st.project.currentFrame.toFloat(), sw, sh)
+                                camera = CameraMath.withKeyAtStart(st.project.frameIds, camera, fid, cur.with(f, cur.read(f, sw, sh) + d, sw, sh), sw, sh)
+                            },
                             onToggleView = { camView = !camView },
                             onEase = { e -> camera = camera.updateKey(st.project.currentFrameId) { it.copy(ease = e) } },
                             onSmooth = { camera = camera.updateKey(st.project.currentFrameId) { it.copy(smooth = !it.smooth) } },
                             onTurns = { d -> camera = camera.updateKey(st.project.currentFrameId) { it.copy(turns = (it.turns + d).coerceIn(-8, 8)) } },
                             onShake = { camera = CameraMath.cycleShake(st.project.frameIds, camera, st.project.currentFrameId) },
-                            onChannel = { bit ->
-                                camera = camera.updateKey(st.project.currentFrameId) {
-                                    val n = it.channels xor bit
-                                    if (n and CameraChannel.ALL == 0) it else it.copy(channels = n)
-                                }
-                            },
-                            onCycle = { camera = camera.updateKey(st.project.currentFrameId) { it.copy(cycle = !it.cycle) } },
                             onReset = { camera = camera.updateKey(st.project.currentFrameId) { it.copy(cx = sw / 2f, cy = sh / 2f, zoom = 1f, rotation = 0f) } },
                             onRecord = { if (camRec) stopCamRecord() else startCamRecord() },
                             onClose = { stopCamRecord(); cameraMode = false; camView = false },
