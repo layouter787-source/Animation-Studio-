@@ -89,6 +89,8 @@ import com.animationstudio.domain.extendHold
 import com.animationstudio.domain.frameClip
 import com.animationstudio.domain.holdEnd
 import com.animationstudio.domain.insertFrameAt
+import com.animationstudio.domain.insertFramesAt
+import com.animationstudio.domain.framesClip
 import com.animationstudio.domain.shrinkHold
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -236,7 +238,12 @@ private fun TopBarLayers(
     var dragFrom by remember { mutableIntStateOf(-1) }
     var dragRow by remember { mutableIntStateOf(0) }
     var fingerView by remember { mutableFloatStateOf(0f) }   // posição do dedo na janela da timeline (não no conteúdo)
-    // Posição da reprodução em frames (inteiro + fração), só para a fita deslizar; já não há linha desenhada.
+    // Seleção de vários frames (modo ligado em st.frameSel): arrastar sobre os frames seleciona e copia; arrastar a faixa cola.
+    var selAnchor by remember { mutableIntStateOf(-1) }
+    var selDragging by remember { mutableStateOf(false) }
+    var blockDrag by remember { mutableStateOf(false) }
+    var blockGrab by remember { mutableFloatStateOf(0f) }    // onde, dentro da faixa, o dedo pegou (px)
+    // Cursor de reprodução: posição em frames (inteiro + fração). Parado fica no meio do frame atual.
     var playPos by remember { mutableFloatStateOf(curFrame + 0.5f) }
     var lastT by remember { mutableLongStateOf(0L) }
     var period by remember { mutableIntStateOf(83) }
@@ -249,7 +256,7 @@ private fun TopBarLayers(
         if (left < v) hScroll.animateScrollTo(left.toInt().coerceAtLeast(0))
         else if (viewport > 0 && right > v + viewport) hScroll.animateScrollTo((right - viewport).toInt().coerceAtLeast(0))
     }
-    // A reproduzir: a fita de frames desliza ao ritmo real dos frames, com o frame atual a ~30% da janela.
+    // A reproduzir: o cursor fica parado a ~30% da janela e a fita de frames desliza por baixo, ao ritmo real dos frames.
     LaunchedEffect(st.playing, curFrame) {
         if (!st.playing) { lastT = 0L; return@LaunchedEffect }
         val now = System.nanoTime()
@@ -264,8 +271,8 @@ private fun TopBarLayers(
         }
     }
     // Perto das bordas, a timeline desliza sozinha enquanto se arrasta um frame.
-    LaunchedEffect(dragFrom) {
-        if (dragFrom < 0) return@LaunchedEffect
+    LaunchedEffect(dragFrom, selDragging) {
+        if (dragFrom < 0 && !selDragging) return@LaunchedEffect
         val edge = stepPx * 0.9f
         while (true) {
             val x = fingerView
@@ -291,6 +298,46 @@ private fun TopBarLayers(
         if (from >= 0 && target != from) st.edit { p -> p.moveFrame(from, target) }
     }
     val onCancel: () -> Unit = { dragFrom = -1 }
+    val onSelStart: (Int, Int, Float) -> Unit = { i, row, contentX ->
+        val range = st.frameSel
+        if (!st.playing && range != null) {
+            fingerView = contentX - hScroll.value
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            if (i in range) {
+                blockDrag = true
+                blockGrab = contentX - range.first * stepPx
+                dragFrom = range.first
+                dragRow = row
+            } else {
+                selAnchor = i
+                selDragging = true
+                st.frameSel = i..i
+            }
+        }
+    }
+    val onSelMove: (Float) -> Unit = { contentX ->
+        fingerView = contentX - hScroll.value
+        if (selDragging) {
+            val j = floor((fingerView + hScroll.value) / stepPx).toInt().coerceIn(0, (frameCount - 1).coerceAtLeast(0))
+            st.frameSel = minOf(selAnchor, j)..maxOf(selAnchor, j)
+        }
+    }
+    val onSelEnd: () -> Unit = {
+        if (blockDrag) {
+            val target = ((fingerView + hScroll.value - blockGrab) / stepPx).roundToInt().coerceIn(0, frameCount)
+            blockDrag = false
+            dragFrom = -1
+            val clip = st.frameSelClip
+            if (clip.isNotEmpty()) {
+                st.edit { p -> p.insertFramesAt(target, clip) }
+                st.frameSel = null
+            }
+        } else if (selDragging) {
+            selDragging = false
+            st.frameSel?.let { st.frameSelClip = st.project.framesClip(it) }
+        }
+    }
+    val onSelCancel: () -> Unit = { blockDrag = false; selDragging = false; dragFrom = -1 }
     Row(
         modifier.heightIn(max = rowH * 5).verticalScroll(vScroll),
         horizontalArrangement = Arrangement.spacedBy(gap),
@@ -326,10 +373,10 @@ private fun TopBarLayers(
             Box(Modifier.horizontalScroll(hScroll)) {
                 Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                     rows.forEachIndexed { idx, l ->
-                        FrameRow(st, l, idx, sw, sh, cellH, cameraKeys, onFrameOptions, dragFrom, dragRow, padPx, onLift, onDragTo, onDrop, onCancel)
+                        FrameRow(st, l, idx, sw, sh, cellH, cameraKeys, onFrameOptions, dragFrom, dragRow, padPx, onLift, onDragTo, onDrop, onCancel, onSelStart, onSelMove, onSelEnd, onSelCancel)
                     }
                 }
-                if (!st.playing && dragFrom < 0) {
+                if (!st.playing && dragFrom < 0 && st.frameSel == null) {
                     val proj = st.project
                     val endIdx = proj.holdEnd(proj.currentFrame)
                     val activeRow = rows.indexOfFirst { it.id == st.activeLayerId }.coerceAtLeast(0)
@@ -350,7 +397,24 @@ private fun TopBarLayers(
                         Box(Modifier.size(width = 2.dp, height = cellH * 0.45f).background(Color.White.copy(alpha = 0.9f)))
                     }
                 }
-                if (dragFrom >= 0) {
+                if (blockDrag && dragFrom >= 0) {
+                    // Faixa de frames a ser movida para colar: barra vermelha entre frames onde a cópia entra, e a faixa a seguir o dedo.
+                    val contentX = fingerView + hScroll.value
+                    val n = st.frameSel?.count() ?: 1
+                    val target = ((contentX - blockGrab) / stepPx).roundToInt().coerceIn(0, frameCount)
+                    val shape = RoundedCornerShape(8.dp)
+                    val blockW = step * n - 3.dp
+                    Box(
+                        Modifier.offset(x = step * target - 3.dp, y = 0.dp).size(width = 4.dp, height = rowH * rows.size - gap)
+                            .clip(RoundedCornerShape(2.dp)).background(Color(0xFF9B4458)),
+                    )
+                    Box(
+                        Modifier.offset { IntOffset((contentX - blockGrab + padPx).roundToInt(), -5.dp.toPx().roundToInt()) }
+                            .graphicsLayer { alpha = 0.9f }
+                            .shadow(10.dp, shape).size(width = blockW, height = rowH * rows.size - gap).clip(shape)
+                            .background(StudioColors.Accent.copy(alpha = 0.45f)).border(2.dp, StudioColors.Accent, shape),
+                    )
+                } else if (dragFrom >= 0) {
                     val contentX = fingerView + hScroll.value
                     val target = floor(contentX / stepPx).toInt().coerceIn(0, (frameCount - 1).coerceAtLeast(0))
                     val shape = RoundedCornerShape(8.dp)
@@ -390,40 +454,68 @@ private fun FrameRow(
     onDragTo: (Float) -> Unit,
     onDrop: () -> Unit,
     onCancel: () -> Unit,
+    onSelStart: (Int, Int, Float) -> Unit,
+    onSelMove: (Float) -> Unit,
+    onSelEnd: () -> Unit,
+    onSelCancel: () -> Unit,
 ) {
     val stepPx = with(LocalDensity.current) { (FrameW + 3.dp).toPx() }
+    val sel = st.frameSel
     Row(Modifier.height(cellH), verticalAlignment = Alignment.CenterVertically) {
         st.project.frameIds.forEachIndexed { i, fid ->
             val strokes = l.drawingAt(fid)?.strokes
             val isCurrent = i == st.project.currentFrame
-            val lifted = dragFrom == i && dragRow == rowIndex
+            val lifted = dragFrom >= 0 && (if (sel != null) i in sel else dragFrom == i && dragRow == rowIndex)
+            val picked = sel != null && i in sel
             val shape = RoundedCornerShape(8.dp)
             Box(
                 Modifier.padding(horizontal = 1.5.dp).size(width = FrameW, height = cellH).clip(shape)
                     .graphicsLayer { alpha = if (lifted) 0.3f else 1f }
                     .background(if (strokes != null) Color.White else StudioColors.Surface2)
-                    .border(if (isCurrent) 2.dp else 1.dp, if (isCurrent) StudioColors.Accent else StudioColors.Outline, shape)
-                    // isCurrent entra na chave: sem isso o toque lia o valor de quando o frame foi criado e as opções nunca abriam.
-                    .pointerInput(i, l.id, isCurrent) {
-                        detectTapGestures(onTap = {
-                            if (isCurrent) {
-                                st.activeLayerId = l.id
-                                onFrameOptions(i)
-                            } else {
-                                st.activeLayerId = l.id
-                                st.selectFrame(i)
+                    .border(if (picked || isCurrent) 2.dp else 1.dp, if (picked || isCurrent) StudioColors.Accent else StudioColors.Outline, shape)
+                    .then(
+                        if (sel == null) {
+                            Modifier.pointerInput(i, l.id, isCurrent) {
+                                detectTapGestures(onTap = {
+                                    if (isCurrent) {
+                                        st.activeLayerId = l.id
+                                        onFrameOptions(i)
+                                    } else {
+                                        st.activeLayerId = l.id
+                                        st.selectFrame(i)
+                                    }
+                                })
+                            }.pointerInput(i, l.id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { o -> onLift(i, rowIndex, i * stepPx + padPx + o.x) },
+                                    onDrag = { change, _ -> change.consume(); onDragTo(i * stepPx + padPx + change.position.x) },
+                                    onDragEnd = { onDrop() },
+                                    onDragCancel = { onCancel() },
+                                )
                             }
-                        })
-                    }
-                    .pointerInput(i, l.id) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { o -> onLift(i, rowIndex, i * stepPx + padPx + o.x) },
-                            onDrag = { change, _ -> change.consume(); onDragTo(i * stepPx + padPx + change.position.x) },
-                            onDragEnd = { onDrop() },
-                            onDragCancel = { onCancel() },
-                        )
-                    },
+                        } else {
+                            // Modo "vários frames": tocar fora da faixa sai do modo; arrastar seleciona (ou, em cima da faixa, move-a para colar).
+                            Modifier.pointerInput(i, l.id, true) {
+                                detectTapGestures(onTap = {
+                                    val r = st.frameSel
+                                    if (r == null || i !in r) {
+                                        st.frameSel = null
+                                        st.activeLayerId = l.id
+                                        st.selectFrame(i)
+                                    }
+                                })
+                            }.pointerInput(i, l.id, true) {
+                                detectDragGestures(
+                                    onDragStart = { o -> onSelStart(i, rowIndex, i * stepPx + padPx + o.x) },
+                                    onDrag = { change, _ -> change.consume(); onSelMove(i * stepPx + padPx + change.position.x) },
+                                    onDragEnd = { onSelEnd() },
+                                    onDragCancel = { onSelCancel() },
+                                )
+                            }
+                        },
+                    ),
             ) {
+                if (picked) Box(Modifier.fillMaxSize().background(StudioColors.Accent.copy(alpha = 0.28f)))
                 if (strokes != null) {
                     Canvas(Modifier.fillMaxSize()) { drawThumbnail(strokes, sw.toFloat(), sh.toFloat()) }
                 }
