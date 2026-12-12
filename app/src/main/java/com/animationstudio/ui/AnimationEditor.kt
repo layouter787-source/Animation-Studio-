@@ -1569,6 +1569,11 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                 onNewRight = { st.edit { p -> p.insertFrameAt(i + 1) }; dialog = null },
                 onPasteRight = { st.edit { p -> p.insertFrameAt(i + 1, st.clip ?: emptyMap()) }; dialog = null },
                 onDuplicate = { st.edit { p -> p.select(i).duplicateCurrentFrame() }; dialog = null },
+                onSelectMany = {
+                    st.frameSel = i..i
+                    st.frameSelClip = listOf(st.project.frameClip(i))
+                    dialog = null
+                },
                 onDismiss = { dialog = null },
             )
         }
