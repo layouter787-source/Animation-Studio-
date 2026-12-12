@@ -119,6 +119,7 @@ import com.animationstudio.domain.StrokeStabilizer
 import com.animationstudio.domain.ViewTransform
 import com.animationstudio.domain.addFill
 import com.animationstudio.domain.frameClip
+import com.animationstudio.domain.framesClip
 import com.animationstudio.domain.importImages
 import com.animationstudio.domain.insertFrameAt
 import com.animationstudio.domain.moveLayer
@@ -1571,8 +1572,9 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                 onDuplicate = { st.edit { p -> p.select(i).duplicateCurrentFrame() }; dialog = null },
                 onSelectMany = {
                     st.frameSel = i..i
-                    st.frameSelClip = listOf(st.project.frameClip(i))
+                    st.frameSelClip = st.project.framesClip(i..i)
                     dialog = null
+                    toast("Arraste sobre os frames para selecionar")
                 },
                 onDismiss = { dialog = null },
             )
