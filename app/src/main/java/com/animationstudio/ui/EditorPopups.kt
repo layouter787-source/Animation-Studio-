@@ -243,6 +243,7 @@ internal fun FrameActionsDialog(
     onNewRight: () -> Unit,
     onPasteRight: () -> Unit,
     onDuplicate: () -> Unit,
+    onSelectMany: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -257,6 +258,7 @@ internal fun FrameActionsDialog(
                     ActionButton("Novo", true, onNewLeft) { FrameActionGlyph(it, toRight = false, paste = false) }
                     ActionButton("Copiar", true, onCopy) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.ContentCopy, null, tint = it, modifier = Modifier.size(22.dp)) }
                     ActionButton("PNG", true, onPng) { Text("PNG", style = StudioType.Label.copy(color = it, fontSize = 12.sp), modifier = Modifier.size(width = 26.dp, height = 22.dp)) }
+                    ActionButton("Vários", true, onSelectMany) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.ViewColumn, null, tint = it, modifier = Modifier.size(22.dp)) }
                     ActionButton("Duplicar", true, onDuplicate) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.ContentCopy, null, tint = it, modifier = Modifier.size(22.dp)) }
                     ActionButton("Apagar", canDelete, onDelete) { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Default.Delete, null, tint = it, modifier = Modifier.size(22.dp)) }
                     ActionButton("Novo", true, onNewRight) { FrameActionGlyph(it, toRight = true, paste = false) }
