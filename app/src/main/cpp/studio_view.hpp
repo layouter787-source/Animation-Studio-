@@ -16,13 +16,39 @@ struct View {
     int w = 0, h = 0;       // tamanho do buffer de saída
 };
 
+// Um nível de mip: tiles próprios, só os que têm conteúdo.
+class MipLevel {
+public:
+    MipLevel(int w, int h) : w_(w), h_(h) {}
+    int width() const { return w_; }
+    int height() const { return h_; }
+    void pixel(int x, int y, uint8_t out[4]) const {
+        out[0] = out[1] = out[2] = out[3] = 0;
+        if (x < 0 || y < 0 || x >= w_ || y >= h_) return;
+        auto it = tiles_.find(key(x / kTile, y / kTile));
+        if (it == tiles_.end()) return;
+        const uint8_t* p = it->second->data() + ((y % kTile) * kTile + (x % kTile)) * 4;
+        for (int i = 0; i < 4; ++i) out[i] = p[i];
+    }
+    bool hasTile(int x, int y) const { return tiles_.count(key(x / kTile, y / kTile)) != 0; }
+    uint8_t* edit(int x, int y) {
+        auto& t = tiles_[key(x / kTile, y / kTile)];
+        if (!t) { t = std::make_unique<Tile>(); t->fill(0); }
+        return t->data() + ((y % kTile) * kTile + (x % kTile)) * 4;
+    }
+private:
+    static int64_t key(int tx, int ty) { return ((int64_t)ty << 32) | (uint32_t)tx; }
+    int w_, h_;
+    std::unordered_map<int64_t, std::unique_ptr<Tile>> tiles_;
+};
+
 class Pyramid {
 public:
     explicit Pyramid(const Layer& src) : src_(src) {
         int w = src.width(), h = src.height();
         while (w > kTile && h > kTile && levels_.size() < 8) {
             w = (w + 1) / 2; h = (h + 1) / 2;
-            levels_.push_back(std::make_unique<Layer>(w, h));
+            levels_.push_back(std::make_unique<MipLevel>(w, h));
         }
         refresh(Rect{0, 0, src.width(), src.height()});
     }
@@ -33,8 +59,7 @@ public:
         dirty.x0 = std::max(dirty.x0, 0); dirty.y0 = std::max(dirty.y0, 0);
         dirty.x1 = std::min(dirty.x1, src_.width()); dirty.y1 = std::min(dirty.y1, src_.height());
         for (int k = 1; k <= levelCount() && !dirty.empty(); ++k) {
-            Layer& dst = *levels_[k - 1];
-            const Layer& from = k == 1 ? src_ : *levels_[k - 2];
+            MipLevel& dst = *levels_[k - 1];
             Rect r{dirty.x0 / 2, dirty.y0 / 2, (dirty.x1 + 1) / 2, (dirty.y1 + 1) / 2};
             r.x1 = std::min(r.x1, dst.width()); r.y1 = std::min(r.y1, dst.height());
             for (int y = r.y0; y < r.y1; ++y)
@@ -42,11 +67,12 @@ public:
                     int sum[4] = {0, 0, 0, 0};
                     for (int j = 0; j < 4; ++j) {
                         uint8_t p[4];
-                        from.pixel(x * 2 + (j & 1), y * 2 + (j >> 1), p);
+                        if (k == 1) src_.pixel(x * 2 + (j & 1), y * 2 + (j >> 1), p);
+                        else levels_[k - 2]->pixel(x * 2 + (j & 1), y * 2 + (j >> 1), p);
                         for (int i = 0; i < 4; ++i) sum[i] += p[i];
                     }
-                    if (!sum[3] && !dst.tile(x / kTile, y / kTile)) continue;
-                    uint8_t* d = dst.editTile(x / kTile, y / kTile)->data() + ((y % kTile) * kTile + (x % kTile)) * 4;
+                    if (!sum[3] && !dst.hasTile(x, y)) continue;
+                    uint8_t* d = dst.edit(x, y);
                     for (int i = 0; i < 4; ++i) d[i] = (uint8_t)((sum[i] + 2) / 4);
                 }
             dirty = r;
@@ -62,24 +88,25 @@ public:
 
     // Amostra bilinear premultiplicada em coordenadas da folha (centro do pixel = +0.5), no nível dado.
     void sample(int level, float cx, float cy, float out[4]) const {
-        const Layer& L = level == 0 ? src_ : *levels_[level - 1];
         float f = 1.f / (float)(1 << level);
         float x = cx * f - 0.5f, y = cy * f - 0.5f;
         int x0 = (int)std::floor(x), y0 = (int)std::floor(y);
         float fx = x - x0, fy = y - y0;
         out[0] = out[1] = out[2] = out[3] = 0.f;
         for (int j = 0; j < 4; ++j) {
-            int px = std::clamp(x0 + (j & 1), 0, L.width() - 1), py = std::clamp(y0 + (j >> 1), 0, L.height() - 1);
+            int lw = level == 0 ? src_.width() : levels_[level - 1]->width();
+            int lh = level == 0 ? src_.height() : levels_[level - 1]->height();
+            int px = std::clamp(x0 + (j & 1), 0, lw - 1), py = std::clamp(y0 + (j >> 1), 0, lh - 1);
             float wgt = ((j & 1) ? fx : 1.f - fx) * ((j >> 1) ? fy : 1.f - fy);
             uint8_t p[4];
-            L.pixel(px, py, p);
+            if (level == 0) src_.pixel(px, py, p); else levels_[level - 1]->pixel(px, py, p);
             for (int i = 0; i < 4; ++i) out[i] += p[i] * wgt;
         }
     }
 
 private:
     const Layer& src_;
-    std::vector<std::unique_ptr<Layer>> levels_;
+    std::vector<std::unique_ptr<MipLevel>> levels_;
 };
 
 // Compõe as camadas (de baixo para cima) sobre o fundo para o buffer RGBA8 da vista. Fora da folha fica a cor `outside`.
