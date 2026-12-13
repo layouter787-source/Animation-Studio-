@@ -92,11 +92,20 @@ internal class EditorState(initial: Project) {
     var clip by mutableStateOf<Map<Long, List<BrushStroke>>?>(null)
 
     /**
-     * Seleção de vários frames na timeline: faixa de frames seguidos (nula = modo desligado). Ao soltar o dedo depois de selecionar,
-     * o conteúdo fica copiado em [frameSelClip]; arrastar a faixa para outro sítio cola lá a cópia, pela mesma ordem.
+     * Seleção horizontal de frames SÓ numa camada (nula = modo desligado): arrastar sobre os frames dessa camada seleciona-os
+     * (e a cópia fica feita); arrastar a faixa cola a cópia, pela mesma ordem, noutro sítio da mesma camada. A seleção pertence à
+     * camada que estava ativa quando começou ([frameSelLayer]).
      */
-    var frameSel by mutableStateOf<IntRange?>(null)
-    var frameSelClip: List<Map<Long, List<BrushStroke>>> = emptyList()
+    private var frameSelState by mutableStateOf<IntRange?>(null)
+    var frameSelLayer: Long = -1L
+        private set
+    var frameSel: IntRange?
+        get() = frameSelState
+        set(v) {
+            if (v != null && frameSelState == null) frameSelLayer = activeLayerId
+            if (v == null) frameSelLayer = -1L
+            frameSelState = v
+        }
     val activePoints = mutableStateListOf<Point>()
 
     // ---- réguas e ferramentas de apoio (geometria em C++: ver studio_guides.hpp) ----
