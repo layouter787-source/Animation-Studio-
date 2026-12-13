@@ -101,10 +101,13 @@ public:
         return out;
     }
 
-    // Mistura uma máscara de cobertura (0..255, w x h a partir de x0,y0) com cor uniforme e opacidade `alpha` (fonte sobre destino,
-    // premultiplicado) ou apaga com ela. É o que põe no canvas o contorno de um traço rasterizado de uma só vez (sem somar a
-    // opacidade onde os pedaços do contorno se sobrepõem). Devolve o retângulo alterado.
-    Rect blendCoverage(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, bool erase) {
+    // Operações de mistura de uma máscara: normal (fonte sobre destino), só onde já há tinta (SrcAtop), por trás (DstOver) e apagar (DstOut).
+    enum Op : int { OVER = 0, ATOP = 1, UNDER = 2, ERASE = 3 };
+
+    // Mistura uma máscara de cobertura (0..255, w x h a partir de x0,y0) com cor uniforme e opacidade `alpha` conforme `op`
+    // (premultiplicado). É o que põe no canvas o contorno de um traço rasterizado de uma só vez (sem somar a opacidade onde os
+    // pedaços do contorno se sobrepõem). Devolve o retângulo alterado.
+    Rect blendCoverage(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, Op op) {
         Rect box{std::max(x0, 0), std::max(y0, 0), std::min(x0 + w, w_), std::min(y0 + h, h_)};
         if (box.empty() || alpha <= 0.f) return Rect{};
         alpha = std::min(alpha, 1.f);
@@ -118,6 +121,10 @@ public:
                     for (int x = xa; x < xb; ++x)
                         if (cov[(size_t)(y - y0) * w + (x - x0)]) { any = true; break; }
                 if (!any) continue;
+                if (op == UNDER || op == ATOP || op == ERASE) {
+                    // Sem tinta neste tile: por trás ainda pinta; só-onde-há-tinta e apagar não fazem nada.
+                    if (op != UNDER && !tile(tx, ty)) continue;
+                }
                 Tile* t = touch(tx, ty);
                 for (int y = ya; y < yb; ++y)
                     for (int x = xa; x < xb; ++x) {
@@ -125,17 +132,33 @@ public:
                         if (!c) continue;
                         float a = alpha * (c / 255.f), k = 1.f - a;
                         uint8_t* p = t->data() + ((y % kTile) * kTile + (x % kTile)) * 4;
-                        if (erase) {
-                            for (int i = 0; i < 4; ++i) p[i] = (uint8_t)std::lround(p[i] * k);
-                        } else {
-                            for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(rgb[i] * a + p[i] * k);
-                            p[3] = (uint8_t)std::lround(255.f * a + p[3] * k);
+                        switch (op) {
+                            case ERASE:
+                                for (int i = 0; i < 4; ++i) p[i] = (uint8_t)std::lround(p[i] * k);
+                                break;
+                            case ATOP: {  // cor * alfa do destino por cima; o alfa do destino não muda
+                                float da = p[3] / 255.f;
+                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(rgb[i] * a * da + p[i] * k);
+                                break;
+                            }
+                            case UNDER: {  // o destino fica à frente; a cor entra só onde ainda há transparência
+                                float room = (1.f - p[3] / 255.f) * a;
+                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(p[i] + rgb[i] * room);
+                                p[3] = (uint8_t)std::lround(p[3] + 255.f * room);
+                                break;
+                            }
+                            default:
+                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(rgb[i] * a + p[i] * k);
+                                p[3] = (uint8_t)std::lround(255.f * a + p[3] * k);
                         }
                     }
                 changed.add(Rect{xa, ya, xb, yb});
             }
         dirty_.add(changed);
         return changed;
+    }
+    Rect blendCoverage(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, bool erase) {
+        return blendCoverage(x0, y0, w, h, cov, rgb, alpha, erase ? ERASE : OVER);
     }
 
     const Rect& dirty() const { return dirty_; }
