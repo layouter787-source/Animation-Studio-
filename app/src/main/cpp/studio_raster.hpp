@@ -1,0 +1,102 @@
+// Rasterização de polígonos em C++: preenche a união (regra "não-zero") de uma lista de polígonos com antialiasing e põe-na
+// num Layer do canvas de uma só vez. É o que desenha o contorno de um traço de tinta (studio_ink::outline) sem passar pelo
+// Compose: a cobertura de cada pixel é calculada UMA vez (os quadriláteros e círculos do contorno sobrepõem-se) e só depois
+// se mistura com a opacidade do traço.
+//
+// Cobertura: 4 sub-linhas por pixel; em cada uma, os cruzamentos das arestas dão os intervalos dentro (enrolamento != 0) e a
+// cobertura horizontal é exata (fração do pixel coberta). Formato dos polígonos: [n, x0, y0, ..., x(n-1), y(n-1)] seguidos.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+#include "studio_canvas.hpp"
+
+namespace studio::raster {
+
+struct Mask {
+    int x0 = 0, y0 = 0, w = 0, h = 0;
+    std::vector<uint8_t> cov;  // w * h, 0..255
+    bool empty() const { return w <= 0 || h <= 0; }
+};
+
+constexpr int kSub = 4;
+
+/** Cobertura da união dos polígonos, recortada a [0,maxW) x [0,maxH). */
+inline Mask fillNonZero(const float* polys, size_t count, int maxW, int maxH) {
+    Mask m;
+    struct Edge { float x0, y0, x1, y1; int dir; };
+    std::vector<Edge> edges;
+    float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+    for (size_t k = 0; k < count;) {
+        int n = (int)polys[k];
+        if (n < 3 || k + 1 + 2 * (size_t)n > count) break;
+        const float* p = polys + k + 1;
+        for (int i = 0; i < n; ++i) {
+            float ax = p[2 * i], ay = p[2 * i + 1];
+            float bx = p[2 * ((i + 1) % n)], by = p[2 * ((i + 1) % n) + 1];
+            minX = std::min(minX, ax); maxX = std::max(maxX, ax);
+            minY = std::min(minY, ay); maxY = std::max(maxY, ay);
+            if (ay == by) continue;
+            if (ay < by) edges.push_back({ax, ay, bx, by, 1}); else edges.push_back({bx, by, ax, ay, -1});
+        }
+        k += 1 + 2 * (size_t)n;
+    }
+    if (edges.empty()) return m;
+    int x0 = std::max(0, (int)std::floor(minX)), y0 = std::max(0, (int)std::floor(minY));
+    int x1 = std::min(maxW, (int)std::ceil(maxX) + 1), y1 = std::min(maxH, (int)std::ceil(maxY) + 1);
+    if (x1 <= x0 || y1 <= y0) return m;
+    m.x0 = x0; m.y0 = y0; m.w = x1 - x0; m.h = y1 - y0;
+    m.cov.assign((size_t)m.w * m.h, 0);
+
+    // Arestas por linha de pixéis que tocam.
+    std::vector<std::vector<int>> rows(m.h);
+    for (size_t i = 0; i < edges.size(); ++i) {
+        int ra = std::max(y0, (int)std::floor(edges[i].y0)), rb = std::min(y1 - 1, (int)std::floor(edges[i].y1));
+        for (int r = ra; r <= rb; ++r) rows[r - y0].push_back((int)i);
+    }
+    std::vector<float> acc(m.w);
+    std::vector<std::pair<float, int>> cross;
+    for (int r = 0; r < m.h; ++r) {
+        if (rows[r].empty()) continue;
+        std::fill(acc.begin(), acc.end(), 0.f);
+        for (int s = 0; s < kSub; ++s) {
+            float sy = y0 + r + (s + 0.5f) / kSub;
+            cross.clear();
+            for (int ei : rows[r]) {
+                const Edge& e = edges[ei];
+                if (sy < e.y0 || sy >= e.y1) continue;
+                float t = (sy - e.y0) / (e.y1 - e.y0);
+                cross.push_back({e.x0 + (e.x1 - e.x0) * t, e.dir});
+            }
+            if (cross.size() < 2) continue;
+            std::sort(cross.begin(), cross.end());
+            int wind = 0;
+            for (size_t c = 0; c + 1 < cross.size(); ++c) {
+                wind += cross[c].second;
+                if (wind == 0) continue;
+                float xa = std::max(cross[c].first - x0, 0.f), xb = std::min(cross[c + 1].first - x0, (float)m.w);
+                if (xb <= xa) continue;
+                int ia = (int)std::floor(xa), ib = std::min((int)std::floor(xb), m.w - 1);
+                for (int ix = ia; ix <= ib; ++ix) {
+                    float l = std::max(xa, (float)ix), rr = std::min(xb, (float)ix + 1.f);
+                    if (rr > l) acc[ix] += (rr - l) / kSub;
+                }
+            }
+        }
+        uint8_t* o = m.cov.data() + (size_t)r * m.w;
+        for (int x = 0; x < m.w; ++x) o[x] = (uint8_t)std::lround(std::min(acc[x], 1.f) * 255.f);
+    }
+    return m;
+}
+
+inline Mask fillNonZero(const std::vector<float>& polys, int maxW, int maxH) { return fillNonZero(polys.data(), polys.size(), maxW, maxH); }
+
+/** Preenche os polígonos no layer com a cor e a opacidade (ou apaga). Devolve o retângulo alterado. */
+inline canvas::Rect fillLayer(canvas::Layer& L, const std::vector<float>& polys, const uint8_t rgb[3], float alpha, bool erase) {
+    Mask m = fillNonZero(polys, L.width(), L.height());
+    if (m.empty()) return canvas::Rect{};
+    return L.blendCoverage(m.x0, m.y0, m.w, m.h, m.cov.data(), rgb, alpha, erase);
+}
+
+}  // namespace studio::raster
