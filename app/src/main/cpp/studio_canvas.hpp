@@ -101,6 +101,43 @@ public:
         return out;
     }
 
+    // Mistura uma máscara de cobertura (0..255, w x h a partir de x0,y0) com cor uniforme e opacidade `alpha` (fonte sobre destino,
+    // premultiplicado) ou apaga com ela. É o que põe no canvas o contorno de um traço rasterizado de uma só vez (sem somar a
+    // opacidade onde os pedaços do contorno se sobrepõem). Devolve o retângulo alterado.
+    Rect blendCoverage(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, bool erase) {
+        Rect box{std::max(x0, 0), std::max(y0, 0), std::min(x0 + w, w_), std::min(y0 + h, h_)};
+        if (box.empty() || alpha <= 0.f) return Rect{};
+        alpha = std::min(alpha, 1.f);
+        Rect changed;
+        for (int ty = box.y0 / kTile; ty <= (box.y1 - 1) / kTile; ++ty)
+            for (int tx = box.x0 / kTile; tx <= (box.x1 - 1) / kTile; ++tx) {
+                int xa = std::max(box.x0, tx * kTile), xb = std::min(box.x1, (tx + 1) * kTile);
+                int ya = std::max(box.y0, ty * kTile), yb = std::min(box.y1, (ty + 1) * kTile);
+                bool any = false;
+                for (int y = ya; y < yb && !any; ++y)
+                    for (int x = xa; x < xb; ++x)
+                        if (cov[(size_t)(y - y0) * w + (x - x0)]) { any = true; break; }
+                if (!any) continue;
+                Tile* t = touch(tx, ty);
+                for (int y = ya; y < yb; ++y)
+                    for (int x = xa; x < xb; ++x) {
+                        uint8_t c = cov[(size_t)(y - y0) * w + (x - x0)];
+                        if (!c) continue;
+                        float a = alpha * (c / 255.f), k = 1.f - a;
+                        uint8_t* p = t->data() + ((y % kTile) * kTile + (x % kTile)) * 4;
+                        if (erase) {
+                            for (int i = 0; i < 4; ++i) p[i] = (uint8_t)std::lround(p[i] * k);
+                        } else {
+                            for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(rgb[i] * a + p[i] * k);
+                            p[3] = (uint8_t)std::lround(255.f * a + p[3] * k);
+                        }
+                    }
+                changed.add(Rect{xa, ya, xb, yb});
+            }
+        dirty_.add(changed);
+        return changed;
+    }
+
     const Rect& dirty() const { return dirty_; }
     void clearDirty() { dirty_ = Rect{}; }
 
