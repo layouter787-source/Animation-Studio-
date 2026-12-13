@@ -31,21 +31,28 @@ fun Project.frameClip(index: Int): Map<Long, List<BrushStroke>> {
     return out
 }
 
-/** Conteúdo copiável de uma faixa de frames seguidos, na ordem em que estão na timeline. */
-fun Project.framesClip(range: IntRange): List<Map<Long, List<BrushStroke>>> {
+/** Desenho de uma faixa de frames seguidos de UMA camada (seleção horizontal), na ordem da timeline. */
+fun Project.layerClip(layerId: Long, range: IntRange): List<List<BrushStroke>> {
     val a = range.first.coerceIn(0, frameIds.lastIndex)
     val b = range.last.coerceIn(a, frameIds.lastIndex)
-    return (a..b).map { frameClip(it) }
+    return (a..b).map { strokesAt(layerId, it) }
 }
 
 /**
- * Cola uma faixa de frames copiada com [framesClip]: o primeiro cai em [position] (0 = antes do primeiro, frameCount = no fim),
- * os seguintes por ordem, empurrando os frames que lá estavam. Fica selecionado o primeiro frame colado.
+ * Cola na camada [layerId] a faixa copiada com [layerClip]: o primeiro desenho cai no frame [at] e os seguintes nos frames
+ * seguintes, substituindo o que lá estava nessa camada. As outras camadas não mudam. Se a faixa passar do fim, a timeline
+ * ganha frames em branco até caber (5 frames copiados a seguir ao 5.º dão 10). Fica selecionado o frame [at].
  */
-fun Project.insertFramesAt(position: Int, clips: List<Map<Long, List<BrushStroke>>>): Project {
-    if (clips.isEmpty()) return this
-    val at = position.coerceIn(0, frameCount)
+fun Project.pasteLayerClip(layerId: Long, at: Int, clips: List<List<BrushStroke>>): Project {
+    if (clips.isEmpty() || layers.none { it.id == layerId }) return this
+    val start = at.coerceAtLeast(0)
     var p = this
-    clips.forEachIndexed { k, c -> p = p.insertFrameAt(at + k, c) }
-    return p.select(at)
+    while (p.frameCount < start + clips.size) p = p.insertFrameAt(p.frameCount)
+    clips.forEachIndexed { k, strokes ->
+        p = p.select(start + k)
+        val old = p.strokesAt(layerId, start + k).size
+        if (old > 0) p = p.removeElements(layerId, (0 until old).toSet())
+        for (s in strokes) p = p.addStroke(layerId, s)
+    }
+    return p.select(start)
 }

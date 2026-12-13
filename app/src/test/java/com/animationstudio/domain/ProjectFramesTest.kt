@@ -51,26 +51,30 @@ class ProjectFramesTest {
         assertEquals(listOf(s1), p.insertFrameAt(0).strokesAt(sc, 0))
     }
 
-    @Test fun rangeCopyKeepsOrderAndPastesAsABlock() {
-        val dl = Project.initial().layers[1].id
-        // três frames com um traço diferente em cada um
-        var p = Project.initial().addStroke(dl, s1).addFrameAfterCurrent().addStroke(dl, s2).addFrameAfterCurrent().addStroke(dl, s3)
-        val clips = p.framesClip(0..2)
-        assertEquals(3, clips.size)
-        assertEquals(listOf(s1), clips[0][dl])
-        assertEquals(listOf(s3), clips[2][dl])
-        // cola o bloco antes do frame 1: ficam originais + 3 cópias, e o frame 0 antigo continua no sítio
-        val before = p.frameIds
-        p = p.insertFramesAt(1, clips)
-        assertEquals(6, p.frameCount)
-        assertEquals(1, p.currentFrame)
-        assertEquals(before[0], p.frameIds[0])
-        assertEquals(listOf(s1, s1, s2, s3, s2, s3).map { listOf(it) }, (0..5).map { p.strokesAt(dl, it) })
-        // colar no fim
-        val end = p.insertFramesAt(99, clips)
-        assertEquals(9, end.frameCount)
-        assertEquals(listOf(s1), end.strokesAt(dl, 6))
+    @Test fun layerRangeCopiesOnlyThatLayerAndExtendsTheTimeline() {
+        val init = Project.initial()
+        val dl = init.layers[1].id
+        val other = init.addLayer(LayerKind.DRAWING).layers.last().id
+        // 3 frames; camada dl com s1,s2,s3; a outra camada tem um traço s2 só no frame 0
+        var p = init.addLayer(LayerKind.DRAWING).addStroke(dl, s1).addStroke(other, s2)
+        p = p.addFrameAfterCurrent().addStroke(dl, s2).addFrameAfterCurrent().addStroke(dl, s3)
+        assertEquals(3, p.frameCount)
+        val clips = p.layerClip(dl, 0..2)
+        assertEquals(listOf(listOf(s1), listOf(s2), listOf(s3)), clips)
+        // cola a seguir ao último: 3 + 3 = 6 frames; originais ficam; a outra camada não ganha nada
+        val ids = p.frameIds
+        val q = p.pasteLayerClip(dl, 3, clips)
+        assertEquals(6, q.frameCount)
+        assertEquals(ids, q.frameIds.take(3))
+        assertEquals(listOf(s1, s2, s3, s1, s2, s3).map { listOf(it) }, (0..5).map { q.strokesAt(dl, it) })
+        assertEquals(listOf(s2), q.strokesAt(other, 0))
+        assertEquals(emptyList<BrushStroke>(), q.strokesAt(other, 4))
+        assertEquals(3, q.currentFrame)
+        // colar por cima substitui só essa camada e não empurra nada
+        val r = q.pasteLayerClip(dl, 1, listOf(listOf(s3), listOf(s1)))
+        assertEquals(6, r.frameCount)
+        assertEquals(listOf(s1, s3, s1, s1, s2, s3).map { listOf(it) }, (0..5).map { r.strokesAt(dl, it) })
         // sem nada copiado não muda
-        assertEquals(p, p.insertFramesAt(0, emptyList()))
+        assertEquals(q, q.pasteLayerClip(dl, 0, emptyList()))
     }
 }
