@@ -1,0 +1,266 @@
+// Traço acabado em C++: recebe a RECEITA do traço (tipo de pincel e parâmetros já resolvidos) e os pontos, e pinta-o nos tiles
+// de um Layer, sem passar pelo Compose. Une os motores que já existiam em C++ (contorno de tinta, toques, cerdas, lápis, linhas
+// paralelas, grão) e acrescenta o que faltava: cobertura do traço calculada UMA vez (sem escurecer onde as peças se sobrepõem),
+// opacidade do traço como grupo, modos (normal, só onde há tinta, por trás) e borracha.
+//
+// Tipos:
+//  SOLID      contorno de tinta de espessura cheia (pontas por velocidade) - borda dura
+//  SOFT_STACK borda suave por 4 passagens empilhadas (traços com dureza < 0,95)
+//  DABS_SOFT  toques redondos suaves (aerógrafo, aguarela)
+//  DABS_BRISTLE toques com cerdas (óleo, acrílico)
+//  DABS_PEN   lápis realista (grafite que se acumula, borda esfumada)
+//  LINES      linhas paralelas (borrachas de cerdas)
+// O grão (textura fixa na folha) multiplica a cobertura no fim, ou vai dentro dos toques (como no motor de toques).
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+#include "studio_brush.hpp"
+#include "studio_canvas.hpp"
+#include "studio_dabs.hpp"
+#include "studio_grain.hpp"
+#include "studio_ink.hpp"
+#include "studio_raster.hpp"
+
+namespace studio::stroke {
+
+enum Kind : int { SOLID = 0, SOFT_STACK = 1, DABS_SOFT = 2, DABS_BRISTLE = 3, DABS_PEN = 4, LINES = 5 };
+enum Mode : int { NORMAL = 0, ATOP = 1, UNDER = 2 };
+
+struct Pt {
+    float x = 0, y = 0, p = 1, t = 0;  // t: ms desde o início do traço
+};
+
+struct Spec {
+    int kind = SOLID;
+    uint8_t rgb[3] = {0, 0, 0};
+    float alpha = 1.f;       // opacidade do traço (grupo)
+    bool erase = false;
+    int mode = NORMAL;
+    float width = 4.f;
+    float hardness = 1.f;    // SOLID/SOFT_STACK: dureza da borda; DABS: dureza do toque
+    float taper = 0.f;       // pontas de tinta (0 = sem; 1 = normais; até 1,5)
+    float endTaper = -1.f;   // ponta do fim (< 0 = igual a taper; 0 no traço em curso)
+    // toques
+    float spacing = 0.08f;   // fração da espessura (DABS_SOFT)
+    float flow = 1.f;
+    float dabTaper = 0.f;    // DABS_SOFT: afinar o tamanho nas pontas
+    float bristle = 0.f;     // DABS_BRISTLE: contraste das cerdas
+    int variant = 0;         // DABS_BRISTLE: disposição das cerdas
+    // lápis
+    float penSpacing = 0.1f, penFade = 3.f, penJitter = 0.1f;
+    int seed = 0;
+    // linhas paralelas
+    int lines = 1;
+    float lineJitter = 0.f;
+    // grão
+    float grain = 0.f;
+    int grainKind = 0;
+    float eraserBleed = 1.f; // a borracha contínua é mais larga para não deixar fio de cor
+};
+
+/** Cobertura em float (0..1) de uma caixa da folha. */
+struct Cov {
+    int x0 = 0, y0 = 0, w = 0, h = 0;
+    std::vector<float> a;
+    bool empty() const { return w <= 0 || h <= 0; }
+    float at(int x, int y) const {
+        if (x < x0 || y < y0 || x >= x0 + w || y >= y0 + h) return 0.f;
+        return a[static_cast<size_t>(y - y0) * w + (x - x0)];
+    }
+};
+
+namespace detail {
+
+inline Cov fromMask(const raster::Mask& m) {
+    Cov c;
+    if (m.empty()) return c;
+    c.x0 = m.x0; c.y0 = m.y0; c.w = m.w; c.h = m.h;
+    c.a.resize(m.cov.size());
+    for (size_t i = 0; i < m.cov.size(); ++i) c.a[i] = m.cov[i] / 255.f;
+    return c;
+}
+
+/** acc = acc + (1 - acc) * k * add (a união suave de duas coberturas). */
+inline void over(Cov& acc, const Cov& add, float k) {
+    if (add.empty() || k <= 0.f) return;
+    if (acc.empty()) { acc = add; for (auto& v : acc.a) v *= k; return; }
+    const int x0 = std::min(acc.x0, add.x0), y0 = std::min(acc.y0, add.y0);
+    const int x1 = std::max(acc.x0 + acc.w, add.x0 + add.w), y1 = std::max(acc.y0 + acc.h, add.y0 + add.h);
+    if (x0 != acc.x0 || y0 != acc.y0 || x1 != acc.x0 + acc.w || y1 != acc.y0 + acc.h) {
+        Cov g;
+        g.x0 = x0; g.y0 = y0; g.w = x1 - x0; g.h = y1 - y0;
+        g.a.assign(static_cast<size_t>(g.w) * g.h, 0.f);
+        for (int y = 0; y < acc.h; ++y)
+            std::copy(acc.a.begin() + static_cast<size_t>(y) * acc.w, acc.a.begin() + static_cast<size_t>(y + 1) * acc.w,
+                      g.a.begin() + static_cast<size_t>(y + acc.y0 - y0) * g.w + (acc.x0 - x0));
+        acc = std::move(g);
+    }
+    for (int y = 0; y < add.h; ++y) {
+        float* d = &acc.a[static_cast<size_t>(y + add.y0 - acc.y0) * acc.w + (add.x0 - acc.x0)];
+        const float* s = &add.a[static_cast<size_t>(y) * add.w];
+        for (int x = 0; x < add.w; ++x) d[x] += (1.f - d[x]) * k * s[x];
+    }
+}
+
+inline Cov fromPolys(const std::vector<float>& polys, int W, int H) { return fromMask(raster::fillNonZero(polys, W, H)); }
+
+/** Polígonos do contorno de tinta; vazio se não há amostras. Um só ponto dá um círculo. */
+inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, float taper, float endTaper) {
+    std::vector<float> out;
+    if (pts.empty()) return out;
+    if (pts.size() == 1) { ink::detail::circle(out, pts[0].x, pts[0].y, width * 0.5f); return out; }
+    std::vector<ink::Sample> s(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) s[i] = {pts[i].x, pts[i].y, pts[i].p, pts[i].t};
+    ink::Params P;
+    P.width = width; P.minWidthFraction = 0.01f; P.pressureWidth = 0.f; P.speedWidth = 0.f;
+    P.startTaper = std::min(1.5f, std::max(0.f, taper));
+    P.endTaper = std::min(1.5f, std::max(0.f, endTaper));
+    P.taperSize = 1.f; P.taperMs = 100.f; P.smooth = 0.5f; P.scale = 1.f;
+    return ink::outline(s, P);
+}
+
+/** Toques -> cobertura à resolução da folha (a imagem do motor de toques pode ter resolução menor: amostra-se bilinear). */
+inline Cov fromDabs(const std::vector<float>& d, int kind, float hardness, float flow, float bristle, int variant, float grain,
+                    const float* tex, int W, int H) {
+    Cov c;
+    const int n = static_cast<int>(d.size() / dabs::kStride);
+    if (n <= 0) return c;
+    const dabs::Plan P = dabs::plan(d.data(), n);
+    if (!P.ok) return c;
+    std::vector<uint32_t> img(static_cast<size_t>(P.w) * P.h);
+    dabs::render(d.data(), n, P, kind, hardness, flow, bristle, variant, grain, tex, img.data());
+    const int x0 = std::max(0, static_cast<int>(std::floor(P.x0))), y0 = std::max(0, static_cast<int>(std::floor(P.y0)));
+    const int x1 = std::min(W, static_cast<int>(std::ceil(P.x0 + P.w / P.res)) + 1), y1 = std::min(H, static_cast<int>(std::ceil(P.y0 + P.h / P.res)) + 1);
+    if (x1 <= x0 || y1 <= y0) return c;
+    c.x0 = x0; c.y0 = y0; c.w = x1 - x0; c.h = y1 - y0;
+    c.a.assign(static_cast<size_t>(c.w) * c.h, 0.f);
+    auto px = [&](int ix, int iy) -> float {
+        ix = std::min(P.w - 1, std::max(0, ix)); iy = std::min(P.h - 1, std::max(0, iy));
+        return static_cast<float>(img[static_cast<size_t>(iy) * P.w + ix] >> 24) / 255.f;
+    };
+    for (int y = 0; y < c.h; ++y)
+        for (int x = 0; x < c.w; ++x) {
+            const float u = (x0 + x + 0.5f - P.x0) * P.res - 0.5f, v = (y0 + y + 0.5f - P.y0) * P.res - 0.5f;
+            if (u < -1.f || v < -1.f || u > P.w || v > P.h) continue;
+            const int iu = static_cast<int>(std::floor(u)), iv = static_cast<int>(std::floor(v));
+            const float fu = u - iu, fv = v - iv;
+            const float top = px(iu, iv) * (1.f - fu) + px(iu + 1, iv) * fu;
+            const float bot = px(iu, iv + 1) * (1.f - fu) + px(iu + 1, iv + 1) * fu;
+            c.a[static_cast<size_t>(y) * c.w + x] = top * (1.f - fv) + bot * fv;
+        }
+    return c;
+}
+
+/** Polígonos de uma polilinha com espessura [w]: um quadrilátero por segmento e círculos nas juntas e pontas (todos com o mesmo sentido). */
+inline void lineStroke(std::vector<float>& out, const std::vector<brush::P2>& s, float w) {
+    if (s.empty()) return;
+    const float r = w * 0.5f;
+    if (s.size() == 1) { ink::detail::circle(out, s[0].x, s[0].y, r); return; }
+    for (size_t i = 0; i + 1 < s.size(); ++i) {
+        const float dx = s[i + 1].x - s[i].x, dy = s[i + 1].y - s[i].y, len = std::hypot(dx, dy);
+        if (len < 1e-4f) continue;
+        const float nx = -dy / len * r, ny = dx / len * r;
+        float q[8] = {s[i].x + nx, s[i].y + ny, s[i + 1].x + nx, s[i + 1].y + ny, s[i + 1].x - nx, s[i + 1].y - ny, s[i].x - nx, s[i].y - ny};
+        double area = 0;
+        for (int k = 0; k < 4; ++k) area += static_cast<double>(q[2 * k]) * q[2 * ((k + 1) % 4) + 1] - static_cast<double>(q[2 * ((k + 1) % 4)]) * q[2 * k + 1];
+        out.push_back(4.f);
+        if (area < 0) for (int k = 0; k < 4; ++k) { out.push_back(q[2 * k]); out.push_back(q[2 * k + 1]); }
+        else for (int k = 3; k >= 0; --k) { out.push_back(q[2 * k]); out.push_back(q[2 * k + 1]); }
+    }
+    for (const auto& p : s) ink::detail::circle(out, p.x, p.y, r);
+}
+
+}  // namespace detail
+
+/** Cobertura final do traço (já com grão e antes da opacidade de grupo), recortada à folha. */
+inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
+    using namespace detail;
+    Cov cov;
+    if (pts.empty()) return cov;
+    const float* tex = S.grain > 0.f ? grain::texture(S.grainKind).data() : nullptr;
+    const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
+    std::vector<brush::P2> xy(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
+    bool grainInside = false;
+    switch (S.kind) {
+        case SOLID: {
+            const float w = S.erase ? S.width + S.eraserBleed : S.width;
+            cov = fromPolys(inkPolys(pts, w, S.taper, endT), W, H);
+            break;
+        }
+        case SOFT_STACK: {
+            const float w = S.erase ? S.width + S.eraserBleed : S.width;
+            const float h = std::min(1.f, std::max(0.f, S.hardness));
+            const float core = w * (0.4f + 0.6f * h), span = w - core;
+            const float widths[4] = {w, core + span * 0.66f, core + span * 0.33f, core};
+            const float alphas[4] = {0.14f, 0.2f, 0.3f, 1.f};
+            for (int i = 0; i < 4; ++i) over(cov, fromPolys(inkPolys(pts, widths[i], S.taper, endT), W, H), alphas[i]);
+            break;
+        }
+        case DABS_SOFT: {
+            const std::vector<float> d = brush::dabs(xy, S.width, S.dabTaper, S.spacing);
+            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H);
+            grainInside = true;
+            break;
+        }
+        case DABS_BRISTLE: {
+            const std::vector<float> d = brush::dabs(xy, S.width, 0.f, 0.06f);
+            cov = fromDabs(d, 1, 0.5f, 0.7f, S.bristle, S.variant, S.grain, tex, W, H);
+            grainInside = true;
+            break;
+        }
+        case DABS_PEN: {
+            const std::vector<float> d = brush::penDabs(xy, S.width, S.penSpacing, S.penFade, 0.25f, S.penJitter, S.seed);
+            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H);
+            grainInside = true;
+            break;
+        }
+        case LINES: {
+            const std::vector<float> pl = brush::parallel(xy, S.width, S.lines);
+            if (pl.size() < 3) break;
+            const float lw = pl[0];
+            const int np = static_cast<int>(pl[1]), nl = static_cast<int>(pl[2]);
+            grain::JRand rnd(S.seed);
+            for (int l = 0; l < nl; ++l) {
+                std::vector<brush::P2> line(static_cast<size_t>(np));
+                for (int i = 0; i < np; ++i) {
+                    const size_t k = 3 + (static_cast<size_t>(l) * np + i) * 2;
+                    if (k + 1 < pl.size()) line[static_cast<size_t>(i)] = {pl[k], pl[k + 1]};
+                }
+                std::vector<float> polys;
+                lineStroke(polys, line, lw);
+                over(cov, fromPolys(polys, W, H), 1.f - S.lineJitter * rnd.nextFloat());
+            }
+            break;
+        }
+        default: break;
+    }
+    if (cov.empty()) return cov;
+    if (S.grain > 0.f && !grainInside && tex) {
+        const float g = std::round(std::min(1.f, std::max(0.f, S.grain)) * 20.f) / 20.f;
+        for (int y = 0; y < cov.h; ++y)
+            for (int x = 0; x < cov.w; ++x) {
+                const int tx = (((cov.x0 + x) % grain::kSize) + grain::kSize) % grain::kSize;
+                const int ty = (((cov.y0 + y) % grain::kSize) + grain::kSize) % grain::kSize;
+                cov.a[static_cast<size_t>(y) * cov.w + x] *= 1.f - g * tex[ty * grain::kSize + tx];
+            }
+    }
+    // Borracha contínua cheia: o desenho antigo passava duas vezes (tira o fio de anti-aliasing das bordas).
+    if (S.erase && S.kind == SOLID && S.alpha >= 0.999f && S.grain <= 0.f)
+        for (auto& v : cov.a) v = 1.f - (1.f - v) * (1.f - v);
+    return cov;
+}
+
+/** Pinta o traço no layer. Devolve o retângulo alterado. */
+inline canvas::Rect render(canvas::Layer& L, const Spec& S, const std::vector<Pt>& pts) {
+    Cov c = coverage(S, pts, L.width(), L.height());
+    if (c.empty()) return canvas::Rect{};
+    std::vector<uint8_t> m(c.a.size());
+    for (size_t i = 0; i < m.size(); ++i) m[i] = static_cast<uint8_t>(std::lround(std::min(1.f, std::max(0.f, c.a[i])) * 255.f));
+    canvas::Layer::Op op = S.erase ? canvas::Layer::ERASE : S.mode == ATOP ? canvas::Layer::ATOP : S.mode == UNDER ? canvas::Layer::UNDER : canvas::Layer::OVER;
+    return L.blendCoverage(c.x0, c.y0, c.w, c.h, m.data(), S.rgb, S.alpha, op);
+}
+
+}  // namespace studio::stroke
