@@ -21,11 +21,11 @@ class ProjectStore(context: Context) {
 
     fun list(): List<ProjectMeta> =
         (dir.listFiles { f -> f.extension == "json" } ?: emptyArray())
-            .mapNotNull { f -> try { ProjectJson.decodeMeta(f.readText()) } catch (e: Exception) { null } }
+            .mapNotNull { f -> try { f.bufferedReader().use { ProjectJson.decodeMeta(it) } } catch (e: Exception) { null } }
             .sortedByDescending { it.modifiedAt }
 
     fun load(id: String): Pair<ProjectMeta, Project>? = try {
-        ProjectJson.decode(fileOf(id).readText())
+        fileOf(id).bufferedReader().use { ProjectJson.decode(it) }
     } catch (e: Exception) {
         null
     }
@@ -33,7 +33,7 @@ class ProjectStore(context: Context) {
     fun save(meta: ProjectMeta, project: Project) {
         val target = fileOf(meta.id)
         val tmp = File(dir, "${meta.id}.json.tmp")
-        tmp.writeText(ProjectJson.encode(meta, project))
+        tmp.bufferedWriter(Charsets.UTF_8, 1 shl 16).use { ProjectJson.write(it, meta, project) }
         Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
 

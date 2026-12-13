@@ -10,9 +10,10 @@ import com.animationstudio.domain.Layer
 import com.animationstudio.domain.LayerKind
 import com.animationstudio.domain.Point
 import com.animationstudio.domain.Project
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.Base64
+import java.io.Reader
+import java.io.StringReader
+import java.io.StringWriter
+import java.io.Writer
 
 /** Tipo de animação escolhido ao criar o projeto. */
 enum class ProjectType { TRADITIONAL, RIGGED }
@@ -32,213 +33,352 @@ data class ProjectMeta(
 object ProjectJson {
     private const val VERSION = 1
 
+    /** Texto JSON do projeto (para testes e projetos pequenos). Para gravar usa-se [write], que não passa por uma string. */
     fun encode(meta: ProjectMeta, p: Project): String {
-        val root = JSONObject()
-        root.put("v", VERSION)
-        root.put("id", meta.id)
-        root.put("name", meta.name)
-        root.put("fps", meta.fps)
-        root.put("w", meta.width)
-        root.put("h", meta.height)
-        root.put("created", meta.createdAt)
-        root.put("modified", meta.modifiedAt)
-        root.put("type", meta.type.name)
-        root.put("nextId", p.nextId)
-        root.put("currentFrame", p.currentFrame)
-        val frames = JSONArray()
-        for (f in p.frameIds) frames.put(f)
-        root.put("frameIds", frames)
-        val layers = JSONArray()
-        for (l in p.layers) {
-            val lo = JSONObject()
-            lo.put("id", l.id)
-            lo.put("name", l.name)
-            lo.put("kind", l.kind.name)
-            lo.put("opacity", l.opacityPercent)
-            lo.put("visible", l.visible)
-            val ds = JSONArray()
-            for (d in l.drawings.values) {
-                val dobj = JSONObject()
-                dobj.put("id", d.id)
-                val ss = JSONArray()
-                for (s in d.strokes) ss.put(encodeStroke(s))
-                dobj.put("strokes", ss)
-                ds.put(dobj)
-            }
-            lo.put("drawings", ds)
-            val cels = JSONArray()
-            for ((frameId, drawingId) in l.cels) {
-                val pair = JSONArray()
-                pair.put(frameId)
-                pair.put(drawingId)
-                cels.put(pair)
-            }
-            lo.put("cels", cels)
-            layers.put(lo)
-        }
-        root.put("layers", layers)
-        return root.toString()
+        val sw = StringWriter()
+        write(sw, meta, p)
+        return sw.toString()
     }
 
-    private fun encodeStroke(s: BrushStroke): JSONObject {
-        val so = JSONObject()
-        so.put("c", s.colorArgb)
-        so.put("w", s.width.toDouble())
-        so.put("e", s.erase)
-        so.put("t", s.taper.toDouble())
-        so.put("k", s.hardness.toDouble())
-        if (s.brush.isNotEmpty()) so.put("b", s.brush)
-        if (s.mode != 0) so.put("m", s.mode)
-        val pts = JSONArray()
-        for (pt in s.points) {
-            pts.put(pt.x.toDouble())
-            pts.put(pt.y.toDouble())
+    /** Escreve o projeto em fluxo, direto para [out]: a memória gasta não depende do tamanho do projeto. Os dados da identidade vêm primeiro. */
+    fun write(out: Writer, meta: ProjectMeta, p: Project) {
+        val j = JsonOut(out)
+        j.beginObject()
+        j.name("v").value(VERSION)
+        j.name("id").value(meta.id)
+        j.name("name").value(meta.name)
+        j.name("fps").value(meta.fps)
+        j.name("w").value(meta.width)
+        j.name("h").value(meta.height)
+        j.name("created").value(meta.createdAt)
+        j.name("modified").value(meta.modifiedAt)
+        j.name("type").value(meta.type.name)
+        j.name("nextId").value(p.nextId)
+        j.name("currentFrame").value(p.currentFrame)
+        j.name("frameIds").beginArray()
+        for (f in p.frameIds) j.value(f)
+        j.endArray()
+        j.name("layers").beginArray()
+        for (l in p.layers) {
+            j.beginObject()
+            j.name("id").value(l.id)
+            j.name("name").value(l.name)
+            j.name("kind").value(l.kind.name)
+            j.name("opacity").value(l.opacityPercent)
+            j.name("visible").value(l.visible)
+            j.name("drawings").beginArray()
+            for (d in l.drawings.values) {
+                j.beginObject()
+                j.name("id").value(d.id)
+                j.name("strokes").beginArray()
+                for (s in d.strokes) writeStroke(j, s)
+                j.endArray()
+                j.endObject()
+            }
+            j.endArray()
+            j.name("cels").beginArray()
+            for ((frameId, drawingId) in l.cels) {
+                j.beginArray().value(frameId).value(drawingId).endArray()
+            }
+            j.endArray()
+            j.endObject()
         }
-        so.put("p", pts)
+        j.endArray()
+        j.endObject()
+        out.flush()
+    }
+
+    private fun writeStroke(j: JsonOut, s: BrushStroke) {
+        j.beginObject()
+        j.name("c").value(s.colorArgb)
+        j.name("w").value(s.width)
+        j.name("e").value(s.erase)
+        j.name("t").value(s.taper)
+        j.name("k").value(s.hardness)
+        if (s.brush.isNotEmpty()) j.name("b").value(s.brush)
+        if (s.mode != 0) j.name("m").value(s.mode)
+        j.name("p").beginArray()
+        for (pt in s.points) { j.value(pt.x); j.value(pt.y) }
+        j.endArray()
         // Pressão real da caneta por ponto; só se guarda quando algum ponto tem pressão registada.
         if (s.points.any { it.p != 1f }) {
-            val qs = JSONArray()
-            for (pt in s.points) qs.put(Math.round(pt.p.toDouble() * 1000.0) / 1000.0)
-            so.put("q", qs)
+            j.name("q").beginArray()
+            for (pt in s.points) j.value(Math.round(pt.p.toDouble() * 1000.0) / 1000.0)
+            j.endArray()
         }
         // Instante de cada ponto (ms desde o início do traço): decide a velocidade e, com ela, as pontas. Só se há tempos.
         if (s.points.any { it.t != 0f }) {
-            val ts = JSONArray()
-            for (pt in s.points) ts.put(Math.round(pt.t.toDouble() * 10.0) / 10.0)
-            so.put("tm", ts)
+            j.name("tm").beginArray()
+            for (pt in s.points) j.value(Math.round(pt.t.toDouble() * 10.0) / 10.0)
+            j.endArray()
         }
         val f = s.fill
         if (f != null) {
-            val fo = JSONObject()
-            fo.put("x", f.x)
-            fo.put("y", f.y)
-            fo.put("w", f.w)
-            fo.put("h", f.h)
-            fo.put("u", f.unit.toDouble())
-            val ra = JSONArray()
-            for (r in f.runs) ra.put(r)
-            fo.put("r", ra)
-            so.put("f", fo)
+            j.name("f").beginObject()
+            j.name("x").value(f.x)
+            j.name("y").value(f.y)
+            j.name("w").value(f.w)
+            j.name("h").value(f.h)
+            j.name("u").value(f.unit)
+            j.name("r").beginArray()
+            for (r in f.runs) j.value(r)
+            j.endArray()
+            j.endObject()
         }
         val im = s.image
         if (im != null) {
-            val io = JSONObject()
-            io.put("w", im.source.w)
-            io.put("h", im.source.h)
-            io.put("png", Base64.getEncoder().encodeToString(im.source.png))
-            val m = JSONArray()
-            m.put(im.m.a.toDouble())
-            m.put(im.m.b.toDouble())
-            m.put(im.m.c.toDouble())
-            m.put(im.m.d.toDouble())
-            m.put(im.m.tx.toDouble())
-            m.put(im.m.ty.toDouble())
-            io.put("m", m)
-            so.put("i", io)
+            j.name("i").beginObject()
+            j.name("w").value(im.source.w)
+            j.name("h").value(im.source.h)
+            j.name("png"); j.base64(im.source.png)
+            j.name("m").beginArray()
+            j.value(im.m.a); j.value(im.m.b); j.value(im.m.c); j.value(im.m.d); j.value(im.m.tx); j.value(im.m.ty)
+            j.endArray()
+            j.endObject()
         }
-        return so
+        j.endObject()
     }
 
-    private fun decodeStroke(so: JSONObject): BrushStroke {
-        val pa = so.getJSONArray("p")
-        val qa = if (so.has("q")) so.getJSONArray("q") else null
-        val ta = if (so.has("tm")) so.getJSONArray("tm") else null
-        val pts = List(pa.length() / 2) { k ->
-            val pr = if (qa != null && k < qa.length()) qa.getDouble(k).toFloat() else 1f
-            val tm = if (ta != null && k < ta.length()) ta.getDouble(k).toFloat() else 0f
-            Point(pa.getDouble(2 * k).toFloat(), pa.getDouble(2 * k + 1).toFloat(), pr, tm)
+    // ---- leitura em fluxo: aceita as chaves por qualquer ordem (os ficheiros antigos foram escritos com a ordem do org.json) ----
+
+    private class MetaFields {
+        var v = -1
+        var id: String? = null
+        var name: String? = null
+        var fps = -1
+        var w = -1
+        var h = -1
+        var created = -1L
+        var modified = -1L
+        var type: String? = null
+
+        /** Lê o valor se [key] é um campo da identidade; falso se não é. */
+        fun read(key: String, r: JsonIn): Boolean {
+            when (key) {
+                "v" -> v = r.nextInt()
+                "id" -> id = r.nextString()
+                "name" -> name = r.nextString()
+                "fps" -> fps = r.nextInt()
+                "w" -> w = r.nextInt()
+                "h" -> h = r.nextInt()
+                "created" -> created = r.nextLong()
+                "modified" -> modified = r.nextLong()
+                "type" -> type = r.nextString()
+                else -> return false
+            }
+            return true
         }
-        var fill: FillRegion? = null
-        if (so.has("f")) {
-            val fo = so.getJSONObject("f")
-            val ra = fo.getJSONArray("r")
-            val runs = List(ra.length()) { ra.getInt(it) }
-            fill = FillRegion(fo.getInt("x"), fo.getInt("y"), fo.getInt("w"), fo.getInt("h"), fo.getDouble("u").toFloat(), runs)
-        }
-        var image: ImageData? = null
-        if (so.has("i")) {
-            val io = so.getJSONObject("i")
-            val m = io.getJSONArray("m")
-            val png = Base64.getDecoder().decode(io.getString("png"))
-            image = ImageData(
-                ImageSource(png, io.getInt("w"), io.getInt("h")),
-                Affine(
-                    m.getDouble(0).toFloat(), m.getDouble(1).toFloat(), m.getDouble(2).toFloat(),
-                    m.getDouble(3).toFloat(), m.getDouble(4).toFloat(), m.getDouble(5).toFloat(),
-                ),
+
+        val complete get() = v >= 0 && id != null && name != null && fps >= 0 && w >= 0 && h >= 0 && created >= 0 && modified >= 0 && type != null
+
+        fun build(): ProjectMeta {
+            if (v != VERSION) throw IllegalArgumentException("Versão não suportada")
+            return ProjectMeta(
+                id = id!!, name = name!!, fps = fps, width = w, height = h, createdAt = created, modifiedAt = modified,
+                type = try { ProjectType.valueOf(type ?: "TRADITIONAL") } catch (e: Exception) { ProjectType.TRADITIONAL },
             )
         }
-        return BrushStroke(
-            points = pts,
-            colorArgb = so.getInt("c"),
-            width = so.getDouble("w").toFloat(),
-            erase = so.getBoolean("e"),
-            fill = fill,
-            taper = if (so.has("t")) so.getDouble("t").toFloat() else 0.6f,
-            hardness = if (so.has("k")) so.getDouble("k").toFloat() else 1f,
-            brush = if (so.has("b")) so.getString("b") else "",
-            mode = if (so.has("m")) so.getInt("m") else 0,
-            image = image,
-        )
     }
 
-    fun decodeMeta(text: String): ProjectMeta? = try {
-        readMeta(JSONObject(text))
+    /** Só a identidade do projeto (lista de projetos): pára de ler assim que a tem toda, sem carregar os desenhos. */
+    fun decodeMeta(reader: Reader): ProjectMeta? = try {
+        val r = JsonIn(reader)
+        val m = MetaFields()
+        r.beginObject()
+        while (r.hasNext()) {
+            if (!m.read(r.nextName(), r)) r.skipValue()
+            if (m.complete) break
+        }
+        m.build()
     } catch (e: Exception) {
         null
     }
 
-    fun decode(text: String): Pair<ProjectMeta, Project>? = try {
-        val r = JSONObject(text)
-        val meta = readMeta(r)
-        val fa = r.getJSONArray("frameIds")
-        val frameIds = List(fa.length()) { fa.getLong(it) }
-        val la = r.getJSONArray("layers")
-        val layers = List(la.length()) { readLayer(la.getJSONObject(it)) }
-        val cur = r.getInt("currentFrame").coerceIn(0, frameIds.lastIndex)
-        meta to Project(frameIds, layers, cur, r.getLong("nextId"))
+    fun decodeMeta(text: String): ProjectMeta? = decodeMeta(StringReader(text))
+
+    fun decode(reader: Reader): Pair<ProjectMeta, Project>? = try {
+        val r = JsonIn(reader)
+        val m = MetaFields()
+        var nextId = -1L
+        var currentFrame = -1
+        var frameIds: List<Long>? = null
+        var layers: List<Layer>? = null
+        r.beginObject()
+        while (r.hasNext()) {
+            val key = r.nextName()
+            if (m.read(key, r)) continue
+            when (key) {
+                "nextId" -> nextId = r.nextLong()
+                "currentFrame" -> currentFrame = r.nextInt()
+                "frameIds" -> {
+                    val out = ArrayList<Long>()
+                    r.beginArray()
+                    while (r.hasNext()) out.add(r.nextLong())
+                    r.endArray()
+                    frameIds = out
+                }
+                "layers" -> {
+                    val out = ArrayList<Layer>()
+                    r.beginArray()
+                    while (r.hasNext()) out.add(readLayer(r))
+                    r.endArray()
+                    layers = out
+                }
+                else -> r.skipValue()
+            }
+        }
+        r.endObject()
+        val meta = m.build()
+        val ids = frameIds ?: throw IllegalArgumentException("frameIds em falta")
+        val ls = layers ?: throw IllegalArgumentException("layers em falta")
+        if (nextId < 0 || currentFrame < 0) throw IllegalArgumentException("projeto incompleto")
+        meta to Project(ids, ls, currentFrame.coerceIn(0, ids.lastIndex), nextId)
     } catch (e: Exception) {
         null
     }
 
-    private fun readMeta(r: JSONObject): ProjectMeta {
-        if (r.getInt("v") != VERSION) throw IllegalArgumentException("Versão não suportada")
-        return ProjectMeta(
-            id = r.getString("id"),
-            name = r.getString("name"),
-            fps = r.getInt("fps"),
-            width = r.getInt("w"),
-            height = r.getInt("h"),
-            createdAt = r.getLong("created"),
-            modifiedAt = r.getLong("modified"),
-            type = try { ProjectType.valueOf(r.optString("type", "TRADITIONAL")) } catch (e: Exception) { ProjectType.TRADITIONAL },
-        )
-    }
+    fun decode(text: String): Pair<ProjectMeta, Project>? = decode(StringReader(text))
 
-    private fun readLayer(lo: JSONObject): Layer {
-        val da = lo.getJSONArray("drawings")
+    private fun readLayer(r: JsonIn): Layer {
+        var id = -1L
+        var name: String? = null
+        var kind: String? = null
+        var opacity = 100
+        var visible = true
         val drawings = LinkedHashMap<Long, Drawing>()
-        for (i in 0 until da.length()) {
-            val dobj = da.getJSONObject(i)
-            val sa = dobj.getJSONArray("strokes")
-            val strokes = List(sa.length()) { si -> decodeStroke(sa.getJSONObject(si)) }
-            val id = dobj.getLong("id")
-            drawings[id] = Drawing(id, strokes)
-        }
-        val ca = lo.getJSONArray("cels")
         val cels = LinkedHashMap<Long, Long>()
-        for (i in 0 until ca.length()) {
-            val pair = ca.getJSONArray(i)
-            cels[pair.getLong(0)] = pair.getLong(1)
+        r.beginObject()
+        while (r.hasNext()) {
+            when (r.nextName()) {
+                "id" -> id = r.nextLong()
+                "name" -> name = r.nextString()
+                "kind" -> kind = r.nextString()
+                "opacity" -> opacity = r.nextInt()
+                "visible" -> visible = r.nextBoolean()
+                "drawings" -> {
+                    r.beginArray()
+                    while (r.hasNext()) {
+                        var did = -1L
+                        var strokes: List<BrushStroke> = emptyList()
+                        r.beginObject()
+                        while (r.hasNext()) {
+                            when (r.nextName()) {
+                                "id" -> did = r.nextLong()
+                                "strokes" -> {
+                                    val out = ArrayList<BrushStroke>()
+                                    r.beginArray()
+                                    while (r.hasNext()) out.add(readStroke(r))
+                                    r.endArray()
+                                    strokes = out
+                                }
+                                else -> r.skipValue()
+                            }
+                        }
+                        r.endObject()
+                        drawings[did] = Drawing(did, strokes)
+                    }
+                    r.endArray()
+                }
+                "cels" -> {
+                    r.beginArray()
+                    while (r.hasNext()) {
+                        r.beginArray()
+                        val a = r.nextLong()
+                        val b = r.nextLong()
+                        r.endArray()
+                        cels[a] = b
+                    }
+                    r.endArray()
+                }
+                else -> r.skipValue()
+            }
         }
+        r.endObject()
         return Layer(
-            id = lo.getLong("id"),
-            name = lo.getString("name"),
-            kind = LayerKind.valueOf(lo.getString("kind")),
-            opacityPercent = lo.getInt("opacity"),
-            visible = lo.getBoolean("visible"),
+            id = id,
+            name = name ?: throw IllegalArgumentException("nome da camada em falta"),
+            kind = LayerKind.valueOf(kind ?: throw IllegalArgumentException("tipo da camada em falta")),
+            opacityPercent = opacity,
+            visible = visible,
             drawings = drawings,
             cels = cels,
+        )
+    }
+
+    private fun readStroke(r: JsonIn): BrushStroke {
+        var color = 0
+        var width = 0f
+        var erase = false
+        var taper = 0.6f
+        var hardness = 1f
+        var brush = ""
+        var mode = 0
+        var xy = FloatArray(0)
+        var pr: FloatArray? = null
+        var tm: FloatArray? = null
+        var fill: FillRegion? = null
+        var image: ImageData? = null
+        r.beginObject()
+        while (r.hasNext()) {
+            when (r.nextName()) {
+                "c" -> color = r.nextInt()
+                "w" -> width = r.nextFloat()
+                "e" -> erase = r.nextBoolean()
+                "t" -> taper = r.nextFloat()
+                "k" -> hardness = r.nextFloat()
+                "b" -> brush = r.nextString()
+                "m" -> mode = r.nextInt()
+                "p" -> xy = r.nextFloats()
+                "q" -> pr = r.nextFloats()
+                "tm" -> tm = r.nextFloats()
+                "f" -> {
+                    var x = 0; var y = 0; var w = 0; var h = 0; var u = 1f
+                    var runs: List<Int> = emptyList()
+                    r.beginObject()
+                    while (r.hasNext()) {
+                        when (r.nextName()) {
+                            "x" -> x = r.nextInt()
+                            "y" -> y = r.nextInt()
+                            "w" -> w = r.nextInt()
+                            "h" -> h = r.nextInt()
+                            "u" -> u = r.nextFloat()
+                            "r" -> { val a = r.nextInts(); runs = List(a.size) { a[it] } }
+                            else -> r.skipValue()
+                        }
+                    }
+                    r.endObject()
+                    fill = FillRegion(x, y, w, h, u, runs)
+                }
+                "i" -> {
+                    var w = 0; var h = 0
+                    var png = ByteArray(0)
+                    var m = FloatArray(6) { if (it == 0 || it == 3) 1f else 0f }
+                    r.beginObject()
+                    while (r.hasNext()) {
+                        when (r.nextName()) {
+                            "w" -> w = r.nextInt()
+                            "h" -> h = r.nextInt()
+                            "png" -> png = java.util.Base64.getDecoder().decode(r.nextString())
+                            "m" -> m = r.nextFloats()
+                            else -> r.skipValue()
+                        }
+                    }
+                    r.endObject()
+                    image = ImageData(ImageSource(png, w, h), Affine(m[0], m[1], m[2], m[3], m[4], m[5]))
+                }
+                else -> r.skipValue()
+            }
+        }
+        r.endObject()
+        val n = xy.size / 2
+        val q = pr
+        val t = tm
+        val pts = List(n) { k ->
+            Point(xy[2 * k], xy[2 * k + 1], if (q != null && k < q.size) q[k] else 1f, if (t != null && k < t.size) t[k] else 0f)
+        }
+        return BrushStroke(
+            points = pts, colorArgb = color, width = width, erase = erase, fill = fill, taper = taper, hardness = hardness,
+            brush = brush, mode = mode, image = image,
         )
     }
 }
