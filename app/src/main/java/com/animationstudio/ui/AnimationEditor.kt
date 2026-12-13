@@ -119,7 +119,6 @@ import com.animationstudio.domain.StrokeStabilizer
 import com.animationstudio.domain.ViewTransform
 import com.animationstudio.domain.addFill
 import com.animationstudio.domain.frameClip
-import com.animationstudio.domain.framesClip
 import com.animationstudio.domain.importImages
 import com.animationstudio.domain.insertFrameAt
 import com.animationstudio.domain.moveLayer
@@ -175,12 +174,17 @@ private fun rotateHandleProject(f: ImageData, dist: Float): Point {
     return Point(top.x + ux * dist, top.y + uy * dist)
 }
 
-/** 0 = fora, 1 = corpo (mover), 2 = canto (escalar), 3 = pega de rotação. */
+/** 0 = fora, 1 = corpo (mover), 2 = canto (escalar), 3 = pega de rotação, 4..7 = meio de um lado (esticar/comprimir: cima, direita, baixo, esquerda). */
 private fun hitFloating(f: ImageData, v: ViewTransform, pos: Offset, slop: Float): Int {
     val handle = v.projectToScreen(rotateHandleProject(f, slop / v.scale))
     if (hypot(pos.x - handle.x, pos.y - handle.y) <= slop) return 3
     val corners = f.corners().map { v.projectToScreen(it) }
     for (c in corners) if (hypot(pos.x - c.x, pos.y - c.y) <= slop) return 2
+    for (k in 0..3) {
+        val a = corners[k]
+        val b = corners[(k + 1) % 4]
+        if (hypot(pos.x - (a.x + b.x) / 2f, pos.y - (a.y + b.y) / 2f) <= slop) return 4 + k
+    }
     return if (Lasso.pointInPolygon(Point(pos.x, pos.y), corners)) 1 else 0
 }
 
@@ -715,7 +719,10 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         when {
             mesh.active -> toast("Termine a malha: Aplicar ou Cancelar")
             rig.active -> toast("Feche o rigging primeiro")
-            // Laço: abre o painel da seleção.
+            // Laço já aberto: tocar outra vez no botão fecha o painel e fixa a seleção.
+            t == Tool.LASSO && st.tool == Tool.LASSO && sidePanel == SidePanel.LASSO -> {
+                st.commitFloating(); sel.clear(); sidePanel = null; st.selectTool(Tool.BRUSH)
+            }
             t == Tool.LASSO -> { st.selectTool(Tool.LASSO); sidePanel = SidePanel.LASSO }
             // Outra ferramenta: o painel da seleção sai (suavemente) e a seleção em curso fica fixa.
             t == st.tool && (t == Tool.BRUSH || t == Tool.ERASER) -> { sidePanel = null; dialog = EditorDialog.BrushLibrary(t) }
@@ -738,12 +745,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         }
     }
 
-    // O painel da seleção não substitui a barra de ferramentas. Sai (suave) quando a seleção em uso termina (toque fora, "nada").
-    var hadFloating by remember { mutableStateOf(false) }
-    LaunchedEffect(st.floating != null) {
-        if (st.floating != null) hadFloating = true
-        else if (hadFloating) { hadFloating = false; if (sel.mask == null) sidePanel = null }
-    }
+    // O painel da seleção não substitui a barra de ferramentas e só sai ao tocar outra vez no botão do laço (ou noutra ferramenta).
     val selectionPanel: @Composable () -> Unit = {
         SelectionPanel(
             sel = sel,
@@ -945,6 +947,13 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 for (c in cs) {
                                     drawCircle(Color.White, hr, Offset(c.x, c.y))
                                     drawCircle(StudioColors.Accent, hr, Offset(c.x, c.y), style = Stroke(width = 2f / v.scale))
+                                }
+                                for (k in 0..3) {
+                                    // Meio de cada lado: esticar ou comprimir.
+                                    val ex = (cs[k].x + cs[(k + 1) % 4].x) / 2f
+                                    val ey = (cs[k].y + cs[(k + 1) % 4].y) / 2f
+                                    drawRoundRect(Color.White, Offset(ex - hr * 0.8f, ey - hr * 0.8f), androidx.compose.ui.geometry.Size(hr * 1.6f, hr * 1.6f), androidx.compose.ui.geometry.CornerRadius(hr * 0.3f))
+                                    drawRoundRect(StudioColors.Accent, Offset(ex - hr * 0.8f, ey - hr * 0.8f), androidx.compose.ui.geometry.Size(hr * 1.6f, hr * 1.6f), androidx.compose.ui.geometry.CornerRadius(hr * 0.3f), style = Stroke(width = 2f / v.scale))
                                 }
                                 val rh = rotateHandleProject(fl, 28f / v.scale)
                                 val top = Offset((cs[0].x + cs[1].x) / 2f, (cs[0].y + cs[1].y) / 2f)
@@ -1232,6 +1241,27 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                                             val a0 = atan2(prev.y - cc.y, prev.x - cc.x)
                                                             val a1 = atan2(cur.y - cc.y, cur.x - cc.x)
                                                             st.floating = fl.transformed(Affine.around(cc, 1f, a1 - a0, 0f, 0f))
+                                                        }
+                                                        in 4..7 -> {
+                                                            // Esticar/comprimir (squash and stretch): só ao longo do eixo do lado puxado; o lado oposto fica parado.
+                                                            val cs = fl.corners()
+                                                            val k = floatMode - 4
+                                                            val a = cs[k]
+                                                            val b = cs[(k + 1) % 4]
+                                                            val oa = cs[(k + 3) % 4]
+                                                            val ob = cs[(k + 2) % 4]
+                                                            val mx = (a.x + b.x) / 2f
+                                                            val my = (a.y + b.y) / 2f
+                                                            val ax = (oa.x + ob.x) / 2f
+                                                            val ay = (oa.y + ob.y) / 2f
+                                                            val len = hypot(mx - ax, my - ay)
+                                                            if (len > 0.001f) {
+                                                                val ux = (mx - ax) / len
+                                                                val uy = (my - ay) / len
+                                                                val d0 = (prev.x - ax) * ux + (prev.y - ay) * uy
+                                                                val d1 = (cur.x - ax) * ux + (cur.y - ay) * uy
+                                                                if (d0 > 0.001f) st.floating = fl.transformed(Affine.stretchAlong(Point(ax, ay), ux, uy, (d1 / d0).coerceIn(0.2f, 5f)))
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1572,9 +1602,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                 onDuplicate = { st.edit { p -> p.select(i).duplicateCurrentFrame() }; dialog = null },
                 onSelectMany = {
                     st.frameSel = i..i
-                    st.frameSelClip = st.project.framesClip(i..i)
                     dialog = null
-                    toast("Arraste sobre os frames para selecionar")
+                    toast("Arraste sobre os frames desta camada para selecionar")
                 },
                 onDismiss = { dialog = null },
             )
