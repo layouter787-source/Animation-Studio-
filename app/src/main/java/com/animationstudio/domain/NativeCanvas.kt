@@ -21,8 +21,13 @@ object NativeCanvas {
     @JvmStatic external fun nStrokeBegin(session: Long, layer: Long, view: FloatArray, brush: FloatArray, x: Float, y: Float, p: Float, tMs: Float): IntArray
     @JvmStatic external fun nStrokeMove(session: Long, x: Float, y: Float, p: Float, tMs: Float): IntArray
     @JvmStatic external fun nStrokeEnd(session: Long, x: Float, y: Float, p: Float): IntArray
-    /** Pinta um traço já gravado (ver studio_canvas_jni.hpp: spec de 25 floats, pontos x,y,pressão,ms). Devolve o retângulo alterado. */
-    @JvmStatic external fun nRenderStroke(layer: Long, spec: FloatArray, pts: FloatArray, n: Int, undo: Boolean): IntArray
+    /** Pinta um traço gravado pelo id do pincel do catálogo C++ (cor ARGB, espessura, ponta, dureza, borracha, modo). Pontos: x,y,pressão,ms. */
+    @JvmStatic external fun nRenderBrush(
+        layer: Long, brush: String, colorArgb: Int, width: Float, taper: Float, hardness: Float, erase: Boolean, mode: Int,
+        taperEnds: Boolean, live: Boolean, pts: FloatArray, n: Int, undo: Boolean,
+    ): IntArray
+    /** Reduz a camada para rw x rh (média de área) só na parte que cobre o retângulo da folha. Devolve [dx0, dy0, dx1, dy1, píxeis ARGB...]. */
+    @JvmStatic external fun nDownscale(layer: Long, rw: Int, rh: Int, x0: Int, y0: Int, x1: Int, y1: Int): IntArray
     @JvmStatic external fun nUndo(layer: Long): IntArray
     @JvmStatic external fun nRedo(layer: Long): IntArray
     @JvmStatic external fun nCopyRect(layer: Long, x0: Int, y0: Int, x1: Int, y1: Int, out: IntArray)

@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "studio_session.hpp"
+#include "studio_brushspec.hpp"
 #include "studio_stroke.hpp"
 
 #define CVFN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_animationstudio_domain_NativeCanvas_##name
@@ -147,28 +148,91 @@ CVFN(jint, nTileCount)(JNIEnv*, jclass, jlong layer) {
     CvLayer* l = cvLayer(layer);
     return l ? static_cast<jint>(l->layer.tileCount()) : -1;
 }
-/** Pinta na camada um traço já gravado (motor studio_stroke.hpp: tinta, pincéis de toques, lápis, linhas, grão, modos, borracha).
- *  spec (25): tipo, r, g, b, opacidade, apagar, modo, largura, dureza, ponta, ponta final (<0 = igual), espaçamento, fluxo, ponta dos toques,
- *  cerdas, variante, espaçamento do lápis, esbatimento, jitter do lápis, semente, linhas, jitter das linhas, grão, tipo de grão, alargamento da borracha.
- *  pts: n x (x, y, pressão, ms). undo != 0 guarda o passo no desfazer da camada. Devolve o retângulo alterado. */
-CVFN(jintArray, nRenderStroke)(JNIEnv* env, jclass, jlong layer, jfloatArray spec, jfloatArray pts, jint n, jboolean undo) {
-    if (spec == nullptr || pts == nullptr || n < 1 || env->GetArrayLength(spec) < 25 || env->GetArrayLength(pts) < n * 4) return cvRect(env, {});
-    jfloat q[25];
-    env->GetFloatArrayRegion(spec, 0, 25, q);
+/** Reduz a camada (folha sw x sh) para rw x rh (rw <= sw, rh <= sh) por média de área, só na parte que cobre o retângulo [x0,x1)x[y0,y1) da folha.
+ *  Devolve [dx0, dy0, dx1, dy1, píxeis...]: o retângulo (na imagem reduzida) e os seus píxeis ARGB não premultiplicados, linha a linha.
+ *  Com x1 <= x0 (ou fora da folha) devolve só o retângulo vazio. Para o retângulo inteiro da folha usa-se (0, 0, sw, sh). */
+CVFN(jintArray, nDownscale)(JNIEnv* env, jclass, jlong layer, jint rw, jint rh, jint x0, jint y0, jint x1, jint y1) {
+    auto emptyOut = [&]() {
+        jintArray o = env->NewIntArray(4);
+        jint z[4] = {0, 0, 0, 0};
+        env->SetIntArrayRegion(o, 0, 4, z);
+        return o;
+    };
+    std::vector<jint> out;
+    int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
+    {
+        std::lock_guard<std::mutex> g(gCvMutex);
+        CvLayer* l = cvLayer(layer);
+        if (!l || rw < 1 || rh < 1) return emptyOut();
+        const int sw = l->layer.width(), sh = l->layer.height();
+        if (rw > sw || rh > sh) return emptyOut();
+        x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(sw, x1); y1 = std::min(sh, y1);
+        if (x1 <= x0 || y1 <= y0) return emptyOut();
+        const double kx = static_cast<double>(rw) / sw, ky = static_cast<double>(rh) / sh;
+        dx0 = std::max(0, static_cast<int>(std::floor(x0 * kx)));
+        dy0 = std::max(0, static_cast<int>(std::floor(y0 * ky)));
+        dx1 = std::min(rw, static_cast<int>(std::ceil(x1 * kx)));
+        dy1 = std::min(rh, static_cast<int>(std::ceil(y1 * ky)));
+        if (dx1 <= dx0 || dy1 <= dy0) return emptyOut();
+        const int ow = dx1 - dx0, oh = dy1 - dy0;
+        out.assign(4 + static_cast<size_t>(ow) * oh, 0);
+        out[0] = dx0; out[1] = dy0; out[2] = dx1; out[3] = dy1;
+        for (int j = 0; j < oh; ++j) {
+            const double sy0 = (dy0 + j) / ky, sy1 = (dy0 + j + 1) / ky;
+            const int ya = static_cast<int>(std::floor(sy0)), yb = std::min(sh, static_cast<int>(std::ceil(sy1)));
+            for (int i = 0; i < ow; ++i) {
+                const double sx0 = (dx0 + i) / kx, sx1 = (dx0 + i + 1) / kx;
+                const int xa = static_cast<int>(std::floor(sx0)), xb = std::min(sw, static_cast<int>(std::ceil(sx1)));
+                double acc[4] = {0, 0, 0, 0}, wsum = 0;
+                for (int y = ya; y < yb; ++y) {
+                    const double wy = std::min<double>(y + 1, sy1) - std::max<double>(y, sy0);
+                    if (wy <= 0) continue;
+                    for (int x = xa; x < xb; ++x) {
+                        const double wx = std::min<double>(x + 1, sx1) - std::max<double>(x, sx0);
+                        if (wx <= 0) continue;
+                        uint8_t p[4];
+                        l->layer.pixel(x, y, p);
+                        const double wgt = wx * wy;
+                        for (int c = 0; c < 4; ++c) acc[c] += p[c] * wgt;
+                        wsum += wgt;
+                    }
+                }
+                if (wsum <= 0) continue;
+                const double a = acc[3] / wsum;
+                if (a < 0.5) continue;  // transparente
+                const int ia = std::min(255, static_cast<int>(std::lround(a)));
+                int rgb[3];
+                for (int c = 0; c < 3; ++c) {
+                    const double v = (acc[c] / wsum) * 255.0 / std::max(1.0, a);  // premultiplicado -> reto
+                    rgb[c] = std::min(255, std::max(0, static_cast<int>(std::lround(v))));
+                }
+                out[4 + static_cast<size_t>(j) * ow + i] = static_cast<jint>((static_cast<uint32_t>(ia) << 24) | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]);
+            }
+        }
+    }
+    jintArray o = env->NewIntArray(static_cast<jsize>(out.size()));
+    env->SetIntArrayRegion(o, 0, static_cast<jsize>(out.size()), out.data());
+    return o;
+}
+/** Pinta um traço gravado pelo id do pincel do catálogo C++ (studio_catalog.hpp): o Kotlin só diz qual é o pincel, a cor, a espessura e os
+ *  pontos. pts: n x (x, y, pressão, ms). Devolve o retângulo alterado (vazio se o pincel ainda não é desenhado por este motor). */
+CVFN(jintArray, nRenderBrush)(JNIEnv* env, jclass, jlong layer, jstring brush, jint colorArgb, jfloat width, jfloat taper, jfloat hardness,
+                              jboolean erase, jint mode, jboolean taperEnds, jboolean live, jfloatArray pts, jint n, jboolean undo) {
+    if (pts == nullptr || n < 1 || env->GetArrayLength(pts) < n * 4) return cvRect(env, {});
+    std::string id;
+    if (brush != nullptr) {
+        const char* c = env->GetStringUTFChars(brush, nullptr);
+        if (c) { id = c; env->ReleaseStringUTFChars(brush, c); }
+    }
     std::vector<jfloat> raw(static_cast<size_t>(n) * 4);
     env->GetFloatArrayRegion(pts, 0, n * 4, raw.data());
-    studio::stroke::Spec S;
-    auto clamp01 = [](float v) { return std::min(1.f, std::max(0.f, v)); };
-    S.kind = std::min(5, std::max(0, static_cast<int>(q[0])));
-    for (int i = 0; i < 3; ++i) S.rgb[i] = static_cast<uint8_t>(std::min(255.f, std::max(0.f, q[1 + i])));
-    S.alpha = clamp01(q[4]); S.erase = q[5] > 0.5f; S.mode = std::min(2, std::max(0, static_cast<int>(q[6])));
-    S.width = std::max(0.f, q[7]); S.hardness = clamp01(q[8]); S.taper = std::max(0.f, q[9]); S.endTaper = q[10];
-    S.spacing = std::max(0.01f, q[11]); S.flow = clamp01(q[12]); S.dabTaper = q[13]; S.bristle = q[14]; S.variant = static_cast<int>(q[15]);
-    S.penSpacing = std::max(0.01f, q[16]); S.penFade = q[17]; S.penJitter = q[18]; S.seed = static_cast<int>(q[19]);
-    S.lines = std::min(16, std::max(1, static_cast<int>(q[20]))); S.lineJitter = clamp01(q[21]);
-    S.grain = clamp01(q[22]); S.grainKind = std::min(9, std::max(0, static_cast<int>(q[23]))); S.eraserBleed = std::max(0.f, q[24]);
     std::vector<studio::stroke::Pt> P(static_cast<size_t>(n));
     for (jint i = 0; i < n; ++i) P[i] = {raw[i * 4], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3]};
+    studio::brushspec::StrokeInfo info;
+    info.colorArgb = static_cast<uint32_t>(colorArgb); info.width = width; info.taper = taper; info.hardness = hardness;
+    info.erase = erase; info.mode = mode; info.brush = id.c_str();
+    studio::stroke::Spec S;
+    if (!studio::brushspec::make(info, P, taperEnds, live, &S)) return cvRect(env, {});
     std::lock_guard<std::mutex> g(gCvMutex);
     CvLayer* l = cvLayer(layer);
     if (!l) return cvRect(env, {});
