@@ -227,11 +227,11 @@ tasks.withType<Test>().configureEach {
 val testNativeCpp by tasks.registering {
     val cpp = file("src/main/cpp")
     val outDir = layout.buildDirectory.dir("host-tests")
-    inputs.files(fileTree(cpp) { include("studio_*.hpp", "tests/studio_rig_test.cpp", "tests/studio_skin_test.cpp", "tests/studio_mesh_test.cpp", "tests/studio_camera_test.cpp", "tests/studio_canvas_test.cpp", "tests/studio_view_test.cpp", "tests/studio_raster_test.cpp", "tests/studio_stroke_test.cpp") })
+    inputs.files(fileTree(cpp) { include("studio_*.hpp", "tests/studio_rig_test.cpp", "tests/studio_skin_test.cpp", "tests/studio_mesh_test.cpp", "tests/studio_camera_test.cpp", "tests/studio_canvas_test.cpp", "tests/studio_view_test.cpp", "tests/studio_raster_test.cpp", "tests/studio_stroke_test.cpp", "tests/studio_render_test.cpp", "tests/studio_brushspec_test.cpp") })
     outputs.dir(outDir)
     doLast {
         outDir.get().asFile.mkdirs()
-        for (name in listOf("studio_rig_test", "studio_skin_test", "studio_mesh_test", "studio_camera_test", "studio_canvas_test", "studio_view_test", "studio_raster_test", "studio_stroke_test")) {
+        for (name in listOf("studio_rig_test", "studio_skin_test", "studio_mesh_test", "studio_camera_test", "studio_canvas_test", "studio_view_test", "studio_raster_test", "studio_stroke_test", "studio_render_test", "studio_brushspec_test")) {
             val exe = outDir.get().file(name).asFile
             val build = ProcessBuilder("g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-I..", "-I.", "tests/$name.cpp", "-o", exe.absolutePath)
                 .directory(cpp).redirectErrorStream(true).start()
