@@ -161,6 +161,28 @@ public:
         return blendCoverage(x0, y0, w, h, cov, rgb, alpha, erase ? ERASE : OVER);
     }
 
+    // Põe `top` (mesmo tamanho) por cima desta camada (fonte sobre destino, premultiplicado). Devolve o retângulo alterado.
+    Rect compositeOver(const Layer& top) {
+        Rect changed;
+        if (top.w_ != w_ || top.h_ != h_) return changed;
+        for (int ty = 0; ty < ty_; ++ty)
+            for (int tx = 0; tx < tx_; ++tx) {
+                const Tile* src = top.tile(tx, ty);
+                if (!src) continue;
+                Tile* dst = touch(tx, ty);
+                for (int i = 0; i < kTile * kTile; ++i) {
+                    const uint8_t* s = src->data() + i * 4;
+                    if (!s[3]) continue;
+                    uint8_t* d = dst->data() + i * 4;
+                    const int k = 255 - s[3];
+                    for (int c = 0; c < 4; ++c) d[c] = (uint8_t)std::min(255, s[c] + (d[c] * k + 127) / 255);
+                }
+                changed.add(Rect{tx * kTile, ty * kTile, std::min((tx + 1) * kTile, w_), std::min((ty + 1) * kTile, h_)});
+            }
+        dirty_.add(changed);
+        return changed;
+    }
+
     const Rect& dirty() const { return dirty_; }
     void clearDirty() { dirty_ = Rect{}; }
 
