@@ -21,6 +21,8 @@ object NativeCanvas {
     @JvmStatic external fun nStrokeBegin(session: Long, layer: Long, view: FloatArray, brush: FloatArray, x: Float, y: Float, p: Float, tMs: Float): IntArray
     @JvmStatic external fun nStrokeMove(session: Long, x: Float, y: Float, p: Float, tMs: Float): IntArray
     @JvmStatic external fun nStrokeEnd(session: Long, x: Float, y: Float, p: Float): IntArray
+    /** Pinta um traço já gravado (ver studio_canvas_jni.hpp: spec de 25 floats, pontos x,y,pressão,ms). Devolve o retângulo alterado. */
+    @JvmStatic external fun nRenderStroke(layer: Long, spec: FloatArray, pts: FloatArray, n: Int, undo: Boolean): IntArray
     @JvmStatic external fun nUndo(layer: Long): IntArray
     @JvmStatic external fun nRedo(layer: Long): IntArray
     @JvmStatic external fun nCopyRect(layer: Long, x0: Int, y0: Int, x1: Int, y1: Int, out: IntArray)

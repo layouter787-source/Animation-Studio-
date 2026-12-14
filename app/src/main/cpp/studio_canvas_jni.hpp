@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "studio_session.hpp"
+#include "studio_stroke.hpp"
 
 #define CVFN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_animationstudio_domain_NativeCanvas_##name
 
@@ -145,4 +146,39 @@ CVFN(jint, nTileCount)(JNIEnv*, jclass, jlong layer) {
     std::lock_guard<std::mutex> g(gCvMutex);
     CvLayer* l = cvLayer(layer);
     return l ? static_cast<jint>(l->layer.tileCount()) : -1;
+}
+/** Pinta na camada um traço já gravado (motor studio_stroke.hpp: tinta, pincéis de toques, lápis, linhas, grão, modos, borracha).
+ *  spec (25): tipo, r, g, b, opacidade, apagar, modo, largura, dureza, ponta, ponta final (<0 = igual), espaçamento, fluxo, ponta dos toques,
+ *  cerdas, variante, espaçamento do lápis, esbatimento, jitter do lápis, semente, linhas, jitter das linhas, grão, tipo de grão, alargamento da borracha.
+ *  pts: n x (x, y, pressão, ms). undo != 0 guarda o passo no desfazer da camada. Devolve o retângulo alterado. */
+CVFN(jintArray, nRenderStroke)(JNIEnv* env, jclass, jlong layer, jfloatArray spec, jfloatArray pts, jint n, jboolean undo) {
+    if (spec == nullptr || pts == nullptr || n < 1 || env->GetArrayLength(spec) < 25 || env->GetArrayLength(pts) < n * 4) return cvRect(env, {});
+    jfloat q[25];
+    env->GetFloatArrayRegion(spec, 0, 25, q);
+    std::vector<jfloat> raw(static_cast<size_t>(n) * 4);
+    env->GetFloatArrayRegion(pts, 0, n * 4, raw.data());
+    studio::stroke::Spec S;
+    auto clamp01 = [](float v) { return std::min(1.f, std::max(0.f, v)); };
+    S.kind = std::min(5, std::max(0, static_cast<int>(q[0])));
+    for (int i = 0; i < 3; ++i) S.rgb[i] = static_cast<uint8_t>(std::min(255.f, std::max(0.f, q[1 + i])));
+    S.alpha = clamp01(q[4]); S.erase = q[5] > 0.5f; S.mode = std::min(2, std::max(0, static_cast<int>(q[6])));
+    S.width = std::max(0.f, q[7]); S.hardness = clamp01(q[8]); S.taper = std::max(0.f, q[9]); S.endTaper = q[10];
+    S.spacing = std::max(0.01f, q[11]); S.flow = clamp01(q[12]); S.dabTaper = q[13]; S.bristle = q[14]; S.variant = static_cast<int>(q[15]);
+    S.penSpacing = std::max(0.01f, q[16]); S.penFade = q[17]; S.penJitter = q[18]; S.seed = static_cast<int>(q[19]);
+    S.lines = std::min(16, std::max(1, static_cast<int>(q[20]))); S.lineJitter = clamp01(q[21]);
+    S.grain = clamp01(q[22]); S.grainKind = std::min(9, std::max(0, static_cast<int>(q[23]))); S.eraserBleed = std::max(0.f, q[24]);
+    std::vector<studio::stroke::Pt> P(static_cast<size_t>(n));
+    for (jint i = 0; i < n; ++i) P[i] = {raw[i * 4], raw[i * 4 + 1], raw[i * 4 + 2], raw[i * 4 + 3]};
+    std::lock_guard<std::mutex> g(gCvMutex);
+    CvLayer* l = cvLayer(layer);
+    if (!l) return cvRect(env, {});
+    l->layer.beginStroke();
+    const studio::canvas::Rect r = studio::stroke::render(l->layer, S, P);
+    studio::canvas::Layer::UndoStep u = l->layer.endStroke();
+    if (undo) {
+        l->undo.push_back(std::move(u));
+        l->redo.clear();
+        if (l->undo.size() > 100) l->undo.erase(l->undo.begin());
+    }
+    return cvRect(env, r);
 }
