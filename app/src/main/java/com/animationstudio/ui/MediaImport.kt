@@ -8,7 +8,9 @@ import android.net.Uri
 import com.animationstudio.domain.Affine
 import com.animationstudio.domain.ImageData
 import com.animationstudio.domain.ImageSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
@@ -43,26 +45,36 @@ internal object MediaImport {
     }
 
     /**
-     * Extrai frames de um vídeo ao ritmo do projeto ([fps]), até [maxFrames], reduzidos a ~960 px e guardados em JPEG
-     * (para o ficheiro do projeto não crescer demais).
+     * Extrai todos os frames de um vídeo ao ritmo do projeto ([fps]), sem limite, reduzidos a ~960 px e guardados em JPEG (para o
+     * ficheiro do projeto não crescer demais). [onProgress] diz quantos já foram e quantos vão ser; cancelar a tarefa pára aqui.
      */
-    suspend fun loadVideoFrames(context: Context, uri: Uri, fps: Int, sw: Int, sh: Int, maxFrames: Int): List<ImageData> =
+    suspend fun loadVideoFrames(
+        context: Context, uri: Uri, fps: Int, sw: Int, sh: Int,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<ImageData> =
         withContext(Dispatchers.IO) {
             val out = ArrayList<ImageData>()
             val r = MediaMetadataRetriever()
             try {
                 r.setDataSource(context, uri)
                 val durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                val n = min(maxFrames, max(1, (durMs / 1000.0 * fps).toInt()))
+                val n = max(1, (durMs / 1000.0 * fps).toInt())
+                onProgress(0, n)
                 for (i in 0 until n) {
+                    ensureActive()
                     val tUs = i * 1_000_000L / fps
-                    var bmp = r.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
-                    if (bmp.width > 960) {
-                        val k = 960f / bmp.width
-                        bmp = Bitmap.createScaledBitmap(bmp, 960, max(1, (bmp.height * k).toInt()), true)
+                    var bmp = r.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    if (bmp != null) {
+                        if (bmp.width > 960) {
+                            val k = 960f / bmp.width
+                            bmp = Bitmap.createScaledBitmap(bmp, 960, max(1, (bmp.height * k).toInt()), true)
+                        }
+                        out.add(ImageData(ImageSource(encode(bmp, true), bmp.width, bmp.height), fit(bmp.width, bmp.height, sw, sh)))
                     }
-                    out.add(ImageData(ImageSource(encode(bmp, true), bmp.width, bmp.height), fit(bmp.width, bmp.height, sw, sh)))
+                    onProgress(i + 1, n)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // devolve o que já foi extraído
             } finally {

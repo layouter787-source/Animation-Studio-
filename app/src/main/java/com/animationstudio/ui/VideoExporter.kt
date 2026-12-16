@@ -12,7 +12,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import com.animationstudio.domain.CameraMath
 import com.animationstudio.domain.CameraTrack
 import com.animationstudio.domain.Project
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
@@ -47,7 +49,10 @@ internal object VideoExporter {
         }
     }
 
-    suspend fun export(context: Context, uri: Uri, project: Project, camera: CameraTrack, fps: Int, sw: Int, sh: Int): Boolean =
+    suspend fun export(
+        context: Context, uri: Uri, project: Project, camera: CameraTrack, fps: Int, sw: Int, sh: Int,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Boolean =
         withContext(Dispatchers.Default) {
             var codec: MediaCodec? = null
             var muxer: MediaMuxer? = null
@@ -66,7 +71,9 @@ internal object VideoExporter {
                 codec = enc
                 enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 enc.start()
-                val fd = context.contentResolver.openFileDescriptor(uri, "w") ?: return@withContext false
+                // O muxer precisa de um ficheiro que se possa ler e escrever; se o destino só aceita escrita, usa-se "w".
+                val fd = (try { context.contentResolver.openFileDescriptor(uri, "rw") } catch (e: Exception) { null }
+                    ?: context.contentResolver.openFileDescriptor(uri, "w")) ?: return@withContext false
                 pfd = fd
                 val mux = MediaMuxer(fd.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 muxer = mux
@@ -113,7 +120,9 @@ internal object VideoExporter {
                 val ids = project.frameIds
                 val total = project.frameCount
                 val frameUs = 1_000_000L / fps
+                onProgress(0, total)
                 for (i in 0 until total) {
+                    ensureActive()
                     val cam = if (!camera.isEmpty) {
                         CameraMath.at(ids, camera, i.toFloat(), sw.toFloat(), sh.toFloat()).outputAffine(sw.toFloat(), sh.toFloat())
                     } else null
@@ -126,11 +135,14 @@ internal object VideoExporter {
                     fillYuv(image, px, w, h)
                     enc.queueInputBuffer(inIdx, 0, w * h * 3 / 2, i * frameUs, 0)
                     drain(false)
+                    onProgress(i + 1, total)
                 }
                 val eos = nextInput()
                 if (eos >= 0) enc.queueInputBuffer(eos, 0, 0, total * frameUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                 drain(true)
                 muxerStarted
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 false
             } finally {
