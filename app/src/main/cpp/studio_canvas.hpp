@@ -161,6 +161,56 @@ public:
         return blendCoverage(x0, y0, w, h, cov, rgb, alpha, erase ? ERASE : OVER);
     }
 
+    // Mistura uma imagem RGBA reta (4 bytes por píxel, w x h a partir de x0,y0) com opacidade `alpha` conforme `op`: cada píxel traz
+    // a sua cor (ao contrário da máscara com cor uniforme). ERASE usa o alfa da imagem como cobertura. Devolve o retângulo alterado.
+    Rect blendPixels(int x0, int y0, int w, int h, const uint8_t* rgba, float alpha, Op op) {
+        Rect box{std::max(x0, 0), std::max(y0, 0), std::min(x0 + w, w_), std::min(y0 + h, h_)};
+        if (box.empty() || alpha <= 0.f) return Rect{};
+        alpha = std::min(alpha, 1.f);
+        Rect changed;
+        for (int ty = box.y0 / kTile; ty <= (box.y1 - 1) / kTile; ++ty)
+            for (int tx = box.x0 / kTile; tx <= (box.x1 - 1) / kTile; ++tx) {
+                int xa = std::max(box.x0, tx * kTile), xb = std::min(box.x1, (tx + 1) * kTile);
+                int ya = std::max(box.y0, ty * kTile), yb = std::min(box.y1, (ty + 1) * kTile);
+                bool any = false;
+                for (int y = ya; y < yb && !any; ++y)
+                    for (int x = xa; x < xb; ++x)
+                        if (rgba[((size_t)(y - y0) * w + (x - x0)) * 4 + 3]) { any = true; break; }
+                if (!any) continue;
+                if ((op == ATOP || op == ERASE) && !tile(tx, ty)) continue;
+                Tile* t = touch(tx, ty);
+                for (int y = ya; y < yb; ++y)
+                    for (int x = xa; x < xb; ++x) {
+                        const uint8_t* s = rgba + ((size_t)(y - y0) * w + (x - x0)) * 4;
+                        if (!s[3]) continue;
+                        const float a = alpha * (s[3] / 255.f), k = 1.f - a;
+                        uint8_t* p = t->data() + ((y % kTile) * kTile + (x % kTile)) * 4;
+                        switch (op) {
+                            case ERASE:
+                                for (int i = 0; i < 4; ++i) p[i] = (uint8_t)std::lround(p[i] * k);
+                                break;
+                            case ATOP: {
+                                const float da = p[3] / 255.f;
+                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(s[i] * a * da + p[i] * k);
+                                break;
+                            }
+                            case UNDER: {
+                                const float room = (1.f - p[3] / 255.f) * a;
+                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(p[i] + s[i] * room);
+                                p[3] = (uint8_t)std::lround(p[3] + 255.f * room);
+                                break;
+                            }
+                            default:
+                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(s[i] * a + p[i] * k);
+                                p[3] = (uint8_t)std::lround(255.f * a + p[3] * k);
+                        }
+                    }
+                changed.add(Rect{xa, ya, xb, yb});
+            }
+        dirty_.add(changed);
+        return changed;
+    }
+
     // Põe `top` (mesmo tamanho) por cima desta camada (fonte sobre destino, premultiplicado). Devolve o retângulo alterado.
     Rect compositeOver(const Layer& top) {
         Rect changed;
