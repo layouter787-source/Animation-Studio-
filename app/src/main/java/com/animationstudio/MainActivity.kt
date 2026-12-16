@@ -1,11 +1,14 @@
 package com.animationstudio
 
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,9 +36,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,14 +73,19 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.animationstudio.data.LoadHow
 import com.animationstudio.data.ProjectMeta
 import com.animationstudio.data.ProjectStore
 import com.animationstudio.data.ProjectType
 import com.animationstudio.domain.Project
 import com.animationstudio.ui.AnimationEditor
+import com.animationstudio.ui.ProjectActions
+import com.animationstudio.ui.Sharing
 import com.animationstudio.ui.StudioColors
 import com.animationstudio.ui.StudioTheme
 import com.animationstudio.ui.StudioType
+import com.animationstudio.ui.TaskProgress
+import com.animationstudio.ui.TaskProgressDialog
 import com.animationstudio.ui.ThemeSettingsDialog
 import com.animationstudio.ui.studioCard
 import kotlinx.coroutines.Dispatchers
@@ -159,21 +172,38 @@ private fun StudioApp(store: ProjectStore, onProjectOpened: () -> Unit) {
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val task = remember { TaskProgress() }
     Surface(color = StudioColors.Navy, modifier = Modifier.fillMaxSize()) {
+        TaskProgressDialog(task)
         when (val s = screen) {
             Screen.Home -> HomeScreen(
                 store = store,
+                task = task,
                 onNew = { screen = Screen.New },
                 onOpen = { id ->
-                    scope.launch {
-                        val loaded = withContext(Dispatchers.IO) { store.load(id) }
-                        if (loaded == null) {
-                            Toast.makeText(context, "Não foi possível abrir o projeto (ficheiro inválido)", Toast.LENGTH_LONG).show()
-                        } else {
-                            onProjectOpened()
-                            screen = Screen.Editor(loaded.first, loaded.second)
+                    task.attach(scope.launch {
+                        task.start("A abrir o projeto…")
+                        val loaded = try {
+                            withContext(Dispatchers.IO) { store.load(id) { task.update(it) } }
+                        } finally {
+                            task.finish()
                         }
-                    }
+                        if (loaded == null) {
+                            Toast.makeText(
+                                context,
+                                "Não foi possível abrir o projeto. O ficheiro foi mantido: use ⋮ > Guardar ou Partilhar projeto para o guardar.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            when (loaded.how) {
+                                LoadHow.FROM_BACKUP -> Toast.makeText(context, "Aberto a partir da cópia de segurança (a última gravação estava estragada)", Toast.LENGTH_LONG).show()
+                                LoadHow.RECOVERED -> Toast.makeText(context, "Projeto recuperado de um ficheiro estragado. Confira os frames; o original foi mantido.", Toast.LENGTH_LONG).show()
+                                LoadHow.NORMAL -> {}
+                            }
+                            onProjectOpened()
+                            screen = Screen.Editor(loaded.meta, loaded.project)
+                        }
+                    })
                 },
             )
             Screen.New -> NewProjectScreen(
@@ -217,12 +247,64 @@ private fun ProjectThumb(store: ProjectStore, meta: ProjectMeta) {
 }
 
 @Composable
-private fun HomeScreen(store: ProjectStore, onNew: () -> Unit, onOpen: (String) -> Unit) {
+private fun HomeScreen(store: ProjectStore, task: TaskProgress, onNew: () -> Unit, onOpen: (String) -> Unit) {
     var projects by remember { mutableStateOf<List<ProjectMeta>?>(null) }
     var toDelete by remember { mutableStateOf<ProjectMeta?>(null) }
     var showColors by remember { mutableStateOf(false) }
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    var pendingVideo by remember { mutableStateOf<ProjectMeta?>(null) }
+    var pendingFile by remember { mutableStateOf<ProjectMeta?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     LaunchedEffect(Unit) { projects = withContext(Dispatchers.IO) { store.list() } }
+
+    fun say(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+
+    // Importar um ficheiro de projeto (guardado ou recebido de outra pessoa).
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) task.attach(scope.launch {
+            val m = try { ProjectActions.importProject(context, store, uri, task) } finally { task.finish() }
+            if (m == null) {
+                say("Ficheiro de projeto inválido")
+            } else {
+                projects = withContext(Dispatchers.IO) { store.list() }
+                say("Projeto importado: ${m.name}")
+            }
+        })
+    }
+    // Android 9 e anteriores: o vídeo vai para o sítio que o utilizador escolher.
+    val videoPickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
+        val m = pendingVideo
+        pendingVideo = null
+        if (uri != null && m != null) task.attach(scope.launch {
+            val ok = try { ProjectActions.saveVideoTo(context, store, m, uri, task) } finally { task.finish() }
+            say(if (ok) "Vídeo guardado" else "Falha ao guardar o vídeo")
+        })
+    }
+    val fileSaveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val m = pendingFile
+        pendingFile = null
+        if (uri != null && m != null) scope.launch {
+            say(if (ProjectActions.saveProjectFile(context, store, m, uri)) "Projeto guardado" else "Falha ao guardar o projeto")
+        }
+    }
+    fun downloadVideo(m: ProjectMeta) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            task.attach(scope.launch {
+                val ok = try { ProjectActions.saveVideoToGallery(context, store, m, task) } finally { task.finish() }
+                say(if (ok) "Vídeo guardado em Filmes/AnimationStudio" else "Falha ao guardar o vídeo")
+            })
+        } else {
+            pendingVideo = m
+            videoPickLauncher.launch(Sharing.safeName(m.name) + ".mp4")
+        }
+    }
+    fun shareVideo(m: ProjectMeta) {
+        task.attach(scope.launch {
+            val ok = try { ProjectActions.shareVideo(context, store, m, task) } finally { task.finish() }
+            if (!ok) say("Falha ao preparar o vídeo")
+        })
+    }
 
     Row(Modifier.fillMaxSize().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(Modifier.weight(1.3f).fillMaxHeight().studioCard(18.dp).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -253,6 +335,24 @@ private fun HomeScreen(store: ProjectStore, onNew: () -> Unit, onOpen: (String) 
                                 Text("${m.fps} FPS  ·  ${m.width}×${m.height}", style = StudioType.Caption)
                                 Text(date, style = StudioType.Body.copy(color = StudioColors.InkDim))
                             }
+                            IconButton(onClick = { shareVideo(m) }) { Icon(Icons.Default.Share, "Partilhar vídeo", tint = StudioColors.InkDim) }
+                            IconButton(onClick = { downloadVideo(m) }) { Icon(Icons.Default.Download, "Guardar vídeo", tint = StudioColors.InkDim) }
+                            Box {
+                                IconButton(onClick = { menuFor = m.id }) { Icon(Icons.Default.MoreVert, "Mais", tint = StudioColors.InkDim) }
+                                DropdownMenu(expanded = menuFor == m.id, onDismissRequest = { menuFor = null }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Guardar projeto (ficheiro)", style = StudioType.Body) },
+                                        onClick = { menuFor = null; pendingFile = m; fileSaveLauncher.launch(Sharing.safeName(m.name) + ".animstudio.json") },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Partilhar projeto (ficheiro)", style = StudioType.Body) },
+                                        onClick = {
+                                            menuFor = null
+                                            scope.launch { if (!ProjectActions.shareProjectFile(context, store, m)) say("Não foi possível partilhar o projeto") }
+                                        },
+                                    )
+                                }
+                            }
                             IconButton(onClick = { toDelete = m }) { Icon(Icons.Default.Delete, "Apagar projeto", tint = StudioColors.InkDim) }
                         }
                     }
@@ -274,6 +374,16 @@ private fun HomeScreen(store: ProjectStore, onNew: () -> Unit, onOpen: (String) 
             Button(onClick = onNew, modifier = Modifier.fillMaxWidth(0.85f).height(50.dp), shape = RoundedCornerShape(14.dp)) {
                 Icon(Icons.Default.Add, null)
                 Text("  Novo projeto", style = StudioType.Label.copy(color = Color.White))
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = { importLauncher.launch(arrayOf("*/*")) },
+                modifier = Modifier.fillMaxWidth(0.85f).height(44.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = StudioColors.Surface2, contentColor = StudioColors.Ink),
+            ) {
+                Icon(Icons.Default.Download, null)
+                Text("  Importar projeto", style = StudioType.Label)
             }
             Spacer(Modifier.height(10.dp))
             Button(
