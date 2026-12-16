@@ -216,7 +216,8 @@ private suspend fun loadReference(context: Context, uri: Uri): ImageBitmap? = wi
 }
 
 private suspend fun persist(store: ProjectStore, meta: ProjectMeta, fps: Int, project: Project): Boolean =
-    withContext(Dispatchers.IO) {
+    // NonCancellable: se o projeto muda durante a gravação, esta acaba e só depois corre a seguinte (nunca duas ao mesmo tempo).
+    withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
         try {
             store.save(meta.copy(fps = fps, modifiedAt = System.currentTimeMillis()), project)
             store.saveRig(meta.id, rigTexts(project))
@@ -290,6 +291,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             it.gpuInk = prefs.gpuInk
         }
     }
+    val task = remember { TaskProgress() }
     var fps by remember { mutableIntStateOf(meta.fps) }
     var sheetW by remember { mutableIntStateOf(meta.width) }
     var sheetH by remember { mutableIntStateOf(meta.height) }
@@ -598,18 +600,22 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         }
     }
     val zipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri != null) scope.launch {
-            toast("A exportar…")
-            val ok = Exporter.exportZip(context, uri, st.project, sheetW, sheetH, baseName, camera)
+        if (uri != null) task.attach(scope.launch {
+            task.start("A exportar o ZIP…")
+            val ok = try {
+                Exporter.exportZip(context, uri, st.project, sheetW, sheetH, baseName, camera) { d, t -> task.update(d, t, "Frame") }
+            } finally { task.finish() }
             toast(if (ok) "ZIP exportado" else "Falha ao exportar o ZIP")
-        }
+        })
     }
     val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) scope.launch {
-            toast("A exportar…")
-            val ok = Exporter.exportSequence(context, uri, st.project, sheetW, sheetH, baseName, camera)
+        if (uri != null) task.attach(scope.launch {
+            task.start("A exportar a sequência…")
+            val ok = try {
+                Exporter.exportSequence(context, uri, st.project, sheetW, sheetH, baseName, camera) { d, t -> task.update(d, t, "Frame") }
+            } finally { task.finish() }
             toast(if (ok) "Sequência exportada" else "Falha ao exportar a sequência")
-        }
+        })
     }
     val refLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
@@ -638,17 +644,19 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
             }
         }
     }
-    // Importar vídeo: um frame novo por imagem extraída, ao ritmo do projeto (até 150 frames).
+    // Importar vídeo: um frame novo por imagem extraída, ao ritmo do projeto (sem limite de frames), com percentagem e cancelar.
     val videoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch {
+        if (uri != null) task.attach(scope.launch {
             val target = st.project.layers.firstOrNull { it.id == st.activeLayerId && it.kind == LayerKind.DRAWING }?.id
                 ?: st.project.layers.lastOrNull { it.kind == LayerKind.DRAWING }?.id
             if (target == null) {
                 toast("Precisa de uma camada de desenho")
                 return@launch
             }
-            toast("A importar frames…")
-            val frames = MediaImport.loadVideoFrames(context, uri, fps, sheetW, sheetH, 150)
+            task.start("A importar o vídeo…")
+            val frames = try {
+                MediaImport.loadVideoFrames(context, uri, fps, sheetW, sheetH) { d, t -> task.update(d, t, "Frame") }
+            } finally { task.finish() }
             if (frames.isEmpty()) {
                 toast("Não foi possível ler o vídeo")
             } else {
@@ -656,16 +664,19 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                 st.edit { it.importImages(target, frames) }
                 toast("${frames.size} frames importados")
             }
-        }
+        })
     }
     val videoExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
-        if (uri != null) scope.launch {
+        if (uri != null) task.attach(scope.launch {
             st.commitFloating()
-            toast("A exportar vídeo…")
-            val ok = VideoExporter.export(context, uri, st.project, camera, fps, sheetW, sheetH)
+            task.start("A exportar o vídeo…")
+            val ok = try {
+                VideoExporter.export(context, uri, st.project, camera, fps, sheetW, sheetH) { d, t -> task.update(d, t, "Frame") }
+            } finally { task.finish() }
             toast(if (ok) "Vídeo exportado" else "Falha ao exportar o vídeo")
-        }
+        })
     }
+    TaskProgressDialog(task)
 
     BackHandler { if (mesh.active) mesh.cancel() else if (rig.active) rig.close() else close() }
     LaunchedEffect(st.activeLayerId) { if (rig.active && rig.layer != st.activeLayerId) rig.close() }
@@ -678,7 +689,8 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         }
     }
 
-    LaunchedEffect(st.project, fps, sheetW, sheetH) {
+    LaunchedEffect(st.project, fps, sheetW, sheetH, st.playing) {
+        if (st.playing) return@LaunchedEffect   // durante a reprodução o projeto não muda: grava-se ao parar
         delay(400)
         if (!persist(store, curMeta, fps, st.project)) toast("Não foi possível guardar o projeto")
     }
@@ -719,7 +731,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
         when {
             mesh.active -> toast("Termine a malha: Aplicar ou Cancelar")
             rig.active -> toast("Feche o rigging primeiro")
-            // Laço já aberto: tocar outra vez no botão fecha o painel e fixa a seleção.
+            // Laço: abre o painel da seleção.
             t == Tool.LASSO && st.tool == Tool.LASSO && sidePanel == SidePanel.LASSO -> {
                 st.commitFloating(); sel.clear(); sidePanel = null; st.selectTool(Tool.BRUSH)
             }
@@ -1107,7 +1119,7 @@ fun AnimationEditor(meta: ProjectMeta, initial: Project, store: ProjectStore, on
                                 val downPos = down.position
                                 var lastScreen = downPos
                                 var lastRawS = Point(downPos.x, downPos.y)
-                                // Pressão real do ponteiro (caneta). Os pontos intermediários do Compose não trazem pressão: interpolam-se entre as duas leituras reais vizinhas.
+                                // Pressão real do ponteiro (caneta). Os pontos intermédios do Compose não trazem pressão: interpolam-se entre as duas leituras reais vizinhas.
                                 var curP = down.pressure.coerceIn(0f, 1f)
                                 var lastP = curP
                                 val startProj = st.view.screenToProject(Point(downPos.x, downPos.y))
