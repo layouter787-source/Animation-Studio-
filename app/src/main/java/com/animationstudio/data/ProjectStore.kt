@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import com.animationstudio.domain.CameraTrack
 import com.animationstudio.domain.Project
 import java.io.File
+import java.util.UUID
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -13,29 +14,30 @@ import java.nio.file.StandardCopyOption
 class ProjectStore(context: Context) {
     private val dir = File(context.filesDir, "projects").apply { mkdirs() }
 
-    private fun fileOf(id: String) = File(dir, "$id.json")
+    private val files = ProjectFiles(dir)
+
+    private fun fileOf(id: String) = files.fileOf(id)
 
     private fun cameraFile(id: String) = File(dir, "$id.camera")
 
     fun thumbnailFile(id: String) = File(dir, "$id.png")
 
-    fun list(): List<ProjectMeta> =
-        (dir.listFiles { f -> f.extension == "json" } ?: emptyArray())
-            .mapNotNull { f -> try { f.bufferedReader().use { ProjectJson.decodeMeta(it) } } catch (e: Exception) { null } }
-            .sortedByDescending { it.modifiedAt }
+    fun list(): List<ProjectMeta> = files.list()
 
-    fun load(id: String): Pair<ProjectMeta, Project>? = try {
-        fileOf(id).bufferedReader().use { ProjectJson.decode(it) }
+    /** Abre o projeto: o ficheiro, a cópia de segurança ou, se estiver estragado, o que se conseguir recuperar. */
+    fun load(id: String, onProgress: ((Float) -> Unit)? = null): LoadResult? = try {
+        files.load(id, onProgress)
     } catch (e: Exception) {
         null
     }
 
-    fun save(meta: ProjectMeta, project: Project) {
-        val target = fileOf(meta.id)
-        val tmp = File(dir, "${meta.id}.json.tmp")
-        tmp.bufferedWriter(Charsets.UTF_8, 1 shl 16).use { ProjectJson.write(it, meta, project) }
-        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-    }
+    fun save(meta: ProjectMeta, project: Project) = files.save(meta, project)
+
+    /** O ficheiro do projeto tal como está (para guardar/partilhar, mesmo que não abra). */
+    fun projectFile(id: String): File = fileOf(id)
+
+    /** Importa um ficheiro de projeto de fora; a identidade do importado, ou null se não é válido. */
+    fun importFile(source: File, onProgress: ((Float) -> Unit)? = null): ProjectMeta? = files.import(source, onProgress) { UUID.randomUUID().toString() }
 
     /** Keyframes da câmara (vazio se não existir ou estiver corrompido). */
     fun loadCamera(id: String): CameraTrack = try {
@@ -82,7 +84,7 @@ class ProjectStore(context: Context) {
     }
 
     fun delete(id: String) {
-        fileOf(id).delete()
+        files.delete(id)
         thumbnailFile(id).delete()
         cameraFile(id).delete()
         rigFile(id).delete()
