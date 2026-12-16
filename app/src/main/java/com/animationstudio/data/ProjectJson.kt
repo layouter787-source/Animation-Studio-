@@ -189,6 +189,7 @@ object ProjectJson {
             if (!m.read(r.nextName(), r)) r.skipValue()
             if (m.complete) break
         }
+        // Ficheiros antigos sem "type": continua até ao fim à procura dele; sem isso o tipo é o tradicional.
         m.build()
     } catch (e: Exception) {
         null
@@ -239,7 +240,8 @@ object ProjectJson {
 
     fun decode(text: String): Pair<ProjectMeta, Project>? = decode(StringReader(text))
 
-    private fun readLayer(r: JsonIn): Layer {
+    /** O que já se leu de uma camada: permite aproveitar uma camada cortada a meio (recuperação). */
+    private class LayerAcc {
         var id = -1L
         var name: String? = null
         var kind: String? = null
@@ -247,35 +249,66 @@ object ProjectJson {
         var visible = true
         val drawings = LinkedHashMap<Long, Drawing>()
         val cels = LinkedHashMap<Long, Long>()
+        var curId = -1L
+        var curStrokes = ArrayList<BrushStroke>()
+
+        /** Fecha o desenho em curso (se houver) com os traços lidos até agora. */
+        fun closeDrawing() {
+            if (curId >= 0) drawings[curId] = Drawing(curId, curStrokes)
+            curId = -1L
+            curStrokes = ArrayList()
+        }
+
+        fun build(strict: Boolean): Layer = Layer(
+            id = id,
+            name = name ?: if (strict) throw IllegalArgumentException("nome da camada em falta") else "Camada",
+            kind = try {
+                LayerKind.valueOf(kind ?: throw IllegalArgumentException("tipo da camada em falta"))
+            } catch (e: IllegalArgumentException) {
+                if (strict) throw e else LayerKind.DRAWING
+            },
+            opacityPercent = opacity,
+            visible = visible,
+            drawings = drawings,
+            cels = cels,
+        )
+    }
+
+    private fun readLayer(r: JsonIn): Layer {
+        val acc = LayerAcc()
+        readLayerInto(r, acc)
+        return acc.build(true)
+    }
+
+    private fun readLayerInto(r: JsonIn, acc: LayerAcc) {
         r.beginObject()
         while (r.hasNext()) {
             when (r.nextName()) {
-                "id" -> id = r.nextLong()
-                "name" -> name = r.nextString()
-                "kind" -> kind = r.nextString()
-                "opacity" -> opacity = r.nextInt()
-                "visible" -> visible = r.nextBoolean()
+                "id" -> acc.id = r.nextLong()
+                "name" -> acc.name = r.nextString()
+                "kind" -> acc.kind = r.nextString()
+                "opacity" -> acc.opacity = r.nextInt()
+                "visible" -> acc.visible = r.nextBoolean()
                 "drawings" -> {
                     r.beginArray()
                     while (r.hasNext()) {
+                        acc.curId = -1L
+                        acc.curStrokes = ArrayList()
                         var did = -1L
-                        var strokes: List<BrushStroke> = emptyList()
                         r.beginObject()
                         while (r.hasNext()) {
                             when (r.nextName()) {
-                                "id" -> did = r.nextLong()
+                                "id" -> { did = r.nextLong(); acc.curId = did }
                                 "strokes" -> {
-                                    val out = ArrayList<BrushStroke>()
                                     r.beginArray()
-                                    while (r.hasNext()) out.add(readStroke(r))
+                                    while (r.hasNext()) acc.curStrokes.add(readStroke(r))
                                     r.endArray()
-                                    strokes = out
                                 }
                                 else -> r.skipValue()
                             }
                         }
                         r.endObject()
-                        drawings[did] = Drawing(did, strokes)
+                        acc.closeDrawing()
                     }
                     r.endArray()
                 }
@@ -286,7 +319,7 @@ object ProjectJson {
                         val a = r.nextLong()
                         val b = r.nextLong()
                         r.endArray()
-                        cels[a] = b
+                        acc.cels[a] = b
                     }
                     r.endArray()
                 }
@@ -294,15 +327,86 @@ object ProjectJson {
             }
         }
         r.endObject()
-        return Layer(
-            id = id,
-            name = name ?: throw IllegalArgumentException("nome da camada em falta"),
-            kind = LayerKind.valueOf(kind ?: throw IllegalArgumentException("tipo da camada em falta")),
-            opacityPercent = opacity,
-            visible = visible,
-            drawings = drawings,
-            cels = cels,
+    }
+
+    /**
+     * Recuperação de um ficheiro estragado (cortado a meio, escrito por duas gravações ao mesmo tempo...): lê o que for possível e
+     * devolve o projeto com o que se salvou. Nunca devolve um projeto vazio por engano: sem frames nem desenhos devolve null.
+     * [fallback] dá a identidade quando o cabeçalho do ficheiro se perdeu. Camadas sem ligações (cels) por terem sido cortadas
+     * ficam com os desenhos ligados pela ordem dos frames.
+     */
+    fun decodeLenient(reader: Reader, fallback: ProjectMeta): Pair<ProjectMeta, Project>? {
+        val m = MetaFields()
+        var nextId = -1L
+        var currentFrame = 0
+        var frameIds: List<Long>? = null
+        val layers = ArrayList<Layer>()
+        var pending: LayerAcc? = null
+        try {
+            val r = JsonIn(reader)
+            r.beginObject()
+            while (r.hasNext()) {
+                val key = r.nextName()
+                if (m.read(key, r)) continue
+                when (key) {
+                    "nextId" -> nextId = r.nextLong()
+                    "currentFrame" -> currentFrame = r.nextInt()
+                    "frameIds" -> {
+                        val out = ArrayList<Long>()
+                        frameIds = out
+                        r.beginArray()
+                        while (r.hasNext()) out.add(r.nextLong())
+                        r.endArray()
+                    }
+                    "layers" -> {
+                        r.beginArray()
+                        while (r.hasNext()) {
+                            val acc = LayerAcc()
+                            pending = acc
+                            readLayerInto(r, acc)
+                            pending = null
+                            layers.add(acc.build(false))
+                        }
+                        r.endArray()
+                    }
+                    else -> r.skipValue()
+                }
+            }
+        } catch (e: Throwable) {
+            if (e is OutOfMemoryError) throw e
+            // seguimos com o que há
+        }
+        pending?.let { p ->
+            p.closeDrawing()
+            if (p.id >= 0 || p.drawings.isNotEmpty()) layers.add(p.build(false))
+        }
+        val drawingCount = layers.maxOfOrNull { it.drawings.size } ?: 0
+        val ids: List<Long> = frameIds?.takeIf { it.isNotEmpty() }
+            ?: if (drawingCount > 0) List(drawingCount) { it + 1L } else return null
+        val fixed = layers.map { l ->
+            if (l.cels.isEmpty() && l.drawings.isNotEmpty()) {
+                val cels = LinkedHashMap<Long, Long>()
+                l.drawings.keys.forEachIndexed { i, did -> if (i < ids.size) cels[ids[i]] = did }
+                l.copy(cels = cels)
+            } else l
+        }
+        if (fixed.isEmpty() || fixed.all { it.drawings.isEmpty() } && ids.size < 2) return null
+        val maxId = maxOf(ids.max(), fixed.maxOf { l -> maxOf(l.id, l.drawings.keys.maxOrNull() ?: 0L) })
+        val meta = ProjectMeta(
+            id = m.id ?: fallback.id,
+            name = m.name ?: fallback.name,
+            fps = if (m.fps > 0) m.fps else fallback.fps,
+            width = if (m.w > 0) m.w else fallback.width,
+            height = if (m.h > 0) m.h else fallback.height,
+            createdAt = if (m.created >= 0) m.created else fallback.createdAt,
+            modifiedAt = if (m.modified >= 0) m.modified else fallback.modifiedAt,
+            type = try { ProjectType.valueOf(m.type ?: fallback.type.name) } catch (e: Exception) { fallback.type },
         )
+        return try {
+            meta to Project(ids, fixed, currentFrame.coerceIn(0, ids.lastIndex), maxOf(nextId, maxId + 1))
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun readStroke(r: JsonIn): BrushStroke {
