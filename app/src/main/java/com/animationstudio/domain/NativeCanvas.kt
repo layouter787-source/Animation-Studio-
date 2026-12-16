@@ -28,6 +28,12 @@ object NativeCanvas {
     ): IntArray
     /** Reduz a camada para rw x rh (média de área) só na parte que cobre o retângulo da folha. Devolve [dx0, dy0, dx1, dy1, píxeis ARGB...]. */
     @JvmStatic external fun nDownscale(layer: Long, rw: Int, rh: Int, x0: Int, y0: Int, x1: Int, y1: Int): IntArray
+    /** Descodifica um PNG em C++ (0 se inválido); [nImageSize] dá [largura, altura]; [nImageDestroy] liberta. */
+    @JvmStatic external fun nImageLoad(png: ByteArray): Long
+    @JvmStatic external fun nImageDestroy(image: Long)
+    @JvmStatic external fun nImageSize(image: Long): IntArray
+    /** Põe a imagem na camada com a afim [m] (a, b, c, d, tx, ty). [tint] ARGB (0 = sem tingimento), [mode] 0/1/2, [erase] apaga pelo alfa da imagem. */
+    @JvmStatic external fun nImageDraw(layer: Long, image: Long, m: FloatArray, alpha: Float, mode: Int, erase: Boolean, tint: Int, undo: Boolean): IntArray
     @JvmStatic external fun nUndo(layer: Long): IntArray
     @JvmStatic external fun nRedo(layer: Long): IntArray
     @JvmStatic external fun nCopyRect(layer: Long, x0: Int, y0: Int, x1: Int, y1: Int, out: IntArray)

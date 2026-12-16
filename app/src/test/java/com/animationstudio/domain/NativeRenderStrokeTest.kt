@@ -46,7 +46,7 @@ class NativeRenderStrokeTest {
             if (id != "airbrush") assertTrue("brush '$id'", r[2] > r[0])
             NativeCanvas.nLayerDestroy(l)
         }
-        for (p in BrushLibrary.all.filter { it.proc < 0 }) {
+        for (p in BrushLibrary.all) {
             val l = NativeCanvas.nLayerCreate(100, 64)
             val r = paint(l, brush = p.id, width = 12f)
             assertTrue("brush ${p.id} painted nothing", r[2] > r[0])

@@ -8,6 +8,8 @@
 
 #include "studio_session.hpp"
 #include "studio_brushspec.hpp"
+#include "studio_image.hpp"
+#include "studio_png.hpp"
 #include "studio_stroke.hpp"
 
 #define CVFN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_animationstudio_domain_NativeCanvas_##name
@@ -22,7 +24,12 @@ struct CvSession {
     studio::session::Session s;
     CvLayer* target = nullptr;
 };
+struct CvImage {
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+};
 std::mutex gCvMutex;
+std::unordered_map<jlong, std::unique_ptr<CvImage>> gCvImages;
 std::unordered_map<jlong, std::unique_ptr<CvLayer>> gCvLayers;
 std::unordered_map<jlong, std::unique_ptr<CvSession>> gCvSessions;
 jlong gCvNext = 1;
@@ -238,6 +245,59 @@ CVFN(jintArray, nRenderBrush)(JNIEnv* env, jclass, jlong layer, jstring brush, j
     if (!l) return cvRect(env, {});
     l->layer.beginStroke();
     const studio::canvas::Rect r = studio::stroke::render(l->layer, S, P);
+    studio::canvas::Layer::UndoStep u = l->layer.endStroke();
+    if (undo) {
+        l->undo.push_back(std::move(u));
+        l->redo.clear();
+        if (l->undo.size() > 100) l->undo.erase(l->undo.begin());
+    }
+    return cvRect(env, r);
+}
+/** Descodifica um PNG em C++ e guarda os píxeis; devolve o handle (0 se o PNG é inválido). Tamanho com nImageSize. */
+CVFN(jlong, nImageLoad)(JNIEnv* env, jclass, jbyteArray png) {
+    if (png == nullptr) return 0;
+    const jsize n = env->GetArrayLength(png);
+    if (n < 33) return 0;
+    std::vector<uint8_t> bytes(static_cast<size_t>(n));
+    env->GetByteArrayRegion(png, 0, n, reinterpret_cast<jbyte*>(bytes.data()));
+    studio::png::Image im;
+    if (!studio::png::decode(bytes.data(), bytes.size(), &im)) return 0;
+    auto c = std::make_unique<CvImage>();
+    c->w = im.w; c->h = im.h; c->rgba = std::move(im.rgba);
+    std::lock_guard<std::mutex> g(gCvMutex);
+    const jlong id = gCvNext++;
+    gCvImages[id] = std::move(c);
+    return id;
+}
+CVFN(void, nImageDestroy)(JNIEnv*, jclass, jlong h) {
+    std::lock_guard<std::mutex> g(gCvMutex);
+    gCvImages.erase(h);
+}
+/** [largura, altura] da imagem, ou [0, 0]. */
+CVFN(jintArray, nImageSize)(JNIEnv* env, jclass, jlong h) {
+    std::lock_guard<std::mutex> g(gCvMutex);
+    auto it = gCvImages.find(h);
+    jint v[2] = {it == gCvImages.end() ? 0 : it->second->w, it == gCvImages.end() ? 0 : it->second->h};
+    jintArray out = env->NewIntArray(2);
+    env->SetIntArrayRegion(out, 0, 2, v);
+    return out;
+}
+/** Põe a imagem na camada com a transformação m (a, b, c, d, tx, ty: x' = a x + c y + tx, y' = b x + d y + ty). tint: ARGB (0 = sem tingimento;
+ *  só os 24 bits da cor contam); mode 0 normal, 1 só onde há tinta, 2 por trás; erase apaga pelo alfa da imagem. Devolve o retângulo alterado. */
+CVFN(jintArray, nImageDraw)(JNIEnv* env, jclass, jlong layer, jlong image, jfloatArray m, jfloat alpha, jint mode, jboolean erase, jint tint, jboolean undo) {
+    if (m == nullptr || env->GetArrayLength(m) < 6) return cvRect(env, {});
+    jfloat f[6];
+    env->GetFloatArrayRegion(m, 0, 6, f);
+    std::lock_guard<std::mutex> g(gCvMutex);
+    CvLayer* l = cvLayer(layer);
+    auto it = gCvImages.find(image);
+    if (!l || it == gCvImages.end()) return cvRect(env, {});
+    studio::image::Affine a;
+    a.a = f[0]; a.b = f[1]; a.c = f[2]; a.d = f[3]; a.tx = f[4]; a.ty = f[5];
+    const uint8_t t[3] = {static_cast<uint8_t>((tint >> 16) & 255), static_cast<uint8_t>((tint >> 8) & 255), static_cast<uint8_t>(tint & 255)};
+    const auto op = erase ? studio::canvas::Layer::ERASE : mode == 1 ? studio::canvas::Layer::ATOP : mode == 2 ? studio::canvas::Layer::UNDER : studio::canvas::Layer::OVER;
+    l->layer.beginStroke();
+    const studio::canvas::Rect r = studio::image::draw(l->layer, it->second->rgba.data(), it->second->w, it->second->h, a, alpha, op, tint != 0 ? t : nullptr);
     studio::canvas::Layer::UndoStep u = l->layer.endStroke();
     if (undo) {
         l->undo.push_back(std::move(u));
