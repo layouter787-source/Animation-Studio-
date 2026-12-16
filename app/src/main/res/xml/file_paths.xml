@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Ficheiros temporários para partilhar (vídeo, ficheiro do projeto): apagados antes de cada nova partilha. -->
+    <cache-path name="share" path="share/" />
+</paths>
