@@ -152,6 +152,34 @@ int main() {
         CHECK(alphaAt(L, 40, 40) == 255 && alphaAt(L, 40, 60) == 0);
         CHECK(stroke::render(L, S, {}).empty());
     }
+    // --- Carimbos procedurais: pintam com a cor escolhida, são deterministas e respeitam a borracha e o fim da folha.
+    {
+        stroke::Spec T;
+        T.kind = stroke::STAMPS; T.stampKind = 3; T.width = 30.f; T.rgb[0] = 200; T.rgb[1] = 20; T.rgb[2] = 30; T.stampRot = 0.5f; T.seed = 7;
+        canvas::Layer A(300, 120), B(300, 120);
+        const canvas::Rect r = stroke::render(A, T, line(20, 60, 280, 60));
+        stroke::render(B, T, line(20, 60, 280, 60));
+        CHECK(!r.empty() && totalAlpha(A) > 500.0);
+        uint8_t pa[4], pb[4];
+        bool same = true, colored = false;
+        for (int y = 0; y < 120; ++y)
+            for (int x = 0; x < 300; ++x) {
+                A.pixel(x, y, pa); B.pixel(x, y, pb);
+                if (pa[0] != pb[0] || pa[3] != pb[3]) same = false;
+                if (pa[3] == 255 && pa[0] == 200 && pa[1] == 20 && pa[2] == 30) colored = true;
+            }
+        CHECK(same);
+        CHECK(colored);
+        T.erase = true;
+        const double before = totalAlpha(A);
+        stroke::render(A, T, line(20, 60, 280, 60));
+        CHECK(totalAlpha(A) < before * 0.5);
+        canvas::Layer C(60, 40);   // o traço sai da folha: só pinta o que cabe, sem falhar
+        T.erase = false;
+        stroke::render(C, T, line(-100, 20, 400, 20));
+        CHECK(totalAlpha(C) > 0.0);
+        CHECK(stroke::render(C, T, {}).empty());
+    }
     std::printf(fails ? "FALHOU (%d)\n" : "OK\n", fails);
     return fails ? 1 : 0;
 }

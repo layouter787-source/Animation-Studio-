@@ -30,11 +30,11 @@ inline int seedOf(const std::vector<stroke::Pt>& pts) {
 }
 
 /** Receita do traço. [taperEnds] = opção "pontas afinadas"; [live] = traço em curso (a ponta do fim nasce ao levantar a caneta).
- *  Devolve false se este motor ainda não sabe desenhar o pincel (carimbos). */
+ *  Devolve false se o pincel não é desenhável (formas de carimbo antigas, que já não existem no catálogo). */
 inline bool make(const StrokeInfo& s, const std::vector<stroke::Pt>& pts, bool taperEnds, bool live, stroke::Spec* out) {
     stroke::Spec S;
     const catalog::Preset* p = catalog::find(s.brush);
-    if (p && (p->stamp != 0 || p->proc >= 0)) return false;  // carimbos (formas e procedurais): ainda não pintados por este motor
+    if (p && p->stamp != 0) return false;  // formas de carimbo antigas: não existem no catálogo
     S.rgb[0] = static_cast<uint8_t>((s.colorArgb >> 16) & 255);
     S.rgb[1] = static_cast<uint8_t>((s.colorArgb >> 8) & 255);
     S.rgb[2] = static_cast<uint8_t>(s.colorArgb & 255);
@@ -46,6 +46,17 @@ inline bool make(const StrokeInfo& s, const std::vector<stroke::Pt>& pts, bool t
     S.endTaper = -1.f;
     S.seed = seedOf(pts);
     S.eraserBleed = 1.f;
+    if (p && p->proc >= 0) {  // carimbo procedural: espalhado ao longo do traço, pinta sempre com a cor escolhida
+        S.kind = stroke::STAMPS;
+        S.stampKind = p->proc;
+        S.stampSpacing = p->spacing;
+        S.stampSizeJitter = p->sizeJitter;
+        S.stampRot = p->rotJitter;
+        S.stampScatter = p->scatter;
+        S.stampFollow = p->follow;
+        *out = S;
+        return true;
+    }
     if (p) {
         S.grain = p->grain;
         S.grainKind = p->texture;

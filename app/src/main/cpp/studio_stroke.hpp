@@ -10,6 +10,7 @@
 //  DABS_BRISTLE toques com cerdas (óleo, acrílico)
 //  DABS_PEN   lápis realista (grafite que se acumula, borda esfumada)
 //  LINES      linhas paralelas (borrachas de cerdas)
+//  STAMPS     carimbos procedurais (folhagem, relva, fumo, luz...) espalhados ao longo do traço (studio_stamps.hpp)
 // O grão (textura fixa na folha) multiplica a cobertura no fim, ou vai dentro dos toques (como no motor de toques).
 #pragma once
 #include <algorithm>
@@ -22,10 +23,11 @@
 #include "studio_grain.hpp"
 #include "studio_ink.hpp"
 #include "studio_raster.hpp"
+#include "studio_stamps_raster.hpp"
 
 namespace studio::stroke {
 
-enum Kind : int { SOLID = 0, SOFT_STACK = 1, DABS_SOFT = 2, DABS_BRISTLE = 3, DABS_PEN = 4, LINES = 5 };
+enum Kind : int { SOLID = 0, SOFT_STACK = 1, DABS_SOFT = 2, DABS_BRISTLE = 3, DABS_PEN = 4, LINES = 5, STAMPS = 6 };
 enum Mode : int { NORMAL = 0, ATOP = 1, UNDER = 2 };
 
 struct Pt {
@@ -57,6 +59,10 @@ struct Spec {
     // grão
     float grain = 0.f;
     int grainKind = 0;
+    // carimbos procedurais (STAMPS): forma, espaçamento (fração do tamanho), variação de tamanho, rotação livre (rad), dispersão, seguir o traço
+    int stampKind = 0;
+    float stampSpacing = 0.35f, stampSizeJitter = 0.2f, stampRot = 0.f, stampScatter = 0.f;
+    bool stampFollow = false;
     float eraserBleed = 1.f; // a borracha contínua é mais larga para não deixar fio de cor
 };
 
@@ -233,6 +239,32 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
                 lineStroke(polys, line, lw);
                 over(cov, fromPolys(polys, W, H), 1.f - S.lineJitter * rnd.nextFloat());
             }
+            break;
+        }
+        case STAMPS: {
+            std::vector<float> flat;
+            const size_t n = std::min<size_t>(pts.size(), 6000);
+            const size_t step = pts.size() > n ? (pts.size() + n - 1) / n : 1;
+            for (size_t i = 0; i < pts.size(); i += step) { flat.push_back(pts[i].x); flat.push_back(pts[i].y); flat.push_back(std::min(1.f, std::max(0.f, pts[i].p))); }
+            stamps::Params sp;
+            sp.kind = S.stampKind; sp.size = std::max(1.f, S.width); sp.spacing = std::max(0.02f, S.stampSpacing);
+            sp.sizeJitter = S.stampSizeJitter; sp.rotJitter = S.stampRot; sp.scatter = S.stampScatter; sp.alpha = 1.f;
+            sp.followPath = S.stampFollow; sp.seed = static_cast<uint32_t>(S.seed) & 0x7FFFFFu;
+            const stamps::Raster r = stamps::raster(flat.data(), static_cast<int>(flat.size() / 3), sp);
+            if (r.w <= 0 || r.h <= 0) break;
+            const int bx0 = std::max(0, static_cast<int>(std::floor(r.x0))), by0 = std::max(0, static_cast<int>(std::floor(r.y0)));
+            const int bx1 = std::min(W, static_cast<int>(std::ceil(r.x0 + r.w / r.scale))), by1 = std::min(H, static_cast<int>(std::ceil(r.y0 + r.h / r.scale)));
+            if (bx1 <= bx0 || by1 <= by0) break;
+            cov.x0 = bx0; cov.y0 = by0; cov.w = bx1 - bx0; cov.h = by1 - by0;
+            cov.a.assign(static_cast<size_t>(cov.w) * cov.h, 0.f);
+            auto at = [&](int x, int y) { return (x < 0 || y < 0 || x >= r.w || y >= r.h) ? 0.f : static_cast<float>(r.argb[static_cast<size_t>(y) * r.w + x] >> 24) / 255.f; };
+            for (int y = 0; y < cov.h; ++y)
+                for (int x = 0; x < cov.w; ++x) {
+                    const float fx = (bx0 + x + 0.5f - r.x0) * r.scale - 0.5f, fy = (by0 + y + 0.5f - r.y0) * r.scale - 0.5f;
+                    const int ix = static_cast<int>(std::floor(fx)), iy = static_cast<int>(std::floor(fy));
+                    const float tx = fx - ix, ty = fy - iy;
+                    cov.a[static_cast<size_t>(y) * cov.w + x] = (at(ix, iy) * (1 - tx) + at(ix + 1, iy) * tx) * (1 - ty) + (at(ix, iy + 1) * (1 - tx) + at(ix + 1, iy + 1) * tx) * ty;
+                }
             break;
         }
         default: break;

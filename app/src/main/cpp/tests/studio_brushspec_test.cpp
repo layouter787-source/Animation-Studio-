@@ -40,14 +40,21 @@ int main() {
     CHECK(brushspec::make(st, pts, true, false, &S) && S.kind == stroke::DABS_PEN && near(S.hardness, 0.45f) && near(S.flow, 0.46f) && near(S.penSpacing, 0.07f) && near(S.penFade, 4.5f));
     st.brush = "oil";
     CHECK(brushspec::make(st, pts, true, false, &S) && S.kind == stroke::DABS_BRISTLE && near(S.bristle, 0.65f) && S.variant >= 0 && S.variant < 6);
-    // todos os pincéis do catálogo têm receita válida, menos os carimbos procedurais (p_*), que ainda não são deste motor
+    // todos os pincéis do catálogo têm receita válida; os 14 carimbos procedurais (p_*) viram STAMPS
     int made = 0, stamps = 0;
     for (const auto& p : catalog::kPresets) {
         st = {}; st.brush = p.id;
-        if (brushspec::make(st, pts, true, false, &S)) { ++made; CHECK(S.kind >= 0 && S.kind <= 5); CHECK(p.proc < 0); }
-        else { ++stamps; CHECK(p.proc >= 0 || p.stamp != 0); }
+        CHECK(brushspec::make(st, pts, true, false, &S));
+        ++made;
+        CHECK(S.kind >= 0 && S.kind <= 6);
+        if (p.proc >= 0) { ++stamps; CHECK(S.kind == stroke::STAMPS && S.stampKind == p.proc); }
+        else CHECK(S.kind != stroke::STAMPS);
     }
-    CHECK(made == 182 && stamps == 14);
+    CHECK(made == 196 && stamps == 14);
+    st = {}; st.brush = "p_smoke";
+    CHECK(brushspec::make(st, pts, true, false, &S) && near(S.stampSpacing, 0.3f) && near(S.stampSizeJitter, 0.3f) && near(S.stampScatter, 0.2f) && near(S.stampRot, 6.2832f) && !S.stampFollow);
+    st.brush = "p_paw";
+    CHECK(brushspec::make(st, pts, true, false, &S) && S.stampFollow && near(S.stampSpacing, 1.6f));
     if (fails) { std::printf("%d falhas\n", fails); return 1; }
     std::printf("studio_brushspec_test OK\n");
     return 0;
