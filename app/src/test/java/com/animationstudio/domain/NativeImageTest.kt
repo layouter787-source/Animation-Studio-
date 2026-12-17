@@ -1,18 +1,45 @@
 package com.animationstudio.domain
 
-import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
-import javax.imageio.ImageIO
+import java.util.zip.CRC32
+import java.util.zip.Deflater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeImageTest {
+    private fun chunk(out: ByteArrayOutputStream, type: String, data: ByteArray) {
+        fun be(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
+        out.write(be(data.size))
+        val body = type.toByteArray(Charsets.US_ASCII) + data
+        out.write(body)
+        val crc = CRC32().also { it.update(body) }
+        out.write(be(crc.value.toInt()))
+    }
+
+    /** PNG RGBA 8 bits de uma só cor, escrito à mão (o android.jar dos testes não tem java.awt). */
     private fun png(w: Int, h: Int, argb: Int): ByteArray {
-        val im = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
-        for (y in 0 until h) for (x in 0 until w) im.setRGB(x, y, argb)
+        val a = (argb ushr 24).toByte(); val r = (argb shr 16).toByte(); val g = (argb shr 8).toByte(); val b = argb.toByte()
+        val raw = ByteArrayOutputStream()
+        for (y in 0 until h) {
+            raw.write(0)  // filtro nenhum
+            for (x in 0 until w) { raw.write(r.toInt()); raw.write(g.toInt()); raw.write(b.toInt()); raw.write(a.toInt()) }
+        }
+        val def = Deflater()
+        def.setInput(raw.toByteArray()); def.finish()
+        val z = ByteArrayOutputStream()
+        val buf = ByteArray(1024)
+        while (!def.finished()) z.write(buf, 0, def.deflate(buf))
+        def.end()
+        val ihdr = ByteArrayOutputStream().apply {
+            for (v in intArrayOf(w, h)) { write(v ushr 24); write(v ushr 16); write(v ushr 8); write(v) }
+            write(8); write(6); write(0); write(0); write(0)
+        }
         val out = ByteArrayOutputStream()
-        ImageIO.write(im, "png", out)
+        out.write(byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10))
+        chunk(out, "IHDR", ihdr.toByteArray())
+        chunk(out, "IDAT", z.toByteArray())
+        chunk(out, "IEND", ByteArray(0))
         return out.toByteArray()
     }
 
