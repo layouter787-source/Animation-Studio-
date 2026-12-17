@@ -1,0 +1,336 @@
+// Documento do projeto (dono dos dados em C++) e a sua gravação/leitura no diário binário (studio_pfile.hpp).
+//
+// O documento guarda tudo o que o desenhista fez: traços COM pressão e tempo, camadas, quadros, exposição (cels) e as
+// definições gerais (meta). Preenchimentos e imagens/vídeo vivem em registos Blob/Extra do mesmo ficheiro.
+//
+// Registos (tipo, chave):
+//   Meta(0)        pares nome->valor (nome do projeto, fps, tamanho da folha, fundo, câmara, ...)
+//   Frames(0)      ids dos quadros por ordem, quadro atual, próximo id
+//   LayerRec(id)   uma camada (nome, tipo, opacidade, visibilidade, cels, ids dos desenhos)
+//   DrawingRec(id) um desenho (lista de traços)
+// A gravação (Saver) só acrescenta os registos que mudaram desde a última vez (compara CRC do conteúdo codificado) e
+// põe lápides nos que desapareceram; um desenho que o editor sabe que não mexeu nem é recodificado (markDrawing).
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "studio_pfile.hpp"
+
+namespace studio::pdoc {
+
+struct Pt {
+    float x = 0, y = 0, p = 1, t = 0;  // posição, pressão 0..1, ms desde o início do traço
+};
+
+struct Stroke {
+    std::vector<Pt> pts;
+    uint32_t color = 0xFF000000u;
+    float width = 4.f, taper = 0.6f, hardness = 1.f;
+    bool erase = false;
+    int32_t mode = 0;          // 0 normal, 1 só onde há tinta, 2 por trás
+    std::string brush;         // id do catálogo; vazio = traço contínuo
+    int64_t fillBlob = -1;     // preenchimento (id de Blob), -1 = nenhum
+    int64_t imageBlob = -1;    // imagem (id de Blob), -1 = nenhuma
+};
+
+struct Drawing {
+    int64_t id = 0;
+    std::vector<Stroke> strokes;
+};
+
+struct Cel {
+    int64_t frameId = 0, drawingId = 0;
+};
+
+struct Layer {
+    int64_t id = 0;
+    std::string name;
+    int32_t kind = 0;          // 0 desenho, 1 cenário
+    int32_t opacity = 100;
+    bool visible = true;
+    std::vector<Cel> cels;                 // ordenadas por frameId
+    std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários quadros)
+};
+
+struct Doc {
+    std::map<std::string, std::string> meta;
+    std::vector<int64_t> frameIds;
+    std::vector<Layer> layers;             // de baixo para cima
+    std::map<int64_t, Drawing> drawings;   // por id (ids únicos no projeto)
+    int32_t currentFrame = 0;
+    int64_t nextId = 1;
+};
+
+// ---------- codificação de bytes ----------
+
+class Out {
+public:
+    std::vector<uint8_t> b;
+    void u8(uint8_t v) { b.push_back(v); }
+    void u32(uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>(v >> (8 * i))); }
+    void i32(int32_t v) { u32(static_cast<uint32_t>(v)); }
+    void i64(int64_t v) { const uint64_t u = static_cast<uint64_t>(v); for (int i = 0; i < 8; ++i) b.push_back(static_cast<uint8_t>(u >> (8 * i))); }
+    void f32(float v) { uint32_t u; std::memcpy(&u, &v, 4); u32(u); }
+    void str(const std::string& s) { u32(static_cast<uint32_t>(s.size())); b.insert(b.end(), s.begin(), s.end()); }
+};
+
+class In {
+public:
+    In(const uint8_t* p, size_t n) : p_(p), n_(n) {}
+    bool ok() const { return ok_; }
+    size_t left() const { return ok_ ? n_ - at_ : 0; }
+    uint8_t u8() { return need(1) ? p_[at_++] : 0; }
+    uint32_t u32() { if (!need(4)) return 0; uint32_t v = 0; for (int i = 3; i >= 0; --i) v = (v << 8) | p_[at_ + i]; at_ += 4; return v; }
+    int32_t i32() { return static_cast<int32_t>(u32()); }
+    int64_t i64() { if (!need(8)) return 0; uint64_t v = 0; for (int i = 7; i >= 0; --i) v = (v << 8) | p_[at_ + i]; at_ += 8; return static_cast<int64_t>(v); }
+    float f32() { const uint32_t u = u32(); float v; std::memcpy(&v, &u, 4); return v; }
+    std::string str() {
+        const uint32_t n = u32();
+        if (!need(n)) return {};
+        std::string s(reinterpret_cast<const char*>(p_ + at_), n);
+        at_ += n;
+        return s;
+    }
+    /** Número de elementos declarado, recusado se não couber nos bytes que restam (cada um ocupa pelo menos [minBytes]). */
+    uint32_t count(size_t minBytes) {
+        const uint32_t n = u32();
+        if (!ok_) return 0;
+        if (minBytes > 0 && static_cast<uint64_t>(n) * minBytes > left()) { ok_ = false; return 0; }
+        return n;
+    }
+
+private:
+    bool need(size_t n) {
+        if (!ok_ || n_ - at_ < n) { ok_ = false; return false; }
+        return true;
+    }
+    const uint8_t* p_;
+    size_t n_, at_ = 0;
+    bool ok_ = true;
+};
+
+// ---------- registos ----------
+
+inline std::vector<uint8_t> encodeMeta(const Doc& d) {
+    Out o;
+    o.u32(static_cast<uint32_t>(d.meta.size()));
+    for (const auto& kv : d.meta) { o.str(kv.first); o.str(kv.second); }
+    return o.b;
+}
+inline bool decodeMeta(const std::vector<uint8_t>& v, Doc* d) {
+    In in(v.data(), v.size());
+    const uint32_t n = in.count(8);
+    d->meta.clear();
+    for (uint32_t i = 0; i < n && in.ok(); ++i) { std::string k = in.str(); std::string val = in.str(); d->meta[k] = val; }
+    return in.ok();
+}
+
+inline std::vector<uint8_t> encodeFrames(const Doc& d) {
+    Out o;
+    o.i32(d.currentFrame);
+    o.i64(d.nextId);
+    o.u32(static_cast<uint32_t>(d.frameIds.size()));
+    for (int64_t f : d.frameIds) o.i64(f);
+    o.u32(static_cast<uint32_t>(d.layers.size()));  // ordem da pilha de camadas, de baixo para cima
+    for (const Layer& l : d.layers) o.i64(l.id);
+    return o.b;
+}
+inline bool decodeFrames(const std::vector<uint8_t>& v, Doc* d, std::vector<int64_t>* layerOrder) {
+    In in(v.data(), v.size());
+    d->currentFrame = in.i32();
+    d->nextId = in.i64();
+    const uint32_t n = in.count(8);
+    d->frameIds.clear();
+    for (uint32_t i = 0; i < n && in.ok(); ++i) d->frameIds.push_back(in.i64());
+    const uint32_t nl = in.count(8);
+    layerOrder->clear();
+    for (uint32_t i = 0; i < nl && in.ok(); ++i) layerOrder->push_back(in.i64());
+    return in.ok();
+}
+
+inline std::vector<uint8_t> encodeLayer(const Layer& l) {
+    Out o;
+    o.i64(l.id);
+    o.str(l.name);
+    o.i32(l.kind);
+    o.i32(l.opacity);
+    o.u8(l.visible ? 1 : 0);
+    o.u32(static_cast<uint32_t>(l.cels.size()));
+    for (const Cel& c : l.cels) { o.i64(c.frameId); o.i64(c.drawingId); }
+    o.u32(static_cast<uint32_t>(l.drawingIds.size()));
+    for (int64_t id : l.drawingIds) o.i64(id);
+    return o.b;
+}
+inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
+    In in(v.data(), v.size());
+    l->id = in.i64();
+    l->name = in.str();
+    l->kind = in.i32();
+    l->opacity = in.i32();
+    l->visible = in.u8() != 0;
+    uint32_t n = in.count(16);
+    l->cels.clear();
+    for (uint32_t i = 0; i < n && in.ok(); ++i) { Cel c; c.frameId = in.i64(); c.drawingId = in.i64(); l->cels.push_back(c); }
+    n = in.count(8);
+    l->drawingIds.clear();
+    for (uint32_t i = 0; i < n && in.ok(); ++i) l->drawingIds.push_back(in.i64());
+    return in.ok();
+}
+
+inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
+    Out o;
+    o.i64(d.id);
+    o.u32(static_cast<uint32_t>(d.strokes.size()));
+    for (const Stroke& s : d.strokes) {
+        o.u32(s.color);
+        o.f32(s.width); o.f32(s.taper); o.f32(s.hardness);
+        o.u8(s.erase ? 1 : 0);
+        o.i32(s.mode);
+        o.str(s.brush);
+        o.i64(s.fillBlob);
+        o.i64(s.imageBlob);
+        o.u32(static_cast<uint32_t>(s.pts.size()));
+        for (const Pt& p : s.pts) { o.f32(p.x); o.f32(p.y); o.f32(p.p); o.f32(p.t); }
+    }
+    return o.b;
+}
+inline bool decodeDrawing(const std::vector<uint8_t>& v, Drawing* d) {
+    In in(v.data(), v.size());
+    d->id = in.i64();
+    const uint32_t ns = in.count(45);
+    d->strokes.clear();
+    for (uint32_t i = 0; i < ns && in.ok(); ++i) {
+        Stroke s;
+        s.color = in.u32();
+        s.width = in.f32(); s.taper = in.f32(); s.hardness = in.f32();
+        s.erase = in.u8() != 0;
+        s.mode = in.i32();
+        s.brush = in.str();
+        s.fillBlob = in.i64();
+        s.imageBlob = in.i64();
+        const uint32_t np = in.count(16);
+        s.pts.reserve(np);
+        for (uint32_t k = 0; k < np && in.ok(); ++k) { Pt p; p.x = in.f32(); p.y = in.f32(); p.p = in.f32(); p.t = in.f32(); s.pts.push_back(p); }
+        d->strokes.push_back(std::move(s));
+    }
+    return in.ok();
+}
+
+/** Todos os registos do documento, numa só sequência de bytes (para comparar documentos). */
+inline std::vector<uint8_t> canonical(const Doc& d) {
+    std::vector<uint8_t> all = encodeMeta(d);
+    auto add = [&](const std::vector<uint8_t>& v) { all.insert(all.end(), v.begin(), v.end()); };
+    add(encodeFrames(d));
+    for (const Layer& l : d.layers) add(encodeLayer(l));
+    for (const auto& kv : d.drawings) add(encodeDrawing(kv.second));
+    return all;
+}
+
+// ---------- gravação incremental ----------
+
+struct SaveResult {
+    bool ok = false;
+    size_t records = 0;   // registos escritos (sem contar o commit)
+    uint64_t bytes = 0;   // bytes de dados escritos
+    std::string err;
+};
+
+class Saver {
+public:
+    /** O editor mexeu neste desenho: recodifica-o na próxima gravação. */
+    void markDrawing(int64_t id) { dirty_.insert(id); }
+    /** Recodifica tudo na próxima gravação (depois de um import, por exemplo). */
+    void markAll() { all_ = true; }
+
+    SaveResult save(pfile::Journal& j, const Doc& d) {
+        SaveResult r;
+        if (!j.writable()) { r.err = "ficheiro não gravável"; return r; }
+        std::map<pfile::Key, uint32_t> staged;
+        auto stage = [&](uint32_t type, uint64_t key, const std::vector<uint8_t>& bytes) {
+            const uint32_t c = pfile::crc32(0, bytes.data(), bytes.size());
+            const pfile::Key k{type, key};
+            auto it = known_.find(k);
+            if (it != known_.end() && it->second == c && j.has(type, key)) return;
+            j.put(type, key, bytes);
+            staged[k] = c;
+            ++r.records;
+            r.bytes += bytes.size();
+        };
+        stage(pfile::Meta, 0, encodeMeta(d));
+        stage(pfile::Frames, 0, encodeFrames(d));
+        std::set<uint64_t> layerIds, drawingIds;
+        for (const Layer& l : d.layers) { layerIds.insert(static_cast<uint64_t>(l.id)); stage(pfile::LayerRec, static_cast<uint64_t>(l.id), encodeLayer(l)); }
+        for (const auto& kv : d.drawings) {
+            const uint64_t id = static_cast<uint64_t>(kv.first);
+            drawingIds.insert(id);
+            const bool fresh = !j.has(pfile::DrawingRec, id) || known_.find(pfile::Key{pfile::DrawingRec, id}) == known_.end();
+            if (all_ || fresh || dirty_.count(kv.first)) stage(pfile::DrawingRec, id, encodeDrawing(kv.second));
+        }
+        std::vector<pfile::Key> gone;
+        for (uint64_t id : j.keys(pfile::LayerRec)) if (!layerIds.count(id)) gone.push_back(pfile::Key{pfile::LayerRec, id});
+        for (uint64_t id : j.keys(pfile::DrawingRec)) if (!drawingIds.count(id)) gone.push_back(pfile::Key{pfile::DrawingRec, id});
+        for (const pfile::Key& k : gone) { j.remove(k.first, k.second); ++r.records; }
+        if (!j.commit(&r.err)) return r;
+        for (const auto& kv : staged) known_[kv.first] = kv.second;
+        for (const pfile::Key& k : gone) known_.erase(k);
+        dirty_.clear();
+        all_ = false;
+        r.ok = true;
+        return r;
+    }
+
+    /** Depois de abrir um ficheiro: regista o CRC do que já está lá, para não o regravar sem mudança. */
+    void adopt(const pfile::Journal& j) {
+        known_.clear();
+        std::vector<uint8_t> v;
+        for (const auto& kv : j.index().live) {
+            const uint32_t t = kv.first.first;
+            if (t != pfile::Meta && t != pfile::Frames && t != pfile::LayerRec && t != pfile::DrawingRec) continue;
+            if (j.read(t, kv.first.second, &v)) known_[kv.first] = pfile::crc32(0, v.data(), v.size());
+        }
+        all_ = false;
+        dirty_.clear();
+    }
+
+private:
+    std::map<pfile::Key, uint32_t> known_;
+    std::set<int64_t> dirty_;
+    bool all_ = true;
+};
+
+// ---------- leitura ----------
+
+struct LoadReport {
+    bool ok = false;
+    int badRecords = 0;       // registos com CRC certo mas conteúdo ilegível (não deve acontecer)
+    int missingDrawings = 0;  // desenhos referenciados por uma camada e ausentes do ficheiro
+    std::string err;
+};
+
+inline LoadReport load(const pfile::Journal& j, Doc* d, Saver* saver = nullptr) {
+    LoadReport r;
+    *d = Doc{};
+    std::vector<uint8_t> v;
+    std::vector<int64_t> order;
+    if (!j.read(pfile::Frames, 0, &v) || !decodeFrames(v, d, &order)) { r.err = "o ficheiro não tem a lista de quadros"; return r; }
+    if (j.read(pfile::Meta, 0, &v) && !decodeMeta(v, d)) ++r.badRecords;
+    for (int64_t id : order) {
+        Layer l;
+        if (j.read(pfile::LayerRec, static_cast<uint64_t>(id), &v) && decodeLayer(v, &l)) d->layers.push_back(std::move(l)); else ++r.badRecords;
+    }
+    for (uint64_t id : j.keys(pfile::DrawingRec)) {
+        Drawing dr;
+        if (j.read(pfile::DrawingRec, id, &v) && decodeDrawing(v, &dr)) d->drawings[dr.id] = std::move(dr); else ++r.badRecords;
+    }
+    for (const Layer& l : d->layers)
+        for (int64_t id : l.drawingIds) if (!d->drawings.count(id)) ++r.missingDrawings;
+    if (saver) saver->adopt(j);
+    r.ok = true;
+    return r;
+}
+
+}  // namespace studio::pdoc

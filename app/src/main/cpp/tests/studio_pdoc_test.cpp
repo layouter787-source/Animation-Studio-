@@ -1,0 +1,199 @@
+#include <cstdio>
+#include <string>
+#include <unistd.h>
+#include "studio_pdoc.hpp"
+using namespace studio;
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+
+static pdoc::Stroke stroke(int n, int seed, const char* brush = "") {
+    pdoc::Stroke s;
+    s.color = 0xFF000000u | static_cast<uint32_t>(seed * 977);
+    s.width = 3.f + seed % 5; s.taper = 0.6f; s.hardness = 0.9f; s.erase = (seed % 7) == 0; s.mode = seed % 3;
+    s.brush = brush;
+    s.fillBlob = seed % 4 == 0 ? seed : -1;
+    for (int i = 0; i < n; ++i) s.pts.push_back({i * 1.5f + seed, i * 0.7f - seed, 0.25f + (i % 4) * 0.25f, i * 8.f});
+    return s;
+}
+
+static pdoc::Doc sample() {
+    pdoc::Doc d;
+    d.meta["name"] = "Minha animação";
+    d.meta["fps"] = "12";
+    d.meta["size"] = "1920x1080";
+    d.frameIds = {0, 5, 6};
+    d.currentFrame = 1;
+    d.nextId = 20;
+    pdoc::Layer a; a.id = 1; a.name = "Cenário 1"; a.kind = 1;
+    pdoc::Layer b; b.id = 2; b.name = "Camada 1"; b.opacity = 70; b.visible = false;
+    pdoc::Layer c; c.id = 9; c.name = "Camada com ação"; c.opacity = 100;
+    pdoc::Drawing d10; d10.id = 10; d10.strokes = {stroke(40, 1), stroke(10, 2, "oil")};
+    pdoc::Drawing d11; d11.id = 11; d11.strokes = {stroke(5000, 3)};
+    pdoc::Drawing d12; d12.id = 12; d12.strokes = {stroke(8, 4, "p_smoke")};
+    a.cels = {{0, 10}, {5, 10}, {6, 10}}; a.drawingIds = {10};
+    b.cels = {{0, 11}, {6, 12}}; b.drawingIds = {11, 12};
+    c.drawingIds = {};
+    d.layers = {a, b, c};  // a ordem da pilha não é a ordem dos ids
+    d.drawings[10] = d10; d.drawings[11] = d11; d.drawings[12] = d12;
+    return d;
+}
+
+static uint64_t fsize(const std::string& p) {
+    FILE* f = std::fopen(p.c_str(), "rb");
+    if (!f) return 0;
+    fseeko(f, 0, SEEK_END);
+    const uint64_t n = static_cast<uint64_t>(ftello(f));
+    std::fclose(f);
+    return n;
+}
+static std::vector<uint8_t> slurp(const std::string& p) {
+    std::vector<uint8_t> out;
+    FILE* f = std::fopen(p.c_str(), "rb");
+    if (!f) return out;
+    uint8_t b[4096]; size_t n;
+    while ((n = std::fread(b, 1, sizeof b, f)) > 0) out.insert(out.end(), b, b + n);
+    std::fclose(f);
+    return out;
+}
+static void spit(const std::string& p, const uint8_t* d, size_t n) {
+    FILE* f = std::fopen(p.c_str(), "wb");
+    if (!f) return;
+    if (n) std::fwrite(d, 1, n, f);
+    std::fclose(f);
+}
+
+int main() {
+    const std::string path = "/tmp/studio_pdoc_test_" + std::to_string(::getpid()) + ".bin";
+    std::remove(path.c_str());
+    const pdoc::Doc doc = sample();
+
+    // ---- ida e volta: tudo igual (traços com pressão e tempo, ordem das camadas, partilha de desenhos) ----
+    {
+        pfile::Journal j;
+        CHECK(j.open(path, true));
+        pdoc::Saver sv;
+        pdoc::SaveResult r = sv.save(j, doc);
+        CHECK(r.ok && r.records == 2 + 3 + 3);
+        j.close();
+        pfile::Journal k;
+        CHECK(k.open(path, false));
+        pdoc::Doc back;
+        pdoc::LoadReport lr = pdoc::load(k, &back);
+        CHECK(lr.ok && lr.badRecords == 0 && lr.missingDrawings == 0);
+        CHECK(pdoc::canonical(back) == pdoc::canonical(doc));
+        CHECK(back.layers.size() == 3 && back.layers[0].id == 1 && back.layers[1].id == 2 && back.layers[2].id == 9);
+        CHECK(back.drawings.at(11).strokes[0].pts.size() == 5000 && back.drawings.at(11).strokes[0].pts[3].p == doc.drawings.at(11).strokes[0].pts[3].p);
+        CHECK(back.meta.at("name") == "Minha animação" && back.currentFrame == 1 && back.nextId == 20);
+    }
+
+    // ---- gravação incremental: só o que mudou ----
+    {
+        pfile::Journal j;
+        CHECK(j.open(path, false));
+        pdoc::Saver sv;
+        pdoc::Doc d;
+        CHECK(pdoc::load(j, &d, &sv).ok);
+        const uint64_t base = fsize(path);
+        pdoc::SaveResult r = sv.save(j, d);                 // nada mudou
+        CHECK(r.ok && r.records == 0 && fsize(path) == base);
+        d.drawings[10].strokes.push_back(stroke(30, 6));    // mexe no desenho pequeno
+        sv.markDrawing(10);
+        r = sv.save(j, d);
+        CHECK(r.ok && r.records == 1);
+        CHECK(fsize(path) - base < 3000);                   // longe de reescrever o desenho grande (5000 pontos = 80 KB)
+        d.frameIds.push_back(7); d.currentFrame = 3;        // estrutura: só o registo dos quadros
+        r = sv.save(j, d);
+        CHECK(r.ok && r.records == 1);
+        std::swap(d.layers[0], d.layers[2]);                // reordenar camadas: só o registo dos quadros
+        r = sv.save(j, d);
+        CHECK(r.ok && r.records == 1);
+        d.layers[1].name = "Renomeada";                     // uma camada
+        r = sv.save(j, d);
+        CHECK(r.ok && r.records == 1);
+        // um desenho que o editor não marcou não é recodificado, mesmo que o chamador mude o conteúdo por engano
+        d.drawings[11].strokes.clear();
+        r = sv.save(j, d);
+        CHECK(r.ok && r.records == 0);
+        sv.markAll();
+        r = sv.save(j, d);
+        CHECK(r.ok && r.records == 1);                      // agora sim
+        // apagar camada e desenho: lápides
+        d.drawings.erase(12);
+        d.layers.erase(d.layers.begin());
+        r = sv.save(j, d);
+        CHECK(r.ok && r.records >= 3);
+        j.close();
+        pfile::Journal k;
+        CHECK(k.open(path, false));
+        pdoc::Doc back;
+        CHECK(pdoc::load(k, &back).ok);
+        CHECK(back.drawings.size() == 2 && back.layers.size() == 2 && back.drawings.count(12) == 0);
+        CHECK(pdoc::canonical(back) == pdoc::canonical(d));
+
+        // compactar mantém o mesmo documento num ficheiro menor
+        const std::string c = path + ".c";
+        CHECK(k.compactTo(c));
+        CHECK(fsize(c) < fsize(path));
+        pfile::Journal m;
+        CHECK(m.open(c, false));
+        pdoc::Doc back2;
+        CHECK(pdoc::load(m, &back2).ok && pdoc::canonical(back2) == pdoc::canonical(d));
+        std::remove(c.c_str());
+    }
+
+    // ---- interrupção a meio de uma série de gravações: abre sempre, e é sempre um dos estados gravados ----
+    {
+        std::remove(path.c_str());
+        std::vector<pdoc::Doc> states;
+        std::vector<uint64_t> ends;
+        pfile::Journal j;
+        CHECK(j.open(path, true));
+        pdoc::Saver sv;
+        pdoc::Doc d = sample();
+        for (int step = 0; step < 4; ++step) {
+            if (step == 1) { d.drawings[10].strokes.push_back(stroke(12, 8)); sv.markDrawing(10); }
+            if (step == 2) { d.frameIds.push_back(9); d.meta["fps"] = "24"; }
+            if (step == 3) { d.drawings.erase(12); d.layers[1].drawingIds = {11}; }
+            CHECK(sv.save(j, d).ok);
+            states.push_back(d);
+            ends.push_back(j.index().committedEnd);
+        }
+        j.close();
+        const std::vector<uint8_t> bytes = slurp(path);
+        const std::string cut = path + ".cut";
+        for (size_t len = 0; len <= bytes.size(); len += 1 + (len % 3)) {
+            spit(cut, bytes.data(), len);
+            pfile::Journal k;
+            k.open(cut, false);
+            pdoc::Doc back;
+            const pdoc::LoadReport lr = pdoc::load(k, &back);
+            size_t want = 0;
+            bool any = false;
+            for (size_t i = 0; i < ends.size(); ++i) if (ends[i] <= len) { want = i; any = true; }
+            if (!any) { CHECK(!lr.ok); continue; }
+            CHECK(lr.ok && lr.badRecords == 0 && lr.missingDrawings == 0);
+            CHECK(pdoc::canonical(back) == pdoc::canonical(states[want]));
+        }
+        std::remove(cut.c_str());
+    }
+
+    // ---- registos ilegíveis nunca rebentam: conteúdo cortado é recusado ----
+    {
+        pdoc::Drawing out;
+        std::vector<uint8_t> enc = pdoc::encodeDrawing(sample().drawings.at(10));
+        CHECK(pdoc::decodeDrawing(enc, &out));
+        for (size_t n = 0; n < enc.size(); ++n) {
+            std::vector<uint8_t> part(enc.begin(), enc.begin() + static_cast<std::ptrdiff_t>(n));
+            pdoc::Drawing t;
+            CHECK(!pdoc::decodeDrawing(part, &t));
+        }
+        std::vector<uint8_t> huge = enc;
+        huge[8] = 0xFF; huge[9] = 0xFF; huge[10] = 0xFF; huge[11] = 0x7F;  // número de traços absurdo
+        pdoc::Drawing t;
+        CHECK(!pdoc::decodeDrawing(huge, &t));
+    }
+    std::remove(path.c_str());
+    if (fails) { std::printf("%d falhas\n", fails); return 1; }
+    std::printf("studio_pdoc_test OK\n");
+    return 0;
+}
