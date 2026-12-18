@@ -1,16 +1,17 @@
 // Documento do projeto (dono dos dados em C++) e a sua gravação/leitura no diário binário (studio_pfile.hpp).
 //
-// O documento guarda tudo o que o desenhista fez: traços COM pressão e tempo, camadas, quadros, exposição (cels) e as
+// O documento guarda tudo o que o desenhista fez: traços COM pressão e tempo, camadas (cada uma com os seus frames) e as
 // definições gerais (meta). Preenchimentos e imagens/vídeo vivem em registos Blob/Extra do mesmo ficheiro.
 //
 // Registos (tipo, chave):
 //   Meta(0)        pares nome->valor (nome do projeto, fps, tamanho da folha, fundo, câmara, ...)
-//   Frames(0)      ids dos quadros por ordem, quadro atual, próximo id
-//   LayerRec(id)   uma camada (nome, tipo, opacidade, visibilidade, cels, ids dos desenhos)
+//   Frames(0)      cena: quadro atual, próximo id, duração fixa, ordem das camadas
+//   LayerRec(id)   uma camada (nome, tipo, opacidade, visibilidade, fim, os seus frames, ids dos desenhos)
 //   DrawingRec(id) um desenho (lista de traços)
 // A gravação (Saver) só acrescenta os registos que mudaram desde a última vez (compara CRC do conteúdo codificado) e
 // põe lápides nos que desapareceram; um desenho que o editor sabe que não mexeu nem é recodificado (markDrawing).
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -42,27 +43,46 @@ struct Drawing {
     std::vector<Stroke> strokes;
 };
 
-struct Cel {
-    int64_t frameId = 0, drawingId = 0;
-};
+// O que a camada mostra depois do seu último frame (quando a animação é mais longa do que ela).
+enum Tail : int32_t { TailHold = 0, TailEmpty = 1, TailLoop = 2 };
 
+// Cada camada tem a sua própria sequência de frames, independente das outras: acrescentar um frame numa camada não toca nas
+// restantes. A duração da animação é a da camada mais longa (ou a que o utilizador fixou em Doc::sceneLength).
 struct Layer {
     int64_t id = 0;
     std::string name;
     int32_t kind = 0;          // 0 desenho, 1 cenário
     int32_t opacity = 100;
     bool visible = true;
-    std::vector<Cel> cels;                 // ordenadas por frameId
-    std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários quadros)
+    int32_t tail = TailHold;
+    std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
+    std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários frames)
+
+    /** Desenho mostrado no instante [t] (índice do frame da animação), ou -1 se a camada não mostra nada. */
+    int64_t drawingAt(int64_t t) const {
+        const int64_t n = static_cast<int64_t>(frames.size());
+        if (n == 0 || t < 0) return -1;
+        if (t < n) return frames[static_cast<size_t>(t)];
+        if (tail == TailHold) return frames[static_cast<size_t>(n - 1)];
+        if (tail == TailLoop) return frames[static_cast<size_t>(t % n)];
+        return -1;
+    }
 };
 
 struct Doc {
     std::map<std::string, std::string> meta;
-    std::vector<int64_t> frameIds;
     std::vector<Layer> layers;             // de baixo para cima
     std::map<int64_t, Drawing> drawings;   // por id (ids únicos no projeto)
     int32_t currentFrame = 0;
+    int32_t sceneLength = 0;               // 0 = automático (a camada mais longa)
     int64_t nextId = 1;
+
+    /** Número de frames da animação. */
+    int32_t length() const {
+        int64_t n = sceneLength;
+        for (const Layer& l : layers) n = std::max<int64_t>(n, static_cast<int64_t>(l.frames.size()));
+        return static_cast<int32_t>(std::max<int64_t>(n, 1));
+    }
 };
 
 // ---------- codificação de bytes ----------
@@ -133,8 +153,7 @@ inline std::vector<uint8_t> encodeFrames(const Doc& d) {
     Out o;
     o.i32(d.currentFrame);
     o.i64(d.nextId);
-    o.u32(static_cast<uint32_t>(d.frameIds.size()));
-    for (int64_t f : d.frameIds) o.i64(f);
+    o.i32(d.sceneLength);
     o.u32(static_cast<uint32_t>(d.layers.size()));  // ordem da pilha de camadas, de baixo para cima
     for (const Layer& l : d.layers) o.i64(l.id);
     return o.b;
@@ -143,9 +162,7 @@ inline bool decodeFrames(const std::vector<uint8_t>& v, Doc* d, std::vector<int6
     In in(v.data(), v.size());
     d->currentFrame = in.i32();
     d->nextId = in.i64();
-    const uint32_t n = in.count(8);
-    d->frameIds.clear();
-    for (uint32_t i = 0; i < n && in.ok(); ++i) d->frameIds.push_back(in.i64());
+    d->sceneLength = in.i32();
     const uint32_t nl = in.count(8);
     layerOrder->clear();
     for (uint32_t i = 0; i < nl && in.ok(); ++i) layerOrder->push_back(in.i64());
@@ -159,8 +176,9 @@ inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     o.i32(l.kind);
     o.i32(l.opacity);
     o.u8(l.visible ? 1 : 0);
-    o.u32(static_cast<uint32_t>(l.cels.size()));
-    for (const Cel& c : l.cels) { o.i64(c.frameId); o.i64(c.drawingId); }
+    o.i32(l.tail);
+    o.u32(static_cast<uint32_t>(l.frames.size()));
+    for (int64_t f : l.frames) o.i64(f);
     o.u32(static_cast<uint32_t>(l.drawingIds.size()));
     for (int64_t id : l.drawingIds) o.i64(id);
     return o.b;
@@ -172,9 +190,10 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     l->kind = in.i32();
     l->opacity = in.i32();
     l->visible = in.u8() != 0;
-    uint32_t n = in.count(16);
-    l->cels.clear();
-    for (uint32_t i = 0; i < n && in.ok(); ++i) { Cel c; c.frameId = in.i64(); c.drawingId = in.i64(); l->cels.push_back(c); }
+    l->tail = in.i32();
+    uint32_t n = in.count(8);
+    l->frames.clear();
+    for (uint32_t i = 0; i < n && in.ok(); ++i) l->frames.push_back(in.i64());
     n = in.count(8);
     l->drawingIds.clear();
     for (uint32_t i = 0; i < n && in.ok(); ++i) l->drawingIds.push_back(in.i64());
@@ -316,7 +335,7 @@ inline LoadReport load(const pfile::Journal& j, Doc* d, Saver* saver = nullptr) 
     *d = Doc{};
     std::vector<uint8_t> v;
     std::vector<int64_t> order;
-    if (!j.read(pfile::Frames, 0, &v) || !decodeFrames(v, d, &order)) { r.err = "o ficheiro não tem a lista de quadros"; return r; }
+    if (!j.read(pfile::Frames, 0, &v) || !decodeFrames(v, d, &order)) { r.err = "o ficheiro não tem a cena"; return r; }
     if (j.read(pfile::Meta, 0, &v) && !decodeMeta(v, d)) ++r.badRecords;
     for (int64_t id : order) {
         Layer l;
@@ -326,8 +345,10 @@ inline LoadReport load(const pfile::Journal& j, Doc* d, Saver* saver = nullptr) 
         Drawing dr;
         if (j.read(pfile::DrawingRec, id, &v) && decodeDrawing(v, &dr)) d->drawings[dr.id] = std::move(dr); else ++r.badRecords;
     }
-    for (const Layer& l : d->layers)
+    for (const Layer& l : d->layers) {
         for (int64_t id : l.drawingIds) if (!d->drawings.count(id)) ++r.missingDrawings;
+        for (int64_t id : l.frames) if (id >= 0 && !d->drawings.count(id)) ++r.missingDrawings;
+    }
     if (saver) saver->adopt(j);
     r.ok = true;
     return r;

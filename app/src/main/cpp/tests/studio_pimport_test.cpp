@@ -25,15 +25,15 @@ int main() {
     const std::string sample = kSample;
     const pimport::Result r = pimport::importJson(sample.data(), sample.size());
     CHECK(r.ok && !r.recovered);
-    CHECK(r.doc.frameIds == (std::vector<int64_t>{1, 2, 3}));
+    CHECK(r.doc.sceneLength == 3 && r.doc.length() == 3);
     CHECK(r.doc.currentFrame == 1 && r.doc.nextId == 30);
     CHECK(r.doc.meta.at("name") == "Animação \"x\"" && r.doc.meta.at("fps") == "12" && r.doc.meta.at("type") == "RIGGED");
     CHECK(r.doc.meta.at("created") == "1700000000000" && r.doc.meta.at("importedFrom") == "json1");
     CHECK(r.doc.layers.size() == 2 && r.doc.layers[0].id == 5 && r.doc.layers[1].id == 6);
     CHECK(r.doc.layers[0].opacity == 80 && r.doc.layers[0].kind == 0 && r.doc.layers[0].visible);
     CHECK(r.doc.layers[1].kind == 1 && !r.doc.layers[1].visible && r.doc.layers[1].name == "Fundo");
-    CHECK(r.doc.layers[0].cels.size() == 3 && r.doc.layers[0].cels[2].drawingId == 11);
-    CHECK(r.doc.layers[1].cels.size() == 1 && r.doc.layers[1].cels[0].drawingId == 20);
+    CHECK(r.doc.layers[0].frames == (std::vector<int64_t>{10, 10, 11}) && r.doc.layers[0].tail == pdoc::TailEmpty);
+    CHECK(r.doc.layers[1].frames == (std::vector<int64_t>{20}) && r.doc.layers[1].drawingAt(0) == 20 && r.doc.layers[1].drawingAt(1) == -1);
     const pdoc::Drawing& d10 = r.doc.drawings.at(10);
     CHECK(d10.strokes.size() == 2);
     const pdoc::Stroke& s0 = d10.strokes[0];
@@ -81,32 +81,32 @@ int main() {
     for (size_t len = 0; len <= sample.size(); ++len) {
         const pimport::Result t = pimport::importJson(sample.data(), len);
         if (!t.ok) continue;
-        CHECK(!t.doc.frameIds.empty() && !t.doc.layers.empty());
+        CHECK(t.doc.length() >= 1 && !t.doc.layers.empty());
         for (const pdoc::Layer& l : t.doc.layers) {
             for (int64_t id : l.drawingIds) CHECK(t.doc.drawings.count(id) == 1);
-            for (const pdoc::Cel& c : l.cels) CHECK(t.doc.drawings.count(c.drawingId) == 1);
+            for (int64_t id : l.frames) CHECK(id == -1 || t.doc.drawings.count(id) == 1);
         }
         for (const auto& kv : t.doc.drawings)
             for (const pdoc::Stroke& s : kv.second.strokes) {
                 CHECK(s.fillBlob < 0 || t.blobs.count(s.fillBlob) == 1);
                 CHECK(s.imageBlob < 0 || t.blobs.count(s.imageBlob) == 1);
             }
-        CHECK(t.doc.currentFrame >= 0 && t.doc.currentFrame < static_cast<int32_t>(t.doc.frameIds.size()));
+        CHECK(t.doc.currentFrame >= 0 && t.doc.currentFrame < t.doc.length());
         if (len < sample.size()) CHECK(t.recovered || len + 1 >= sample.size());
     }
     {
         const pimport::Result t = pimport::importJson(sample.data(), secondLayerAt);  // cortado entre as duas camadas
         CHECK(t.ok && t.recovered && t.doc.layers.size() == 1 && t.doc.layers[0].id == 5);
-        CHECK(t.doc.layers[0].drawingIds.size() == 2 && t.doc.drawings.at(10).strokes.size() == 2 && t.doc.layers[0].cels.size() == 3);
-        CHECK(t.doc.frameIds.size() == 3 && t.doc.meta.at("name") == "Animação \"x\"");
+        CHECK(t.doc.layers[0].drawingIds.size() == 2 && t.doc.drawings.at(10).strokes.size() == 2 && t.doc.layers[0].frames.size() == 3);
+        CHECK(t.doc.length() == 3 && t.doc.meta.at("name") == "Animação \"x\"");
     }
     {   // sem a lista de quadros e sem cels (cortado cedo): reconstruídos pela ordem dos desenhos
         const std::string cut =
             R"({"v":1,"id":"a","layers":[{"id":1,"name":"L","kind":"DRAWING","drawings":[{"id":4,"strokes":[]},{"id":5,"strokes":[{"c":1,"w":2,"p":[1,2)";
         const pimport::Result t = pimport::importJson(cut.data(), cut.size());
         CHECK(t.ok && t.recovered);
-        CHECK(t.doc.frameIds == (std::vector<int64_t>{1, 2}));
-        CHECK(t.doc.layers[0].cels.size() == 2 && t.doc.layers[0].cels[0].drawingId == 4 && t.doc.layers[0].cels[1].drawingId == 5);
+        CHECK(t.doc.length() == 2);
+        CHECK(t.doc.layers[0].frames == (std::vector<int64_t>{4, 5}));
     }
     {   // ids de desenho repetidos entre camadas: cada camada fica com o seu
         const std::string dup =
@@ -115,7 +115,7 @@ int main() {
             R"({"id":2,"name":"B","kind":"DRAWING","drawings":[{"id":7,"strokes":[{"c":2,"w":1,"p":[2,2]},{"c":3,"w":1,"p":[3,3]}]}],"cels":[[1,7]]}]})";
         const pimport::Result t = pimport::importJson(dup.data(), dup.size());
         CHECK(t.ok && !t.recovered && t.doc.drawings.size() == 2);
-        const int64_t a = t.doc.layers[0].cels[0].drawingId, b = t.doc.layers[1].cels[0].drawingId;
+        const int64_t a = t.doc.layers[0].frames[0], b = t.doc.layers[1].frames[0];
         CHECK(a != b && t.doc.drawings.at(a).strokes.size() == 1 && t.doc.drawings.at(b).strokes.size() == 2);
         CHECK(t.doc.nextId > a && t.doc.nextId > b);
     }

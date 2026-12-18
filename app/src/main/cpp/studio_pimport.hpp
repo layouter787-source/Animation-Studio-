@@ -535,6 +535,7 @@ private:
         }
         int64_t fresh = std::max(nextId_, maxId + 1);
         std::vector<pdoc::Layer> layers;
+        std::vector<std::vector<std::pair<int64_t, int64_t>>> allCels;  // por camada: (id do quadro antigo, desenho)
         bool anyDrawing = false;
         size_t maxDrawings = 0;
         for (LayerAcc& a : layers_) {
@@ -545,6 +546,7 @@ private:
             l.opacity = a.opacity;
             l.visible = a.visible;
             std::map<int64_t, int64_t> remap;
+            std::vector<std::pair<int64_t, int64_t>> cl;
             for (auto& d : a.drawings) {
                 int64_t id = d.first;
                 if (R.doc.drawings.count(id)) {
@@ -563,9 +565,10 @@ private:
                 const int64_t did = it == remap.end() ? c.second : it->second;
                 // Uma ligação a um desenho que não chegou a ser lido (ficheiro cortado) não é aproveitável.
                 if (std::find(l.drawingIds.begin(), l.drawingIds.end(), did) == l.drawingIds.end()) continue;
-                l.cels.push_back(pdoc::Cel{c.first, did});
+                cl.emplace_back(c.first, did);
             }
             layers.push_back(std::move(l));
+            allCels.push_back(std::move(cl));
         }
 
         std::vector<int64_t> ids = frameIds_;
@@ -573,19 +576,33 @@ private:
             if (maxDrawings == 0) { R.err = "o ficheiro não tem quadros nem desenhos"; return; }
             for (size_t i = 0; i < maxDrawings; ++i) ids.push_back(static_cast<int64_t>(i) + 1);
         }
-        // Camadas sem ligações (cortadas antes de "cels"): desenhos ligados pela ordem dos quadros.
-        for (pdoc::Layer& l : layers) {
-            if (l.cels.empty() && !l.drawingIds.empty()) {
-                for (size_t i = 0; i < l.drawingIds.size() && i < ids.size(); ++i) l.cels.push_back(pdoc::Cel{ids[i], l.drawingIds[i]});
-            }
-        }
         if (layers.empty() || (!anyDrawing && ids.size() < 2)) { R.err = "o ficheiro não tem desenhos aproveitáveis"; return; }
 
+        // Formato antigo: os quadros eram globais e cada camada tinha ligações (quadro -> desenho). Agora cada camada tem a sua
+        // própria sequência: o frame i da camada é o desenho ligado ao quadro i (ou vazio). Camadas cortadas antes de "cels"
+        // ficam com os desenhos pela ordem em que foram lidos.
+        for (size_t li = 0; li < layers.size(); ++li) {
+            pdoc::Layer& l = layers[li];
+            l.tail = pdoc::TailEmpty;  // como era: depois do último frame a camada não mostra nada
+            const std::vector<std::pair<int64_t, int64_t>>& cl = allCels[li];
+            if (cl.empty() && !l.drawingIds.empty()) {
+                for (size_t i = 0; i < l.drawingIds.size() && i < ids.size(); ++i) l.frames.push_back(l.drawingIds[i]);
+            } else {
+                std::map<int64_t, int64_t> byFrame(cl.begin(), cl.end());
+                for (int64_t fid : ids) {
+                    auto it = byFrame.find(fid);
+                    l.frames.push_back(it == byFrame.end() ? -1 : it->second);
+                }
+            }
+            while (l.frames.size() > 1 && l.frames.back() == -1) l.frames.pop_back();  // vazios no fim não contam
+            if (l.frames.empty()) l.frames.push_back(-1);
+        }
+
         for (int64_t f : ids) maxId = std::max(maxId, f);
-        R.doc.frameIds = ids;
+        R.doc.sceneLength = static_cast<int32_t>(ids.size());  // a duração que o projeto tinha
         R.doc.layers = std::move(layers);
         R.doc.nextId = std::max(fresh, std::max(nextId_, maxId + 1));
-        R.doc.currentFrame = std::min<int32_t>(std::max<int32_t>(currentFrame_, 0), static_cast<int32_t>(ids.size()) - 1);
+        R.doc.currentFrame = std::min<int32_t>(std::max<int32_t>(currentFrame_, 0), R.doc.length() - 1);
         R.doc.meta = meta_;
         R.doc.meta["importedFrom"] = "json1";
         R.recovered = !parsedOk_;

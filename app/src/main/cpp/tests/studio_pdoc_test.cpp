@@ -21,7 +21,7 @@ static pdoc::Doc sample() {
     d.meta["name"] = "Minha animação";
     d.meta["fps"] = "12";
     d.meta["size"] = "1920x1080";
-    d.frameIds = {0, 5, 6};
+    d.sceneLength = 6;
     d.currentFrame = 1;
     d.nextId = 20;
     pdoc::Layer a; a.id = 1; a.name = "Cenário 1"; a.kind = 1;
@@ -30,8 +30,8 @@ static pdoc::Doc sample() {
     pdoc::Drawing d10; d10.id = 10; d10.strokes = {stroke(40, 1), stroke(10, 2, "oil")};
     pdoc::Drawing d11; d11.id = 11; d11.strokes = {stroke(5000, 3)};
     pdoc::Drawing d12; d12.id = 12; d12.strokes = {stroke(8, 4, "p_smoke")};
-    a.cels = {{0, 10}, {5, 10}, {6, 10}}; a.drawingIds = {10};
-    b.cels = {{0, 11}, {6, 12}}; b.drawingIds = {11, 12};
+    a.frames = {10, 10, 10}; a.drawingIds = {10};
+    b.frames = {11, -1, 12, 12}; b.drawingIds = {11, 12}; b.tail = pdoc::TailLoop;
     c.drawingIds = {};
     d.layers = {a, b, c};  // a ordem da pilha não é a ordem dos ids
     d.drawings[10] = d10; d.drawings[11] = d11; d.drawings[12] = d12;
@@ -101,7 +101,7 @@ int main() {
         r = sv.save(j, d);
         CHECK(r.ok && r.records == 1);
         CHECK(fsize(path) - base < 3000);                   // longe de reescrever o desenho grande (5000 pontos = 80 KB)
-        d.frameIds.push_back(7); d.currentFrame = 3;        // estrutura: só o registo dos quadros
+        d.sceneLength = 9; d.currentFrame = 3;              // cena: só o registo da cena
         r = sv.save(j, d);
         CHECK(r.ok && r.records == 1);
         std::swap(d.layers[0], d.layers[2]);                // reordenar camadas: só o registo dos quadros
@@ -152,8 +152,8 @@ int main() {
         pdoc::Doc d = sample();
         for (int step = 0; step < 4; ++step) {
             if (step == 1) { d.drawings[10].strokes.push_back(stroke(12, 8)); sv.markDrawing(10); }
-            if (step == 2) { d.frameIds.push_back(9); d.meta["fps"] = "24"; }
-            if (step == 3) { d.drawings.erase(12); d.layers[1].drawingIds = {11}; }
+            if (step == 2) { d.sceneLength = 9; d.meta["fps"] = "24"; }
+            if (step == 3) { d.drawings.erase(12); d.layers[1].drawingIds = {11}; d.layers[1].frames = {11, -1}; }
             CHECK(sv.save(j, d).ok);
             states.push_back(d);
             ends.push_back(j.index().committedEnd);
@@ -175,6 +175,36 @@ int main() {
             CHECK(pdoc::canonical(back) == pdoc::canonical(states[want]));
         }
         std::remove(cut.c_str());
+    }
+
+    // ---- camadas independentes: um frame novo numa camada não toca nas outras ----
+    {
+        pdoc::Doc d = sample();
+        const int32_t before = d.length();
+        CHECK(before == 6);
+        pfile::Journal j;
+        const std::string p2 = path + ".ind";
+        std::remove(p2.c_str());
+        CHECK(j.open(p2, true));
+        pdoc::Saver sv;
+        CHECK(sv.save(j, d).ok);
+        d.layers[0].frames.push_back(-1);                   // só a camada 0 ganha um frame
+        pdoc::SaveResult r = sv.save(j, d);
+        CHECK(r.ok && r.records == 1);
+        CHECK(d.layers[0].frames.size() == 4 && d.layers[1].frames.size() == 4 && d.layers[2].frames.empty());
+        d.layers[2].frames.push_back(-1);
+        r = sv.save(j, d);
+        CHECK(r.ok && r.records == 1 && d.layers[0].frames.size() == 4);
+        // o que cada camada mostra depois do seu fim
+        pdoc::Layer l;
+        l.frames = {7, 8};
+        l.tail = pdoc::TailHold;  CHECK(l.drawingAt(0) == 7 && l.drawingAt(1) == 8 && l.drawingAt(5) == 8 && l.drawingAt(-1) == -1);
+        l.tail = pdoc::TailEmpty; CHECK(l.drawingAt(1) == 8 && l.drawingAt(2) == -1);
+        l.tail = pdoc::TailLoop;  CHECK(l.drawingAt(2) == 7 && l.drawingAt(3) == 8 && l.drawingAt(4) == 7);
+        pdoc::Layer none;         CHECK(none.drawingAt(0) == -1);
+        pdoc::Doc e;              CHECK(e.length() == 1);
+        j.close();
+        std::remove(p2.c_str());
     }
 
     // ---- registos ilegíveis nunca rebentam: conteúdo cortado é recusado ----
