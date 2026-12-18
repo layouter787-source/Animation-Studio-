@@ -95,3 +95,6 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
 
 // ---- ferramenta Mesh: Draw / Generate / Smudge / Cut (objeto Kotlin NativeMesh; ver studio_mesh.hpp) ----
 #include "studio_mesh_jni.hpp"
+
+// ---- projeto em disco: diário binário + documento (objeto Kotlin NativeDoc; ver studio_pstore.hpp) ----
+#include "studio_doc_jni.hpp"
