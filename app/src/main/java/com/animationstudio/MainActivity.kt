@@ -252,6 +252,7 @@ private fun HomeScreen(store: ProjectStore, task: TaskProgress, onNew: () -> Uni
     var toDelete by remember { mutableStateOf<ProjectMeta?>(null) }
     var showColors by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<String?>(null) }
+    var askKind by remember { mutableStateOf<Pair<ProjectMeta, Boolean>?>(null) }  // (projeto, true = partilhar / false = guardar)
     var pendingVideo by remember { mutableStateOf<ProjectMeta?>(null) }
     var pendingFile by remember { mutableStateOf<ProjectMeta?>(null) }
     val scope = rememberCoroutineScope()
@@ -281,7 +282,7 @@ private fun HomeScreen(store: ProjectStore, task: TaskProgress, onNew: () -> Uni
             say(if (ok) "Vídeo guardado" else "Falha ao guardar o vídeo")
         })
     }
-    val fileSaveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+    val fileSaveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val m = pendingFile
         pendingFile = null
         if (uri != null && m != null) scope.launch {
@@ -335,25 +336,27 @@ private fun HomeScreen(store: ProjectStore, task: TaskProgress, onNew: () -> Uni
                                 Text("${m.fps} FPS  ·  ${m.width}×${m.height}", style = StudioType.Caption)
                                 Text(date, style = StudioType.Body.copy(color = StudioColors.InkDim))
                             }
-                            IconButton(onClick = { shareVideo(m) }) { Icon(Icons.Default.Share, "Partilhar vídeo", tint = StudioColors.InkDim) }
-                            IconButton(onClick = { downloadVideo(m) }) { Icon(Icons.Default.Download, "Guardar vídeo", tint = StudioColors.InkDim) }
+                            // Um único botão de menu por projeto: Partilhar, Guardar, Apagar.
                             Box {
                                 IconButton(onClick = { menuFor = m.id }) { Icon(Icons.Default.MoreVert, "Mais", tint = StudioColors.InkDim) }
                                 DropdownMenu(expanded = menuFor == m.id, onDismissRequest = { menuFor = null }) {
                                     DropdownMenuItem(
-                                        text = { Text("Guardar projeto (ficheiro)", style = StudioType.Body) },
-                                        onClick = { menuFor = null; pendingFile = m; fileSaveLauncher.launch(Sharing.safeName(m.name) + ".animstudio.json") },
+                                        text = { Text("Partilhar", style = StudioType.Body) },
+                                        leadingIcon = { Icon(Icons.Default.Share, null, tint = StudioColors.InkDim) },
+                                        onClick = { menuFor = null; askKind = m to true },
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Partilhar projeto (ficheiro)", style = StudioType.Body) },
-                                        onClick = {
-                                            menuFor = null
-                                            scope.launch { if (!ProjectActions.shareProjectFile(context, store, m)) say("Não foi possível partilhar o projeto") }
-                                        },
+                                        text = { Text("Guardar", style = StudioType.Body) },
+                                        leadingIcon = { Icon(Icons.Default.Download, null, tint = StudioColors.InkDim) },
+                                        onClick = { menuFor = null; askKind = m to false },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Apagar", style = StudioType.Body.copy(color = StudioColors.Danger)) },
+                                        leadingIcon = { Icon(Icons.Default.Delete, null, tint = StudioColors.Danger) },
+                                        onClick = { menuFor = null; toDelete = m },
                                     )
                                 }
                             }
-                            IconButton(onClick = { toDelete = m }) { Icon(Icons.Default.Delete, "Apagar projeto", tint = StudioColors.InkDim) }
                         }
                     }
                 }
@@ -399,6 +402,32 @@ private fun HomeScreen(store: ProjectStore, task: TaskProgress, onNew: () -> Uni
     }
 
     if (showColors) ThemeSettingsDialog { showColors = false }
+
+    askKind?.let { (m, share) ->
+        AlertDialog(
+            onDismissRequest = { askKind = null },
+            containerColor = StudioColors.Surface,
+            title = { Text(if (share) "Partilhar" else "Guardar", style = StudioType.Title) },
+            text = { Text("\"${m.name}\": o que quer " + (if (share) "partilhar?" else "guardar?"), style = StudioType.Body) },
+            confirmButton = {
+                TextButton(onClick = {
+                    askKind = null
+                    if (share) shareVideo(m) else downloadVideo(m)
+                }) { Text("Vídeo", style = StudioType.Label) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    askKind = null
+                    if (share) {
+                        scope.launch { if (!ProjectActions.shareProjectFile(context, store, m)) say("Não foi possível partilhar o projeto") }
+                    } else {
+                        pendingFile = m
+                        fileSaveLauncher.launch(Sharing.safeName(m.name) + ProjectActions.fileSuffix(store, m))
+                    }
+                }) { Text("Projeto (ficheiro)", style = StudioType.Label) }
+            },
+        )
+    }
 
     toDelete?.let { m ->
         AlertDialog(
