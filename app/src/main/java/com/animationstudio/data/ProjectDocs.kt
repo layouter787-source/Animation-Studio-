@@ -211,9 +211,15 @@ class ProjectDocs(private val dir: File, private val clock: () -> Long = System:
         val fallback = ProjectMeta(tmpId, "Projeto importado", 12, 1280, 720, now, now)
         val r = convert(tmpId, source, fileOf(tmpId), fallback, onProgress) ?: return null
         synchronized(lock) {
-            val finalId = if (r.meta.id != tmpId && !taken(r.meta.id) && !has(r.meta.id)) r.meta.id else tmpId
-            val meta = r.meta.copy(id = finalId, modifiedAt = now)
             val d = open[tmpId] ?: return null
+            // O id que o projeto trazia (readProject usa sempre o id da pasta, por isso lê-se aqui do documento).
+            val kv = NativeDoc.nMeta(d.handle)
+            var storedId: String? = null
+            var i = 0
+            while (i + 1 < kv.size) { if (kv[i] == "id") storedId = kv[i + 1]; i += 2 }
+            val wanted = storedId?.takeIf { it.isNotBlank() && it.all { c -> c.isLetterOrDigit() || c == '-' || c == '_' } }
+            val finalId = if (wanted != null && wanted != tmpId && !taken(wanted) && !has(wanted)) wanted else tmpId
+            val meta = r.meta.copy(id = finalId, modifiedAt = now)
             NativeDoc.nSetMeta(d.handle, "id", finalId)
             NativeDoc.nSetMeta(d.handle, "modified", now.toString())
             val c = NativeDoc.nCommit(d.handle)
