@@ -64,7 +64,11 @@ internal object ProjectActions {
         return ok
     }
 
-    /** Copia o ficheiro do projeto tal como está (mesmo que não abra) para o s); sitio escolhido. */
+    /** Fim do nome do ficheiro de projeto: .animstudio (formato novo) ou .animstudio.json (projeto antigo ainda não convertido). */
+    fun fileSuffix(store: ProjectStore, meta: ProjectMeta): String =
+        if (store.projectFile(meta.id).name.endsWith(".json")) ".animstudio.json" else ".animstudio"
+
+    /** Copia o ficheiro do projeto tal como está (mesmo que não abra) para o sítio escolhido. */
     suspend fun saveProjectFile(context: Context, store: ProjectStore, meta: ProjectMeta, uri: Uri): Boolean = withContext(Dispatchers.IO) {
         try {
             val src = store.projectFile(meta.id)
@@ -83,12 +87,12 @@ internal object ProjectActions {
         val file = withContext(Dispatchers.IO) {
             try {
                 val src = store.projectFile(meta.id)
-                if (!src.isFile) null else src.copyTo(File(Sharing.freshDir(context), Sharing.safeName(meta.name) + ".animstudio.json"), overwrite = true)
+                if (!src.isFile) null else src.copyTo(File(Sharing.freshDir(context), Sharing.safeName(meta.name) + fileSuffix(store, meta)), overwrite = true)
             } catch (e: Exception) {
                 null
             }
         } ?: return false
-        Sharing.send(context, file, "application/json", "Partilhar projeto")
+        Sharing.send(context, file, "application/octet-stream", "Partilhar projeto")
         return true
     }
 
@@ -96,7 +100,7 @@ internal object ProjectActions {
     suspend fun importProject(context: Context, store: ProjectStore, uri: Uri, progress: TaskProgress): ProjectMeta? {
         progress.start("A importar o projeto…")
         return withContext(Dispatchers.IO) {
-            val tmp = File(Sharing.freshDir(context), "import.json")
+            val tmp = File(Sharing.freshDir(context), "import.bin")
             try {
                 val total = try {
                     context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
