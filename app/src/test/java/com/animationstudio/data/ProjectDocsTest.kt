@@ -55,6 +55,24 @@ class ProjectDocsTest {
         assertTrue(docs.fileOf("p1").length() - before < 600)
     }
 
+    @Test fun rendersFramesInTheNativeEngine() {
+        val d = dir()
+        val docs = ProjectDocs(d)
+        val w = 200
+        val h = 120
+        docs.save(meta.copy(width = w, height = h), project(3))
+        docs.load("p1")!!
+        val out = IntArray(w * h)
+        assertTrue(docs.renderFrame("p1", 0, w, h, out))
+        fun near(argb: Int, r: Int, g: Int, b: Int) =
+            Math.abs(((argb shr 16) and 255) - r) <= 3 && Math.abs(((argb shr 8) and 255) - g) <= 3 && Math.abs((argb and 255) - b) <= 3
+        assertTrue("frame 0 tem o traço", near(out[20 * w + 10], 0x11, 0x22, 0x33))
+        assertTrue(near(out[100 * w + 150], 255, 255, 255))
+        assertTrue(docs.renderFrame("p1", 1, w, h, out))
+        assertTrue("frame 1 já não tem o traço do frame 0", near(out[20 * w + 10], 255, 255, 255))
+        assertTrue(!docs.renderFrame("outro", 0, w, h, out))
+    }
+
     @Test fun deleteRemovesAllFiles() {
         val d = dir()
         val docs = ProjectDocs(d)

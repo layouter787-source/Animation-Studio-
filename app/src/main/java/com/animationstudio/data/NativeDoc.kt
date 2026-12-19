@@ -62,4 +62,9 @@ object NativeDoc {
     @JvmStatic external fun nKeepDrawings(h: Long, ids: LongArray)
     /** Grava o que mudou: [ok, registos escritos, bytes, tamanho do ficheiro, compactou (0/1)]. */
     @JvmStatic external fun nCommit(h: Long): LongArray
+    /**
+     * Compõe o frame [frame] (camadas independentes, "depois do fim" de cada camada, cache de desenhos) e escreve-o em [out] como ARGB
+     * opaco (para Bitmap.setPixels); [out] precisa de w*h inteiros. A folha é desenhada ao tamanho w x h (o do projeto).
+     */
+    @JvmStatic external fun nRenderFrame(h: Long, frame: Int, w: Int, height: Int, out: IntArray): Boolean
 }

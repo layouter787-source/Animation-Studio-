@@ -238,6 +238,14 @@ class ProjectDocs(private val dir: File, private val clock: () -> Long = System:
         }
     }
 
+    // ---------- imagem de um frame ----------
+
+    /** Compõe um frame de um projeto aberto em ARGB (w*h inteiros em [out]), no motor C++. false se o projeto não está aberto. */
+    fun renderFrame(id: String, frame: Int, w: Int, h: Int, out: IntArray): Boolean = synchronized(lock) {
+        val d = open[id] ?: return false
+        NativeDoc.nRenderFrame(d.handle, frame, w, h, out)
+    }
+
     // ---------- lista e apagar ----------
 
     /** Identidade dos projetos no formato novo, lida dos pequenos ficheiros .info (sem abrir os projetos). */
