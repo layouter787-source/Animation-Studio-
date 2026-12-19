@@ -220,6 +220,11 @@ val buildHostStudio by tasks.registering(Exec::class) {
 
 tasks.withType<Test>().configureEach {
     dependsOn(buildHostStudio)
+    // Se o processo dos testes morrer (erro de memória no C++), o log mostra o último teste que arrancou.
+    testLogging {
+        events("started", "failed")
+        showStandardStreams = true
+    }
     systemProperty("studio.native.path", layout.buildDirectory.file("host/libstudio_host.so").get().asFile.absolutePath)
 }
 
