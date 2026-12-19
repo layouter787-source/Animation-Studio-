@@ -105,4 +105,57 @@ class NativeEditTest {
         assertEquals(null, NativeDoc.nThumbFrame(12345, 0, 400, 200, 100, 100))
         NativeDoc.nClose(h)
     }
+
+    /** Poligonal densa (de 2 em 2 píxeis), como as amostras do toque. */
+    private fun dense(vararg p: Float): FloatArray {
+        val out = ArrayList<Float>()
+        var i = 0
+        while (i + 3 < p.size) {
+            val dx = p[i + 2] - p[i]; val dy = p[i + 3] - p[i + 1]
+            val n = maxOf(1, (Math.sqrt((dx * dx + dy * dy).toDouble()) / 2).toInt())
+            for (k in 0 until n) { out.add(p[i] + dx * k / n); out.add(p[i + 1] + dy * k / n) }
+            i += 2
+        }
+        out.add(p[p.size - 2]); out.add(p[p.size - 1])
+        return out.toFloatArray()
+    }
+
+    private fun ink(h: Long, d: Long, mode: Int, xy: FloatArray) =
+        NativeEdit.nAddStroke(h, d, 0xFF000000.toInt(), 4f, 0f, 1f, false, mode, "", xy, null, null, null, null, null)
+
+    @Test fun bucketFillsDragsAndClosesGaps() {
+        val f = tmp()
+        val h = NativeDoc.nOpen(f.path, true)
+        NativeEdit.nAddLayer(h, 0, "A", 0)
+        val d = NativeDoc.nLayerFrames(h, 0)[0]
+        assertTrue(ink(h, d, 0, dense(10f, 10f, 90f, 10f, 90f, 110f, 10f, 110f, 10f, 10f)))
+        assertTrue(ink(h, d, 0, dense(110f, 10f, 190f, 10f, 190f, 110f, 110f, 110f, 110f, 10f)))
+        val w = 200; val ht = 120
+        val out = IntArray(w * ht)
+        assertTrue(NativeEdit.nBucket(h, d, w, ht, 50, 60, 0xFFFF0000.toInt(), -1, -1, -1))
+        assertTrue(NativeDoc.nRenderFrame(h, 0, w, ht, out))
+        assertEquals(0xFFFF0000.toInt(), out[60 * w + 50])
+        assertEquals(0xFFFFFFFF.toInt(), out[60 * w + 150])
+        assertTrue(NativeEdit.nUndo(h))
+        assertTrue(NativeDoc.nRenderFrame(h, 0, w, ht, out))
+        assertEquals(0xFFFFFFFF.toInt(), out[60 * w + 50])
+        assertFalse(NativeEdit.nBucket(h, d, w, ht, 5000, 5000, 0, -1, -1, -1))
+
+        val before = NativeEdit.nHistory(h)[0]
+        assertEquals(3, NativeEdit.nBucketDrag(h, d, w, ht, floatArrayOf(50f, 60f, 100f, 60f, 150f, 60f), 0xFF0000FF.toInt(), -1, -1, -1))
+        assertEquals(before + 1, NativeEdit.nHistory(h)[0])
+        assertTrue(NativeEdit.nUndo(h))
+
+        // fresta grande: com uma linha de fecho (invisível) o balde já não vaza
+        val d2 = NativeEdit.nInsertFrame(h, 0, 1)
+        assertTrue(ink(h, d2, 0, dense(10f, 10f, 90f, 10f, 90f, 110f, 10f, 110f, 10f, 70f)))
+        assertTrue(ink(h, d2, NativeEdit.MODE_GAP_CLOSER, dense(10f, 70f, 10f, 10f)))
+        assertTrue(NativeEdit.nBucket(h, d2, w, ht, 50, 60, 0xFF00AA00.toInt(), -1, -1, -1))
+        assertTrue(NativeDoc.nRenderFrame(h, 1, w, ht, out))
+        assertEquals(0xFF00AA00.toInt(), out[60 * w + 50])
+        assertEquals(0xFFFFFFFF.toInt(), out[60 * w + 5])
+        assertEquals(0xFFFFFFFF.toInt(), out[40 * w + 5])   // fora da linha de fecho: nada vazou
+        assertTrue(out[40 * w + 10] != 0xFF000000.toInt())    // a linha de fecho não se vê (nem a negro)
+        NativeDoc.nClose(h)
+    }
 }

@@ -53,4 +53,15 @@ object NativeEdit {
     @JvmStatic external fun nSetSceneLength(h: Long, n: Int): Boolean
     /** Navegação (não entra no histórico). */
     @JvmStatic external fun nSetCurrentFrame(h: Long, frame: Int)
+
+    /** Modo de traço que marca uma linha de fecho de falhas: invisível, mas o balde trata-a como tinta (usar em [nAddStroke]). */
+    const val MODE_GAP_CLOSER = 3
+
+    /**
+     * Balde: preenche com [argb] a região em (sx, sy) do desenho, sobre a folha de [w] x [height]. Valores < 0 em [inkAlpha],
+     * [tolerance] e [gapCells] = os do motor. Entra no histórico. false se não há região (parede, fora da folha).
+     */
+    @JvmStatic external fun nBucket(h: Long, drawing: Long, w: Int, height: Int, sx: Int, sy: Int, argb: Int, inkAlpha: Int, tolerance: Int, gapCells: Int): Boolean
+    /** Arrastar para preencher: [xy] são os pontos do dedo; cada região atravessada é preenchida uma vez, num só passo de desfazer. Devolve quantas. */
+    @JvmStatic external fun nBucketDrag(h: Long, drawing: Long, w: Int, height: Int, xy: FloatArray, argb: Int, inkAlpha: Int, tolerance: Int, gapCells: Int): Int
 }

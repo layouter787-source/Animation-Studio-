@@ -1,0 +1,146 @@
+// Balde de tinta sobre o documento: lê o desenho como o utilizador o vê (tinta, preenchimentos anteriores e linhas de fecho de falhas),
+// calcula a região com o algoritmo de studio_fill.hpp (fecha frestas, enche por baixo das linhas) e acrescenta o preenchimento ao
+// desenho pelo editor com histórico, por isso desfaz-se como qualquer traço.
+//
+// Linhas de fecho de falhas (como a ferramenta "Close Gap" do Harmony): traços de modo dpaint::kGapCloser. Nunca se veem, mas aqui
+// valem como tinta e fecham uma fresta que nenhum fecho automático tapa. Desenham-se com os mesmos pontos e largura de um traço.
+//
+// Arrastar para preencher (como no Procreate Dreams): o dedo passa por várias regiões e cada uma é preenchida uma vez, num só passo
+// de desfazer.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#include "studio_dedit.hpp"
+#include "studio_dpaint.hpp"
+#include "studio_fill.hpp"
+
+namespace studio::dfill {
+
+/** A folha do desenho como vista pelo balde: ARGB (não premultiplicado), W x H, com as linhas de fecho a valer como tinta preta. */
+inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int W, int H, bool inkOnly = false) {
+    std::vector<uint32_t> out(static_cast<size_t>(W) * H, 0u);
+    auto d = P.doc.drawings.find(drawingId);
+    if (d == P.doc.drawings.end() || W < 1 || H < 1) return out;
+    canvas::Layer L(W, H);
+    if (!inkOnly) {
+        dpaint::paintDrawing(P, drawingId, L);
+    } else {  // só a tinta (sem preenchimentos nem imagens): o que é parede para quem arrasta
+        for (size_t i = 0; i < d->second.strokes.size(); ++i) {
+            dpaint::Item it;
+            if (dpaint::itemAt(P, drawingId, i, true, &it) && !it.isImage && !render::isFill(it.el) && !render::isErase(it.el)) render::paint(L, it.el);
+        }
+    }
+    // linhas de fecho: tinta opaca, só para o balde
+    for (const pdoc::Stroke& s : d->second.strokes) {
+        if (s.mode != dpaint::kGapCloser || s.pts.size() < 1) continue;
+        pdoc::Stroke c = s;
+        c.mode = 0; c.erase = false; c.brush.clear(); c.color = 0xFF000000u; c.hardness = 1.f; c.taper = 0.f;
+        c.fillBlob = c.imageBlob = -1;
+        dpaint::Item it;
+        if (dpaint::inkItem(c, false, &it)) render::paint(L, it.el);
+    }
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            uint8_t p[4];
+            L.pixel(x, y, p);
+            const int a = p[3];
+            if (a == 0) continue;
+            const int r = std::min(255, (p[0] * 255 + a / 2) / a), g = std::min(255, (p[1] * 255 + a / 2) / a), b = std::min(255, (p[2] * 255 + a / 2) / a);
+            out[static_cast<size_t>(y) * W + x] = (static_cast<uint32_t>(a) << 24) | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+        }
+    return out;
+}
+
+/** Máscara (1 = preencher) -> dados do preenchimento: x, y, w, h, bits da unidade (1.0), corridas alternadas começando por "desligado". Vazio se a máscara está vazia. */
+inline std::vector<int32_t> encode(const std::vector<uint8_t>& mask, int W, int H) {
+    if (W < 1 || H < 1 || mask.size() != static_cast<size_t>(W) * H) return {};
+    int x0 = W, y0 = H, x1 = -1, y1 = -1;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            if (mask[static_cast<size_t>(y) * W + x]) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+    if (x1 < 0) return {};
+    const int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    std::vector<int32_t> out = {x0, y0, bw, bh, 0};
+    const float unit = 1.f;
+    std::memcpy(&out[4], &unit, 4);
+    bool on = false;
+    int32_t run = 0;
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            const bool v = mask[static_cast<size_t>(y) * W + x] != 0;
+            if (v == on) { ++run; continue; }
+            out.push_back(run);
+            run = 1;
+            on = v;
+        }
+    out.push_back(run);
+    return out;
+}
+
+/** Região que o balde preenche ao tocar em (sx, sy) sobre a folha [img]; vazia se não há onde. */
+inline std::vector<uint8_t> region(const std::vector<uint32_t>& img, int W, int H, int sx, int sy, const FillParams& P) {
+    return computeFill(img.data(), W, H, sx, sy, P);
+}
+
+inline bool addFill(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, const std::vector<int32_t>& data, uint32_t argb) {
+    if (data.empty()) return false;
+    pstore::StrokeIn in;
+    in.color = argb;
+    in.fill = data.data();
+    in.fillLen = data.size();
+    pdoc::Stroke s;
+    P.makeStroke(in, &s);
+    return ed.addStroke(drawingId, std::move(s));
+}
+
+/** Um toque: preenche a região de (sx, sy) com [argb]. false se não há região (parede, fora da folha). */
+inline bool bucket(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, int sx, int sy, uint32_t argb, const FillParams& params = FillParams{}) {
+    if (P.doc.drawings.find(drawingId) == P.doc.drawings.end()) return false;
+    const std::vector<uint32_t> img = flatten(P, drawingId, W, H);
+    return addFill(ed, P, drawingId, encode(region(img, W, H, sx, sy, params), W, H), argb);
+}
+
+/**
+ * Arrastar: os pontos do dedo (xy, n pares) preenchem cada região que atravessam, uma só vez, num só passo de desfazer.
+ * Devolve quantas regiões foram preenchidas.
+ */
+inline int bucketDrag(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, const float* xy, size_t n, uint32_t argb,
+                      const FillParams& params = FillParams{}) {
+    if (!xy || n == 0 || P.doc.drawings.find(drawingId) == P.doc.drawings.end()) return 0;
+    const std::vector<uint32_t> img = flatten(P, drawingId, W, H);
+    const std::vector<uint32_t> ink = flatten(P, drawingId, W, H, true);
+    std::vector<uint8_t> covered(static_cast<size_t>(W) * H, 0), tried(static_cast<size_t>(W) * H, 0);
+    int count = 0;
+    ed.beginGroup();
+    auto visit = [&](int x, int y) {
+        if (x < 0 || y < 0 || x >= W || y >= H) return;
+        const size_t at = static_cast<size_t>(y) * W + x;
+        if (covered[at] || tried[at] || (ink[at] >> 24) > static_cast<uint32_t>(params.inkAlpha)) return;  // em cima de uma linha: nada
+        tried[at] = 1;
+        const std::vector<uint8_t> m = region(img, W, H, x, y, params);
+        if (m.empty()) return;
+        // Um toque em cima de uma linha escolhe a região mais próxima, que pode já estar preenchida: não a repetir.
+        size_t on = 0, already = 0;
+        for (size_t i = 0; i < m.size(); ++i) if (m[i]) { ++on; if (covered[i]) ++already; }
+        if (on == 0 || already * 2 > on) return;
+        for (size_t i = 0; i < m.size(); ++i) if (m[i]) covered[i] = 1;
+        if (addFill(ed, P, drawingId, encode(m, W, H), argb)) ++count;
+    };
+    int px = static_cast<int>(std::floor(xy[0])), py = static_cast<int>(std::floor(xy[1]));
+    visit(px, py);
+    for (size_t i = 1; i < n; ++i) {
+        const int x = static_cast<int>(std::floor(xy[2 * i])), y = static_cast<int>(std::floor(xy[2 * i + 1]));
+        // pontos intermédios, para um arrasto rápido não saltar por cima de uma região fina
+        const int steps = std::max(std::abs(x - px), std::abs(y - py));
+        for (int s = 1; s <= steps; ++s) visit(px + (x - px) * s / steps, py + (y - py) * s / steps);
+        px = x; py = y;
+    }
+    ed.endGroup();
+    return count;
+}
+
+}  // namespace studio::dfill

@@ -2,6 +2,7 @@
 // Usa o mesmo handle do projeto (NativeDoc.nOpen). Cada operação muda o documento em memória, marca o que mudou para a próxima
 // gravação (NativeDoc.nCommit) e avisa o compositor, que só repinta os desenhos tocados. Incluído em studio_guides_jni.cpp.
 #pragma once
+#include "studio_dfill.hpp"
 #include "studio_doc_jni.hpp"
 
 #define EFN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_animationstudio_data_NativeEdit_##name
@@ -155,4 +156,41 @@ EFN(jboolean, nSetSceneLength)(JNIEnv*, jclass, jlong h, jint n) {
 EFN(void, nSetCurrentFrame)(JNIEnv*, jclass, jlong h, jint frame) {
     std::lock_guard<std::mutex> g(gDocMutex);
     if (studio::pstore::Project* p = docOf(h)) p->doc.currentFrame = frame < 0 ? 0 : frame;
+}
+
+// ---- balde de tinta (studio_dfill.hpp) ----
+namespace {
+studio::FillParams fillParams(jint inkAlpha, jint tolerance, jint gapCells) {
+    studio::FillParams f;
+    if (inkAlpha >= 0) f.inkAlpha = inkAlpha;
+    if (tolerance >= 0) f.colorTolerance = tolerance;
+    if (gapCells >= 0) f.userGapCells = gapCells;
+    return f;
+}
+bool sheetOk(jint w, jint h) { return w >= 1 && h >= 1 && w <= 8192 && h <= 8192; }
+}  // namespace
+
+/** Um toque do balde em (sx, sy) sobre a folha de [w] x [hgt]. Parâmetros negativos = valores por defeito. */
+EFN(jboolean, nBucket)(JNIEnv*, jclass, jlong h, jlong drawing, jint w, jint hgt, jint sx, jint sy, jint argb, jint inkAlpha, jint tolerance,
+                       jint gapCells) {
+    if (!sheetOk(w, hgt)) return JNI_FALSE;
+    std::lock_guard<std::mutex> g(gDocMutex);
+    studio::dedit::Editor* e = editOf(h);
+    studio::pstore::Project* p = docOf(h);
+    return e && p && studio::dfill::bucket(*e, *p, drawing, w, hgt, sx, sy, static_cast<uint32_t>(argb), fillParams(inkAlpha, tolerance, gapCells))
+               ? JNI_TRUE : JNI_FALSE;
+}
+/** Arrastar para preencher: devolve quantas regiões foram preenchidas (um só passo de desfazer). */
+EFN(jint, nBucketDrag)(JNIEnv* env, jclass, jlong h, jlong drawing, jint w, jint hgt, jfloatArray xy, jint argb, jint inkAlpha, jint tolerance,
+                       jint gapCells) {
+    if (!sheetOk(w, hgt) || xy == nullptr) return 0;
+    const jsize n2 = env->GetArrayLength(xy);
+    std::vector<float> pts(static_cast<size_t>(n2));
+    if (n2 > 0) env->GetFloatArrayRegion(xy, 0, n2, pts.data());
+    std::lock_guard<std::mutex> g(gDocMutex);
+    studio::dedit::Editor* e = editOf(h);
+    studio::pstore::Project* p = docOf(h);
+    if (!e || !p) return 0;
+    return studio::dfill::bucketDrag(*e, *p, drawing, w, hgt, pts.data(), static_cast<size_t>(n2 / 2), static_cast<uint32_t>(argb),
+                                     fillParams(inkAlpha, tolerance, gapCells));
 }

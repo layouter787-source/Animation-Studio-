@@ -21,6 +21,9 @@
 
 namespace studio::dpaint {
 
+/** Traços com este modo são linhas de fecho de falhas: invisíveis, mas o balde trata-as como tinta. */
+constexpr int32_t kGapCloser = 3;
+
 /** Um elemento do desenho pronto a pintar: tinta ou preenchimento (render::Element) ou imagem. */
 struct Item {
     bool isImage = false;
@@ -44,10 +47,30 @@ inline void colorOf(uint32_t argb, uint8_t rgb[3], float* alpha) {
     *alpha = static_cast<float>((argb >> 24) & 255) / 255.f;
 }
 
+/** Traço de tinta do documento -> elemento pintável. false se o pincel não é reconhecido. */
+inline bool inkItem(const pdoc::Stroke& s, bool taperEnds, Item* out) {
+    std::vector<stroke::Pt> pts(s.pts.size());
+    for (size_t k = 0; k < pts.size(); ++k) {
+        pts[k].x = s.pts[k].x; pts[k].y = s.pts[k].y; pts[k].p = s.pts[k].p; pts[k].t = s.pts[k].t;
+    }
+    brushspec::StrokeInfo info;
+    info.colorArgb = s.color; info.width = s.width; info.taper = s.taper; info.hardness = s.hardness;
+    info.erase = s.erase; info.mode = s.mode; info.brush = s.brush.c_str();
+    stroke::Spec S;
+    if (!brushspec::make(info, pts, taperEnds, false, &S)) return false;
+    render::Element& e = out->el;
+    e = render::Element{};
+    e.kind = render::Element::INK;
+    e.spec = S;
+    e.pts = std::move(pts);
+    return true;
+}
+
 /** Lê o traço [i] do desenho e converte-o. false se o traço não é desenhável (pincel antigo, imagem ilegível). */
 inline bool itemAt(pstore::Project& P, int64_t drawingId, size_t i, bool taperEnds, Item* out) {
     pstore::StrokeOut so;
     if (!P.strokeAt(drawingId, i, &so)) return false;
+    if (so.s.mode == kGapCloser) return false;  // fecho de falhas: só existe para o balde, nunca se vê
     if (so.hasImage) return imageOf(so, out);
     if (so.hasFill) {
         render::Element& e = out->el;
@@ -60,21 +83,7 @@ inline bool itemAt(pstore::Project& P, int64_t drawingId, size_t i, bool taperEn
         e.mode = std::min(1, std::max(0, static_cast<int>(so.s.mode)));
         return true;
     }
-    std::vector<stroke::Pt> pts(so.s.pts.size());
-    for (size_t k = 0; k < pts.size(); ++k) {
-        pts[k].x = so.s.pts[k].x; pts[k].y = so.s.pts[k].y; pts[k].p = so.s.pts[k].p; pts[k].t = so.s.pts[k].t;
-    }
-    brushspec::StrokeInfo info;
-    info.colorArgb = so.s.color; info.width = so.s.width; info.taper = so.s.taper; info.hardness = so.s.hardness;
-    info.erase = so.s.erase; info.mode = so.s.mode; info.brush = so.s.brush.c_str();
-    stroke::Spec S;
-    if (!brushspec::make(info, pts, taperEnds, false, &S)) return false;
-    render::Element& e = out->el;
-    e = render::Element{};
-    e.kind = render::Element::INK;
-    e.spec = S;
-    e.pts = std::move(pts);
-    return true;
+    return inkItem(so.s, taperEnds, out);
 }
 
 inline void paintItem(canvas::Layer& L, const Item& it) {
