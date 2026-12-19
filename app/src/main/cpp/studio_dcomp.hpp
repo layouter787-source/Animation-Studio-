@@ -1,0 +1,212 @@
+// Composição do documento em C++: o frame de uma animação com camadas independentes (cada uma com os seus frames e o seu "depois do
+// fim": segurar, vazio ou repetir) juntado num buffer RGBA, a partir de desenhos já pintados em tiles.
+//
+// Três ideias, como nos programas profissionais:
+//  1. O desenho é um dado (um "cel"): pinta-se UMA vez para uma camada de tiles e fica em cache; mudar de frame não repinta nada.
+//  2. Só se refaz o que mudou: compara-se o que cada camada mostra agora com o que mostrava na última composição e refazem-se
+//     apenas os píxeis onde o antigo ou o novo desenho tem tinta (retângulo sujo).
+//  3. A cache tem orçamento de memória: sai primeiro o desenho usado há mais tempo, nunca um que esteja no ecrã.
+//
+// Depende só do canvas (tiles) e do modelo do documento; quem pinta um desenho é um "pintor" entregue por quem chama (ver
+// studio_dpaint.hpp), por isso o núcleo testa-se sem pincéis.
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "studio_canvas.hpp"
+#include "studio_pdoc.hpp"
+
+namespace studio::dcomp {
+
+using canvas::kTile;
+using canvas::Rect;
+
+/** Pinta o desenho [id] na camada (vazia). Devolve false se o desenho não existe ou não se conseguiu pintar (fica transparente). */
+using Painter = std::function<bool(int64_t id, canvas::Layer& into)>;
+
+/** Retângulo (em píxeis, arredondado aos tiles) que contém tudo o que a camada tem pintado. */
+inline Rect bounds(const canvas::Layer& L) {
+    Rect r;
+    const int tx = (L.width() + kTile - 1) / kTile, ty = (L.height() + kTile - 1) / kTile;
+    for (int y = 0; y < ty; ++y)
+        for (int x = 0; x < tx; ++x)
+            if (L.tile(x, y)) r.add(Rect{x * kTile, y * kTile, std::min((x + 1) * kTile, L.width()), std::min((y + 1) * kTile, L.height())});
+    return r;
+}
+
+/** Cache de desenhos pintados, com orçamento de memória. */
+class DrawingCache {
+public:
+    explicit DrawingCache(size_t budgetBytes = size_t{256} << 20) : budget_(budgetBytes) {}
+
+    /** Desenho pintado (pinta se ainda não está em cache). Nunca nulo. */
+    std::shared_ptr<const canvas::Layer> get(int64_t id, int w, int h, const Painter& paint) {
+        auto it = map_.find(id);
+        if (it != map_.end() && it->second.w == w && it->second.h == h) {
+            it->second.used = ++tick_;
+            return it->second.layer;
+        }
+        if (it != map_.end()) { bytes_ -= it->second.bytes; map_.erase(it); }
+        auto layer = std::make_shared<canvas::Layer>(w, h);
+        if (paint) paint(id, *layer);
+        ++painted_;
+        layer->clearDirty();
+        Entry e;
+        e.layer = layer;
+        e.w = w; e.h = h;
+        e.bytes = layer->tileCount() * sizeof(canvas::Tile);
+        e.used = ++tick_;
+        bytes_ += e.bytes;
+        map_[id] = e;
+        evict(id);
+        return layer;
+    }
+
+    /** O desenho mudou (ou deixou de existir): a próxima vez pinta-se de novo. */
+    void invalidate(int64_t id) {
+        auto it = map_.find(id);
+        if (it == map_.end()) return;
+        bytes_ -= it->second.bytes;
+        map_.erase(it);
+    }
+    void clear() { map_.clear(); bytes_ = 0; }
+
+    size_t bytes() const { return bytes_; }
+    size_t count() const { return map_.size(); }
+    /** Quantas vezes se pintou um desenho desde o início (para medir a cache). */
+    uint64_t painted() const { return painted_; }
+    void setBudget(size_t b) { budget_ = b; }
+
+private:
+    struct Entry {
+        std::shared_ptr<canvas::Layer> layer;
+        int w = 0, h = 0;
+        size_t bytes = 0;
+        uint64_t used = 0;
+    };
+    /** Tira o menos usado, mas só quem ninguém mais está a usar (use_count 1) e nunca o que acabou de entrar. */
+    void evict(int64_t keep) {
+        while (bytes_ > budget_) {
+            auto victim = map_.end();
+            for (auto it = map_.begin(); it != map_.end(); ++it) {
+                if (it->first == keep || it->second.layer.use_count() > 1) continue;
+                if (victim == map_.end() || it->second.used < victim->second.used) victim = it;
+            }
+            if (victim == map_.end()) return;
+            bytes_ -= victim->second.bytes;
+            map_.erase(victim);
+        }
+    }
+    std::map<int64_t, Entry> map_;
+    size_t budget_;
+    size_t bytes_ = 0;
+    uint64_t tick_ = 0, painted_ = 0;
+};
+
+/** Mantém o buffer RGBA da folha e refaz só o que mudou entre duas composições. */
+class Compositor {
+public:
+    Compositor(int w, int h, size_t cacheBudget = size_t{256} << 20) : cache(cacheBudget), w_(w), h_(h), px_(static_cast<size_t>(w) * h * 4, 255) {}
+
+    DrawingCache cache;
+    uint8_t background[3] = {255, 255, 255};
+
+    int width() const { return w_; }
+    int height() const { return h_; }
+    /** RGBA8 opaco, w*h*4, linhas seguidas. */
+    const std::vector<uint8_t>& pixels() const { return px_; }
+
+    /** Esquece o que foi composto: a próxima composição refaz tudo (por exemplo, depois de mudar a cor de fundo). */
+    void invalidateAll() { prev_.clear(); }
+
+    /** O desenho foi editado: sai da cache e a próxima composição refaz as zonas onde ele aparece. */
+    void invalidateDrawing(int64_t id) { cache.invalidate(id); }
+
+    /** Compõe o frame [frame] do documento. Devolve o retângulo de píxeis que mudou desde a composição anterior
+     *  (vazio se nada mudou; a folha toda na primeira vez ou se as camadas mudaram de número ou ordem). */
+    Rect compose(const pdoc::Doc& doc, int64_t frame, const Painter& paint) {
+        std::vector<State> now(doc.layers.size());
+        bool structural = prev_.size() != now.size();
+        for (size_t i = 0; i < now.size(); ++i) {
+            const pdoc::Layer& l = doc.layers[i];
+            State& s = now[i];
+            s.layerId = l.id;
+            s.opacity = std::max(0, std::min(100, static_cast<int>(l.opacity)));
+            s.drawing = (l.visible && s.opacity > 0) ? l.drawingAt(frame) : -1;
+            if (s.drawing >= 0) s.layer = cache.get(s.drawing, w_, h_, paint);
+            if (!structural && prev_[i].layerId != s.layerId) structural = true;
+        }
+        Rect dirty;
+        if (structural) {
+            dirty = Rect{0, 0, w_, h_};
+        } else {
+            for (size_t i = 0; i < now.size(); ++i) {
+                const State& a = prev_[i];
+                const State& b = now[i];
+                if (a.layer == b.layer && a.opacity == b.opacity) continue;
+                if (a.layer) dirty.add(bounds(*a.layer));
+                if (b.layer) dirty.add(bounds(*b.layer));
+            }
+        }
+        for (int k = 0; k < 3; ++k) if (bg_[k] != background[k]) { dirty = Rect{0, 0, w_, h_}; break; }
+        for (int k = 0; k < 3; ++k) bg_[k] = background[k];
+        dirty.x0 = std::max(dirty.x0, 0); dirty.y0 = std::max(dirty.y0, 0);
+        dirty.x1 = std::min(dirty.x1, w_); dirty.y1 = std::min(dirty.y1, h_);
+        prev_ = std::move(now);
+        if (dirty.empty()) return Rect{};
+        paintRect(dirty);
+        return dirty;
+    }
+
+private:
+    struct State {
+        int64_t layerId = 0;
+        int64_t drawing = -1;
+        int opacity = 100;
+        std::shared_ptr<const canvas::Layer> layer;  // nulo = a camada não mostra nada
+    };
+
+    /** Refaz os píxeis de [r]: fundo e, por cima, cada camada de baixo para cima (premultiplicado, com a opacidade da camada). */
+    void paintRect(const Rect& r) {
+        for (int ty = r.y0 / kTile; ty <= (r.y1 - 1) / kTile; ++ty)
+            for (int tx = r.x0 / kTile; tx <= (r.x1 - 1) / kTile; ++tx) {
+                const int xa = std::max(r.x0, tx * kTile), xb = std::min(r.x1, (tx + 1) * kTile);
+                const int ya = std::max(r.y0, ty * kTile), yb = std::min(r.y1, (ty + 1) * kTile);
+                for (int y = ya; y < yb; ++y) {
+                    uint8_t* row = px_.data() + (static_cast<size_t>(y) * w_ + xa) * 4;
+                    for (int x = xa; x < xb; ++x, row += 4) { row[0] = bg_[0]; row[1] = bg_[1]; row[2] = bg_[2]; row[3] = 255; }
+                }
+                for (const State& s : prev_) {
+                    if (!s.layer) continue;
+                    const canvas::Tile* t = s.layer->tile(tx, ty);
+                    if (!t) continue;
+                    const int f = s.opacity * 256 / 100;  // 0..256
+                    for (int y = ya; y < yb; ++y) {
+                        const uint8_t* src = t->data() + ((y % kTile) * kTile + (xa % kTile)) * 4;
+                        uint8_t* dst = px_.data() + (static_cast<size_t>(y) * w_ + xa) * 4;
+                        for (int x = xa; x < xb; ++x, src += 4, dst += 4) {
+                            if (!src[3]) continue;
+                            const int sa = (src[3] * f) >> 8;
+                            if (sa <= 0) continue;
+                            const int k = 255 - sa;
+                            for (int c = 0; c < 3; ++c) {
+                                const int v = ((src[c] * f) >> 8) + (dst[c] * k + 127) / 255;
+                                dst[c] = static_cast<uint8_t>(v > 255 ? 255 : v);
+                            }
+                        }
+                    }
+                }
+            }
+    }
+
+    int w_, h_;
+    std::vector<uint8_t> px_;
+    std::vector<State> prev_;
+    uint8_t bg_[3] = {255, 255, 255};
+};
+
+}  // namespace studio::dcomp

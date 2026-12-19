@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "studio_dpaint.hpp"
 #include "studio_pstore.hpp"
 
 #define DFN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_animationstudio_data_NativeDoc_##name
@@ -16,6 +17,10 @@ std::mutex gDocMutex;
 std::unordered_map<jlong, std::unique_ptr<studio::pstore::Project>> gDocs;
 std::unordered_map<jlong, std::vector<uint8_t>> gDocBufs;
 jlong gDocNext = 1;
+/** Compositor de cada projeto aberto (cache de desenhos pintados); criado no primeiro pedido de frame. */
+std::unordered_map<jlong, std::unique_ptr<studio::dpaint::DocRenderer>> gDocRend;
+/** Desenho que está a ser entregue (para a cache o esquecer quando acaba). */
+std::unordered_map<jlong, int64_t> gDocOpenDrawing;
 std::string gDocErr;
 
 studio::pstore::Project* docOf(jlong h) {
@@ -136,6 +141,8 @@ DFN(jlong, nOpen)(JNIEnv* env, jclass, jstring path, jboolean create) {
 DFN(void, nClose)(JNIEnv*, jclass, jlong h) {
     std::lock_guard<std::mutex> g(gDocMutex);
     auto it = gDocs.find(h);
+    gDocRend.erase(h);
+    gDocOpenDrawing.erase(h);
     if (it != gDocs.end()) { it->second->close(); gDocs.erase(it); }
 }
 
@@ -350,7 +357,12 @@ DFN(void, nTrimLayers)(JNIEnv*, jclass, jlong h, jint n) {
 }
 DFN(void, nBeginDrawing)(JNIEnv*, jclass, jlong h, jlong id) {
     std::lock_guard<std::mutex> g(gDocMutex);
-    if (studio::pstore::Project* p = docOf(h)) p->beginDrawing(id);
+    if (studio::pstore::Project* p = docOf(h)) {
+        p->beginDrawing(id);
+        gDocOpenDrawing[h] = id;
+        auto r = gDocRend.find(h);
+        if (r != gDocRend.end()) r->second->drawingChanged(id);
+    }
 }
 DFN(jboolean, nAddStroke)(JNIEnv* env, jclass, jlong h, jint color, jfloat width, jfloat taper, jfloat hardness, jboolean erase, jint mode,
                           jstring brush, jfloatArray xy, jfloatArray pressure, jfloatArray time, jintArray fill, jbyteArray png, jfloatArray img) {
@@ -400,7 +412,13 @@ DFN(jboolean, nAddStroke)(JNIEnv* env, jclass, jlong h, jint color, jfloat width
 }
 DFN(void, nEndDrawing)(JNIEnv*, jclass, jlong h) {
     std::lock_guard<std::mutex> g(gDocMutex);
-    if (studio::pstore::Project* p = docOf(h)) p->endDrawing();
+    if (studio::pstore::Project* p = docOf(h)) {
+        p->endDrawing();
+        auto r = gDocRend.find(h);
+        auto o = gDocOpenDrawing.find(h);
+        if (r != gDocRend.end() && o != gDocOpenDrawing.end()) r->second->drawingChanged(o->second);
+        if (o != gDocOpenDrawing.end()) gDocOpenDrawing.erase(o);
+    }
 }
 DFN(void, nKeepDrawings)(JNIEnv* env, jclass, jlong h, jlongArray ids) {
     std::vector<int64_t> keep;
@@ -411,7 +429,34 @@ DFN(void, nKeepDrawings)(JNIEnv* env, jclass, jlong h, jlongArray ids) {
         keep.assign(tmp.begin(), tmp.end());
     }
     std::lock_guard<std::mutex> g(gDocMutex);
-    if (studio::pstore::Project* p = docOf(h)) p->keepDrawings(keep);
+    if (studio::pstore::Project* p = docOf(h)) {
+        p->keepDrawings(keep);
+        gDocRend.erase(h);  // desenhos apagados: a cache recomeça
+    }
+}
+/**
+ * Compõe o frame [frame] do projeto numa folha de [w] x [h] píxeis e escreve-o em [out] como ARGB (o formato de Bitmap.setPixels).
+ * Camadas independentes, "depois do fim" de cada camada e cache de desenhos: o mesmo frame ou um frame com os mesmos desenhos
+ * não repinta nada. Devolve false se o projeto não está aberto ou [out] é pequeno.
+ */
+DFN(jboolean, nRenderFrame)(JNIEnv* env, jclass, jlong h, jint frame, jint w, jint hgt, jintArray out) {
+    if (out == nullptr || w < 1 || hgt < 1 || w > 8192 || hgt > 8192) return JNI_FALSE;
+    if (static_cast<int64_t>(env->GetArrayLength(out)) < static_cast<int64_t>(w) * hgt) return JNI_FALSE;
+    std::vector<jint> argb;
+    {
+        std::lock_guard<std::mutex> g(gDocMutex);
+        studio::pstore::Project* p = docOf(h);
+        if (!p) return JNI_FALSE;
+        auto& r = gDocRend[h];
+        if (!r || r->compositor().width() != w || r->compositor().height() != hgt) r = std::make_unique<studio::dpaint::DocRenderer>(p, w, hgt);
+        r->render(frame);
+        const std::vector<uint8_t>& px = r->pixels();
+        argb.resize(static_cast<size_t>(w) * hgt);
+        for (size_t i = 0; i < argb.size(); ++i)
+            argb[i] = static_cast<jint>(0xFF000000u | (static_cast<uint32_t>(px[i * 4]) << 16) | (static_cast<uint32_t>(px[i * 4 + 1]) << 8) | px[i * 4 + 2]);
+    }
+    env->SetIntArrayRegion(out, 0, static_cast<jsize>(argb.size()), argb.data());
+    return JNI_TRUE;
 }
 /** Grava o que mudou. [ok, registos escritos, bytes, tamanho do ficheiro, compactou]. */
 DFN(jlongArray, nCommit)(JNIEnv* env, jclass, jlong h) {
