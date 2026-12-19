@@ -3,6 +3,7 @@
 // gravação (NativeDoc.nCommit) e avisa o compositor, que só repinta os desenhos tocados. Incluído em studio_guides_jni.cpp.
 #pragma once
 #include "studio_dfill.hpp"
+#include "studio_dlasso.hpp"
 #include "studio_doc_jni.hpp"
 
 #define EFN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_animationstudio_data_NativeEdit_##name
@@ -193,4 +194,71 @@ EFN(jint, nBucketDrag)(JNIEnv* env, jclass, jlong h, jlong drawing, jint w, jint
     if (!e || !p) return 0;
     return studio::dfill::bucketDrag(*e, *p, drawing, w, hgt, pts.data(), static_cast<size_t>(n2 / 2), static_cast<uint32_t>(argb),
                                      fillParams(inkAlpha, tolerance, gapCells));
+}
+
+// ---- laço (studio_dlasso.hpp) ----
+namespace {
+std::vector<float> lassoFloats(JNIEnv* env, jfloatArray a) {
+    std::vector<float> v;
+    if (a == nullptr) return v;
+    const jsize n = env->GetArrayLength(a);
+    v.resize(static_cast<size_t>(n));
+    if (n > 0) env->GetFloatArrayRegion(a, 0, n, v.data());
+    return v;
+}
+std::vector<size_t> lassoIdx(JNIEnv* env, jintArray a) {
+    std::vector<size_t> v;
+    if (a == nullptr) return v;
+    const jsize n = env->GetArrayLength(a);
+    std::vector<jint> tmp(static_cast<size_t>(n));
+    if (n > 0) env->GetIntArrayRegion(a, 0, n, tmp.data());
+    for (jint i : tmp) if (i >= 0) v.push_back(static_cast<size_t>(i));
+    return v;
+}
+}  // namespace
+
+/** Índices dos traços de tinta que o laço [poly] (pares x,y) apanha. */
+EFN(jintArray, nLassoSelect)(JNIEnv* env, jclass, jlong h, jlong drawing, jfloatArray poly) {
+    const std::vector<float> pl = lassoFloats(env, poly);
+    std::vector<jint> out;
+    {
+        std::lock_guard<std::mutex> g(gDocMutex);
+        if (studio::pstore::Project* p = docOf(h))
+            for (size_t i : studio::dlasso::select(*p, drawing, pl.data(), pl.size() / 2)) out.push_back(static_cast<jint>(i));
+    }
+    jintArray r = env->NewIntArray(static_cast<jsize>(out.size()));
+    if (r && !out.empty()) env->SetIntArrayRegion(r, 0, static_cast<jsize>(out.size()), out.data());
+    return r;
+}
+/** [x0, y0, x1, y1] dos traços, ou null se não há nenhum. */
+EFN(jfloatArray, nStrokeBounds)(JNIEnv* env, jclass, jlong h, jlong drawing, jintArray idx) {
+    const std::vector<size_t> ix = lassoIdx(env, idx);
+    float b[4];
+    {
+        std::lock_guard<std::mutex> g(gDocMutex);
+        studio::pstore::Project* p = docOf(h);
+        if (!p || !studio::dlasso::bounds(*p, drawing, ix, b)) return nullptr;
+    }
+    jfloatArray r = env->NewFloatArray(4);
+    if (r) env->SetFloatArrayRegion(r, 0, 4, b);
+    return r;
+}
+/** x' = a*x + c*y + tx ; y' = b*x + d*y + ty, nos traços [idx]; uma só ação de desfazer. */
+EFN(jboolean, nTransformStrokes)(JNIEnv* env, jclass, jlong h, jlong drawing, jintArray idx, jfloat a, jfloat b, jfloat c, jfloat d, jfloat tx, jfloat ty) {
+    const std::vector<size_t> ix = lassoIdx(env, idx);
+    studio::dlasso::Xf m;
+    m.a = a; m.b = b; m.c = c; m.d = d; m.tx = tx; m.ty = ty;
+    std::lock_guard<std::mutex> g(gDocMutex);
+    studio::dedit::Editor* e = editOf(h);
+    studio::pstore::Project* p = docOf(h);
+    return e && p && studio::dlasso::transform(*e, *p, drawing, ix, m) ? JNI_TRUE : JNI_FALSE;
+}
+/** Preenche o interior do laço com [argb] sobre a folha de [w] x [hgt]. */
+EFN(jboolean, nLassoFill)(JNIEnv* env, jclass, jlong h, jlong drawing, jint w, jint hgt, jfloatArray poly, jint argb) {
+    if (!sheetOk(w, hgt)) return JNI_FALSE;
+    const std::vector<float> pl = lassoFloats(env, poly);
+    std::lock_guard<std::mutex> g(gDocMutex);
+    studio::dedit::Editor* e = editOf(h);
+    studio::pstore::Project* p = docOf(h);
+    return e && p && studio::dlasso::fillInside(*e, *p, drawing, w, hgt, pl.data(), pl.size() / 2, static_cast<uint32_t>(argb)) ? JNI_TRUE : JNI_FALSE;
 }

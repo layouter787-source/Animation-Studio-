@@ -64,4 +64,13 @@ object NativeEdit {
     @JvmStatic external fun nBucket(h: Long, drawing: Long, w: Int, height: Int, sx: Int, sy: Int, argb: Int, inkAlpha: Int, tolerance: Int, gapCells: Int): Boolean
     /** Arrastar para preencher: [xy] são os pontos do dedo; cada região atravessada é preenchida uma vez, num só passo de desfazer. Devolve quantas. */
     @JvmStatic external fun nBucketDrag(h: Long, drawing: Long, w: Int, height: Int, xy: FloatArray, argb: Int, inkAlpha: Int, tolerance: Int, gapCells: Int): Int
+
+    /** Índices dos traços de tinta que o laço [poly] (pares x,y) apanha (pelo menos metade dos pontos dentro). Apagar: [nRemoveStrokes]. */
+    @JvmStatic external fun nLassoSelect(h: Long, drawing: Long, poly: FloatArray): IntArray
+    /** [x0, y0, x1, y1] que envolve os traços [indices], ou null. */
+    @JvmStatic external fun nStrokeBounds(h: Long, drawing: Long, indices: IntArray): FloatArray?
+    /** Move/roda/escala os traços: x' = a·x + c·y + tx ; y' = b·x + d·y + ty. Uma só ação de desfazer. */
+    @JvmStatic external fun nTransformStrokes(h: Long, drawing: Long, indices: IntArray, a: Float, b: Float, c: Float, d: Float, tx: Float, ty: Float): Boolean
+    /** Preenche o interior do laço com [argb], sobre a folha de [w] x [height]. */
+    @JvmStatic external fun nLassoFill(h: Long, drawing: Long, w: Int, height: Int, poly: FloatArray, argb: Int): Boolean
 }

@@ -158,4 +158,31 @@ class NativeEditTest {
         assertTrue(out[40 * w + 10] != 0xFF000000.toInt())    // a linha de fecho não se vê (nem a negro)
         NativeDoc.nClose(h)
     }
+
+    @Test fun lassoSelectsMovesAndFills() {
+        val f = tmp()
+        val h = NativeDoc.nOpen(f.path, true)
+        NativeEdit.nAddLayer(h, 0, "A", 0)
+        val d = NativeDoc.nLayerFrames(h, 0)[0]
+        assertTrue(ink(h, d, 0, dense(20f, 20f, 60f, 20f)))
+        assertTrue(ink(h, d, 0, dense(20f, 80f, 60f, 80f)))
+        val sel = NativeEdit.nLassoSelect(h, d, floatArrayOf(5f, 5f, 80f, 5f, 80f, 50f, 5f, 50f))
+        assertEquals(1, sel.size); assertEquals(0, sel[0])
+        val b = NativeEdit.nStrokeBounds(h, d, sel)!!
+        assertEquals(18f, b[0], 0.5f)
+        val w = 200; val ht = 120
+        val out = IntArray(w * ht)
+        assertTrue(NativeEdit.nTransformStrokes(h, d, sel, 1f, 0f, 0f, 1f, 100f, 30f))
+        assertTrue(NativeDoc.nRenderFrame(h, 0, w, ht, out))
+        assertEquals(0xFF000000.toInt(), out[50 * w + 140])
+        assertEquals(0xFFFFFFFF.toInt(), out[20 * w + 40])
+        assertTrue(NativeEdit.nUndo(h))
+        assertTrue(NativeDoc.nRenderFrame(h, 0, w, ht, out))
+        assertEquals(0xFF000000.toInt(), out[20 * w + 40])
+        assertTrue(NativeEdit.nLassoFill(h, d, w, ht, floatArrayOf(100f, 70f, 180f, 70f, 140f, 110f), 0xFF2288FF.toInt()))
+        assertTrue(NativeDoc.nRenderFrame(h, 0, w, ht, out))
+        assertEquals(0xFF2288FF.toInt(), out[85 * w + 140])
+        assertEquals(0, NativeEdit.nLassoSelect(h, d, floatArrayOf(0f, 0f, 1f, 1f)).size)
+        NativeDoc.nClose(h)
+    }
 }

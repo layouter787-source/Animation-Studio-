@@ -96,6 +96,26 @@ public:
         return true;
     }
 
+    /** Troca traços no sítio (mesma posição, por isso a ordem de pintura não muda): mover, rodar ou escalar uma seleção. */
+    bool replaceStrokes(int64_t drawingId, std::vector<std::pair<size_t, pdoc::Stroke>> repl) {
+        auto d = P_->doc.drawings.find(drawingId);
+        if (d == P_->doc.drawings.end()) return false;
+        auto& v = d->second.strokes;
+        Change c;
+        c.kind = Change::Replace;
+        c.drawing = drawingId;
+        for (auto& r : repl) {
+            if (r.first >= v.size()) continue;
+            c.items.emplace_back(r.first, v[r.first]);
+            c.items2.emplace_back(r.first, r.second);
+            v[r.first] = std::move(r.second);
+        }
+        if (c.items.empty()) return false;
+        touch(drawingId);
+        record(std::move(c));
+        return true;
+    }
+
     /** Apaga todos os traços do desenho (limpar o frame). */
     bool clearDrawing(int64_t drawingId) {
         auto d = P_->doc.drawings.find(drawingId);
@@ -264,11 +284,12 @@ private:
         std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawings;  // só os desenhos que a operação vai tocar
     };
     struct Change {
-        enum Kind { StrokeDelta, Structure } kind = StrokeDelta;
+        enum Kind { StrokeDelta, Structure, Replace } kind = StrokeDelta;
         // traços
         int64_t drawing = -1;
         bool added = true;
         std::vector<std::pair<size_t, pdoc::Stroke>> items;
+        std::vector<std::pair<size_t, pdoc::Stroke>> items2;  // Replace: os traços novos (items guarda os antigos)
         // estrutura
         std::vector<pdoc::Layer> layersBefore, layersAfter;
         int32_t sceneBefore = 0, sceneAfter = 0;
@@ -346,6 +367,14 @@ private:
             } else {
                 for (size_t k = c.items.size(); k-- > 0;) if (c.items[k].first < v.size()) v.erase(v.begin() + static_cast<std::ptrdiff_t>(c.items[k].first));
             }
+            touch(c.drawing);
+            return;
+        }
+        if (c.kind == Change::Replace) {
+            auto d = P_->doc.drawings.find(c.drawing);
+            if (d == P_->doc.drawings.end()) return;
+            const auto& src = forward ? c.items2 : c.items;
+            for (const auto& it : src) if (it.first < d->second.strokes.size()) d->second.strokes[it.first] = it.second;
             touch(c.drawing);
             return;
         }
