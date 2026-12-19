@@ -9,6 +9,7 @@
 
 #include "studio_dedit.hpp"
 #include "studio_dpaint.hpp"
+#include "studio_dthumb.hpp"
 #include "studio_pstore.hpp"
 
 #define DFN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_animationstudio_data_NativeDoc_##name
@@ -477,6 +478,33 @@ DFN(jboolean, nRenderFrame)(JNIEnv* env, jclass, jlong h, jint frame, jint w, ji
     }
     env->SetIntArrayRegion(out, 0, static_cast<jsize>(argb.size()), argb.data());
     return JNI_TRUE;
+}
+/**
+ * Miniatura do frame [frame]: compõe a folha de [w] x [hgt] (com a cache de desenhos) e reduz por média de área para caber em
+ * [maxW] x [maxH]. Devolve [largura, altura, ARGB...] ou null se o projeto não está aberto.
+ */
+DFN(jintArray, nThumbFrame)(JNIEnv* env, jclass, jlong h, jint frame, jint w, jint hgt, jint maxW, jint maxH) {
+    if (w < 1 || hgt < 1 || w > 8192 || hgt > 8192 || maxW < 1 || maxH < 1 || maxW > 4096 || maxH > 4096) return nullptr;
+    int tw = 1, th = 1;
+    studio::dthumb::fit(w, hgt, maxW, maxH, &tw, &th);
+    std::vector<jint> res(2 + static_cast<size_t>(tw) * th);
+    res[0] = tw;
+    res[1] = th;
+    {
+        std::lock_guard<std::mutex> g(gDocMutex);
+        studio::pstore::Project* p = docOf(h);
+        if (!p) return nullptr;
+        auto& r = gDocRend[h];
+        if (!r || r->compositor().width() != w || r->compositor().height() != hgt) r = std::make_unique<studio::dpaint::DocRenderer>(p, w, hgt);
+        r->render(frame);
+        std::vector<uint8_t> small(static_cast<size_t>(tw) * th * 4);
+        studio::dthumb::downscale(r->pixels().data(), w, hgt, small.data(), tw, th);
+        for (size_t i = 0; i < static_cast<size_t>(tw) * th; ++i)
+            res[2 + i] = static_cast<jint>(0xFF000000u | (static_cast<uint32_t>(small[i * 4]) << 16) | (static_cast<uint32_t>(small[i * 4 + 1]) << 8) | small[i * 4 + 2]);
+    }
+    jintArray out = env->NewIntArray(static_cast<jsize>(res.size()));
+    if (out) env->SetIntArrayRegion(out, 0, static_cast<jsize>(res.size()), res.data());
+    return out;
 }
 /** Grava o que mudou. [ok, registos escritos, bytes, tamanho do ficheiro, compactou]. */
 DFN(jlongArray, nCommit)(JNIEnv* env, jclass, jlong h) {

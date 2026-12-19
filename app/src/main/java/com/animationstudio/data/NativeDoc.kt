@@ -66,5 +66,10 @@ object NativeDoc {
      * Compõe o frame [frame] (camadas independentes, "depois do fim" de cada camada, cache de desenhos) e escreve-o em [out] como ARGB
      * opaco (para Bitmap.setPixels); [out] precisa de w*h inteiros. A folha é desenhada ao tamanho w x h (o do projeto).
      */
+    /**
+     * Miniatura do frame [frame] de uma folha de [w] x [height], a caber em [maxW] x [maxH] (nunca amplia): [largura, altura, ARGB...],
+     * ou null se o projeto não está aberto. Usa a mesma cache de desenhos que [nRenderFrame].
+     */
+    @JvmStatic external fun nThumbFrame(h: Long, frame: Int, w: Int, height: Int, maxW: Int, maxH: Int): IntArray?
     @JvmStatic external fun nRenderFrame(h: Long, frame: Int, w: Int, height: Int, out: IntArray): Boolean
 }

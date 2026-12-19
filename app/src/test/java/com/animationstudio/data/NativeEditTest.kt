@@ -90,4 +90,19 @@ class NativeEditTest {
         assertFalse(NativeEdit.nInsertFrame(h, 7, 0) > 0)
         NativeDoc.nClose(h)
     }
+
+    @Test fun thumbnailsFitAndShareTheCache() {
+        val f = tmp()
+        val h = NativeDoc.nOpen(f.path, true)
+        NativeEdit.nAddLayer(h, 0, "A", 0)
+        val d = NativeDoc.nLayerFrames(h, 0)[0]
+        val t0 = NativeDoc.nThumbFrame(h, 0, 400, 200, 100, 100)!!
+        assertEquals(100, t0[0]); assertEquals(50, t0[1]); assertEquals(2 + 100 * 50, t0.size)
+        assertEquals(0xFFFFFFFF.toInt(), t0[2])
+        stroke(h, d, 0f)  // traço grosso a atravessar a folha
+        val t1 = NativeDoc.nThumbFrame(h, 0, 400, 200, 100, 100)!!
+        assertTrue("a miniatura acompanha a edição", t1.drop(2).any { it != 0xFFFFFFFF.toInt() })
+        assertEquals(null, NativeDoc.nThumbFrame(12345, 0, 400, 200, 100, 100))
+        NativeDoc.nClose(h)
+    }
 }
