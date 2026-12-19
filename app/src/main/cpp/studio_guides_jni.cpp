@@ -98,3 +98,4 @@ NFN(jfloatArray, nGenNib)(JNIEnv* env, jclass, jfloatArray xy, jfloatArray pr, j
 
 // ---- projeto em disco: diário binário + documento (objeto Kotlin NativeDoc; ver studio_pstore.hpp) ----
 #include "studio_doc_jni.hpp"
+#include "studio_gesture_jni.hpp"
