@@ -1,0 +1,369 @@
+// Edição do documento com histórico (desfazer/refazer) em C++: cada alteração é um comando que se pode desfazer, agrupável num só
+// passo. É o único sítio que muda camadas, frames e desenhos de um projeto aberto; a interface só pede operações.
+//
+// Camadas independentes: inserir, apagar, duplicar ou expor um frame mexe só na camada pedida. Uma camada nova nasce com UM frame
+// vazio e segura-o até ao fim da animação; a duração da animação é a da camada mais longa. As outras camadas nunca crescem sozinhas.
+//
+// Cada passo guarda só o que mudou: um traço acrescentado ou apagado guarda esse traço; uma mudança de estrutura (frames, camadas)
+// guarda as camadas antes e depois (pequenas) e os desenhos criados ou apagados. Os ids novos nunca se reutilizam, por isso desfazer
+// e refazer não colidem com o que veio depois.
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "studio_pstore.hpp"
+
+namespace studio::dedit {
+
+class Editor {
+public:
+    explicit Editor(pstore::Project* project, size_t maxSteps = 500) : P_(project), maxSteps_(maxSteps) {}
+
+    /** Chamado (com o id do desenho) sempre que um desenho muda, para a cache de composição o esquecer. */
+    std::function<void(int64_t)> onDrawingChanged;
+
+    // ---------- histórico ----------
+
+    bool canUndo() const { return !undo_.empty(); }
+    bool canRedo() const { return !redo_.empty(); }
+    size_t undoCount() const { return undo_.size(); }
+    size_t redoCount() const { return redo_.size(); }
+    void clearHistory() { undo_.clear(); redo_.clear(); group_.clear(); depth_ = 0; }
+
+    /** Tudo o que se fizer até ao [endGroup] correspondente é um só passo de desfazer (pode aninhar). */
+    void beginGroup() { ++depth_; }
+    void endGroup() {
+        if (depth_ == 0) return;
+        if (--depth_ == 0) flushGroup();
+    }
+
+    bool undo() {
+        if (undo_.empty()) return false;
+        Step s = std::move(undo_.back());
+        undo_.pop_back();
+        for (size_t i = s.size(); i-- > 0;) apply(s[i], /*forward=*/false);
+        redo_.push_back(std::move(s));
+        return true;
+    }
+    bool redo() {
+        if (redo_.empty()) return false;
+        Step s = std::move(redo_.back());
+        redo_.pop_back();
+        for (size_t i = 0; i < s.size(); ++i) apply(s[i], /*forward=*/true);
+        undo_.push_back(std::move(s));
+        return true;
+    }
+
+    // ---------- traços ----------
+
+    /** Acrescenta um traço no fim do desenho. false se o desenho não existe. */
+    bool addStroke(int64_t drawingId, pdoc::Stroke s) {
+        auto d = P_->doc.drawings.find(drawingId);
+        if (d == P_->doc.drawings.end()) return false;
+        Change c;
+        c.kind = Change::StrokeDelta;
+        c.drawing = drawingId;
+        c.added = true;
+        c.items.emplace_back(d->second.strokes.size(), s);
+        d->second.strokes.push_back(std::move(s));
+        touch(drawingId);
+        record(std::move(c));
+        return true;
+    }
+
+    /** Apaga os traços com estes índices (de um desenho). */
+    bool removeStrokes(int64_t drawingId, std::vector<size_t> indices) {
+        auto d = P_->doc.drawings.find(drawingId);
+        if (d == P_->doc.drawings.end()) return false;
+        std::sort(indices.begin(), indices.end());
+        indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+        Change c;
+        c.kind = Change::StrokeDelta;
+        c.drawing = drawingId;
+        c.added = false;
+        auto& v = d->second.strokes;
+        for (size_t i : indices) if (i < v.size()) c.items.emplace_back(i, v[i]);
+        if (c.items.empty()) return false;
+        for (size_t k = c.items.size(); k-- > 0;) v.erase(v.begin() + static_cast<std::ptrdiff_t>(c.items[k].first));
+        touch(drawingId);
+        record(std::move(c));
+        return true;
+    }
+
+    /** Apaga todos os traços do desenho (limpar o frame). */
+    bool clearDrawing(int64_t drawingId) {
+        auto d = P_->doc.drawings.find(drawingId);
+        if (d == P_->doc.drawings.end() || d->second.strokes.empty()) return false;
+        std::vector<size_t> all(d->second.strokes.size());
+        for (size_t i = 0; i < all.size(); ++i) all[i] = i;
+        return removeStrokes(drawingId, all);
+    }
+
+    // ---------- frames (sempre de UMA camada) ----------
+
+    /** Insere um frame vazio na camada, na posição [at] (0..frames.size()). Devolve o id do desenho novo, ou -1. */
+    int64_t insertFrame(size_t layer, size_t at) {
+        if (layer >= P_->doc.layers.size()) return -1;
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[layer];
+        at = std::min(at, l.frames.size());
+        const int64_t id = P_->doc.nextId++;
+        pdoc::Drawing nd;
+        nd.id = id;
+        P_->doc.drawings[id] = std::move(nd);
+        l.frames.insert(l.frames.begin() + static_cast<std::ptrdiff_t>(at), id);
+        l.drawingIds.push_back(id);
+        finishStructure(std::move(before), {id});
+        return id;
+    }
+
+    /** Duplica o frame [at] numa cópia independente, logo a seguir. Devolve o id do desenho novo, ou -1 se o frame está vazio/não existe. */
+    int64_t duplicateFrame(size_t layer, size_t at) {
+        if (layer >= P_->doc.layers.size()) return -1;
+        pdoc::Layer& l0 = P_->doc.layers[layer];
+        if (at >= l0.frames.size() || l0.frames[at] < 0) return -1;
+        auto src = P_->doc.drawings.find(l0.frames[at]);
+        if (src == P_->doc.drawings.end()) return -1;
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[layer];
+        const int64_t id = P_->doc.nextId++;
+        pdoc::Drawing nd = P_->doc.drawings[l.frames[at]];
+        nd.id = id;
+        P_->doc.drawings[id] = std::move(nd);
+        l.frames.insert(l.frames.begin() + static_cast<std::ptrdiff_t>(at + 1), id);
+        l.drawingIds.push_back(id);
+        finishStructure(std::move(before), {id});
+        return id;
+    }
+
+    /** Alarga a exposição: acrescenta, a seguir ao frame [at], mais uma vez o MESMO desenho (editar um altera o outro). */
+    bool exposeFrame(size_t layer, size_t at) {
+        if (layer >= P_->doc.layers.size()) return false;
+        if (at >= P_->doc.layers[layer].frames.size()) return false;
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[layer];
+        l.frames.insert(l.frames.begin() + static_cast<std::ptrdiff_t>(at + 1), l.frames[at]);
+        finishStructure(std::move(before), {});
+        return true;
+    }
+
+    /** Tira o frame [at] da camada. Um desenho que deixa de aparecer na camada é apagado. A camada fica com pelo menos 1 frame. */
+    bool removeFrame(size_t layer, size_t at) {
+        if (layer >= P_->doc.layers.size()) return false;
+        pdoc::Layer& l0 = P_->doc.layers[layer];
+        if (at >= l0.frames.size() || l0.frames.size() <= 1) return false;
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[layer];
+        const int64_t gone = l.frames[at];
+        l.frames.erase(l.frames.begin() + static_cast<std::ptrdiff_t>(at));
+        std::vector<int64_t> touched;
+        if (gone >= 0 && std::find(l.frames.begin(), l.frames.end(), gone) == l.frames.end()) {
+            P_->doc.drawings.erase(gone);
+            l.drawingIds.erase(std::remove(l.drawingIds.begin(), l.drawingIds.end(), gone), l.drawingIds.end());
+            touched.push_back(gone);
+        }
+        finishStructure(std::move(before), touched);
+        return true;
+    }
+
+    /** Move o frame [from] da camada para a posição [to] (depois de tirado). */
+    bool moveFrame(size_t layer, size_t from, size_t to) {
+        if (layer >= P_->doc.layers.size()) return false;
+        pdoc::Layer& l0 = P_->doc.layers[layer];
+        if (from >= l0.frames.size() || to >= l0.frames.size() || from == to) return false;
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[layer];
+        const int64_t v = l.frames[from];
+        l.frames.erase(l.frames.begin() + static_cast<std::ptrdiff_t>(from));
+        l.frames.insert(l.frames.begin() + static_cast<std::ptrdiff_t>(to), v);
+        finishStructure(std::move(before), {});
+        return true;
+    }
+
+    // ---------- camadas ----------
+
+    /** Camada nova na posição [index] (de baixo para cima), com UM frame vazio que se segura até ao fim. Devolve o id da camada, ou -1. */
+    int64_t addLayer(size_t index, const std::string& name, int32_t kind = 0) {
+        Snap before = snap();
+        index = std::min(index, P_->doc.layers.size());
+        pdoc::Layer l;
+        l.id = P_->doc.nextId++;
+        l.name = name;
+        l.kind = kind;
+        l.tail = pdoc::TailHold;
+        const int64_t did = P_->doc.nextId++;
+        pdoc::Drawing nd;
+        nd.id = did;
+        P_->doc.drawings[did] = std::move(nd);
+        l.frames = {did};
+        l.drawingIds = {did};
+        const int64_t lid = l.id;
+        P_->doc.layers.insert(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(index), std::move(l));
+        finishStructure(std::move(before), {did});
+        return lid;
+    }
+
+    bool removeLayer(size_t index) {
+        if (index >= P_->doc.layers.size() || P_->doc.layers.size() <= 1) return false;
+        Snap before = snap();
+        std::vector<int64_t> touched;
+        for (int64_t d : P_->doc.layers[index].drawingIds) { P_->doc.drawings.erase(d); touched.push_back(d); }
+        P_->doc.layers.erase(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(index));
+        finishStructure(std::move(before), touched);
+        return true;
+    }
+
+    bool moveLayer(size_t from, size_t to) {
+        const size_t n = P_->doc.layers.size();
+        if (from >= n || to >= n || from == to) return false;
+        Snap before = snap();
+        pdoc::Layer l = std::move(P_->doc.layers[from]);
+        P_->doc.layers.erase(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(from));
+        P_->doc.layers.insert(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(to), std::move(l));
+        finishStructure(std::move(before), {});
+        return true;
+    }
+
+    /** Muda propriedades da camada; só se aplica o que vier preenchido. */
+    struct Props {
+        const std::string* name = nullptr;
+        const int32_t* opacity = nullptr;
+        const bool* visible = nullptr;
+        const int32_t* tail = nullptr;
+    };
+    bool setLayerProps(size_t index, const Props& p) {
+        if (index >= P_->doc.layers.size()) return false;
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[index];
+        if (p.name) l.name = *p.name;
+        if (p.opacity) l.opacity = std::max<int32_t>(0, std::min<int32_t>(100, *p.opacity));
+        if (p.visible) l.visible = *p.visible;
+        if (p.tail) l.tail = std::max<int32_t>(0, std::min<int32_t>(2, *p.tail));
+        finishStructure(std::move(before), {});
+        return true;
+    }
+
+    /** Duração fixa da animação (0 = a da camada mais longa). */
+    bool setSceneLength(int32_t n) {
+        Snap before = snap();
+        P_->doc.sceneLength = std::max<int32_t>(0, n);
+        finishStructure(std::move(before), {});
+        return true;
+    }
+
+private:
+    struct Snap {
+        std::vector<pdoc::Layer> layers;
+        int32_t sceneLength = 0;
+        std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawings;  // só os desenhos que a operação vai tocar
+    };
+    struct Change {
+        enum Kind { StrokeDelta, Structure } kind = StrokeDelta;
+        // traços
+        int64_t drawing = -1;
+        bool added = true;
+        std::vector<std::pair<size_t, pdoc::Stroke>> items;
+        // estrutura
+        std::vector<pdoc::Layer> layersBefore, layersAfter;
+        int32_t sceneBefore = 0, sceneAfter = 0;
+        std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawingsBefore, drawingsAfter;  // nulo = não existia
+    };
+    using Step = std::vector<Change>;
+
+    /** Foto das camadas (pequenas) antes de uma operação de estrutura; os desenhos tocados juntam-se depois, em finishStructure. */
+    Snap snap() {
+        Snap s;
+        s.layers = P_->doc.layers;
+        s.sceneLength = P_->doc.sceneLength;
+        // Guarda uma cópia de todos os desenhos que as camadas referem só se forem apagados; copia-se aqui os que existem hoje
+        // por id para poder restaurar os que a operação apagar.
+        for (const pdoc::Layer& l : s.layers)
+            for (int64_t id : l.drawingIds) {
+                auto d = P_->doc.drawings.find(id);
+                if (d != P_->doc.drawings.end()) s.drawings[id] = std::make_unique<pdoc::Drawing>(d->second);
+            }
+        return s;
+    }
+
+    void finishStructure(Snap before, const std::vector<int64_t>& touchedIds) {
+        Change c;
+        c.kind = Change::Structure;
+        c.layersBefore = std::move(before.layers);
+        c.layersAfter = P_->doc.layers;
+        c.sceneBefore = before.sceneLength;
+        c.sceneAfter = P_->doc.sceneLength;
+        // Só guarda o que mudou de facto: desenhos que existiam e já não existem (antes), e os que não existiam e agora existem (depois).
+        for (auto& kv : before.drawings)
+            if (P_->doc.drawings.find(kv.first) == P_->doc.drawings.end()) c.drawingsBefore[kv.first] = std::move(kv.second);
+        for (int64_t id : touchedIds) {
+            auto d = P_->doc.drawings.find(id);
+            if (d != P_->doc.drawings.end() && c.drawingsBefore.find(id) == c.drawingsBefore.end()) {
+                c.drawingsBefore[id] = nullptr;
+                c.drawingsAfter[id] = std::make_unique<pdoc::Drawing>(d->second);
+            }
+        }
+        for (const auto& kv : c.drawingsBefore) touch(kv.first);
+        for (const auto& kv : c.drawingsAfter) touch(kv.first);
+        record(std::move(c));
+    }
+
+    void touch(int64_t id) {
+        P_->touchDrawing(id);
+        if (onDrawingChanged) onDrawingChanged(id);
+    }
+
+    void record(Change c) {
+        group_.push_back(std::move(c));
+        if (depth_ == 0) flushGroup();
+    }
+    void flushGroup() {
+        if (group_.empty()) return;
+        undo_.push_back(std::move(group_));
+        group_.clear();
+        redo_.clear();
+        while (undo_.size() > maxSteps_) undo_.erase(undo_.begin());
+    }
+
+    void setDrawing(int64_t id, const std::unique_ptr<pdoc::Drawing>& d) {
+        if (d) P_->doc.drawings[id] = *d; else P_->doc.drawings.erase(id);
+        touch(id);
+    }
+
+    void apply(Change& c, bool forward) {
+        if (c.kind == Change::StrokeDelta) {
+            auto d = P_->doc.drawings.find(c.drawing);
+            if (d == P_->doc.drawings.end()) return;
+            auto& v = d->second.strokes;
+            const bool insert = c.added == forward;  // acrescentar ao refazer um "acrescentado"; ao desfazer um "apagado"
+            if (insert) {
+                for (auto& it : c.items) v.insert(v.begin() + static_cast<std::ptrdiff_t>(std::min(it.first, v.size())), it.second);
+            } else {
+                for (size_t k = c.items.size(); k-- > 0;) if (c.items[k].first < v.size()) v.erase(v.begin() + static_cast<std::ptrdiff_t>(c.items[k].first));
+            }
+            touch(c.drawing);
+            return;
+        }
+        P_->doc.layers = forward ? c.layersAfter : c.layersBefore;
+        P_->doc.sceneLength = forward ? c.sceneAfter : c.sceneBefore;
+        // desenhos: ao ir para a frente, os "depois" aparecem e os que só existiam "antes" desaparecem; ao voltar, o contrário
+        for (auto& kv : c.drawingsBefore) {
+            const bool existsAfter = c.drawingsAfter.find(kv.first) != c.drawingsAfter.end();
+            if (forward) { if (!existsAfter) { P_->doc.drawings.erase(kv.first); touch(kv.first); } else setDrawing(kv.first, c.drawingsAfter[kv.first]); }
+            else setDrawing(kv.first, kv.second);
+        }
+    }
+
+    pstore::Project* P_;
+    size_t maxSteps_;
+    std::vector<Step> undo_, redo_;
+    Step group_;
+    int depth_ = 0;
+};
+
+}  // namespace studio::dedit

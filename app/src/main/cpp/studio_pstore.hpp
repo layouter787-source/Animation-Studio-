@@ -189,6 +189,8 @@ public:
         building_ = pdoc::Drawing{};
         inDrawing_ = false;
     }
+    /** O desenho foi alterado diretamente em [doc] (pelo editor de histórico): a próxima gravação volta a codificá-lo. */
+    void touchDrawing(int64_t id) { sv_.markDrawing(id); }
     /** Mantém só estes desenhos (os outros foram apagados pelo editor). */
     void keepDrawings(const std::vector<int64_t>& ids) {
         const std::set<int64_t> keep(ids.begin(), ids.end());
