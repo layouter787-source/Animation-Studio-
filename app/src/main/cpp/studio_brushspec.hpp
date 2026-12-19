@@ -21,6 +21,8 @@ struct StrokeInfo {
     bool erase = false;
     int mode = 0;               // 0 normal, 1 dentro, 2 por trás
     const char* brush = "";     // id do catálogo; vazio = traço contínuo
+    bool hasSeed = false;       // semente fixada pelo documento (traço movido): usa [seed] em vez do primeiro ponto
+    int seed = 0;
 };
 
 /** Semente estável do traço: decide variante das cerdas, ruído do lápis e opacidade de cada linha. */
@@ -44,7 +46,7 @@ inline bool make(const StrokeInfo& s, const std::vector<stroke::Pt>& pts, bool t
     S.width = s.width;
     S.hardness = std::min(1.f, std::max(0.f, s.hardness));
     S.endTaper = -1.f;
-    S.seed = seedOf(pts);
+    S.seed = s.hasSeed ? s.seed : seedOf(pts);
     S.eraserBleed = 1.f;
     if (p && p->proc >= 0) {  // carimbo procedural: espalhado ao longo do traço, pinta sempre com a cor escolhida
         S.kind = stroke::STAMPS;
@@ -103,3 +105,4 @@ inline bool make(const StrokeInfo& s, const std::vector<stroke::Pt>& pts, bool t
 }
 
 }  // namespace studio::brushspec
+

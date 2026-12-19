@@ -15,6 +15,8 @@ static pdoc::Stroke dot(float x0, float y0, float x1, float y1) {
 static bool black(canvas::Layer& L, int x, int y) { uint8_t p[4]; L.pixel(x, y, p); return p[3] > 200 && p[0] < 60; }
 static bool clear(canvas::Layer& L, int x, int y) { uint8_t p[4]; L.pixel(x, y, p); return p[3] == 0; }
 
+static const int dlasso_seedExpect = static_cast<int>(20 * 131.f) * 31 + static_cast<int>(40 * 131.f);
+
 int main() {
     const int W = 200, H = 120;
     const std::string path = "/tmp/studio_dlasso_test_" + std::to_string(::getpid()) + ".anp";
@@ -95,6 +97,58 @@ int main() {
     CHECK(ed.undo());
     CHECK(!dlasso::fillInside(ed, P, d, W, H, tri, 2, 0xFF2288FFu));
     CHECK(!dlasso::fillInside(ed, P, 999, W, H, tri, 3, 0xFF2288FFu));
+
+    // a textura do lápis não muda ao mover o traço (a semente fica fixada na original). O papel (grão) é fixo da folha e repete a
+    // cada 256 píxeis, por isso desloca-se exatamente 256 para comparar só o efeito da semente.
+    {
+        const int SW = 400, SH = 120, SHIFT = 256;
+        pstore::Project S;
+        const std::string ps = path + ".s";
+        CHECK(S.create(ps));
+        dedit::Editor es(&S);
+        es.addLayer(0, "L", 0);
+        const int64_t ds = S.doc.layers[0].frames[0];
+        pdoc::Stroke pen = dot(20, 40, 100, 52);
+        pen.brush = "pencil_hb"; pen.width = 8.f; pen.taper = 0.f;
+        es.addStroke(ds, pen);
+        canvas::Layer A(SW, SH);
+        dpaint::paintDrawing(S, ds, A);
+        auto diffAgainst = [&](canvas::Layer& B, long* ink) {
+            long diff = 0;
+            *ink = 0;
+            for (int y = 0; y < SH; ++y)
+                for (int x = 0; x + SHIFT < SW; ++x) {
+                    uint8_t pa[4], pb[4];
+                    A.pixel(x, y, pa); B.pixel(x + SHIFT, y, pb);
+                    if (pa[3]) ++*ink;
+                    for (int c = 0; c < 4; ++c) if (std::abs(pa[c] - pb[c]) > 1) { ++diff; break; }
+                }
+            return diff;
+        };
+        CHECK(dlasso::transform(es, S, ds, {0}, dlasso::Xf::translate(static_cast<float>(SHIFT), 0.f)));
+        CHECK(S.doc.drawings[ds].strokes[0].hasSeed);
+        canvas::Layer B(SW, SH);
+        dpaint::paintDrawing(S, ds, B);
+        long ink = 0;
+        CHECK(diffAgainst(B, &ink) == 0);  // o mesmo desenho, deslocado
+        CHECK(ink > 100);
+        // contraprova: sem a semente fixada (o comportamento antigo) a textura muda
+        S.doc.drawings[ds].strokes[0].hasSeed = false;
+        canvas::Layer C(SW, SH);
+        dpaint::paintDrawing(S, ds, C);
+        CHECK(diffAgainst(C, &ink) > 0);
+        S.doc.drawings[ds].strokes[0].hasSeed = true;
+        // gravar e reabrir mantém a semente
+        S.touchDrawing(ds);
+        CHECK(S.commit().ok);
+        S.close();
+        pstore::Project S2;
+        CHECK(S2.open(ps));
+        const pdoc::Stroke& r = S2.doc.drawings[S2.doc.layers[0].frames[0]].strokes[0];
+        CHECK(r.hasSeed && r.seed == dlasso_seedExpect);
+        S2.close();
+        std::remove(ps.c_str()); std::remove((ps + ".info").c_str());
+    }
 
     // gravar e reabrir: o movimento fica
     CHECK(dlasso::transform(ed, P, d, sel, dlasso::Xf::translate(0.f, 40.f)));

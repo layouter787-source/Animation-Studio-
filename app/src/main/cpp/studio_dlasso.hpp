@@ -5,8 +5,8 @@
 // cruza deixa buracos). Só traços de tinta: os preenchimentos do balde e as imagens ficam onde estão.
 //
 // Transformar: a matriz atua nos pontos; a largura do traço escala com a raiz do |determinante| (escala média). O traço mantém o
-// seu lugar na ordem de pintura. Pincéis de cerdas e de lápis variam com o primeiro ponto do traço, por isso a textura de um traço
-// movido muda um pouco; o contorno e a cor não.
+// seu lugar na ordem de pintura. A textura dos pincéis de cerdas, lápis e carimbos vem de uma semente que, ao mover o traço, fica
+// fixada na original (Stroke::seed), por isso o aspeto não muda.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -90,11 +90,18 @@ inline bool transform(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, 
     for (size_t i : idx) {
         if (i >= d->second.strokes.size() || !isInk(d->second.strokes[i])) continue;
         pdoc::Stroke s = d->second.strokes[i];
+        if (!s.hasSeed && !s.brush.empty()) {
+            std::vector<stroke::Pt> first(1);
+            first[0].x = s.pts[0].x; first[0].y = s.pts[0].y;
+            s.seed = brushspec::seedOf(first);
+            s.hasSeed = true;
+        }
         for (pdoc::Pt& p : s.pts) {
             const float x = p.x, y = p.y;
             p.x = m.a * x + m.c * y + m.tx;
             p.y = m.b * x + m.d * y + m.ty;
         }
+        // A textura (cerdas, lápis, carimbos) vem da semente: fixa a original antes de mexer nos pontos.
         s.width = std::max(0.1f, s.width * (k > 0.f ? k : 1.f));
         repl.emplace_back(i, std::move(s));
     }

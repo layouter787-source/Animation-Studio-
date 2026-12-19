@@ -36,6 +36,10 @@ struct Stroke {
     std::string brush;         // id do catálogo; vazio = traço contínuo
     int64_t fillBlob = -1;     // preenchimento (id de Blob), -1 = nenhum
     int64_t imageBlob = -1;    // imagem (id de Blob), -1 = nenhuma
+    // Semente do aspeto (cerdas, lápis, carimbos). Por defeito sai do primeiro ponto; um traço movido fixa a original aqui, para
+    // a textura não mudar. Gravada num bloco opcional no fim do registo do desenho (ficheiros antigos não o têm).
+    bool hasSeed = false;
+    int32_t seed = 0;
 };
 
 struct Drawing {
@@ -200,6 +204,8 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     return in.ok();
 }
 
+constexpr uint32_t kSeedMagic = 0x53454544u;  // "SEED"
+
 inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
     Out o;
     o.i64(d.id);
@@ -214,6 +220,15 @@ inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
         o.i64(s.imageBlob);
         o.u32(static_cast<uint32_t>(s.pts.size()));
         for (const Pt& p : s.pts) { o.f32(p.x); o.f32(p.y); o.f32(p.p); o.f32(p.t); }
+    }
+    // Bloco opcional: sementes fixadas. Quem não o conhece (versões antigas) ignora os bytes a mais.
+    uint32_t nseed = 0;
+    for (const Stroke& s : d.strokes) if (s.hasSeed) ++nseed;
+    if (nseed > 0) {
+        o.u32(kSeedMagic);
+        o.u32(nseed);
+        for (size_t i = 0; i < d.strokes.size(); ++i)
+            if (d.strokes[i].hasSeed) { o.u32(static_cast<uint32_t>(i)); o.i32(d.strokes[i].seed); }
     }
     return o.b;
 }
@@ -235,6 +250,16 @@ inline bool decodeDrawing(const std::vector<uint8_t>& v, Drawing* d) {
         s.pts.reserve(np);
         for (uint32_t k = 0; k < np && in.ok(); ++k) { Pt p; p.x = in.f32(); p.y = in.f32(); p.p = in.f32(); p.t = in.f32(); s.pts.push_back(p); }
         d->strokes.push_back(std::move(s));
+    }
+    if (in.ok() && in.left() >= 8) {
+        if (in.u32() == kSeedMagic) {
+            const uint32_t nseed = in.count(8);
+            for (uint32_t i = 0; i < nseed && in.ok(); ++i) {
+                const uint32_t idx = in.u32();
+                const int32_t seed = in.i32();
+                if (in.ok() && idx < d->strokes.size()) { d->strokes[idx].hasSeed = true; d->strokes[idx].seed = seed; }
+            }
+        }
     }
     return in.ok();
 }

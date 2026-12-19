@@ -222,6 +222,34 @@ int main() {
         pdoc::Drawing t;
         CHECK(!pdoc::decodeDrawing(huge, &t));
     }
+    // semente do aspeto: bloco opcional no fim do registo do desenho
+    {
+        pdoc::Drawing d = sample().drawings.at(10);
+        const std::vector<uint8_t> old = pdoc::encodeDrawing(d);       // sem sementes: formato antigo, sem bloco
+        pdoc::Drawing back;
+        CHECK(pdoc::decodeDrawing(old, &back) && !back.strokes[0].hasSeed);
+        d.strokes[0].hasSeed = true;
+        d.strokes[0].seed = -12345;
+        const std::vector<uint8_t> enc = pdoc::encodeDrawing(d);
+        CHECK(enc.size() == old.size() + 4 + 4 + 8);
+        CHECK(std::equal(old.begin(), old.end(), enc.begin()));         // o início é idêntico: versões antigas leem igual e ignoram o resto
+        pdoc::Drawing t;
+        CHECK(pdoc::decodeDrawing(enc, &t));
+        CHECK(t.strokes[0].hasSeed && t.strokes[0].seed == -12345);
+        for (size_t i = 1; i < t.strokes.size(); ++i) CHECK(!t.strokes[i].hasSeed);
+        CHECK(pdoc::encodeDrawing(t) == enc);
+        // bloco cortado a meio ou com índice fora: não rebenta e não inventa sementes
+        for (size_t cut = old.size() + 1; cut < enc.size(); ++cut) {
+            std::vector<uint8_t> part(enc.begin(), enc.begin() + static_cast<std::ptrdiff_t>(cut));
+            pdoc::Drawing u;
+            pdoc::decodeDrawing(part, &u);
+        }
+        std::vector<uint8_t> bad = enc;
+        bad[old.size() + 8] = 0xFF;  // índice do traço absurdo
+        pdoc::Drawing u;
+        CHECK(pdoc::decodeDrawing(bad, &u));
+        for (const auto& s : u.strokes) CHECK(!s.hasSeed);
+    }
     std::remove(path.c_str());
     if (fails) { std::printf("%d falhas\n", fails); return 1; }
     std::printf("studio_pdoc_test OK\n");

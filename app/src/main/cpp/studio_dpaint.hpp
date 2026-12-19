@@ -56,6 +56,7 @@ inline bool inkItem(const pdoc::Stroke& s, bool taperEnds, Item* out) {
     brushspec::StrokeInfo info;
     info.colorArgb = s.color; info.width = s.width; info.taper = s.taper; info.hardness = s.hardness;
     info.erase = s.erase; info.mode = s.mode; info.brush = s.brush.c_str();
+    info.hasSeed = s.hasSeed; info.seed = s.seed;
     stroke::Spec S;
     if (!brushspec::make(info, pts, taperEnds, false, &S)) return false;
     render::Element& e = out->el;
