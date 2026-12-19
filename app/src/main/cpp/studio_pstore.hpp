@@ -156,6 +156,14 @@ public:
     bool addStroke(const StrokeIn& in) {
         if (!inDrawing_) return false;
         pdoc::Stroke s;
+        makeStroke(in, &s);
+        building_.strokes.push_back(std::move(s));
+        return true;
+    }
+    /** Converte um traço de fora no formato do documento (preenchimentos e imagens vão para blobs). Não toca no documento. */
+    void makeStroke(const StrokeIn& in, pdoc::Stroke* out) {
+        pdoc::Stroke& s = *out;
+        s = pdoc::Stroke{};
         s.color = in.color; s.width = in.width; s.taper = in.taper; s.hardness = in.hardness;
         s.erase = in.erase; s.mode = in.mode; s.brush = in.brush;
         s.pts.resize(in.n);
@@ -179,8 +187,6 @@ public:
             im.png.assign(in.png, in.png + in.pngLen);
             s.imageBlob = static_cast<int64_t>(stageBlob(pimport::encodeImage(im)));
         }
-        building_.strokes.push_back(std::move(s));
-        return true;
     }
     void endDrawing() {
         if (!inDrawing_) return;

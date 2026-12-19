@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "studio_dedit.hpp"
 #include "studio_dpaint.hpp"
 #include "studio_pstore.hpp"
 
@@ -21,6 +22,8 @@ jlong gDocNext = 1;
 std::unordered_map<jlong, std::unique_ptr<studio::dpaint::DocRenderer>> gDocRend;
 /** Desenho que está a ser entregue (para a cache o esquecer quando acaba). */
 std::unordered_map<jlong, int64_t> gDocOpenDrawing;
+/** Editor com histórico de cada projeto aberto (criado no primeiro pedido; ver studio_dedit_jni.hpp). */
+std::unordered_map<jlong, std::unique_ptr<studio::dedit::Editor>> gDocEdit;
 std::string gDocErr;
 
 studio::pstore::Project* docOf(jlong h) {
@@ -142,6 +145,7 @@ DFN(void, nClose)(JNIEnv*, jclass, jlong h) {
     std::lock_guard<std::mutex> g(gDocMutex);
     auto it = gDocs.find(h);
     gDocRend.erase(h);
+    gDocEdit.erase(h);
     gDocOpenDrawing.erase(h);
     if (it != gDocs.end()) { it->second->close(); gDocs.erase(it); }
 }
@@ -364,48 +368,63 @@ DFN(void, nBeginDrawing)(JNIEnv*, jclass, jlong h, jlong id) {
         if (r != gDocRend.end()) r->second->drawingChanged(id);
     }
 }
-DFN(jboolean, nAddStroke)(JNIEnv* env, jclass, jlong h, jint color, jfloat width, jfloat taper, jfloat hardness, jboolean erase, jint mode,
-                          jstring brush, jfloatArray xy, jfloatArray pressure, jfloatArray time, jintArray fill, jbyteArray png, jfloatArray img) {
-    if (xy == nullptr) return JNI_FALSE;
+/** Um traço vindo do Kotlin, com os dados guardados (a StrokeIn aponta para eles). */
+struct DocStrokeArgs {
+    std::vector<float> xy, p, t, img;
+    std::vector<int32_t> fill;
+    std::vector<uint8_t> png;
+    studio::pstore::StrokeIn in;
+    bool ok = false;
+};
+void docParseStroke(JNIEnv* env, DocStrokeArgs* a, jint color, jfloat width, jfloat taper, jfloat hardness, jboolean erase, jint mode,
+                    jstring brush, jfloatArray xy, jfloatArray pressure, jfloatArray time, jintArray fill, jbyteArray png, jfloatArray img) {
+    if (xy == nullptr) return;
     const jsize n2 = env->GetArrayLength(xy);
     const size_t n = static_cast<size_t>(n2 / 2);
-    std::vector<float> vxy(static_cast<size_t>(n2)), vp, vt, vimg;
-    std::vector<int32_t> vfill;
-    std::vector<uint8_t> vpng;
-    if (n2 > 0) env->GetFloatArrayRegion(xy, 0, n2, vxy.data());
-    auto readF = [&](jfloatArray a, size_t want, std::vector<float>* out) {
-        if (a == nullptr || static_cast<size_t>(env->GetArrayLength(a)) < want) return;
+    a->xy.resize(static_cast<size_t>(n2));
+    if (n2 > 0) env->GetFloatArrayRegion(xy, 0, n2, a->xy.data());
+    auto readF = [&](jfloatArray arr, size_t want, std::vector<float>* out) {
+        if (arr == nullptr || static_cast<size_t>(env->GetArrayLength(arr)) < want) return;
         out->resize(want);
-        if (want > 0) env->GetFloatArrayRegion(a, 0, static_cast<jsize>(want), out->data());
+        if (want > 0) env->GetFloatArrayRegion(arr, 0, static_cast<jsize>(want), out->data());
     };
-    readF(pressure, n, &vp);
-    readF(time, n, &vt);
-    readF(img, 8, &vimg);
+    readF(pressure, n, &a->p);
+    readF(time, n, &a->t);
+    readF(img, 8, &a->img);
     if (fill != nullptr) {
         const jsize m = env->GetArrayLength(fill);
-        vfill.resize(static_cast<size_t>(m));
-        if (m > 0) env->GetIntArrayRegion(fill, 0, m, reinterpret_cast<jint*>(vfill.data()));
+        a->fill.resize(static_cast<size_t>(m));
+        if (m > 0) env->GetIntArrayRegion(fill, 0, m, reinterpret_cast<jint*>(a->fill.data()));
     }
     if (png != nullptr) {
         const jsize m = env->GetArrayLength(png);
-        vpng.resize(static_cast<size_t>(m));
-        if (m > 0) env->GetByteArrayRegion(png, 0, m, reinterpret_cast<jbyte*>(vpng.data()));
+        a->png.resize(static_cast<size_t>(m));
+        if (m > 0) env->GetByteArrayRegion(png, 0, m, reinterpret_cast<jbyte*>(a->png.data()));
     }
-    studio::pstore::StrokeIn s;
+    studio::pstore::StrokeIn& s = a->in;
     s.color = static_cast<uint32_t>(color);
     s.width = width; s.taper = taper; s.hardness = hardness;
     s.erase = erase != JNI_FALSE;
     s.mode = mode;
     s.brush = docUtf8(env, brush);
-    s.xy = vxy.data();
+    s.xy = a->xy.data();
     s.n = n;
-    s.pressure = vp.empty() ? nullptr : vp.data();
-    s.time = vt.empty() ? nullptr : vt.data();
-    s.fill = vfill.empty() ? nullptr : vfill.data();
-    s.fillLen = vfill.size();
-    s.png = vpng.empty() ? nullptr : vpng.data();
-    s.pngLen = vpng.size();
-    s.img = vimg.empty() ? nullptr : vimg.data();
+    s.pressure = a->p.empty() ? nullptr : a->p.data();
+    s.time = a->t.empty() ? nullptr : a->t.data();
+    s.fill = a->fill.empty() ? nullptr : a->fill.data();
+    s.fillLen = a->fill.size();
+    s.png = a->png.empty() ? nullptr : a->png.data();
+    s.pngLen = a->png.size();
+    s.img = a->img.empty() ? nullptr : a->img.data();
+    a->ok = true;
+}
+
+DFN(jboolean, nAddStroke)(JNIEnv* env, jclass, jlong h, jint color, jfloat width, jfloat taper, jfloat hardness, jboolean erase, jint mode,
+                          jstring brush, jfloatArray xy, jfloatArray pressure, jfloatArray time, jintArray fill, jbyteArray png, jfloatArray img) {
+    DocStrokeArgs a;
+    docParseStroke(env, &a, color, width, taper, hardness, erase, mode, brush, xy, pressure, time, fill, png, img);
+    if (!a.ok) return JNI_FALSE;
+    const studio::pstore::StrokeIn& s = a.in;
     std::lock_guard<std::mutex> g(gDocMutex);
     studio::pstore::Project* p = docOf(h);
     return p && p->addStroke(s) ? JNI_TRUE : JNI_FALSE;
@@ -432,6 +451,7 @@ DFN(void, nKeepDrawings)(JNIEnv* env, jclass, jlong h, jlongArray ids) {
     if (studio::pstore::Project* p = docOf(h)) {
         p->keepDrawings(keep);
         gDocRend.erase(h);  // desenhos apagados: a cache recomeça
+        gDocEdit.erase(h);  // o histórico refere desenhos que já não existem
     }
 }
 /**
