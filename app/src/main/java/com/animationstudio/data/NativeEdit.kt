@@ -71,6 +71,16 @@ object NativeEdit {
     @JvmStatic external fun nStrokeBounds(h: Long, drawing: Long, indices: IntArray): FloatArray?
     /** Move/roda/escala os traços: x' = a·x + c·y + tx ; y' = b·x + d·y + ty. Uma só ação de desfazer. */
     @JvmStatic external fun nTransformStrokes(h: Long, drawing: Long, indices: IntArray, a: Float, b: Float, c: Float, d: Float, tx: Float, ty: Float): Boolean
+    /** Valores de `kinds` da borracha de traço inteiro. */
+    const val ERASE_INK = 1
+    const val ERASE_FILL = 2
+    const val ERASE_BOTH = 3
+
+    /**
+     * Borracha de traço inteiro: apaga o que o caminho do dedo [xy] (pares x,y) toca, com a borracha de raio [radius]; [kinds] escolhe
+     * tinta, preenchimentos ou ambos. Traços de apagar e linhas de fecho de falhas ficam de fora. Um só passo de desfazer; devolve quantos saíram.
+     */
+    @JvmStatic external fun nEraseWhole(h: Long, drawing: Long, xy: FloatArray, radius: Float, kinds: Int): Int
     /** Preenche o interior do laço com [argb], sobre a folha de [w] x [height]. */
     @JvmStatic external fun nLassoFill(h: Long, drawing: Long, w: Int, height: Int, poly: FloatArray, argb: Int): Boolean
 }

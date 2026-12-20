@@ -78,4 +78,21 @@ class StudioDocTest {
         assertNotNull(d.meta())
         d.close()
     }
+
+    @Test fun wholeStrokeEraser() {
+        val d = StudioDoc.open(tmp(), true)!!
+        d.addLayer(0, "Desenho")
+        val dr = d.drawingAt(0, 0)
+        d.addStroke(dr, line(10f))
+        d.addStroke(dr, StudioDoc.StrokeIn(0xFF000000.toInt(), 6f, 0f, 1f, false, 0, "", floatArrayOf(10f, 60f, 90f, 60f)))
+        assertEquals(2, d.strokeCount(dr))
+        assertEquals("longe de tudo", 0, d.eraseWhole(dr, floatArrayOf(50f, 90f), 2f))
+        val rev = d.revision
+        assertEquals(1, d.eraseWhole(dr, floatArrayOf(50f, 55f, 50f, 65f), 2f))
+        assertTrue(d.revision > rev)
+        assertEquals(1, d.strokeCount(dr))
+        assertTrue(d.undo())
+        assertEquals(2, d.strokeCount(dr))
+        d.close()
+    }
 }

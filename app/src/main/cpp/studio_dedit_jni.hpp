@@ -4,6 +4,7 @@
 #pragma once
 #include "studio_dfill.hpp"
 #include "studio_dlasso.hpp"
+#include "studio_derase.hpp"
 #include "studio_doc_jni.hpp"
 
 #define EFN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_animationstudio_data_NativeEdit_##name
@@ -261,4 +262,14 @@ EFN(jboolean, nLassoFill)(JNIEnv* env, jclass, jlong h, jlong drawing, jint w, j
     studio::dedit::Editor* e = editOf(h);
     studio::pstore::Project* p = docOf(h);
     return e && p && studio::dlasso::fillInside(*e, *p, drawing, w, hgt, pl.data(), pl.size() / 2, static_cast<uint32_t>(argb)) ? JNI_TRUE : JNI_FALSE;
+}
+
+/** Borracha de traço inteiro: apaga o que o caminho do dedo [xy] (pares x,y) apanha, com [radius]; [kinds] 1 tinta, 2 preenchimentos, 3 ambos. Devolve quantos. */
+EFN(jint, nEraseWhole)(JNIEnv* env, jclass, jlong h, jlong drawing, jfloatArray xy, jfloat radius, jint kinds) {
+    const std::vector<float> pl = lassoFloats(env, xy);
+    std::lock_guard<std::mutex> g(gDocMutex);
+    studio::dedit::Editor* e = editOf(h);
+    studio::pstore::Project* p = docOf(h);
+    if (!e || !p || pl.size() < 2) return 0;
+    return studio::derase::eraseWhole(*e, *p, drawing, pl.data(), pl.size() / 2, radius, kinds < 1 ? 3 : kinds);
 }

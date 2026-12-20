@@ -120,6 +120,10 @@ class StudioDoc private constructor(private val h: Long, val file: File) {
     fun lassoFill(drawing: Long, w: Int, height: Int, poly: FloatArray, argb: Int): Boolean =
         synchronized(lock) { !closed && changed(NativeEdit.nLassoFill(h, drawing, w, height, poly, argb)) }
 
+    /** Borracha de traço inteiro: devolve quantos traços saíram (ver [NativeEdit.nEraseWhole]). */
+    fun eraseWhole(drawing: Long, xy: FloatArray, radius: Float, kinds: Int = NativeEdit.ERASE_BOTH): Int =
+        synchronized(lock) { if (closed) 0 else NativeEdit.nEraseWhole(h, drawing, xy, radius, kinds).also { changed(it > 0) } }
+
     // ---- imagem ----
     /** Compõe o frame [frame] em [out] (w*height ARGB opaco). */
     fun render(frame: Int, w: Int, height: Int, out: IntArray): Boolean =
