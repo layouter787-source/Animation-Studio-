@@ -11,6 +11,8 @@
 // studio_dpaint.hpp), por isso o núcleo testa-se sem pincéis.
 #pragma once
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -54,17 +56,41 @@ public:
         if (it != map_.end()) { bytes_ -= it->second.bytes; map_.erase(it); }
         auto layer = std::make_shared<canvas::Layer>(w, h);
         if (paint) paint(id, *layer);
-        ++painted_;
-        layer->clearDirty();
-        Entry e;
-        e.layer = layer;
-        e.w = w; e.h = h;
-        e.bytes = layer->tileCount() * sizeof(canvas::Tile);
-        e.used = ++tick_;
-        bytes_ += e.bytes;
-        map_[id] = std::move(e);
-        evict(id);
-        return layer;
+        return insert(id, w, h, std::move(layer));
+    }
+
+    /**
+     * Pinta em paralelo os desenhos de [ids] que ainda não estão em cache (cada thread pinta o seu, sem partilhar nada que se escreva:
+     * o documento só é lido) e guarda-os. Com menos de dois em falta não faz nada (o [get] seguinte pinta). O resultado é igual ao de pintar um a um.
+     */
+    void prefetch(const std::vector<int64_t>& ids, int w, int h, const Painter& paint, unsigned maxThreads) {
+        if (!paint) return;
+        std::vector<int64_t> miss;
+        for (int64_t id : ids) {
+            auto it = map_.find(id);
+            if (it != map_.end() && it->second.w == w && it->second.h == h) continue;
+            if (std::find(miss.begin(), miss.end(), id) == miss.end()) miss.push_back(id);
+        }
+        if (miss.size() < 2 || maxThreads < 2) return;
+        std::vector<std::shared_ptr<canvas::Layer>> out(miss.size());
+        std::atomic<size_t> next{0};
+        auto work = [&]() {
+            for (size_t i = next.fetch_add(1); i < miss.size(); i = next.fetch_add(1)) {
+                auto layer = std::make_shared<canvas::Layer>(w, h);
+                paint(miss[i], *layer);
+                out[i] = std::move(layer);
+            }
+        };
+        const unsigned n = static_cast<unsigned>(std::min<size_t>(maxThreads, miss.size()));
+        std::vector<std::thread> pool;
+        for (unsigned t = 1; t < n; ++t) pool.emplace_back(work);
+        work();
+        for (auto& th : pool) th.join();
+        for (size_t i = 0; i < miss.size(); ++i) {
+            auto it = map_.find(miss[i]);
+            if (it != map_.end()) { bytes_ -= it->second.bytes; map_.erase(it); }
+            insert(miss[i], w, h, std::move(out[i]));
+        }
     }
 
     /**
@@ -137,6 +163,19 @@ private:
         uint64_t used = 0;
         std::deque<Step> steps;
     };
+    std::shared_ptr<const canvas::Layer> insert(int64_t id, int w, int h, std::shared_ptr<canvas::Layer> layer) {
+        ++painted_;
+        layer->clearDirty();
+        Entry e;
+        e.layer = layer;
+        e.w = w; e.h = h;
+        e.bytes = layer->tileCount() * sizeof(canvas::Tile);
+        e.used = ++tick_;
+        bytes_ += e.bytes;
+        map_[id] = std::move(e);
+        evict(id);
+        return layer;
+    }
     void reaccount(Entry& e) {
         size_t now = e.layer->tileCount() * sizeof(canvas::Tile);
         for (const Step& st : e.steps) now += st.bytes();
@@ -169,6 +208,8 @@ public:
 
     DrawingCache cache;
     uint8_t background[3] = {255, 255, 255};
+    /** Threads para pintar desenhos em falta (1 = sem paralelismo). */
+    unsigned threads = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
 
     int width() const { return w_; }
     int height() const { return h_; }
@@ -199,6 +240,15 @@ public:
     /** Compõe o frame [frame] do documento. Devolve o retângulo de píxeis que mudou desde a composição anterior
      *  (vazio se nada mudou; a folha toda na primeira vez ou se as camadas mudaram de número ou ordem). */
     Rect compose(const pdoc::Doc& doc, int64_t frame, const Painter& paint) {
+        if (threads > 1) {
+            std::vector<int64_t> want;
+            for (const pdoc::Layer& l : doc.layers) {
+                const int op = std::max(0, std::min(100, static_cast<int>(l.opacity)));
+                const int64_t d = (l.visible && op > 0) ? l.drawingAt(frame) : -1;
+                if (d >= 0) want.push_back(d);
+            }
+            cache.prefetch(want, w_, h_, paint, threads);
+        }
         std::vector<State> now(doc.layers.size());
         bool structural = prev_.size() != now.size();
         for (size_t i = 0; i < now.size(); ++i) {

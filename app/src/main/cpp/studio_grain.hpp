@@ -3,7 +3,9 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -173,11 +175,17 @@ inline std::vector<float> generate(int kind, int n = kSize) {
 
 /** Textura em cache (gerada uma só vez por tipo). */
 inline const std::vector<float>& texture(int kind) {
+    // Seguro entre threads (a composição pinta desenhos em paralelo): geração uma só vez por tipo, sob trinco.
     static std::vector<float> cache[kKinds];
-    static bool done[kKinds] = {};
+    static std::atomic<bool> done[kKinds];
+    static std::mutex mu;
     kind = std::min(kKinds - 1, std::max(0, kind));
-    if (!done[kind]) { cache[kind] = generate(kind); done[kind] = true; }
+    if (!done[kind].load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!done[kind].load(std::memory_order_relaxed)) { cache[kind] = generate(kind); done[kind].store(true, std::memory_order_release); }
+    }
     return cache[kind];
 }
 
 }  // namespace studio::grain
+
