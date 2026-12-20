@@ -129,11 +129,11 @@ inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, floa
 
 /** Toques -> cobertura à resolução da folha (a imagem do motor de toques pode ter resolução menor: amostra-se bilinear). */
 inline Cov fromDabs(const std::vector<float>& d, int kind, float hardness, float flow, float bristle, int variant, float grain,
-                    const float* tex, int W, int H) {
+                    const float* tex, int W, int H, float refSize = 0.f) {
     Cov c;
     const int n = static_cast<int>(d.size() / dabs::kStride);
     if (n <= 0) return c;
-    const dabs::Plan P = dabs::plan(d.data(), n);
+    const dabs::Plan P = dabs::plan(d.data(), n, dabs::kBudget, refSize);
     if (!P.ok) return c;
     std::vector<uint32_t> img(static_cast<size_t>(P.w) * P.h);
     dabs::render(d.data(), n, P, kind, hardness, flow, bristle, variant, grain, tex, img.data());
@@ -207,19 +207,19 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
         }
         case DABS_SOFT: {
             const std::vector<float> d = brush::dabs(xy, S.width, S.dabTaper, S.spacing);
-            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H);
+            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H, S.width);
             grainInside = true;
             break;
         }
         case DABS_BRISTLE: {
             const std::vector<float> d = brush::dabs(xy, S.width, 0.f, 0.06f);
-            cov = fromDabs(d, 1, 0.5f, 0.7f, S.bristle, S.variant, S.grain, tex, W, H);
+            cov = fromDabs(d, 1, 0.5f, 0.7f, S.bristle, S.variant, S.grain, tex, W, H, S.width);
             grainInside = true;
             break;
         }
         case DABS_PEN: {
             const std::vector<float> d = brush::penDabs(xy, S.width, S.penSpacing, S.penFade, 0.25f, S.penJitter, S.seed);
-            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H);
+            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H, S.width);
             grainInside = true;
             break;
         }
@@ -296,3 +296,4 @@ inline canvas::Rect render(canvas::Layer& L, const Spec& S, const std::vector<Pt
 }
 
 }  // namespace studio::stroke
+

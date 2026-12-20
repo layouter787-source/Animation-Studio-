@@ -234,11 +234,18 @@ inline std::vector<float> outline(const std::vector<Sample>& input, const Params
     if (P.startTaper > 0.f) startLen = std::max(minLen, arcAtTime(t0 + P.taperMs * P.startTaper) - 0.f);
     if (P.endTaper > 0.f) endLen = std::max(minLen, total - arcAtTime(t1 - P.taperMs * P.endTaper));
     // Uma ponta nunca é mais comprida do que ~8 espessuras (um traço muito rápido dava um "fio" que ocupava o traço todo,
-    // com ar de folha) nem do que 40% do traço.
+    // com ar de folha) nem de uma espessura-limite fixa.
     const float lenCap = std::max(8.f * P.width, 24.f);
-    const float cap = std::min(lenCap, total * 0.4f);
-    startLen = std::min(startLen, cap);
-    endLen = std::min(endLen, cap);
+    // O limite só depende da espessura (não do comprimento total): assim a ponta inicial de um traço em curso
+    // (live, sem ponta final) é igual à do traço acabado. Só quando as duas pontas não cabem no traço
+    // (startLen + endLen > 80%) é que se reduzem em proporção.
+    startLen = std::min(startLen, lenCap);
+    endLen = std::min(endLen, lenCap);
+    if (startLen + endLen > total * 0.8f && startLen + endLen > 0.f) {
+        const float k = total * 0.8f / (startLen + endLen);
+        startLen *= k;
+        endLen *= k;
+    }
 
     // 7. Raio em cada ponto.
     const float minR = std::max(P.minRadius, R * P.minWidthFraction);
@@ -366,3 +373,4 @@ inline std::vector<float> finish(float* st, float x, float y, float ropePx) {
 }  // namespace rope
 }  // namespace ink
 }  // namespace studio
+

@@ -31,7 +31,11 @@ struct Plan {
     bool ok = false;
 };
 
-inline Plan plan(const float* d, int n, double budget = kBudget) {
+/**
+ * Plano da imagem de toques. A grelha é fixa na folha (a origem é um múltiplo da célula e a resolução só depende do tamanho do pincel
+ * [refSize], não da caixa do traço): assim um traço que cresce não muda de escala nem de fase e a textura do traço em curso é a do final.
+ */
+inline Plan plan(const float* d, int n, double budget = kBudget, float refSize = 0.f) {
     Plan p;
     if (n <= 0) return p;
     float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f, maxSize = 0.f;
@@ -48,15 +52,15 @@ inline Plan plan(const float* d, int n, double budget = kBudget) {
     if (minX > maxX || minY > maxY) return p;
     const float bw = maxX - minX, bh = maxY - minY;
     // 1,25 píxeis por unidade para toques pequenos (um pouco mais suave, mais natural), 1 para os normais.
-    float res = maxSize < 24.f ? 1.25f : 1.f;
+    float res = (refSize > 0.f ? refSize : maxSize) < 24.f ? 1.25f : 1.f;
     res = std::min(res, static_cast<float>(kMaxSide) / std::max(bw, bh));
     if (area > 0.0) res = std::min(res, static_cast<float>(std::sqrt(budget / area)));
     res = std::max(res, 0.02f);
-    p.x0 = minX;
-    p.y0 = minY;
     p.res = res;
-    p.w = std::max(1, static_cast<int>(std::ceil(bw * res)));
-    p.h = std::max(1, static_cast<int>(std::ceil(bh * res)));
+    p.x0 = std::floor(minX * res) / res;  // alinhada à grelha da folha
+    p.y0 = std::floor(minY * res) / res;
+    p.w = std::max(1, static_cast<int>(std::ceil((maxX - p.x0) * res)));
+    p.h = std::max(1, static_cast<int>(std::ceil((maxY - p.y0) * res)));
     p.ok = true;
     return p;
 }
@@ -195,3 +199,4 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
 
 }  // namespace dabs
 }  // namespace studio
+
