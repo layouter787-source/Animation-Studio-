@@ -21,6 +21,14 @@ studio::dedit::Editor* editOf(jlong h) {
             auto r = gDocRend.find(h);
             if (r != gDocRend.end()) r->second->drawingChanged(id);
         };
+        e->onStrokesAppended = [h](int64_t id, size_t first, size_t count) {
+            auto r = gDocRend.find(h);
+            if (r != gDocRend.end()) r->second->strokesAppended(id, first, count);
+        };
+        e->onStrokesTruncated = [h](int64_t id, size_t newSize) {
+            auto r = gDocRend.find(h);
+            if (r != gDocRend.end()) r->second->strokesTruncated(id, newSize);
+        };
     }
     return e.get();
 }

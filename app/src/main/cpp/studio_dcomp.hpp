@@ -12,6 +12,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -61,9 +62,50 @@ public:
         e.bytes = layer->tileCount() * sizeof(canvas::Tile);
         e.used = ++tick_;
         bytes_ += e.bytes;
-        map_[id] = e;
+        map_[id] = std::move(e);
         evict(id);
         return layer;
+    }
+
+    /**
+     * Pinta por cima do desenho [id] em cache (traços acrescentados no fim, a partir do traço [first]): [fn] recebe a camada e o passo fica
+     * guardado (só os tiles tocados) para o desfazer poder voltar atrás sem repintar. Devolve false se o desenho não está em cache com este
+     * tamanho; [changed] fica com a zona alterada.
+     */
+    bool patch(int64_t id, int w, int h, size_t first, const std::function<void(canvas::Layer&)>& fn, Rect* changed) {
+        auto it = map_.find(id);
+        if (it == map_.end() || it->second.w != w || it->second.h != h) return false;
+        Entry& e = it->second;
+        e.used = ++tick_;
+        e.layer->clearDirty();
+        e.layer->beginStroke();
+        fn(*e.layer);
+        Step st;
+        st.first = first;
+        st.undo = e.layer->endStroke();
+        *changed = e.layer->dirty();
+        e.layer->clearDirty();
+        e.steps.push_back(std::move(st));
+        while (e.steps.size() > kMaxSteps) e.steps.pop_front();
+        reaccount(e);
+        evict(id);
+        return true;
+    }
+
+    /** Os traços do fim do desenho [id] (a partir do [newSize]) foram tirados: se o último passo guardado foi o que os pintou, desfaz-se só ele. */
+    bool unpatch(int64_t id, int w, int h, size_t newSize, Rect* changed) {
+        auto it = map_.find(id);
+        if (it == map_.end() || it->second.w != w || it->second.h != h) return false;
+        Entry& e = it->second;
+        if (e.steps.empty() || e.steps.back().first != newSize) return false;
+        e.used = ++tick_;
+        e.layer->clearDirty();
+        e.layer->apply(std::move(e.steps.back().undo));
+        e.steps.pop_back();
+        *changed = e.layer->dirty();
+        e.layer->clearDirty();
+        reaccount(e);
+        return true;
     }
 
     /** O desenho mudou (ou deixou de existir): a próxima vez pinta-se de novo. */
@@ -82,12 +124,25 @@ public:
     void setBudget(size_t b) { budget_ = b; }
 
 private:
+    static constexpr size_t kMaxSteps = 64;  // passos de pintura incremental guardados por desenho
+    struct Step {
+        size_t first = 0;  // nº de traços que o desenho tinha antes do passo
+        canvas::Layer::UndoStep undo;
+        size_t bytes() const { size_t n = 0; for (const auto& kv : undo.before) if (kv.second) n += sizeof(canvas::Tile); return n; }
+    };
     struct Entry {
         std::shared_ptr<canvas::Layer> layer;
         int w = 0, h = 0;
         size_t bytes = 0;
         uint64_t used = 0;
+        std::deque<Step> steps;
     };
+    void reaccount(Entry& e) {
+        size_t now = e.layer->tileCount() * sizeof(canvas::Tile);
+        for (const Step& st : e.steps) now += st.bytes();
+        bytes_ = bytes_ - e.bytes + now;
+        e.bytes = now;
+    }
     /** Tira o menos usado, mas só quem ninguém mais está a usar (use_count 1) e nunca o que acabou de entrar. */
     void evict(int64_t keep) {
         while (bytes_ > budget_) {
@@ -126,6 +181,21 @@ public:
     /** O desenho foi editado: sai da cache e a próxima composição refaz as zonas onde ele aparece. */
     void invalidateDrawing(int64_t id) { cache.invalidate(id); }
 
+    /** Traços acrescentados no fim do desenho [id]: se ele está em cache pinta só os novos por cima (custa o que se pinta, não o desenho todo). */
+    bool patchDrawing(int64_t id, size_t first, const std::function<void(canvas::Layer&)>& paint) {
+        Rect r;
+        if (!cache.patch(id, w_, h_, first, paint, &r)) return false;
+        pending_.add(r);
+        return true;
+    }
+    /** Traços tirados do fim do desenho [id]: devolve true se se voltou atrás só nos tiles tocados; senão o chamador invalida o desenho. */
+    bool unpatchDrawing(int64_t id, size_t newSize) {
+        Rect r;
+        if (!cache.unpatch(id, w_, h_, newSize, &r)) return false;
+        pending_.add(r);
+        return true;
+    }
+
     /** Compõe o frame [frame] do documento. Devolve o retângulo de píxeis que mudou desde a composição anterior
      *  (vazio se nada mudou; a folha toda na primeira vez ou se as camadas mudaram de número ou ordem). */
     Rect compose(const pdoc::Doc& doc, int64_t frame, const Painter& paint) {
@@ -152,6 +222,8 @@ public:
                 if (b.layer) dirty.add(bounds(*b.layer));
             }
         }
+        dirty.add(pending_);
+        pending_ = Rect{};
         for (int k = 0; k < 3; ++k) if (bg_[k] != background[k]) { dirty = Rect{0, 0, w_, h_}; break; }
         for (int k = 0; k < 3; ++k) bg_[k] = background[k];
         dirty.x0 = std::max(dirty.x0, 0); dirty.y0 = std::max(dirty.y0, 0);
@@ -206,6 +278,7 @@ private:
     int w_, h_;
     std::vector<uint8_t> px_;
     std::vector<State> prev_;
+    Rect pending_;  // zonas pintadas no sítio (patchDrawing) desde a última composição
     uint8_t bg_[3] = {255, 255, 255};
 };
 

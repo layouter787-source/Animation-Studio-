@@ -27,6 +27,11 @@ public:
 
     /** Chamado (com o id do desenho) sempre que um desenho muda, para a cache de composição o esquecer. */
     std::function<void(int64_t)> onDrawingChanged;
+    /** Traços acrescentados no fim de um desenho (id, primeiro índice, quantos): se estiver definido é chamado em vez de [onDrawingChanged]
+     *  nesses casos, para a composição só pintar o que é novo. */
+    std::function<void(int64_t, size_t, size_t)> onStrokesAppended;
+    /** Traços tirados do fim de um desenho (id, novo tamanho): a composição pode voltar atrás só no que o último acrescento pintou. */
+    std::function<void(int64_t, size_t)> onStrokesTruncated;
 
     // ---------- histórico ----------
 
@@ -72,7 +77,7 @@ public:
         c.added = true;
         c.items.emplace_back(d->second.strokes.size(), s);
         d->second.strokes.push_back(std::move(s));
-        touch(drawingId);
+        touchAppended(drawingId, d->second.strokes.size() - 1, 1);
         record(std::move(c));
         return true;
     }
@@ -90,8 +95,10 @@ public:
         auto& v = d->second.strokes;
         for (size_t i : indices) if (i < v.size()) c.items.emplace_back(i, v[i]);
         if (c.items.empty()) return false;
+        bool tail = true;
+        for (size_t k = 0; k < c.items.size(); ++k) tail = tail && c.items[k].first == v.size() - c.items.size() + k;
         for (size_t k = c.items.size(); k-- > 0;) v.erase(v.begin() + static_cast<std::ptrdiff_t>(c.items[k].first));
-        touch(drawingId);
+        if (tail) touchTruncated(drawingId, v.size()); else touch(drawingId);
         record(std::move(c));
         return true;
     }
@@ -334,6 +341,17 @@ private:
         record(std::move(c));
     }
 
+    void touchTruncated(int64_t id, size_t newSize) {
+        P_->touchDrawing(id);
+        if (onStrokesTruncated) onStrokesTruncated(id, newSize);
+        else if (onDrawingChanged) onDrawingChanged(id);
+    }
+    void touchAppended(int64_t id, size_t first, size_t count) {
+        P_->touchDrawing(id);
+        if (onStrokesAppended) onStrokesAppended(id, first, count);
+        else if (onDrawingChanged) onDrawingChanged(id);
+    }
+
     void touch(int64_t id) {
         P_->touchDrawing(id);
         if (onDrawingChanged) onDrawingChanged(id);
@@ -363,9 +381,16 @@ private:
             auto& v = d->second.strokes;
             const bool insert = c.added == forward;  // acrescentar ao refazer um "acrescentado"; ao desfazer um "apagado"
             if (insert) {
+                const size_t before = v.size();
+                bool atEnd = true;
+                for (size_t k = 0; k < c.items.size(); ++k) atEnd = atEnd && c.items[k].first == before + k;
                 for (auto& it : c.items) v.insert(v.begin() + static_cast<std::ptrdiff_t>(std::min(it.first, v.size())), it.second);
+                if (atEnd && !c.items.empty()) { touchAppended(c.drawing, before, c.items.size()); return; }
             } else {
+                bool tail = true;
+                for (size_t k = 0; k < c.items.size(); ++k) tail = tail && c.items[k].first == v.size() - c.items.size() + k;
                 for (size_t k = c.items.size(); k-- > 0;) if (c.items[k].first < v.size()) v.erase(v.begin() + static_cast<std::ptrdiff_t>(c.items[k].first));
+                if (tail) { touchTruncated(c.drawing, v.size()); return; }
             }
             touch(c.drawing);
             return;

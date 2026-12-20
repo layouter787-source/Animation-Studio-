@@ -128,6 +128,24 @@ public:
     }
     /** O desenho foi editado. */
     void drawingChanged(int64_t id) { comp_.invalidateDrawing(id); }
+    /** Os traços do fim do desenho (a partir de [newSize]) foram tirados. */
+    void strokesTruncated(int64_t id, size_t newSize) {
+        if (!comp_.unpatchDrawing(id, newSize)) comp_.invalidateDrawing(id);
+    }
+    /** Traços [first, first+count) foram acrescentados no fim do desenho: pinta só esses por cima da cache (se existir). */
+    void strokesAppended(int64_t id, size_t first, size_t count) {
+        // Com preenchimentos, o desenho pinta-os por baixo da tinta (ver paintDrawing): acrescentar não é só pintar por cima.
+        auto d = P_->doc.drawings.find(id);
+        if (d == P_->doc.drawings.end()) { comp_.invalidateDrawing(id); return; }
+        for (const pdoc::Stroke& s : d->second.strokes)
+            if (s.fillBlob >= 0) { comp_.invalidateDrawing(id); return; }
+        comp_.patchDrawing(id, first, [&](canvas::Layer& L) {
+            for (size_t i = first; i < first + count; ++i) {
+                Item it;
+                if (itemAt(*P_, id, i, true, &it)) paintItem(L, it);
+            }
+        });
+    }
     dcomp::Compositor& compositor() { return comp_; }
     const std::vector<uint8_t>& pixels() const { return comp_.pixels(); }
 
