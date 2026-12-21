@@ -169,36 +169,60 @@ inline std::vector<float> outline(const std::vector<Sample>& input, const Params
     //    curvatura contínua. A largura do filtro cresce com a espessura (um traço grosso perdoa mais) e as pontas ficam
     //    fixas (reflexão ímpar), por isso a curva não encolhe nos extremos.
     {
-        float arcRaw = 0.f;
-        for (size_t i = 1; i < N; ++i) arcRaw += len(c[i - 1], c[i]);
-        const float ds = N > 1 ? arcRaw / static_cast<float>(N - 1) : 1.f;
+        // Filtro local em comprimento de arco: cada ponto só depende dos vizinhos a menos de 3 sigmas (medidos ao longo da curva),
+        // por isso acrescentar pontos no fim não altera o que já está longe da ponta (traço em curso == traço acabado).
+        std::vector<float> cum(N, 0.f);
+        for (size_t i = 1; i < N; ++i) cum[i] = cum[i - 1] + len(c[i - 1], c[i]);
+        const float arcRaw = cum[N - 1];
         float sigma = std::min(1.f, std::max(0.f, P.smooth)) * 2.f * (1.2f + 0.3f * P.width);
         sigma = std::min(sigma, std::min(10.f, arcRaw / 8.f));
-        const int rad = static_cast<int>(std::ceil(3.f * sigma / std::max(ds, 1e-3f)));
-        if (sigma > 0.05f && rad >= 1 && N > 2) {
-            std::vector<float> w(static_cast<size_t>(rad) + 1);
-            float sum = 0.f;
-            for (int k = 0; k <= rad; ++k) {
-                const float d = static_cast<float>(k) * ds / sigma;
-                w[static_cast<size_t>(k)] = std::exp(-0.5f * d * d);
-                sum += (k == 0 ? 1.f : 2.f) * w[static_cast<size_t>(k)];
+        if (sigma > 0.05f && N > 2) {
+            const float reach = 3.f * sigma;
+            // pontos de apoio: a curva e, nos dois extremos, a reflexão ímpar (as pontas ficam fixas, a curva não encolhe)
+            struct Pt { float s, x, y; };
+            std::vector<Pt> ext;
+            ext.reserve(N + 64);
+            {
+                size_t j = 1;
+                std::vector<Pt> pre;
+                while (j < N && cum[j] <= reach) { pre.push_back({-cum[j], 2 * c[0].x - c[j].x, 2 * c[0].y - c[j].y}); ++j; }
+                if (j < N) pre.push_back({-cum[j], 2 * c[0].x - c[j].x, 2 * c[0].y - c[j].y});
+                for (size_t q = pre.size(); q-- > 0;) ext.push_back(pre[q]);
             }
-            auto at = [&](long j) -> V {
-                const long last = static_cast<long>(N) - 1;
-                if (j < 0) { const long m = std::min(-j, last); return {2 * c[0].x - c[static_cast<size_t>(m)].x, 2 * c[0].y - c[static_cast<size_t>(m)].y}; }
-                if (j > last) { const long m = std::max(0L, 2 * last - j); return {2 * c[static_cast<size_t>(last)].x - c[static_cast<size_t>(m)].x, 2 * c[static_cast<size_t>(last)].y - c[static_cast<size_t>(m)].y}; }
-                return c[static_cast<size_t>(j)];
-            };
-            std::vector<V> d = c;
-            for (size_t i = 1; i + 1 < N; ++i) {
-                float ax = 0.f, ay = 0.f;
-                for (int k = -rad; k <= rad; ++k) {
-                    const V q = at(static_cast<long>(i) + k);
-                    const float wk = w[static_cast<size_t>(std::abs(k))];
-                    ax += q.x * wk;
-                    ay += q.y * wk;
+            for (size_t i = 0; i < N; ++i) ext.push_back({cum[i], c[i].x, c[i].y});
+            {
+                const size_t last = N - 1;
+                size_t j = last;
+                while (j > 0 && cum[last] - cum[j - 1] <= reach) {
+                    --j;
+                    ext.push_back({2 * cum[last] - cum[j], 2 * c[last].x - c[j].x, 2 * c[last].y - c[j].y});
                 }
-                d[i] = {ax / sum, ay / sum};
+                if (j > 0) { --j; ext.push_back({2 * cum[last] - cum[j], 2 * c[last].x - c[j].x, 2 * c[last].y - c[j].y}); }
+            }
+            const size_t E = ext.size();
+            // peso de cada apoio: metade das distâncias aos vizinhos (regra do trapézio: amostragem não uniforme)
+            std::vector<float> dw(E);
+            for (size_t i = 0; i < E; ++i) {
+                const float l = i > 0 ? ext[i].s - ext[i - 1].s : 0.f, r = i + 1 < E ? ext[i + 1].s - ext[i].s : 0.f;
+                dw[i] = 0.5f * (l + r);
+            }
+            std::vector<V> d = c;
+            size_t base = 0;  // índice em ext do ponto c[0]
+            while (base < E && ext[base].s < 0.f) ++base;
+            size_t lo = 0, hi = 0;
+            for (size_t i = 1; i + 1 < N; ++i) {
+                const float si = cum[i];
+                const size_t at = base + i;
+                while (lo < at && ext[lo].s < si - reach) ++lo;
+                if (hi < at) hi = at;
+                while (hi + 1 < E && ext[hi + 1].s <= si + reach) ++hi;
+                float ax = 0.f, ay = 0.f, sw = 0.f;
+                for (size_t j = lo; j <= hi; ++j) {
+                    const float dd = (ext[j].s - si) / sigma;
+                    const float wk = std::exp(-0.5f * dd * dd) * dw[j];
+                    ax += ext[j].x * wk; ay += ext[j].y * wk; sw += wk;
+                }
+                if (sw > 1e-9f) d[i] = {ax / sw, ay / sw};
             }
             c.swap(d);
         }

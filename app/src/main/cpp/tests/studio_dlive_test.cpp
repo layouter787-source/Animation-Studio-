@@ -36,9 +36,9 @@ int main() {
                 for (int c = 0; c < 4; ++c) worst = std::max(worst, (float)std::abs(a[c] - b[c]));
             }
         }
-        ++total; if (worst > 16) { ++bad; stroke::Spec SS; std::vector<stroke::Pt> pp(s.pts.size()); brushspec::StrokeInfo in2; in2.colorArgb = s.color; in2.width = s.width; in2.taper = s.taper; in2.hardness = 0.8f; in2.brush = s.brush.c_str(); brushspec::make(in2, pp, true, false, &SS); std::printf("%-22s dif máx = %.0f  kind=%d grain=%.2f\n", pr.id, worst, (int)SS.kind, SS.grain); }
+        ++total; if (worst > 4) { ++bad; stroke::Spec SS; std::vector<stroke::Pt> pp(s.pts.size()); brushspec::StrokeInfo in2; in2.colorArgb = s.color; in2.width = s.width; in2.taper = s.taper; in2.hardness = 0.8f; in2.brush = s.brush.c_str(); brushspec::make(in2, pp, true, false, &SS); std::printf("%-22s dif máx = %.0f  kind=%d grain=%.2f\n", pr.id, worst, (int)SS.kind, SS.grain); }
     }
-    std::printf("%d pincéis testados, %d com diferença > 16/255 longe da ponta\n", total, bad);
+    std::printf("%d pincéis testados, %d com diferença > 4/255 longe da ponta\n", total, bad);
     if (total < 100) { std::printf("FALHA: poucos pincéis testados\n"); return 1; }
     if (bad) { std::printf("FALHA: o traço em curso difere do final\n"); return 1; }
     std::printf("tudo certo\n");
