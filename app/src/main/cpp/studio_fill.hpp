@@ -98,11 +98,18 @@ inline std::vector<uint8_t> wallDistance(const std::vector<uint8_t>& source, con
 
 }  // namespace fill_detail
 
+/** Pormenor da região escolhida, para quem quer suavizar a borda (studio_fillaa.hpp): onde está a região, onde é parede. */
+struct FillDetail {
+    std::vector<uint8_t> visited;  // 1 = região (livre) ligada ao toque, já com as sobras absorvidas
+    std::vector<uint8_t> barrier;  // 1 = parede
+    std::vector<uint8_t> mask;     // a máscara devolvida (região + paredes cedidas)
+};
+
 /**
  * Região preenchida a partir do toque (sx, sy) sobre a imagem [px] (ARGB, w×h). Devolve a máscara (1 = preencher), ou
  * vazio se não há onde preencher.
  */
-inline std::vector<uint8_t> computeFill(const uint32_t* px, int w, int h, int sx, int sy, const FillParams& P) {
+inline std::vector<uint8_t> computeFill(const uint32_t* px, int w, int h, int sx, int sy, const FillParams& P, FillDetail* detail = nullptr) {
     using namespace fill_detail;
     if (w <= 0 || h <= 0 || sx < 0 || sy < 0 || sx >= w || sy >= h) return {};
     const size_t n = static_cast<size_t>(w) * h;
@@ -128,6 +135,7 @@ inline std::vector<uint8_t> computeFill(const uint32_t* px, int w, int h, int sx
 
     const int sIdx = sy * w + sx;
     std::vector<int> stack(n);
+    std::vector<uint8_t> curVisited, firstVisited;
 
     auto regionFor = [&](int gapCells, bool& ok) -> std::vector<uint8_t> {
         ok = true;
@@ -210,6 +218,7 @@ inline std::vector<uint8_t> computeFill(const uint32_t* px, int w, int h, int sx
         const std::vector<uint8_t> dO = wallDistance(other, barrier, w, h, P.growCap);
         std::vector<uint8_t> mask(n, 0);
         for (size_t i = 0; i < n; ++i) mask[i] = visited[i] || (barrier[i] && dA[i] != 255 && dA[i] <= dO[i]);
+        if (detail) curVisited = visited;
         return mask;
     };
 
@@ -230,11 +239,13 @@ inline std::vector<uint8_t> computeFill(const uint32_t* px, int w, int h, int sx
         bool ok;
         std::vector<uint8_t> r = regionFor(g, ok);
         if (!ok) return {};
-        if (!haveFirst) { firstTry = r; haveFirst = true; }
-        if (!anyBarrier || coverage(r) < 0.85f) { region = std::move(r); break; }
+        if (!haveFirst) { firstTry = r; haveFirst = true; if (detail) firstVisited = curVisited; }
+        if (!anyBarrier || coverage(r) < 0.85f) { region = std::move(r); if (detail) firstVisited = curVisited; break; }
     }
     if (region.empty()) region = std::move(firstTry);
+    if (detail) { detail->visited = std::move(firstVisited); detail->barrier = std::move(barrier); detail->mask = region; }
     return region;
 }
 
 }  // namespace studio
+

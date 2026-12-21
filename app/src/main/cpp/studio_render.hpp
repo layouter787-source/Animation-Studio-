@@ -47,6 +47,48 @@ inline canvas::Rect paintFill(canvas::Layer& L, const Element& e) {
     box.x0 = std::max(box.x0, 0); box.y0 = std::max(box.y0, 0);
     box.x1 = std::min(box.x1, L.width()); box.y1 = std::min(box.y1, L.height());
     if (box.empty()) return canvas::Rect{};
+    const int bw = box.x1 - box.x0, bh = box.y1 - box.y0;
+    std::vector<uint8_t> cov(static_cast<size_t>(bw) * bh, 0);
+    bool any = false;
+    const int k = f.unit < 0.999f ? static_cast<int>(std::lround(1.f / f.unit)) : 1;
+    if (k >= 2 && k <= 8 && std::fabs(f.unit * k - 1.f) < 0.01f) {
+        // Máscara supersamplada (k×k células por píxel): a cobertura do píxel é a fração de células ligadas (borda suave).
+        std::vector<uint16_t> cnt(static_cast<size_t>(bw) * bh, 0);
+        size_t pos = 0;
+        bool on = false;
+        const size_t total = static_cast<size_t>(f.w) * f.h;
+        for (int r : f.runs) {
+            size_t len = static_cast<size_t>(std::max(0, r));
+            len = std::min(len, total - pos);
+            if (on) {
+                size_t p = pos, e = pos + len;
+                while (p < e) {
+                    const int row = static_cast<int>(p / f.w), col = static_cast<int>(p % f.w);
+                    const size_t rowEnd = std::min(e, p + static_cast<size_t>(f.w - col));
+                    const int gy = f.y + row;
+                    const int py = (gy >= 0 ? gy / k : -((-gy + k - 1) / k)) - box.y0;
+                    if (py >= 0 && py < bh) {
+                        int gx = f.x + col;
+                        const int gxEnd = f.x + col + static_cast<int>(rowEnd - p);
+                        while (gx < gxEnd) {
+                            const int px = (gx >= 0 ? gx / k : -((-gx + k - 1) / k));
+                            const int pxEnd = (px + 1) * k;
+                            const int n = std::min(gxEnd, pxEnd) - gx;
+                            const int ix = px - box.x0;
+                            if (ix >= 0 && ix < bw) cnt[static_cast<size_t>(py) * bw + ix] = static_cast<uint16_t>(cnt[static_cast<size_t>(py) * bw + ix] + n);
+                            gx += n;
+                        }
+                    }
+                    p = rowEnd;
+                }
+            }
+            pos += len;
+            on = !on;
+        }
+        const int full = k * k;
+        for (size_t i = 0; i < cnt.size(); ++i)
+            if (cnt[i]) { cov[i] = static_cast<uint8_t>(std::min(255, (cnt[i] * 255 + full / 2) / full)); any = true; }
+    } else {
     std::vector<uint8_t> mask(static_cast<size_t>(f.w) * f.h, 0);
     size_t pos = 0;
     bool on = false;
@@ -56,9 +98,6 @@ inline canvas::Rect paintFill(canvas::Layer& L, const Element& e) {
         pos = std::min(mask.size(), pos + static_cast<size_t>(std::max(0, r)));
         on = !on;
     }
-    const int bw = box.x1 - box.x0, bh = box.y1 - box.y0;
-    std::vector<uint8_t> cov(static_cast<size_t>(bw) * bh, 0);
-    bool any = false;
     for (int y = 0; y < bh; ++y) {
         const int cy = static_cast<int>(std::floor((box.y0 + y + 0.5f) / f.unit)) - f.y;
         if (cy < 0 || cy >= f.h) continue;
@@ -67,6 +106,7 @@ inline canvas::Rect paintFill(canvas::Layer& L, const Element& e) {
             if (cx < 0 || cx >= f.w) continue;
             if (mask[static_cast<size_t>(cy) * f.w + cx]) { cov[static_cast<size_t>(y) * bw + x] = 255; any = true; }
         }
+    }
     }
     if (!any) return canvas::Rect{};
     const canvas::Layer::Op op = e.erase ? canvas::Layer::ERASE : e.mode == 1 ? canvas::Layer::ATOP : canvas::Layer::OVER;
@@ -95,3 +135,4 @@ inline canvas::Rect renderElements(canvas::Layer& out, const std::vector<Element
 }
 
 }  // namespace studio::render
+
