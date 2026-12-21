@@ -1,0 +1,178 @@
+// Sessão da app: desenhar com traço ao vivo igual ao final, gestos de 2/3 dedos, zoom/pan/rotação, balde, borracha, frames, gravar e reabrir.
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <unistd.h>
+#include "studio_app.hpp"
+using namespace studio;
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+
+static std::string tmp(const char* n) { return std::string("/tmp/studio_app_") + n + "_" + std::to_string(::getpid()) + ".anp"; }
+
+static int strokesOf(app::Session& s) {
+    auto* P = s.project();
+    const int64_t d = P->doc.layers[static_cast<size_t>(s.layer())].frames[static_cast<size_t>(s.frame())];
+    return static_cast<int>(P->doc.drawings[d].strokes.size());
+}
+static void px(app::Session& s, int x, int y, uint8_t out[3]) {
+    const uint8_t* p = &s.screen()[(static_cast<size_t>(y) * s.viewportW() + x) * 4];
+    out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
+}
+static void draw(app::Session& s, float x0, float y0, float x1, float y1, int64_t& t, int steps = 20, bool lift = true) {
+    s.pointer(app::Down, 1, x0, y0, 0.7f, t);
+    for (int i = 1; i <= steps; ++i) { t += 8; s.pointer(app::Move, 1, x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, 0.7f, t); s.render(); }
+    if (lift) { t += 8; s.pointer(app::Up, 1, x1, y1, 0.7f, t); }
+}
+
+int main() {
+    const std::string path = tmp("a");
+    app::Session s;
+    CHECK(s.create(path, 400, 300, 12));
+    s.setViewport(500, 400);
+    s.render();
+    CHECK(s.view().scale > 1.f);  // a folha cabe no ecrã e ocupa-o
+    // a folha está em branco no centro e o fundo é a cor de fora nos cantos
+    uint8_t c[3];
+    px(s, 250, 200, c);
+    CHECK(c[0] == 255 && c[1] == 255 && c[2] == 255);
+    px(s, 2, 2, c);
+    CHECK(c[0] == s.outside[0]);
+
+    // ---- desenhar: traço ao vivo igual ao final longe da ponta ----
+    s.tool = app::Tool::Pen;
+    s.color = 0xFF000000u;
+    s.width = 10.f;
+    s.brush = "";
+    int64_t t = 1000;
+    draw(s, 100, 200, 400, 200, t, 30, false);  // sem levantar
+    CHECK(s.strokeActive());
+    CHECK(strokesOf(s) == 0);
+    px(s, 250, 200, c);
+    CHECK(c[0] < 80);  // já se vê a tinta ao vivo
+    std::vector<uint8_t> live(s.screen());
+    s.pointer(app::Up, 1, 400, 200, 0.7f, t + 8);
+    s.render();
+    CHECK(!s.strokeActive());
+    CHECK(strokesOf(s) == 1);
+    CHECK(s.canUndo());
+    int diff = 0;
+    for (int y = 190; y < 210; ++y)
+        for (int x = 130; x < 290; ++x) {  // longe das pontas
+            const size_t i = (static_cast<size_t>(y) * 500 + x) * 4;
+            { const int d = std::abs(static_cast<int>(live[i]) - static_cast<int>(s.screen()[i])); if (d > diff) { diff = d; std::printf("dif em x=%d y=%d live=%d fin=%d\n", x, y,live[i],s.screen()[i]); } }
+        }
+    std::printf("diff vivo/final = %d\n", diff);
+    CHECK(diff <= 3);
+
+    // ---- desfazer e refazer com toques de 2 e 3 dedos ----
+    t += 1000;
+    s.pointer(app::Down, 1, 100, 100, 0.5f, t); s.pointer(app::Down, 2, 140, 100, 0.5f, t + 10);
+    s.pointer(app::Up, 1, 100, 100, 0.f, t + 60); s.pointer(app::Up, 2, 140, 100, 0.f, t + 70);
+    CHECK(strokesOf(s) == 0);
+    t += 1000;
+    s.pointer(app::Down, 1, 100, 100, 0.5f, t); s.pointer(app::Down, 2, 140, 100, 0.5f, t + 10); s.pointer(app::Down, 3, 180, 100, 0.5f, t + 20);
+    s.pointer(app::Up, 1, 100, 100, 0.f, t + 60); s.pointer(app::Up, 2, 140, 100, 0.f, t + 65); s.pointer(app::Up, 3, 180, 100, 0.f, t + 70);
+    CHECK(strokesOf(s) == 1);
+    s.render();
+    px(s, 250, 200, c);
+    CHECK(c[0] < 80);
+
+    // ---- o 2.º dedo a pousar a tempo deita fora o traço do 1.º ----
+    t += 1000;
+    s.pointer(app::Down, 1, 50, 50, 0.5f, t);
+    s.pointer(app::Move, 1, 80, 60, 0.5f, t + 8);
+    s.pointer(app::Down, 2, 300, 300, 0.5f, t + 20);
+    s.pointer(app::Up, 2, 300, 300, 0.f, t + 5000);
+    s.pointer(app::Up, 1, 80, 60, 0.f, t + 5010);
+    CHECK(strokesOf(s) == 1);
+
+    // ---- zoom, pan e rotação com 2 dedos ----
+    const app::ViewState v0 = s.view();
+    t += 2000;
+    s.pointer(app::Down, 1, 200, 200, 0.5f, t); s.pointer(app::Down, 2, 300, 200, 0.5f, t + 300);  // tarde: navegação
+    for (int i = 1; i <= 10; ++i) {
+        s.pointer(app::Move, 1, 200 - 4 * i, 200, 0.5f, t + 300 + 10 * i);
+        s.pointer(app::Move, 2, 300 + 4 * i, 200, 0.5f, t + 300 + 10 * i);
+    }
+    s.pointer(app::Up, 2, 340, 200, 0.f, t + 500); s.pointer(app::Up, 1, 160, 200, 0.f, t + 510);
+    CHECK(s.view().scale > v0.scale * 1.5f);
+    CHECK(strokesOf(s) == 1);
+    // o ponto da folha que estava sob o centro dos dedos continua sob ele
+    float sx0, sy0, sx1, sy1;
+    app::Session::screenToSheet(v0, 250, 200, &sx0, &sy0);
+    s.screenToSheet(250, 200, &sx1, &sy1);
+    CHECK(std::fabs(sx0 - sx1) < 0.5f && std::fabs(sy0 - sy1) < 0.5f);
+    // rodar
+    const float a0 = s.view().angle;
+    t += 2000;
+    s.pointer(app::Down, 1, 200, 200, 0.5f, t); s.pointer(app::Down, 2, 300, 200, 0.5f, t + 300);
+    for (int i = 1; i <= 10; ++i) s.pointer(app::Move, 2, 300 - 2 * i, 200 + 9 * i, 0.5f, t + 300 + 10 * i);
+    s.pointer(app::Up, 2, 280, 290, 0.f, t + 500); s.pointer(app::Up, 1, 200, 200, 0.f, t + 510);
+    CHECK(std::fabs(s.view().angle - a0) > 0.3f);
+    s.fitView();
+    CHECK(s.view().angle == 0.f);
+    s.render();
+
+    // ---- balde: um círculo fino e um toque dentro ----
+    {
+        s.tool = app::Tool::Pen; s.width = 2.f;
+        const float cx = 250, cy = 200, r = 60;
+        t += 1000;
+        s.pointer(app::Down, 1, cx + r, cy, 0.7f, t);
+        for (int i = 1; i <= 90; ++i) { const float a = 6.2831853f * i / 90; t += 8; s.pointer(app::Move, 1, cx + r * std::cos(a), cy + r * std::sin(a), 0.7f, t); }
+        t += 8; s.pointer(app::Up, 1, cx + r, cy, 0.7f, t);
+        CHECK(strokesOf(s) == 2);
+        s.tool = app::Tool::Bucket; s.color = 0xFFFF0000u;
+        t += 500; s.pointer(app::Down, 1, cx, cy + 30, 0.5f, t); t += 40; s.pointer(app::Up, 1, cx, cy + 30, 0.5f, t);
+        CHECK(strokesOf(s) == 3);
+        s.render();
+        px(s, static_cast<int>(cx), static_cast<int>(cy) + 30, c);
+        CHECK(c[0] > 200 && c[1] < 40);
+        px(s, 60, 60, c);
+        CHECK(c[1] > 200);  // fora do círculo continua branco
+        // desfazer o balde
+        CHECK(s.undo());
+        CHECK(strokesOf(s) == 2);
+    }
+
+    // ---- borracha de traço inteiro ----
+    s.tool = app::Tool::EraseStroke; s.width = 12.f;
+    t += 500; s.pointer(app::Down, 1, 250, 140, 0.5f, t); t += 20; s.pointer(app::Up, 1, 250, 140, 0.5f, t);
+    CHECK(strokesOf(s) == 1);
+    CHECK(s.undo());
+    CHECK(strokesOf(s) == 2);
+
+    // ---- frames independentes por camada ----
+    s.tool = app::Tool::Pen; s.color = 0xFF0000FFu; s.width = 8.f;
+    CHECK(s.addFrame());
+    CHECK(s.frame() == 1 && s.length() == 2);
+    CHECK(strokesOf(s) == 0);
+    t += 1000;
+    draw(s, 100, 100, 200, 120, t, 10);
+    CHECK(strokesOf(s) == 1);
+    s.setFrame(0);
+    s.render();
+    CHECK(strokesOf(s) == 2);
+    CHECK(s.addLayer());
+    CHECK(s.layerCount() == 2);
+    CHECK(s.length() == 2);  // a camada nova não alonga a animação
+
+    // ---- gravar e reabrir ----
+    CHECK(s.save());
+    const int before = static_cast<int>(s.project()->doc.drawings.size());
+    s.close();
+    app::Session r;
+    CHECK(r.open(path));
+    r.setViewport(500, 400);
+    r.render();
+    CHECK(r.sheetW() == 400 && r.sheetH() == 300 && r.fps() == 12);
+    CHECK(static_cast<int>(r.project()->doc.drawings.size()) == before);
+    CHECK(r.length() == 2);
+    px(r, 250, 200, c);
+    std::remove(path.c_str());
+    if (fails) { std::printf("%d falhas\n", fails); return 1; }
+    std::printf("studio_app_test OK\n");
+    return 0;
+}

@@ -48,7 +48,7 @@ inline void colorOf(uint32_t argb, uint8_t rgb[3], float* alpha) {
 }
 
 /** Traço de tinta do documento -> elemento pintável. false se o pincel não é reconhecido. */
-inline bool inkItem(const pdoc::Stroke& s, bool taperEnds, Item* out) {
+inline bool inkItem(const pdoc::Stroke& s, bool taperEnds, Item* out, bool live = false) {
     std::vector<stroke::Pt> pts(s.pts.size());
     for (size_t k = 0; k < pts.size(); ++k) {
         pts[k].x = s.pts[k].x; pts[k].y = s.pts[k].y; pts[k].p = s.pts[k].p; pts[k].t = s.pts[k].t;
@@ -58,7 +58,7 @@ inline bool inkItem(const pdoc::Stroke& s, bool taperEnds, Item* out) {
     info.erase = s.erase; info.mode = s.mode; info.brush = s.brush.c_str();
     info.hasSeed = s.hasSeed; info.seed = s.seed;
     stroke::Spec S;
-    if (!brushspec::make(info, pts, taperEnds, false, &S)) return false;
+    if (!brushspec::make(info, pts, taperEnds, live, &S)) return false;
     render::Element& e = out->el;
     e = render::Element{};
     e.kind = render::Element::INK;
