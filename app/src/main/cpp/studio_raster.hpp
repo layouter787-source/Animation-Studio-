@@ -3,7 +3,7 @@
 // Compose: a cobertura de cada pixel é calculada UMA vez (os quadriláteros e círculos do contorno sobrepõem-se) e só depois
 // se mistura com a opacidade do traço.
 //
-// Cobertura: 4 sub-linhas por pixel; em cada uma, os cruzamentos das arestas dão os intervalos dentro (enrolamento != 0) e a
+// Cobertura: 8 sub-linhas por pixel; em cada uma, os cruzamentos das arestas dão os intervalos dentro (enrolamento != 0) e a
 // cobertura horizontal é exata (fração do pixel coberta). Formato dos polígonos: [n, x0, y0, ..., x(n-1), y(n-1)] seguidos.
 #pragma once
 #include <algorithm>
@@ -20,7 +20,7 @@ struct Mask {
     bool empty() const { return w <= 0 || h <= 0; }
 };
 
-constexpr int kSub = 4;
+constexpr int kSub = 8;  // 8 sub-linhas: 32 níveis de borda, sem degraus visíveis em linhas quase horizontais
 
 /** Cobertura da união dos polígonos, recortada a [0,maxW) x [0,maxH). */
 inline Mask fillNonZero(const float* polys, size_t count, int maxW, int maxH) {
@@ -100,3 +100,4 @@ inline canvas::Rect fillLayer(canvas::Layer& L, const std::vector<float>& polys,
 }
 
 }  // namespace studio::raster
+

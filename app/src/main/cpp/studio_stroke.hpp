@@ -24,6 +24,7 @@
 #include "studio_ink.hpp"
 #include "studio_raster.hpp"
 #include "studio_stamps_raster.hpp"
+#include "studio_xform.hpp"
 
 namespace studio::stroke {
 
@@ -113,17 +114,17 @@ inline void over(Cov& acc, const Cov& add, float k) {
 inline Cov fromPolys(const std::vector<float>& polys, int W, int H) { return fromMask(raster::fillNonZero(polys, W, H)); }
 
 /** Polígonos do contorno de tinta; vazio se não há amostras. Um só ponto dá um círculo. */
-inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, float taper, float endTaper) {
+inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, float taper, float endTaper, float scale = 1.f) {
     std::vector<float> out;
     if (pts.empty()) return out;
-    if (pts.size() == 1) { ink::detail::circle(out, pts[0].x, pts[0].y, width * 0.5f); return out; }
+    if (pts.size() == 1) { ink::detail::circle(out, pts[0].x, pts[0].y, width * 0.5f, scale); return out; }
     std::vector<ink::Sample> s(pts.size());
     for (size_t i = 0; i < pts.size(); ++i) s[i] = {pts[i].x, pts[i].y, pts[i].p, pts[i].t};
     ink::Params P;
     P.width = width; P.minWidthFraction = 0.01f; P.pressureWidth = 0.f; P.speedWidth = 0.f;
     P.startTaper = std::min(1.5f, std::max(0.f, taper));
     P.endTaper = std::min(1.5f, std::max(0.f, endTaper));
-    P.taperSize = 1.f; P.taperMs = 100.f; P.smooth = 0.5f; P.scale = 1.f;
+    P.taperSize = 1.f; P.taperMs = 100.f; P.smooth = 0.5f; P.scale = scale;
     return ink::outline(s, P);
 }
 
@@ -160,10 +161,10 @@ inline Cov fromDabs(const std::vector<float>& d, int kind, float hardness, float
 }
 
 /** Polígonos de uma polilinha com espessura [w]: um quadrilátero por segmento e círculos nas juntas e pontas (todos com o mesmo sentido). */
-inline void lineStroke(std::vector<float>& out, const std::vector<brush::P2>& s, float w) {
+inline void lineStroke(std::vector<float>& out, const std::vector<brush::P2>& s, float w, float scale = 1.f) {
     if (s.empty()) return;
     const float r = w * 0.5f;
-    if (s.size() == 1) { ink::detail::circle(out, s[0].x, s[0].y, r); return; }
+    if (s.size() == 1) { ink::detail::circle(out, s[0].x, s[0].y, r, scale); return; }
     for (size_t i = 0; i + 1 < s.size(); ++i) {
         const float dx = s[i + 1].x - s[i].x, dy = s[i + 1].y - s[i].y, len = std::hypot(dx, dy);
         if (len < 1e-4f) continue;
@@ -175,13 +176,14 @@ inline void lineStroke(std::vector<float>& out, const std::vector<brush::P2>& s,
         if (area < 0) for (int k = 0; k < 4; ++k) { out.push_back(q[2 * k]); out.push_back(q[2 * k + 1]); }
         else for (int k = 3; k >= 0; --k) { out.push_back(q[2 * k]); out.push_back(q[2 * k + 1]); }
     }
-    for (const auto& p : s) ink::detail::circle(out, p.x, p.y, r);
+    for (const auto& p : s) ink::detail::circle(out, p.x, p.y, r, scale);
 }
 
 }  // namespace detail
 
-/** Cobertura final do traço (já com grão e antes da opacidade de grupo), recortada à folha. */
-inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
+/** Cobertura final do traço (já com grão e antes da opacidade de grupo), recortada a W x H.
+ *  Sem [X] em píxeis da folha; com [X] diretamente em píxeis do ecrã (contornos calculados na folha e transformados). */
+inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, const Xform* X = nullptr) {
     using namespace detail;
     Cov cov;
     if (pts.empty()) return cov;
@@ -189,11 +191,21 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
     const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
     std::vector<brush::P2> xy(pts.size());
     for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
+    const float k = X ? X->scale : 1.f;
+    auto outlineAt = [&](float w) {
+        std::vector<float> p = inkPolys(pts, w, S.taper, endT, k);
+        if (X) X->applyPolys(p);
+        return fromPolys(p, W, H);
+    };
+    // Toques e carimbos são imagens: geram-se já com os pontos e a espessura em píxeis do destino.
+    const float width = S.width * k;
+    if (X && S.kind != SOLID && S.kind != SOFT_STACK && S.kind != LINES)
+        for (auto& p : xy) X->apply(p.x, p.y, &p.x, &p.y);
     bool grainInside = false;
     switch (S.kind) {
         case SOLID: {
             const float w = S.erase ? S.width + S.eraserBleed : S.width;
-            cov = fromPolys(inkPolys(pts, w, S.taper, endT), W, H);
+            cov = outlineAt(w);
             break;
         }
         case SOFT_STACK: {
@@ -202,24 +214,24 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
             const float core = w * (0.4f + 0.6f * h), span = w - core;
             const float widths[4] = {w, core + span * 0.66f, core + span * 0.33f, core};
             const float alphas[4] = {0.14f, 0.2f, 0.3f, 1.f};
-            for (int i = 0; i < 4; ++i) over(cov, fromPolys(inkPolys(pts, widths[i], S.taper, endT), W, H), alphas[i]);
+            for (int i = 0; i < 4; ++i) over(cov, outlineAt(widths[i]), alphas[i]);
             break;
         }
         case DABS_SOFT: {
-            const std::vector<float> d = brush::dabs(xy, S.width, S.dabTaper, S.spacing);
-            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H, S.width);
+            const std::vector<float> d = brush::dabs(xy, width, S.dabTaper, S.spacing);
+            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H, width);
             grainInside = true;
             break;
         }
         case DABS_BRISTLE: {
-            const std::vector<float> d = brush::dabs(xy, S.width, 0.f, 0.06f);
-            cov = fromDabs(d, 1, 0.5f, 0.7f, S.bristle, S.variant, S.grain, tex, W, H, S.width);
+            const std::vector<float> d = brush::dabs(xy, width, 0.f, 0.06f);
+            cov = fromDabs(d, 1, 0.5f, 0.7f, S.bristle, S.variant, S.grain, tex, W, H, width);
             grainInside = true;
             break;
         }
         case DABS_PEN: {
-            const std::vector<float> d = brush::penDabs(xy, S.width, S.penSpacing, S.penFade, 0.25f, S.penJitter, S.seed);
-            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H, S.width);
+            const std::vector<float> d = brush::penDabs(xy, width, S.penSpacing, S.penFade, 0.25f, S.penJitter, S.seed);
+            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H, width);
             grainInside = true;
             break;
         }
@@ -236,7 +248,8 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
                     if (k + 1 < pl.size()) line[static_cast<size_t>(i)] = {pl[k], pl[k + 1]};
                 }
                 std::vector<float> polys;
-                lineStroke(polys, line, lw);
+                lineStroke(polys, line, lw, k);
+                if (X) X->applyPolys(polys);
                 over(cov, fromPolys(polys, W, H), 1.f - S.lineJitter * rnd.nextFloat());
             }
             break;
@@ -245,9 +258,9 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
             std::vector<float> flat;
             const size_t n = std::min<size_t>(pts.size(), 6000);
             const size_t step = pts.size() > n ? (pts.size() + n - 1) / n : 1;
-            for (size_t i = 0; i < pts.size(); i += step) { flat.push_back(pts[i].x); flat.push_back(pts[i].y); flat.push_back(std::min(1.f, std::max(0.f, pts[i].p))); }
+            for (size_t i = 0; i < pts.size(); i += step) { flat.push_back(xy[i].x); flat.push_back(xy[i].y); flat.push_back(std::min(1.f, std::max(0.f, pts[i].p))); }
             stamps::Params sp;
-            sp.kind = S.stampKind; sp.size = std::max(1.f, S.width); sp.spacing = std::max(0.02f, S.stampSpacing);
+            sp.kind = S.stampKind; sp.size = std::max(1.f, width); sp.spacing = std::max(0.02f, S.stampSpacing);
             sp.sizeJitter = S.stampSizeJitter; sp.rotJitter = S.stampRot; sp.scatter = S.stampScatter; sp.alpha = 1.f;
             sp.followPath = S.stampFollow; sp.seed = static_cast<uint32_t>(S.seed) & 0x7FFFFFu;
             const stamps::Raster r = stamps::raster(flat.data(), static_cast<int>(flat.size() / 3), sp);
@@ -274,8 +287,14 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
         const float g = std::round(std::min(1.f, std::max(0.f, S.grain)) * 20.f) / 20.f;
         for (int y = 0; y < cov.h; ++y)
             for (int x = 0; x < cov.w; ++x) {
-                const int tx = (((cov.x0 + x) % grain::kSize) + grain::kSize) % grain::kSize;
-                const int ty = (((cov.y0 + y) % grain::kSize) + grain::kSize) % grain::kSize;
+                int gx = cov.x0 + x, gy = cov.y0 + y;
+                if (X) {  // o grão é do papel: acompanha a folha, não o ecrã
+                    float cx, cy;
+                    X->invert(gx + 0.5f, gy + 0.5f, &cx, &cy);
+                    gx = static_cast<int>(std::floor(cx)); gy = static_cast<int>(std::floor(cy));
+                }
+                const int tx = ((gx % grain::kSize) + grain::kSize) % grain::kSize;
+                const int ty = ((gy % grain::kSize) + grain::kSize) % grain::kSize;
                 cov.a[static_cast<size_t>(y) * cov.w + x] *= 1.f - g * tex[ty * grain::kSize + tx];
             }
     }
@@ -286,8 +305,8 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H) {
 }
 
 /** Pinta o traço no layer. Devolve o retângulo alterado. */
-inline canvas::Rect render(canvas::Layer& L, const Spec& S, const std::vector<Pt>& pts) {
-    Cov c = coverage(S, pts, L.width(), L.height());
+inline canvas::Rect render(canvas::Layer& L, const Spec& S, const std::vector<Pt>& pts, const Xform* X = nullptr) {
+    Cov c = coverage(S, pts, L.width(), L.height(), X);
     if (c.empty()) return canvas::Rect{};
     std::vector<uint8_t> m(c.a.size());
     for (size_t i = 0; i < m.size(); ++i) m[i] = static_cast<uint8_t>(std::lround(std::min(1.f, std::max(0.f, c.a[i])) * 255.f));

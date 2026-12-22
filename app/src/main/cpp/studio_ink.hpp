@@ -92,8 +92,9 @@ inline float lerpAt(const std::vector<float>& xs, const std::vector<float>& ys, 
 }
 
 /** Acrescenta um círculo (mesmo sentido dos quadriláteros) à lista de polígonos. */
-inline void circle(std::vector<float>& out, float cx, float cy, float r) {
-    const int n = std::max(8, std::min(40, static_cast<int>(std::ceil(std::sqrt(std::max(r, 0.05f)) * 7.f))));
+inline void circle(std::vector<float>& out, float cx, float cy, float r, float scale = 1.f) {
+    // o número de lados segue o raio NO ECRÃ: com zoom o círculo continua redondo
+    const int n = std::max(8, std::min(96, static_cast<int>(std::ceil(std::sqrt(std::max(r * scale, 0.05f)) * 7.f))));
     out.push_back(static_cast<float>(n));
     for (int i = 0; i < n; ++i) {
         const float a = -2.f * kPi * static_cast<float>(i) / static_cast<float>(n);
@@ -124,7 +125,7 @@ inline std::vector<float> outline(const std::vector<Sample>& input, const Params
         s.push_back(b);
     }
     if (s.size() == 1) {
-        circle(out, s[0].x, s[0].y, R);
+        circle(out, s[0].x, s[0].y, R, P.scale);
         return out;
     }
     // Sem tempos (traços antigos): 8 ms por amostra.
@@ -327,11 +328,11 @@ inline std::vector<float> outline(const std::vector<Sample>& input, const Params
         if (i + 2 < N) {
             const float dot = nrm[i].x * nrm[i + 1].x + nrm[i].y * nrm[i + 1].y;
             const float turn = std::acos(std::min(1.f, std::max(-1.f, dot)));
-            if (r[i + 1] * turn > 0.1f) circle(out, c[i + 1].x, c[i + 1].y, r[i + 1]);
+            if (r[i + 1] * scale * turn > 0.1f) circle(out, c[i + 1].x, c[i + 1].y, r[i + 1], scale);
         }
     }
-    if (r[0] > 0.1f) circle(out, c[0].x, c[0].y, r[0]);
-    if (r[N - 1] > 0.1f) circle(out, c[N - 1].x, c[N - 1].y, r[N - 1]);
+    if (r[0] * scale > 0.1f) circle(out, c[0].x, c[0].y, r[0], scale);
+    if (r[N - 1] * scale > 0.1f) circle(out, c[N - 1].x, c[N - 1].y, r[N - 1], scale);
     return out;
 }
 
