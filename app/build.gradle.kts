@@ -8,8 +8,6 @@ import javax.imageio.ImageIO
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -110,27 +108,7 @@ android {
     sourceSets {
         getByName("main") {
             res.srcDir(layout.buildDirectory.dir("generated/icon-res"))
-            // Texturas da AnimBrush (stamps.abpack), copiadas de third_party/AnimBrush/assets se existirem.
-            assets.srcDir(layout.buildDirectory.dir("generated/animbrush-assets"))
         }
-    }
-
-    buildFeatures {
-        compose = true
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
-        // PointerInputChange.historical (traço suave) e combinedClickable são APIs experimentais.
-        freeCompilerArgs += listOf(
-            "-opt-in=androidx.compose.ui.ExperimentalComposeUiApi",
-            "-opt-in=androidx.compose.foundation.ExperimentalFoundationApi",
-            "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api",
-        )
     }
 }
 
@@ -169,74 +147,15 @@ val generateLauncherIcon by tasks.registering {
     }
 }
 
-// AnimBrush.zip na raiz do repositório: extrai para third_party/AnimBrush (sem a pasta de topo, se existir) quando
-// a pasta ainda não está lá. Corre antes da configuração do CMake e do copyAnimBrushPack.
-val extractAnimBrush by tasks.registering(Copy::class) {
-    val zip = rootProject.layout.projectDirectory.file("AnimBrush.zip").asFile
-    val target = rootProject.layout.projectDirectory.dir("third_party/AnimBrush").asFile
-    onlyIf { zip.exists() && !File(target, "include").exists() }
-    from({ zipTree(zip) })
-    into(target)
-    includeEmptyDirs = false
-    eachFile {
-        val parts = relativePath.segments
-        if (parts.size > 1 && parts[0] == "AnimBrush") {
-            relativePath = RelativePath(true, *parts.drop(1).toTypedArray())
-        }
-    }
-    exclude("**/__MACOSX/**", "**/.DS_Store")
-}
-
-tasks.configureEach {
-    if (name.startsWith("configureCMake") || name.startsWith("buildCMake") || name.startsWith("generateJsonModel")) {
-        dependsOn(extractAnimBrush)
-    }
-}
-
-// AnimBrush: só o pack de texturas vai para os assets (os PNG originais ficam de fora). Sem a pasta, não faz nada.
-val copyAnimBrushPack by tasks.registering(Copy::class) {
-    val pack = rootProject.layout.projectDirectory.file("third_party/AnimBrush/assets/stamps.abpack").asFile
-    from(pack)
-    into(layout.buildDirectory.dir("generated/animbrush-assets"))
-    dependsOn(extractAnimBrush)
-    onlyIf { pack.exists() }
-}
-
-// Testes JVM do núcleo C++: compila o núcleo (modelo do projeto + ponte JNI) para o computador que corre os testes e
-// diz à JVM onde o encontrar. Precisa de g++ e dos cabeçalhos JNI do JDK (existem nos executores do CI).
-val buildHostStudio by tasks.registering(Exec::class) {
-    val src = file("src/main/cpp")
-    val out = layout.buildDirectory.file("host/libstudio_host.so")
-    val javaHome = System.getProperty("java.home")
-    inputs.files(fileTree(src) { include("studio_*.hpp", "studio_jni.cpp", "studio_guides_jni.cpp") })
-    outputs.file(out)
-    doFirst { out.get().asFile.parentFile.mkdirs() }
-    commandLine(
-        "g++", "-std=c++17", "-O1", "-shared", "-fPIC", "-pthread",
-        "-I$javaHome/include", "-I$javaHome/include/linux", "-I${src.absolutePath}",
-        "${src.absolutePath}/studio_jni.cpp", "${src.absolutePath}/studio_guides_jni.cpp", "-o", out.get().asFile.absolutePath,
-    )
-}
-
-tasks.withType<Test>().configureEach {
-    dependsOn(buildHostStudio)
-    // Se o processo dos testes morrer (erro de memória no C++), o log mostra o último teste que arrancou.
-    testLogging {
-        events("started", "failed")
-        showStandardStreams = true
-    }
-    systemProperty("studio.native.path", layout.buildDirectory.file("host/libstudio_host.so").get().asFile.absolutePath)
-}
-
-// Testes C++ do motor de rigging (ossos, pesos, malha): compila e corre cada um no computador do CI. Falha o build se algum falhar.
+// Testes C++ do motor: compila e corre cada um no computador do CI. Falha o build se algum falhar.
 val testNativeCpp by tasks.registering {
     val cpp = file("src/main/cpp")
     val outDir = layout.buildDirectory.dir("host-tests")
-    inputs.files(fileTree(cpp) { include("studio_*.hpp", "tests/studio_rig_test.cpp", "tests/studio_skin_test.cpp", "tests/studio_mesh_test.cpp", "tests/studio_camera_test.cpp", "tests/studio_canvas_test.cpp", "tests/studio_view_test.cpp", "tests/studio_raster_test.cpp", "tests/studio_stroke_test.cpp", "tests/studio_render_test.cpp", "tests/studio_brushspec_test.cpp", "tests/studio_png_test.cpp", "tests/studio_image_test.cpp", "tests/png_cases.hpp", "tests/studio_pfile_test.cpp", "tests/studio_pdoc_test.cpp", "tests/studio_pimport_test.cpp", "tests/studio_pstore_test.cpp", "tests/studio_dcomp_test.cpp", "tests/studio_dpaint_test.cpp", "tests/studio_gesture_test.cpp", "tests/studio_dedit_test.cpp", "tests/studio_dthumb_test.cpp", "tests/studio_dfill_test.cpp", "tests/studio_dlasso_test.cpp", "tests/studio_derase_test.cpp", "tests/studio_dpatch_test.cpp", "tests/studio_dlive_test.cpp", "tests/studio_dthreads_test.cpp", "tests/studio_dfillhair_test.cpp") })
+    inputs.files(fileTree(cpp) { include("studio_*.hpp", "tests/*.cpp", "tests/png_cases.hpp") })
     outputs.dir(outDir)
     doLast {
         outDir.get().asFile.mkdirs()
-        for (name in listOf("studio_rig_test", "studio_skin_test", "studio_mesh_test", "studio_camera_test", "studio_canvas_test", "studio_view_test", "studio_raster_test", "studio_stroke_test", "studio_render_test", "studio_brushspec_test", "studio_png_test", "studio_image_test", "studio_pfile_test", "studio_pdoc_test", "studio_pimport_test", "studio_pstore_test", "studio_dcomp_test", "studio_dpaint_test", "studio_gesture_test", "studio_dedit_test", "studio_dthumb_test", "studio_dfill_test", "studio_dlasso_test", "studio_derase_test", "studio_dpatch_test", "studio_dlive_test", "studio_dthreads_test", "studio_dfillhair_test")) {
+        for (name in listOf("studio_rig_test", "studio_skin_test", "studio_mesh_test", "studio_camera_test", "studio_canvas_test", "studio_view_test", "studio_raster_test", "studio_stroke_test", "studio_render_test", "studio_brushspec_test", "studio_png_test", "studio_image_test", "studio_pfile_test", "studio_pdoc_test", "studio_pimport_test", "studio_pstore_test", "studio_dcomp_test", "studio_dpaint_test", "studio_gesture_test", "studio_dedit_test", "studio_dthumb_test", "studio_dfill_test", "studio_dlasso_test", "studio_derase_test", "studio_dpatch_test", "studio_dlive_test", "studio_dthreads_test", "studio_dfillhair_test", "studio_app_test", "studio_icon_test", "studio_ui_test")) {
             val exe = outDir.get().file(name).asFile
             val build = ProcessBuilder("g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-pthread", "-I..", "-I.", "tests/$name.cpp", "-o", exe.absolutePath)
                 .directory(cpp).redirectErrorStream(true).start()
@@ -256,21 +175,4 @@ tasks.withType<Test>().configureEach {
 
 tasks.named("preBuild") {
     dependsOn(generateLauncherIcon)
-    dependsOn(copyAnimBrushPack)
-}
-
-dependencies {
-    implementation(platform("androidx.compose:compose-bom:2025.05.00"))
-    implementation("androidx.activity:activity-compose:1.10.0")
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    debugImplementation("androidx.compose.ui:ui-tooling")
-
-    testImplementation("junit:junit:4.13.2")
-    // org.json real para testar a (des)serialização na JVM (o android.jar só tem stubs).
-    testImplementation("org.json:json:20240303")
 }

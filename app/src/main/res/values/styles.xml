@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Studio" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <!-- Android 15: sem isto a janela passa por baixo da barra de navegação e tapa a linha do tempo. -->
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>
