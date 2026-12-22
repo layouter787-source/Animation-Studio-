@@ -113,8 +113,64 @@ inline canvas::Rect paintFill(canvas::Layer& L, const Element& e) {
     return L.blendCoverage(box.x0, box.y0, bw, bh, cov.data(), e.rgb, e.alpha, op);
 }
 
-inline canvas::Rect paint(canvas::Layer& L, const Element& e) {
-    return isFill(e) ? paintFill(L, e) : stroke::render(L, e.spec, e.pts);
+/**
+ * Preenchimento à resolução do ecrã. A máscara é uma grelha na folha; amostra-se com interpolação e aperta-se a transição
+ * para ~1 píxel do ecrã, por isso a borda fica lisa em qualquer zoom (sem escadinhas e sem desfocar).
+ */
+inline canvas::Rect paintFillView(canvas::Layer& L, const Element& e, const Xform& X) {
+    const FillMask& f = e.fill;
+    if (f.w <= 0 || f.h <= 0 || f.unit <= 0.f) return canvas::Rect{};
+    const size_t total = static_cast<size_t>(f.w) * f.h;
+    std::vector<uint8_t> mask(total, 0);
+    size_t pos = 0;
+    bool on = false;
+    for (int r : f.runs) {
+        const size_t end = std::min(total, pos + static_cast<size_t>(std::max(0, r)));
+        if (on) std::fill(mask.begin() + pos, mask.begin() + end, uint8_t{1});
+        pos = end;
+        on = !on;
+    }
+    float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+    for (int i = 0; i < 4; ++i) {
+        float x, y;
+        X.apply((f.x + ((i & 1) ? f.w : 0)) * f.unit, (f.y + ((i & 2) ? f.h : 0)) * f.unit, &x, &y);
+        minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y);
+    }
+    const int x0 = std::max(0, static_cast<int>(std::floor(minX)) - 1), y0 = std::max(0, static_cast<int>(std::floor(minY)) - 1);
+    const int x1 = std::min(L.width(), static_cast<int>(std::ceil(maxX)) + 1), y1 = std::min(L.height(), static_cast<int>(std::ceil(maxY)) + 1);
+    if (x1 <= x0 || y1 <= y0) return canvas::Rect{};
+    const int bw = x1 - x0, bh = y1 - y0;
+    std::vector<uint8_t> cov(static_cast<size_t>(bw) * bh, 0);
+    const float cellPx = f.unit * X.scale;  // tamanho de uma célula no ecrã
+    const int n = cellPx >= 1.f ? 1 : std::min(4, static_cast<int>(std::ceil(1.f / cellPx)));
+    const float sharp = std::max(1.f, cellPx * n);
+    const float c = std::cos(X.angle), s = std::sin(X.angle), inv = 1.f / (X.scale * f.unit);
+    auto cell = [&](int x, int y) -> float { return (x < 0 || y < 0 || x >= f.w || y >= f.h) ? 0.f : static_cast<float>(mask[static_cast<size_t>(y) * f.w + x]); };
+    bool any = false;
+    for (int y = 0; y < bh; ++y)
+        for (int x = 0; x < bw; ++x) {
+            float sum = 0.f;
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const float dx = x0 + x + (i + 0.5f) / n - X.ox, dy = y0 + y + (j + 0.5f) / n - X.oy;
+                    const float gx = (c * dx + s * dy) * inv - f.x - 0.5f, gy = (-s * dx + c * dy) * inv - f.y - 0.5f;
+                    if (gx <= -1.f || gy <= -1.f || gx >= f.w || gy >= f.h) continue;
+                    const int ix = static_cast<int>(std::floor(gx)), iy = static_cast<int>(std::floor(gy));
+                    const float tx = gx - ix, ty = gy - iy;
+                    const float v = (cell(ix, iy) * (1 - tx) + cell(ix + 1, iy) * tx) * (1 - ty) + (cell(ix, iy + 1) * (1 - tx) + cell(ix + 1, iy + 1) * tx) * ty;
+                    sum += std::min(1.f, std::max(0.f, (v - 0.5f) * sharp + 0.5f));
+                }
+            const int a = static_cast<int>(std::lround(sum * 255.f / (n * n)));
+            if (a > 0) { cov[static_cast<size_t>(y) * bw + x] = static_cast<uint8_t>(a); any = true; }
+        }
+    if (!any) return canvas::Rect{};
+    const canvas::Layer::Op op = e.erase ? canvas::Layer::ERASE : e.mode == 1 ? canvas::Layer::ATOP : canvas::Layer::OVER;
+    return L.blendCoverage(x0, y0, bw, bh, cov.data(), e.rgb, e.alpha, op);
+}
+
+inline canvas::Rect paint(canvas::Layer& L, const Element& e, const Xform* X = nullptr) {
+    if (isFill(e)) return X ? paintFillView(L, e, *X) : paintFill(L, e);
+    return stroke::render(L, e.spec, e.pts, X);
 }
 
 /** Desenha todos os elementos de um desenho em [out] (que deve estar vazia). Devolve o retângulo alterado. */

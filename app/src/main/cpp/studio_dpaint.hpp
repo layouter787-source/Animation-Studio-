@@ -87,13 +87,21 @@ inline bool itemAt(pstore::Project& P, int64_t drawingId, size_t i, bool taperEn
     return inkItem(so.s, taperEnds, out);
 }
 
-inline void paintItem(canvas::Layer& L, const Item& it) {
-    if (it.isImage) image::draw(L, it.img.rgba.data(), it.img.w, it.img.h, it.m);
-    else render::paint(L, it.el);
+/** Pinta um item; com [X], diretamente à resolução do ecrã. */
+inline void paintItem(canvas::Layer& L, const Item& it, const Xform* X = nullptr) {
+    if (!it.isImage) { render::paint(L, it.el, X); return; }
+    image::Affine m = it.m;
+    if (X) {
+        const float c = std::cos(X->angle) * X->scale, s = std::sin(X->angle) * X->scale;
+        m.a = c * it.m.a - s * it.m.b; m.b = s * it.m.a + c * it.m.b;
+        m.c = c * it.m.c - s * it.m.d; m.d = s * it.m.c + c * it.m.d;
+        X->apply(it.m.tx, it.m.ty, &m.tx, &m.ty);
+    }
+    image::draw(L, it.img.rgba.data(), it.img.w, it.img.h, m);
 }
 
 /** Pinta o desenho [drawingId] em [L] (vazia). false se o desenho não existe. */
-inline bool paintDrawing(pstore::Project& P, int64_t drawingId, canvas::Layer& L, bool taperEnds = true) {
+inline bool paintDrawing(pstore::Project& P, int64_t drawingId, canvas::Layer& L, bool taperEnds = true, const Xform* X = nullptr) {
     auto d = P.doc.drawings.find(drawingId);
     if (d == P.doc.drawings.end()) return false;
     const size_t n = d->second.strokes.size();
@@ -106,12 +114,12 @@ inline bool paintDrawing(pstore::Project& P, int64_t drawingId, canvas::Layer& L
     bool anyFill = false;
     for (const Item& it : items) if (!it.isImage && render::isFill(it.el)) { anyFill = true; break; }
     if (!anyFill) {
-        for (const Item& it : items) paintItem(L, it);
+        for (const Item& it : items) paintItem(L, it, X);
         return true;
     }
     canvas::Layer fills(L.width(), L.height()), ink(L.width(), L.height());
-    for (const Item& it : items) if (!it.isImage && (render::isFill(it.el) || render::isErase(it.el))) paintItem(fills, it);
-    for (const Item& it : items) if (it.isImage || !render::isFill(it.el)) paintItem(ink, it);
+    for (const Item& it : items) if (!it.isImage && (render::isFill(it.el) || render::isErase(it.el))) paintItem(fills, it, X);
+    for (const Item& it : items) if (it.isImage || !render::isFill(it.el)) paintItem(ink, it, X);
     L.compositeOver(fills);
     L.compositeOver(ink);
     return true;
@@ -120,11 +128,13 @@ inline bool paintDrawing(pstore::Project& P, int64_t drawingId, canvas::Layer& L
 /** Compõe frames de um projeto em disco: o que a app pede a cada frame (e o que a exportação e as miniaturas usam). */
 class DocRenderer {
 public:
-    DocRenderer(pstore::Project* project, int w, int h, size_t cacheBudget = size_t{256} << 20) : P_(project), comp_(w, h, cacheBudget) {}
+    /** Com [view], [w] x [h] é o ecrã e os desenhos pintam-se já transformados (quem a muda chama [viewChanged]). */
+    DocRenderer(pstore::Project* project, int w, int h, size_t cacheBudget = size_t{256} << 20, const Xform* view = nullptr)
+        : P_(project), view_(view), comp_(w, h, cacheBudget) {}
 
     /** Compõe o frame; devolve o retângulo de píxeis que mudou (vazio se nada mudou). */
     canvas::Rect render(int64_t frame) {
-        return comp_.compose(P_->doc, frame, [this](int64_t id, canvas::Layer& L) { return paintDrawing(*P_, id, L); });
+        return comp_.compose(P_->doc, frame, [this](int64_t id, canvas::Layer& L) { return paintDrawing(*P_, id, L, true, view_); });
     }
     /** O desenho foi editado. */
     void drawingChanged(int64_t id) { comp_.invalidateDrawing(id); }
@@ -142,15 +152,18 @@ public:
         comp_.patchDrawing(id, first, [&](canvas::Layer& L) {
             for (size_t i = first; i < first + count; ++i) {
                 Item it;
-                if (itemAt(*P_, id, i, true, &it)) paintItem(L, it);
+                if (itemAt(*P_, id, i, true, &it)) paintItem(L, it, view_);
             }
         });
     }
+    /** A vista mudou: tudo o que estava pintado deixa de servir. */
+    void viewChanged() { comp_.cache.clear(); comp_.invalidateAll(); }
     dcomp::Compositor& compositor() { return comp_; }
     const std::vector<uint8_t>& pixels() const { return comp_.pixels(); }
 
 private:
     pstore::Project* P_;
+    const Xform* view_;
     dcomp::Compositor comp_;
 };
 
