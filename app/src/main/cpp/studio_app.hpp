@@ -124,14 +124,14 @@ public:
     const ViewState& view() const { return view_; }
     void setView(const ViewState& v) { view_ = v; screenInvalid_ = true; }
 
-    /** Folha inteira no ecrã, centrada, com margem. */
-    void fitView(float margin = 16.f) {
+    /** Folha inteira no ecrã, centrada, com margem; `bottom` reserva espaço para a linha do tempo. */
+    void fitView(float margin = 16.f, float bottom = 0.f) {
         if (!P_) return;
-        const float s = std::min((vw_ - 2 * margin) / W_, (vh_ - 2 * margin) / H_);
+        const float s = std::min((vw_ - 2 * margin) / W_, (vh_ - bottom - 2 * margin) / H_);
         view_.scale = std::max(minScale, std::min(maxScale, s));
         view_.angle = 0.f;
         view_.ox = std::round((vw_ - W_ * view_.scale) * 0.5f);
-        view_.oy = std::round((vh_ - H_ * view_.scale) * 0.5f);
+        view_.oy = std::round((vh_ - bottom - H_ * view_.scale) * 0.5f);
         screenInvalid_ = true;
     }
 

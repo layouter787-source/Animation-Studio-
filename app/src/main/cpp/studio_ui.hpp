@@ -139,6 +139,8 @@ public:
     }
 
     Box colorBox() const { return colorBox_; }
+    /** Altura ocupada em baixo pela linha do tempo (a folha ajusta-se acima dela). */
+    float bottomReserve() const { return h_ - timeBar_.y; }
 
     /** Desenha as barras por cima de dst (RGBA). */
     void draw(uint8_t* dst, int stride, const app::Session& S) {
@@ -241,6 +243,8 @@ public:
     }
 
     bool popoverOpen() const { return popOpen_; }
+    /** Há um dedo a carregar num botão. */
+    bool holding() const { return ptr_ >= 0; }
 
 private:
     Box swatchBox(int i) const {
