@@ -6,12 +6,17 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
-#include "studio_project.hpp"
-
 namespace studio {
+
+/** Ponto 2D. */
+struct Pt {
+    float x = 0, y = 0;
+    bool operator==(const Pt& o) const { return x == o.x && y == o.y; }
+};
 
 /** Transformação afim 2D: x' = a·x + c·y + tx ; y' = b·x + d·y + ty. */
 struct Affine {
