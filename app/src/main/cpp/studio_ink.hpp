@@ -313,23 +313,27 @@ inline std::vector<float> outline(const std::vector<Sample>& input, const Params
         nrm[i] = {-ty, tx};
     }
 
-    // 9. Quadriláteros por segmento + juntas redondas onde a curva é fechada + pontas redondas.
-    out.reserve(N * 9 + 64);
-    for (size_t i = 0; i + 1 < N; ++i) {
-        const V L0{c[i].x + nrm[i].x * r[i], c[i].y + nrm[i].y * r[i]};
-        const V R0{c[i].x - nrm[i].x * r[i], c[i].y - nrm[i].y * r[i]};
-        const V L1{c[i + 1].x + nrm[i + 1].x * r[i + 1], c[i + 1].y + nrm[i + 1].y * r[i + 1]};
-        const V R1{c[i + 1].x - nrm[i + 1].x * r[i + 1], c[i + 1].y - nrm[i + 1].y * r[i + 1]};
-        out.push_back(4.f);
-        out.push_back(L0.x); out.push_back(L0.y);
-        out.push_back(L1.x); out.push_back(L1.y);
-        out.push_back(R1.x); out.push_back(R1.y);
-        out.push_back(R0.x); out.push_back(R0.y);
-        if (i + 2 < N) {
-            const float dot = nrm[i].x * nrm[i + 1].x + nrm[i].y * nrm[i + 1].y;
+    // 9. Fitas: enquanto a curva é suave, os segmentos seguidos formam UM polígono (lado esquerdo para a frente, direito para
+    //    trás), sem arestas interiores nem círculos nas juntas. Numa viragem apertada (em que o lado de dentro se dobraria)
+    //    a fita acaba, põe-se um círculo na junta e começa outra. Pontas redondas no fim.
+    out.reserve(N * 4 + 256);
+    auto side = [&](size_t i, float sign) { return V{c[i].x + nrm[i].x * r[i] * sign, c[i].y + nrm[i].y * r[i] * sign}; };
+    size_t from = 0;
+    for (size_t i = 1; i < N; ++i) {
+        bool cut = i + 1 == N;
+        bool round = false;
+        if (!cut) {
+            const float dot = nrm[i - 1].x * nrm[i + 1].x + nrm[i - 1].y * nrm[i + 1].y;
             const float turn = std::acos(std::min(1.f, std::max(-1.f, dot)));
-            if (r[i + 1] * scale * turn > 0.1f) circle(out, c[i + 1].x, c[i + 1].y, r[i + 1], scale);
+            const float seg = std::min(len(c[i - 1], c[i]), len(c[i], c[i + 1]));
+            if (turn > 0.5f || (r[i] * turn > 0.9f * seg && r[i] * scale * turn > 0.5f)) { cut = true; round = true; }
         }
+        if (!cut) continue;
+        out.push_back(static_cast<float>((i - from + 1) * 2));
+        for (size_t k = from; k <= i; ++k) { const V p = side(k, 1.f); out.push_back(p.x); out.push_back(p.y); }
+        for (size_t k = i + 1; k-- > from;) { const V p = side(k, -1.f); out.push_back(p.x); out.push_back(p.y); }
+        if (round && r[i] * scale > 0.1f) circle(out, c[i].x, c[i].y, r[i], scale);
+        from = i;
     }
     if (r[0] * scale > 0.1f) circle(out, c[0].x, c[0].y, r[0], scale);
     if (r[N - 1] * scale > 0.1f) circle(out, c[N - 1].x, c[N - 1].y, r[N - 1], scale);

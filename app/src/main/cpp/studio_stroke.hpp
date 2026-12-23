@@ -304,14 +304,47 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
     return cov;
 }
 
+/** Traço já rasterizado, pronto a misturar numa camada. */
+inline raster::Mask prepare(const Spec& S, const std::vector<Pt>& pts, int W, int H, const Xform* X = nullptr) {
+    raster::Mask m;
+    if (pts.empty()) return m;
+    if (X) {  // com zoom, o que está fora do ecrã nem se calcula
+        float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+        const float c = std::cos(X->angle) * X->scale, s = std::sin(X->angle) * X->scale;
+        for (const Pt& p : pts) {
+            const float x = X->ox + c * p.x - s * p.y, y = X->oy + s * p.x + c * p.y;
+            minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y);
+        }
+        const float reach = (S.width + S.eraserBleed) * X->scale * (S.kind == STAMPS ? 4.f : 1.5f) + 4.f;
+        if (maxX < -reach || maxY < -reach || minX > W + reach || minY > H + reach) return m;
+    }
+    const bool twice = S.erase && S.kind == SOLID && S.alpha >= 0.999f && S.grain <= 0.f;
+    if (S.kind == SOLID && S.grain <= 0.f) {  // o caso normal vai direto da máscara, sem passar por vírgula flutuante
+        const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
+        std::vector<float> polys = detail::inkPolys(pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, X ? X->scale : 1.f);
+        if (X) X->applyPolys(polys);
+        m = raster::fillNonZero(polys, W, H);
+        if (twice)
+            for (auto& v : m.cov) v = static_cast<uint8_t>(255 - ((255 - v) * (255 - v) + 127) / 255);
+        return m;
+    }
+    const Cov c = coverage(S, pts, W, H, X);
+    if (c.empty()) return m;
+    m.x0 = c.x0; m.y0 = c.y0; m.w = c.w; m.h = c.h;
+    m.cov.resize(c.a.size());
+    for (size_t i = 0; i < m.cov.size(); ++i) m.cov[i] = static_cast<uint8_t>(std::lround(std::min(1.f, std::max(0.f, c.a[i])) * 255.f));
+    return m;
+}
+
+inline canvas::Rect blend(canvas::Layer& L, const Spec& S, const raster::Mask& m) {
+    if (m.empty()) return canvas::Rect{};
+    canvas::Layer::Op op = S.erase ? canvas::Layer::ERASE : S.mode == ATOP ? canvas::Layer::ATOP : S.mode == UNDER ? canvas::Layer::UNDER : canvas::Layer::OVER;
+    return L.blendCoverage(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, op);
+}
+
 /** Pinta o traço no layer. Devolve o retângulo alterado. */
 inline canvas::Rect render(canvas::Layer& L, const Spec& S, const std::vector<Pt>& pts, const Xform* X = nullptr) {
-    Cov c = coverage(S, pts, L.width(), L.height(), X);
-    if (c.empty()) return canvas::Rect{};
-    std::vector<uint8_t> m(c.a.size());
-    for (size_t i = 0; i < m.size(); ++i) m[i] = static_cast<uint8_t>(std::lround(std::min(1.f, std::max(0.f, c.a[i])) * 255.f));
-    canvas::Layer::Op op = S.erase ? canvas::Layer::ERASE : S.mode == ATOP ? canvas::Layer::ATOP : S.mode == UNDER ? canvas::Layer::UNDER : canvas::Layer::OVER;
-    return L.blendCoverage(c.x0, c.y0, c.w, c.h, m.data(), S.rgb, S.alpha, op);
+    return blend(L, S, prepare(S, pts, L.width(), L.height(), X));
 }
 
 }  // namespace studio::stroke

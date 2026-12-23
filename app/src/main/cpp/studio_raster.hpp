@@ -49,43 +49,64 @@ inline Mask fillNonZero(const float* polys, size_t count, int maxW, int maxH) {
     m.x0 = x0; m.y0 = y0; m.w = x1 - x0; m.h = y1 - y0;
     m.cov.assign((size_t)m.w * m.h, 0);
 
-    // Arestas por linha de pixéis que tocam.
-    std::vector<std::vector<int>> rows(m.h);
+    // Arestas encadeadas pela primeira linha que tocam; em cada linha só se olha para as ativas.
+    std::vector<int> head(m.h, -1), next(edges.size(), -1), active;
     for (size_t i = 0; i < edges.size(); ++i) {
-        int ra = std::max(y0, (int)std::floor(edges[i].y0)), rb = std::min(y1 - 1, (int)std::floor(edges[i].y1));
-        for (int r = ra; r <= rb; ++r) rows[r - y0].push_back((int)i);
+        const int ra = std::max(y0, (int)std::floor(edges[i].y0));
+        if (ra >= y1 || edges[i].y1 <= (float)y0) continue;
+        next[i] = head[ra - y0];
+        head[ra - y0] = (int)i;
     }
-    std::vector<float> acc(m.w);
+    // acc: pedaços de píxel nas pontas dos intervalos; run: início/fim dos píxeis inteiros (soma corrida).
+    std::vector<float> acc((size_t)m.w + 1, 0.f), run((size_t)m.w + 1, 0.f);
     std::vector<std::pair<float, int>> cross;
+    constexpr float kW = 1.f / kSub;
     for (int r = 0; r < m.h; ++r) {
-        if (rows[r].empty()) continue;
-        std::fill(acc.begin(), acc.end(), 0.f);
+        for (int i = head[r]; i >= 0; i = next[i]) active.push_back(i);
+        if (active.empty()) continue;
+        int lo = m.w, hi = 0;
         for (int s = 0; s < kSub; ++s) {
-            float sy = y0 + r + (s + 0.5f) / kSub;
+            const float sy = y0 + r + (s + 0.5f) / kSub;
             cross.clear();
-            for (int ei : rows[r]) {
+            for (int ei : active) {
                 const Edge& e = edges[ei];
                 if (sy < e.y0 || sy >= e.y1) continue;
-                float t = (sy - e.y0) / (e.y1 - e.y0);
+                const float t = (sy - e.y0) / (e.y1 - e.y0);
                 cross.push_back({e.x0 + (e.x1 - e.x0) * t, e.dir});
             }
             if (cross.size() < 2) continue;
             std::sort(cross.begin(), cross.end());
             int wind = 0;
-            for (size_t c = 0; c + 1 < cross.size(); ++c) {
-                wind += cross[c].second;
-                if (wind == 0) continue;
-                float xa = std::max(cross[c].first - x0, 0.f), xb = std::min(cross[c + 1].first - x0, (float)m.w);
+            float from = 0.f;
+            for (const auto& c : cross) {
+                const int before = wind;
+                wind += c.second;
+                if (before == 0 && wind != 0) { from = c.first; continue; }
+                if (before == 0 || wind != 0) continue;
+                const float xa = std::max(from - x0, 0.f), xb = std::min(c.first - x0, (float)m.w);
                 if (xb <= xa) continue;
-                int ia = (int)std::floor(xa), ib = std::min((int)std::floor(xb), m.w - 1);
-                for (int ix = ia; ix <= ib; ++ix) {
-                    float l = std::max(xa, (float)ix), rr = std::min(xb, (float)ix + 1.f);
-                    if (rr > l) acc[ix] += (rr - l) / kSub;
+                const int ia = (int)xa, ib = (int)xb;
+                if (ia == ib) acc[ia] += (xb - xa) * kW;
+                else {
+                    acc[ia] += (ia + 1 - xa) * kW;
+                    acc[ib] += (xb - ib) * kW;
+                    run[ia + 1] += kW;
+                    run[ib] -= kW;
                 }
+                lo = std::min(lo, ia);
+                hi = std::max(hi, std::min(ib + 1, m.w));
             }
         }
+        const float bottom = (float)(y0 + r + 1);
+        active.erase(std::remove_if(active.begin(), active.end(), [&](int ei) { return edges[ei].y1 <= bottom; }), active.end());
         uint8_t* o = m.cov.data() + (size_t)r * m.w;
-        for (int x = 0; x < m.w; ++x) o[x] = (uint8_t)std::lround(std::min(acc[x], 1.f) * 255.f);
+        float sum = 0.f;
+        for (int x = lo; x < hi; ++x) {
+            sum += run[x];
+            o[x] = (uint8_t)(std::min(sum + acc[x], 1.f) * 255.f + 0.5f);
+            acc[x] = run[x] = 0.f;
+        }
+        if (hi >= 0 && hi <= m.w) acc[hi] = run[hi] = 0.f;
     }
     return m;
 }

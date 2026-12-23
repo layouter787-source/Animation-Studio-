@@ -8,7 +8,9 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "studio_brushspec.hpp"
@@ -100,6 +102,37 @@ inline void paintItem(canvas::Layer& L, const Item& it, const Xform* X = nullptr
     image::draw(L, it.img.rgba.data(), it.img.w, it.img.h, m);
 }
 
+/**
+ * Pinta os itens escolhidos por [want], pela ordem. A forma de cada traço (a parte cara) calcula-se em vários núcleos,
+ * em lotes para não gastar memória; a mistura na camada é sempre pela ordem, por isso o resultado é o mesmo.
+ */
+template <class Want>
+inline void paintItems(canvas::Layer& L, const std::vector<Item>& items, const Xform* X, Want want) {
+    std::vector<const Item*> list;
+    list.reserve(items.size());
+    for (const Item& it : items) if (want(it)) list.push_back(&it);
+    const unsigned cores = std::max(1u, std::min(6u, std::thread::hardware_concurrency()));
+    constexpr size_t kBatch = 48;
+    for (size_t from = 0; from < list.size(); from += kBatch) {
+        const size_t n = std::min(kBatch, list.size() - from);
+        auto ink = [&](size_t i) { return !list[from + i]->isImage && list[from + i]->el.kind == render::Element::INK; };
+        std::vector<raster::Mask> masks(n);
+        std::atomic<size_t> next{0};
+        auto work = [&]() {
+            for (size_t i = next.fetch_add(1); i < n; i = next.fetch_add(1))
+                if (ink(i)) masks[i] = stroke::prepare(list[from + i]->el.spec, list[from + i]->el.pts, L.width(), L.height(), X);
+        };
+        std::vector<std::thread> pool;
+        for (unsigned t = 1; t < cores && n >= 8; ++t) pool.emplace_back(work);
+        work();
+        for (auto& th : pool) th.join();
+        for (size_t i = 0; i < n; ++i) {
+            if (ink(i)) stroke::blend(L, list[from + i]->el.spec, masks[i]);
+            else paintItem(L, *list[from + i], X);
+        }
+    }
+}
+
 /** Pinta o desenho [drawingId] em [L] (vazia). false se o desenho não existe. */
 inline bool paintDrawing(pstore::Project& P, int64_t drawingId, canvas::Layer& L, bool taperEnds = true, const Xform* X = nullptr) {
     auto d = P.doc.drawings.find(drawingId);
@@ -114,12 +147,12 @@ inline bool paintDrawing(pstore::Project& P, int64_t drawingId, canvas::Layer& L
     bool anyFill = false;
     for (const Item& it : items) if (!it.isImage && render::isFill(it.el)) { anyFill = true; break; }
     if (!anyFill) {
-        for (const Item& it : items) paintItem(L, it, X);
+        paintItems(L, items, X, [](const Item&) { return true; });
         return true;
     }
     canvas::Layer fills(L.width(), L.height()), ink(L.width(), L.height());
-    for (const Item& it : items) if (!it.isImage && (render::isFill(it.el) || render::isErase(it.el))) paintItem(fills, it, X);
-    for (const Item& it : items) if (it.isImage || !render::isFill(it.el)) paintItem(ink, it, X);
+    paintItems(fills, items, X, [](const Item& it) { return !it.isImage && (render::isFill(it.el) || render::isErase(it.el)); });
+    paintItems(ink, items, X, [](const Item& it) { return it.isImage || !render::isFill(it.el); });
     L.compositeOver(fills);
     L.compositeOver(ink);
     return true;
