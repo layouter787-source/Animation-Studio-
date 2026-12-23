@@ -40,6 +40,27 @@ struct State {
     int width = 0, height = 0;
 };
 
+// De que lado o utilizador deixou a barra e o painel.
+std::string prefsPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/interface.txt"; }
+
+void loadPrefs(android_app* a, State& s) {
+    std::FILE* f = std::fopen(prefsPath(a).c_str(), "r");
+    if (!f) return;
+    int bottom = 0, right = 0;
+    if (std::fscanf(f, "%d %d", &bottom, &right) == 2) {
+        s.ui.timelineBottom = bottom != 0;
+        s.ui.toolsRight = right != 0;
+    }
+    std::fclose(f);
+}
+
+void savePrefs(android_app* a, const State& s) {
+    std::FILE* f = std::fopen(prefsPath(a).c_str(), "w");
+    if (!f) return;
+    std::fprintf(f, "%d %d\n", s.ui.timelineBottom ? 1 : 0, s.ui.toolsRight ? 1 : 0);
+    std::fclose(f);
+}
+
 void openProject(android_app* a, State& s) {
     const std::string path = std::string(a->activity->internalDataPath) + "/projeto.studio";
     struct stat st{};
@@ -62,7 +83,7 @@ void present(android_app* a, State& s) {
         s.height = h;
         s.session.setViewport(w, h);
         s.ui.layout(w, h);
-        s.session.fitView(8.f * s.ui.density, s.ui.bottomReserve());
+        s.ui.fit(s.session);
         s.redraw = true;
     }
     const canvas::Rect changed = s.session.render();
@@ -155,6 +176,7 @@ void onCommand(android_app* a, int32_t cmd) {
             break;
         case APP_CMD_PAUSE:
         case APP_CMD_SAVE_STATE:
+            savePrefs(a, s);
             s.session.pointer(app::Cancel, 0, 0, 0, 0, nowMs());
             s.fingers = 0;
             if (s.session.playing()) s.session.play(false, nowMs());
@@ -174,12 +196,16 @@ void android_main(android_app* a) {
     a->onInputEvent = onInput;
     const int dpi = AConfiguration_getDensity(a->config);
     s.ui.density = dpi > 0 && dpi < 1000 ? dpi / 160.f : 2.5f;
+    // as letras do próprio telemóvel
+    if (!s.ui.loadFont("/system/fonts/Roboto-Regular.ttf") && !s.ui.loadFont("/system/fonts/DroidSans.ttf"))
+        __android_log_print(ANDROID_LOG_ERROR, "studio", "sem ficheiro de letras");
+    loadPrefs(a, s);
     openProject(a, s);
 
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)
         const bool busy = s.fingers > 0 || s.session.playing();
-        int timeout = s.redraw ? 0 : (busy ? 8 : 500);
+        int timeout = s.redraw ? 0 : (busy ? 8 : s.ui.busy() ? 100 : 500);
         int events = 0;
         android_poll_source* source = nullptr;
         while (ALooper_pollOnce(timeout, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
@@ -189,6 +215,7 @@ void android_main(android_app* a) {
         }
         if (a->destroyRequested) break;
         s.session.tick(nowMs());
+        if (s.ui.tick(s.session, nowMs())) s.redraw = true;
         if (a->window) present(a, s);
         else s.redraw = false;
     }

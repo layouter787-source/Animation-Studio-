@@ -6,11 +6,11 @@
 // com o Editor e a composição pinta-o por cima da cache (incremental).
 #pragma once
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
@@ -39,15 +39,16 @@ class Session {
 public:
     // ---------- definições (a interface muda-as) ----------
     Tool tool = Tool::Pen;
-    uint32_t color = 0xFF000000u;
+    uint32_t color = 0xFF111111u;
     float width = 6.f;        // espessura em píxeis da folha
+    float eraserWidth = 24.f; // a borracha guarda a sua própria espessura
     float taper = 0.6f;
     float hardness = 1.f;
     std::string brush;        // id do catálogo; vazio = traço contínuo
     float stabilizer = 0.25f; // corda: a ponta segue o dedo puxada por 40 px * valor (tira o tremor)
     float smoothing = 0.4f;   // alisamento dos pontos, igual durante o desenho e no fim
     bool rotationEnabled = true;
-    uint8_t outside[3] = {46, 46, 50};  // cor fora da folha
+    uint8_t outside[3] = {39, 42, 47};  // cor fora da folha
     float minScale = 0.05f, maxScale = 40.f;
 
     // ---------- projeto ----------
@@ -60,11 +61,13 @@ public:
         P_->setMeta("fps", std::to_string(fps));
         ed_ = std::make_unique<dedit::Editor>(P_.get());
         wire();
-        ed_->addLayer(0, "Camada 1", 0);
+        ed_->addLayer(0, "Cenário 1", 1);
+        ed_->addLayer(1, "Camada 1", 0);
         ed_->clearHistory();
         P_->setScene(0, 0, P_->doc.nextId);
         if (!P_->commit().ok) { err_ = "não foi possível gravar"; close(); return false; }
         start(w, h, fps);
+        layer_ = topDrawingLayer();
         return true;
     }
 
@@ -83,6 +86,7 @@ public:
         if (P_->doc.layers.empty()) { ed_->addLayer(0, "Camada 1", 0); ed_->clearHistory(); }
         start(geti("w", 1920), geti("h", 1080), geti("fps", 12));
         frame_ = std::max(0, std::min(P_->doc.currentFrame, length() - 1));
+        layer_ = topDrawingLayer();
         return true;
     }
 
@@ -130,13 +134,13 @@ public:
     void setView(const ViewState& v) { view_ = v; screenInvalid_ = true; }
 
     /** Folha inteira no ecrã, centrada, com margem; `bottom` reserva espaço para a linha do tempo. */
-    void fitView(float margin = 16.f, float bottom = 0.f) {
+    void fitView(float margin = 16.f, float bottom = 0.f, float top = 0.f) {
         if (!P_) return;
-        const float s = std::min((vw_ - 2 * margin) / W_, (vh_ - bottom - 2 * margin) / H_);
+        const float s = std::min((vw_ - 2 * margin) / W_, (vh_ - top - bottom - 2 * margin) / H_);
         view_.scale = std::max(minScale, std::min(maxScale, s));
         view_.angle = 0.f;
         view_.ox = std::round((vw_ - W_ * view_.scale) * 0.5f);
-        view_.oy = std::round((vh_ - bottom - H_ * view_.scale) * 0.5f);
+        view_.oy = std::round(top + (vh_ - top - bottom - H_ * view_.scale) * 0.5f);
         screenInvalid_ = true;
     }
 
@@ -187,6 +191,63 @@ public:
         return true;
     }
 
+    /** Cenário novo por baixo de tudo; a camada ativa continua a mesma. */
+    bool addScenery() {
+        if (!P_ || strokeActive_) return false;
+        int n = 1;
+        for (const pdoc::Layer& l : P_->doc.layers) n += l.kind == 1 ? 1 : 0;
+        if (ed_->addLayer(0, "Cenário " + std::to_string(n), 1) < 0) return false;
+        ++layer_;
+        dirty_ = true;
+        return true;
+    }
+    /** Toque numa célula da linha do tempo: camada e frame. */
+    void selectCell(int layer, int frame) {
+        setLayer(layer);
+        setFrame(frame);
+    }
+    /** Fim (inclusive) da exposição do desenho do frame atual na camada ativa. */
+    int holdEnd() const {
+        if (!P_ || layer_ >= layerCount()) return frame_;
+        const std::vector<int64_t>& f = P_->doc.layers[static_cast<size_t>(layer_)].frames;
+        int e = frame_;
+        while (e + 1 < static_cast<int>(f.size()) && f[static_cast<size_t>(e)] >= 0 && f[static_cast<size_t>(e + 1)] == f[static_cast<size_t>(e)]) ++e;
+        return e;
+    }
+    /** Arrastar a pega do fim do frame: +1 alonga a exposição, -1 encurta (só na camada ativa). */
+    bool holdStep(int step) {
+        if (!P_ || strokeActive_ || playing_) return false;
+        const size_t l = static_cast<size_t>(layer_);
+        const int end = holdEnd();
+        if (step > 0) {
+            if (!ed_->exposeFrame(l, static_cast<size_t>(end))) return false;
+        } else {
+            const std::vector<int64_t>& f = P_->doc.layers[l].frames;
+            if (end <= 0 || end >= static_cast<int>(f.size()) || f[static_cast<size_t>(end - 1)] != f[static_cast<size_t>(end)]) return false;
+            if (!ed_->removeFrame(l, static_cast<size_t>(end))) return false;
+            frame_ = std::min(frame_, length() - 1);
+        }
+        dirty_ = true;
+        return true;
+    }
+    /** Cor largada na folha (arrastar a amostra de cor): pinta a região nesse ponto do ecrã. */
+    bool bucketAt(float x, float y) {
+        if (!P_ || strokeActive_ || playing_) return false;
+        float cx, cy;
+        screenToSheet(x, y, &cx, &cy);
+        const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
+        if (sx < 0 || sy < 0 || sx >= W_ || sy >= H_) return false;
+        const int64_t d = currentDrawing();
+        if (d < 0 || !dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color)) return false;
+        dirty_ = true;
+        return true;
+    }
+    /** Muda sempre que o desenho [id] muda (para refazer só as miniaturas que mudaram). */
+    uint32_t drawingVersion(int64_t id) const {
+        const auto it = versions_.find(id);
+        return it == versions_.end() ? 0u : it->second;
+    }
+
     void play(bool on, int64_t nowMs) {
         if (!P_ || strokeActive_) return;
         playing_ = on;
@@ -227,27 +288,18 @@ public:
     // ---------- imagem ----------
     /**
      * Compõe o que mudou e atualiza o buffer do ecrã. Devolve o retângulo do ecrã que mudou (vazio se nada).
-     * Os desenhos pintam-se em vetor à resolução do ecrã; só durante um zoom/rotação pesado se mostra por instantes a
-     * imagem anterior reprojetada (volta a ficar nítida logo que os dedos levantam).
+     * Os desenhos pintam-se sempre em vetor à resolução do ecrã, também durante o zoom e a rotação.
      */
     canvas::Rect render() {
         canvas::Rect none;
         if (!P_ || !vrend_) return none;
         if (view_ != painted_) {
-            if (navigating_ && crispMs_ > kCrispBudgetMs) {
-                if (!screenInvalid_) return none;
-                screenInvalid_ = false;
-                const canvas::Rect all{0, 0, vw_, vh_};
-                drawScreen(all, true);
-                return all;
-            }
             painted_ = view_;
             vrend_->viewChanged();
             livePatched_ = false;
             liveDirty_ = strokeActive_ && (tool == Tool::Pen || tool == Tool::Eraser);
             screenInvalid_ = true;
         }
-        const auto t0 = std::chrono::steady_clock::now();
         canvas::Rect r = vrend_->render(frame_);
         if (screenInvalid_) r = canvas::Rect{0, 0, vw_, vh_};
         if (liveDirty_) {
@@ -255,12 +307,9 @@ public:
             paintLive();
             r.add(vrend_->render(frame_));
         }
-        if (screenInvalid_) {
-            crispMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            screenInvalid_ = false;
-        }
+        screenInvalid_ = false;
         if (r.empty()) return none;
-        drawScreen(r, false);
+        drawScreen(r);
         return r;
     }
     const std::vector<uint8_t>& screen() const { return screen_; }
@@ -300,17 +349,26 @@ private:
     void wire() {
         if (!ed_) return;
         ed_->onDrawingChanged = [this](int64_t id) {
+            ++versions_[id];
             if (rend_) rend_->drawingChanged(id);
             if (vrend_) vrend_->drawingChanged(id);
         };
         ed_->onStrokesAppended = [this](int64_t id, size_t first, size_t count) {
+            ++versions_[id];
             if (rend_) rend_->strokesAppended(id, first, count);
             if (vrend_) vrend_->strokesAppended(id, first, count);
         };
         ed_->onStrokesTruncated = [this](int64_t id, size_t n) {
+            ++versions_[id];
             if (rend_) rend_->strokesTruncated(id, n);
             if (vrend_) vrend_->strokesTruncated(id, n);
         };
+    }
+
+    int topDrawingLayer() const {
+        for (int i = layerCount() - 1; i >= 0; --i)
+            if (P_->doc.layers[static_cast<size_t>(i)].kind == 0) return i;
+        return std::max(0, layerCount() - 1);
     }
 
     bool step(bool (dedit::Editor::*fn)()) {
@@ -413,7 +471,7 @@ private:
         screenToSheet(x, y, &cx, &cy);
         if (tool == Tool::Pen || tool == Tool::Eraser) {
             cur_ = pdoc::Stroke{};
-            cur_.color = color; cur_.width = width; cur_.taper = taper; cur_.hardness = hardness;
+            cur_.color = color; cur_.width = tool == Tool::Eraser ? eraserWidth : width; cur_.taper = taper; cur_.hardness = hardness;
             cur_.brush = brush; cur_.erase = tool == Tool::Eraser;
             t0_ = t;
             base_ = P_->doc.drawings[drawing_].strokes.size();
@@ -553,65 +611,48 @@ private:
     }
 
     // ---------- ecrã: a imagem composta, recortada à folha ----------
-    void drawScreen(const canvas::Rect& r, bool preview) {
+    void drawScreen(const canvas::Rect& r) {
         const long area = static_cast<long>(r.x1 - r.x0) * (r.y1 - r.y0);
         const unsigned hw = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
         const int rows = r.y1 - r.y0;
-        if (preview) rend_->render(frame_);  // o que ainda não estava no ecrã vem da folha
-        if (area < 120000 || hw < 2 || rows < 8) { drawRows(r, r.y0, r.y1, preview); return; }
+        if (area < 120000 || hw < 2 || rows < 8) { drawRows(r, r.y0, r.y1); return; }
         const unsigned n = std::min<unsigned>(hw, static_cast<unsigned>(rows / 4));
         std::vector<std::thread> pool;
         for (unsigned t = 1; t < n; ++t) {
             const int a = r.y0 + rows * static_cast<int>(t) / static_cast<int>(n), b = r.y0 + rows * static_cast<int>(t + 1) / static_cast<int>(n);
-            pool.emplace_back([this, r, a, b, preview]() { drawRows(r, a, b, preview); });
+            pool.emplace_back([this, r, a, b]() { drawRows(r, a, b); });
         }
-        drawRows(r, r.y0, r.y0 + rows / static_cast<int>(n), preview);
+        drawRows(r, r.y0, r.y0 + rows / static_cast<int>(n));
         for (auto& th : pool) th.join();
     }
 
-    void drawRows(const canvas::Rect& r, int ya, int yb, bool preview) {
+    void drawRows(const canvas::Rect& r, int ya, int yb) {
         const ViewState& v = view_;
         const float c = std::cos(v.angle), s = std::sin(v.angle);
         const uint8_t* img = vrend_->pixels().data();
-        const uint8_t* sheet = preview ? rend_->pixels().data() : nullptr;
         const float W = static_cast<float>(W_), H = static_cast<float>(H_);
+        // sem rotação, o miolo de cada linha (todo dentro da folha) copia-se de uma vez
+        int fx0 = r.x0, fx1 = r.x0;
+        if (v.angle == 0.f) {
+            fx0 = std::max(r.x0, static_cast<int>(std::ceil(v.ox)));
+            fx1 = std::max(fx0, std::min(r.x1, static_cast<int>(std::floor(v.ox + W * v.scale))));
+        }
         for (int y = ya; y < yb; ++y) {
-            uint8_t* d = &screen_[(static_cast<size_t>(y) * vw_ + r.x0) * 4];
-            for (int x = r.x0; x < r.x1; ++x, d += 4) {
+            uint8_t* row = &screen_[static_cast<size_t>(y) * vw_ * 4];
+            const uint8_t* src = img + static_cast<size_t>(y) * vw_ * 4;
+            const bool whole = fx1 > fx0 && y >= v.oy && y + 1 <= v.oy + H * v.scale;
+            if (whole) std::memcpy(row + static_cast<size_t>(fx0) * 4, src + static_cast<size_t>(fx0) * 4, static_cast<size_t>(fx1 - fx0) * 4);
+            for (int x = r.x0; x < r.x1; ++x) {
+                if (whole && x == fx0) { x = fx1 - 1; continue; }
                 const float dx = (x + 0.5f - v.ox) / v.scale, dy = (y + 0.5f - v.oy) / v.scale;
                 const float cx = c * dx + s * dy, cy = -s * dx + c * dy;
-                // cobertura da folha neste píxel (borda da folha também sem serrilhado)
-                const float ax = std::min(1.f, std::max(0.f, std::min(cx, W - cx) * v.scale + 0.5f));
-                const float ay = std::min(1.f, std::max(0.f, std::min(cy, H - cy) * v.scale + 0.5f));
-                const float a = ax * ay;
-                if (a <= 0.f) { d[0] = outside[0]; d[1] = outside[1]; d[2] = outside[2]; d[3] = 255; continue; }
-                uint8_t q[3];
-                if (!preview) {
-                    const uint8_t* p = img + (static_cast<size_t>(y) * vw_ + x) * 4;
-                    q[0] = p[0]; q[1] = p[1]; q[2] = p[2];
-                } else {
-                    float ox, oy;
-                    painted_.apply(cx, cy, &ox, &oy);
-                    if (ox >= 0.f && oy >= 0.f && ox < static_cast<float>(vw_) && oy < static_cast<float>(vh_)) sample(img, vw_, vh_, ox, oy, q);
-                    else sample(sheet, W_, H_, cx, cy, q);
-                }
-                if (a >= 1.f) { d[0] = q[0]; d[1] = q[1]; d[2] = q[2]; }
-                else for (int k = 0; k < 3; ++k) d[k] = static_cast<uint8_t>(std::lround(outside[k] + (q[k] - outside[k]) * a));
+                // cobertura da folha neste píxel (a borda da folha também sem serrilhado)
+                const float a = std::min(1.f, std::max(0.f, std::min(cx, W - cx) * v.scale + 0.5f)) * std::min(1.f, std::max(0.f, std::min(cy, H - cy) * v.scale + 0.5f));
+                uint8_t* d = row + static_cast<size_t>(x) * 4;
+                const uint8_t* q = src + static_cast<size_t>(x) * 4;
+                for (int k = 0; k < 3; ++k) d[k] = a >= 1.f ? q[k] : static_cast<uint8_t>(outside[k] + (q[k] - outside[k]) * a + 0.5f);
                 d[3] = 255;
             }
-        }
-    }
-
-    static void sample(const uint8_t* src, int w, int h, float x, float y, uint8_t* out) {
-        const float fx = x - 0.5f, fy = y - 0.5f;
-        const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
-        const float tx = fx - x0, ty = fy - y0;
-        const int xa = std::max(0, std::min(w - 1, x0)), xb = std::max(0, std::min(w - 1, x0 + 1));
-        const int ya = std::max(0, std::min(h - 1, y0)), yb = std::max(0, std::min(h - 1, y0 + 1));
-        for (int k = 0; k < 3; ++k) {
-            const float top = src[(static_cast<size_t>(ya) * w + xa) * 4 + k] * (1 - tx) + src[(static_cast<size_t>(ya) * w + xb) * 4 + k] * tx;
-            const float bot = src[(static_cast<size_t>(yb) * w + xa) * 4 + k] * (1 - tx) + src[(static_cast<size_t>(yb) * w + xb) * 4 + k] * tx;
-            out[k] = static_cast<uint8_t>(std::lround(top + (bot - top) * ty));
         }
     }
 
@@ -630,10 +671,9 @@ private:
     int vw_ = 0, vh_ = 0;
     ViewState view_;
     std::vector<uint8_t> screen_;
+    std::map<int64_t, uint32_t> versions_;
     std::unique_ptr<dpaint::DocRenderer> vrend_;  // composição à resolução do ecrã
     ViewState painted_;                           // vista com que [vrend_] pintou
-    static constexpr float kCrispBudgetMs = 14.f;
-    float crispMs_ = 0.f;                         // custo da última repintura completa
     std::vector<float> raw_;                      // pontos do traço em curso (x, y, pressão, ms)
     float rope_[4] = {0, 0, 0, 0};
     bool liveDirty_ = false;

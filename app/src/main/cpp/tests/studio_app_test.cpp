@@ -156,7 +156,7 @@ int main() {
     s.render();
     CHECK(strokesOf(s) == 2);
     CHECK(s.addLayer());
-    CHECK(s.layerCount() == 2);
+    CHECK(s.layerCount() == 3);  // Cenário 1, Camada 1 e a nova
     CHECK(s.length() == 2);  // a camada nova não alonga a animação
 
     // ---- gravar e reabrir ----
