@@ -1,69 +1,140 @@
-// Teste da interface: toques nos botões mudam a sessão; a área central fica livre. argv[1] grava uma imagem PPM.
+// Teste da interface (a do desenho original): toques nos botões mudam a sessão; a área de desenho fica livre.
+// argv[1] grava uma imagem PPM; argv[2] = ficheiro de letras (TrueType).
+#include <chrono>
 #include <cstdio>
+#include <cmath>
 #include <string>
 #include <vector>
 #include "../studio_ui.hpp"
 
 using namespace studio;
+using ui::Btn;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+#include "font_cases.hpp"
 
-static bool tap(ui::Ui& U, app::Session& S, float x, float y, int64_t& t) {
+static int64_t t = 1000;
+static bool tapAt(ui::Ui& U, app::Session& S, float x, float y) {
     t += 500;
     const bool a = U.touch(S, app::Down, 1, x, y, t);
     const bool b = U.touch(S, app::Up, 1, x, y, t + 30);
     return a && b;
 }
+static bool tap(ui::Ui& U, app::Session& S, Btn b, int layer = -1, int frame = -1) {
+    const ui::Box z = U.boxOf(S, b, layer, frame);
+    if (z.w <= 0) return false;
+    return tapAt(U, S, z.x + z.w * 0.5f, z.y + z.h * 0.5f);
+}
+static void drag(ui::Ui& U, app::Session& S, float x0, float y0, float x1, float y1) {
+    t += 500;
+    CHECK(U.touch(S, app::Down, 1, x0, y0, t));
+    for (int i = 1; i <= 8; ++i) U.touch(S, app::Move, 1, x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8, t + 10 * i);
+    U.touch(S, app::Up, 1, x1, y1, t + 100);
+}
+static void line(app::Session& S, float x0, float y0, float x1, float y1) {
+    t += 500;
+    S.pointer(app::Down, 1, x0, y0, 1.f, t);
+    for (int i = 1; i <= 40; ++i) S.pointer(app::Move, 1, x0 + (x1 - x0) * i / 40, y0 + (y1 - y0) * i / 40 + 60 * std::sin(i * 0.16f), 1.f, t + 8 * i);
+    S.pointer(app::Up, 1, x1, y1, 1.f, t + 400);
+}
 
 int main(int argc, char** argv) {
-    const int W = 1080, H = 2200;
-    const std::string path = "/tmp/studio_ui_test.studio";
-    std::remove(path.c_str());
+    fontCases();
+    const int W = 1640, H = 720;  // o ecrã da captura original (densidade 2)
+    const std::string file = "/tmp/studio_ui_test.studio";
+    std::remove(file.c_str());
     app::Session S;
-    CHECK(S.create(path, 1080, 1920, 12));
+    CHECK(S.create(file, 1920, 1080, 12));
+    CHECK(S.layerCount() == 2 && S.layer() == 1);
     S.setViewport(W, H);
     ui::Ui U;
-    U.density = 2.625f;
+    U.density = 2.f;
     U.layout(W, H);
-    const float d = U.density;
-    int64_t t = 1000;
+    U.loadFont(argc > 2 ? argv[2] : "/system/fonts/Roboto-Regular.ttf");  // sem letras a interface funciona na mesma
+    U.fit(S);
+
+    // as medidas do desenho original, em píxeis da captura
+    const ui::Box menu = U.boxOf(S, Btn::Menu), brush = U.boxOf(S, Btn::Brush), cam = U.boxOf(S, Btn::Camera);
+    CHECK(std::fabs(menu.x - 585) <= 1 && std::fabs(menu.y - 16) <= 1 && menu.w == 60);
+    CHECK(std::fabs(cam.x - 929) <= 1);
+    CHECK(std::fabs(brush.x - 20) <= 1 && std::fabs(brush.y - 310) <= 1);
 
     // o centro (área de desenho) não é consumido pela interface
     CHECK(!U.touch(S, app::Down, 1, W / 2.f, H / 2.f, t));
-    // desenhar um traço directamente na sessão
-    S.width = 14.f; S.color = 0xFF3E63DDu;
-    S.pointer(app::Down, 1, 300, 700, 0.7f, t);
-    for (int i = 1; i <= 40; ++i) S.pointer(app::Move, 1, 300 + 12 * i, 700 + 180 * std::sin(i * 0.16f), 0.7f, t + 8 * i);
-    S.pointer(app::Up, 1, 780, 700, 0.7f, t + 400);
+    line(S, 300, 300, 1300, 420);
     CHECK(S.canUndo());
 
-    const float m = 10 * d, s = 44 * d;
-    CHECK(tap(U, S, m + s / 2, m + s / 2, t));  // desfazer
-    CHECK(!S.canUndo() && S.canRedo());
-    CHECK(tap(U, S, m + s + 4 * d + s / 2, m + s / 2, t));  // refazer
-    CHECK(S.canUndo());
+    CHECK(tap(U, S, Btn::Undo) && !S.canUndo() && S.canRedo());
+    CHECK(tap(U, S, Btn::Redo) && S.canUndo());
+    CHECK(tap(U, S, Btn::Eraser) && S.tool == app::Tool::Eraser);
+    CHECK(tap(U, S, Btn::Brush) && S.tool == app::Tool::Pen);
 
-    const float ty = std::max(m + s + 12 * d, (H - 4 * s) * 0.5f);
-    CHECK(tap(U, S, m + s / 2, ty + s * 1.5f, t));
-    CHECK(S.tool == app::Tool::Eraser);
-    CHECK(tap(U, S, m + s / 2, ty + s * 0.5f, t));
-    CHECK(S.tool == app::Tool::Pen);
-
-    CHECK(tap(U, S, W - m - s / 2, m + s / 2, t));  // abre a cor
-    CHECK(U.popoverOpen());
-
-    // linha do tempo: "+" (célula 6) acrescenta um frame
-    const float bw = std::min(W - 2 * m, 12.f * s + 20 * d), bh = s + 8 * d, cell = (bw - 8 * d) / 11.f;
-    const float tx = (W - bw) * 0.5f + 4 * d, tyy = H - m - bh + 4 * d + s / 2;
-    CHECK(tap(U, S, tx + 6.5f * cell, tyy, t));
+    // "+" acrescenta um frame só na camada ativa
+    CHECK(tap(U, S, Btn::AddFrame));
     CHECK(S.length() == 2 && S.frame() == 1);
-    CHECK(tap(U, S, tx + 1.5f * cell, tyy, t));  // anterior
-    CHECK(S.frame() == 0);
+    CHECK(S.project()->doc.layers[0].frames.size() == 1);
+    CHECK(tap(U, S, Btn::Prev) && S.frame() == 0);
+    CHECK(tap(U, S, Btn::Frame, 1, 1) && S.frame() == 1);
+    CHECK(tap(U, S, Btn::Frame, 1, 1) && U.popup() == ui::Popup::FrameMenu);  // tocar no atual abre o menu
+    CHECK(tap(U, S, Btn::Item, -1, 1) && S.length() == 1);                    // apagar frame
+
+    // pega do fim da exposição: arrastar um frame para a direita alonga só esta camada
+    const ui::Box hold = U.boxOf(S, Btn::Hold);
+    drag(U, S, hold.x + hold.w / 2, hold.y + 30, hold.x + hold.w / 2 + 90, hold.y + 30);
+    CHECK(S.length() == 2 && S.holdEnd() == 1);
+    CHECK(S.undo() && S.length() == 1);
+
+    // ⋮: camada e cenário
+    CHECK(tap(U, S, Btn::More) && U.popup() == ui::Popup::LayerMenu);
+    CHECK(tap(U, S, Btn::Item, -1, 0) && S.layerCount() == 3);
+    CHECK(S.undo() && S.layerCount() == 2);
+    S.setLayer(1);
+
+    // cor: tocar abre a paleta; tocar fora fecha sem desenhar
+    CHECK(tap(U, S, Btn::Swatch) && U.popup() == ui::Popup::Colors);
+    CHECK(tapAt(U, S, 900, 500) && !U.popoverOpen());
+    CHECK(tap(U, S, Btn::Swatch) && tap(U, S, Btn::Item, -1, 7) && S.color == ui::Ui::kSwatches[7]);
+    S.color = 0xFF111111u;
+
+    // toque longo no pincel: espessura
+    const ui::Box br = U.boxOf(S, Btn::Brush);
+    t += 500;
+    U.touch(S, app::Down, 1, br.x + 30, br.y + 30, t);
+    CHECK(U.tick(S, t + 500) && U.popup() == ui::Popup::Size);
+    U.touch(S, app::Up, 1, br.x + 30, br.y + 30, t + 520);
+    const ui::Box sl = U.boxOf(S, Btn::Slider);
+    drag(U, S, sl.x + 60, sl.y + sl.h / 2, sl.x - 40, sl.y + sl.h / 2);
+    CHECK(std::fabs(S.width - ui::Ui::kMinSize) < 0.01f);
+    S.width = 6.f;
+    CHECK(tapAt(U, S, 900, 500));
+
+    // pegas: a barra vai para baixo e o painel para a direita, e voltam
+    ui::Box g = U.boxOf(S, Btn::BarTab);
+    drag(U, S, g.x + 14, g.y + 30, g.x + 14, H - 60);
+    CHECK(U.timelineBottom);
+    g = U.boxOf(S, Btn::BarTab);
+    drag(U, S, g.x + 14, g.y + 30, g.x + 14, 60);
+    CHECK(!U.timelineBottom);
+    g = U.boxOf(S, Btn::PanelTab);
+    drag(U, S, g.x + 30, g.y + 14, W - 100, g.y + 14);
+    CHECK(U.toolsRight);
+    g = U.boxOf(S, Btn::PanelTab);
+    drag(U, S, g.x + 30, g.y + 14, 100, g.y + 14);
+    CHECK(!U.toolsRight);
+
+    // largar a cor na folha pinta a região (o balde do desenho original)
+    const size_t strokes = S.project()->doc.drawings[S.project()->doc.layers[1].frames[0]].strokes.size();
+    const ui::Box sw = U.boxOf(S, Btn::Swatch);
+    drag(U, S, sw.x + 30, sw.y + 30, 800, 600);
+    CHECK(S.project()->doc.drawings[S.project()->doc.layers[1].frames[0]].strokes.size() == strokes + 1);
+    CHECK(S.undo());
 
     S.render();
     std::vector<uint8_t> out(S.screen());
-    U.draw(out.data(), W * 4, S);
-    // o centro fica igual ao da folha (nada por cima)
+    const auto a = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i) { out = S.screen(); U.draw(out.data(), W * 4, S); }
+    const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - a).count() / 20;
+    std::printf("interface: %.2f ms por imagem\n", ms);
     const size_t c = (static_cast<size_t>(H / 2) * W + W / 2) * 4;
     CHECK(out[c] == S.screen()[c]);
 
@@ -73,7 +144,7 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < out.size(); i += 4) std::fwrite(&out[i], 1, 3, f);
         std::fclose(f);
     }
-    std::remove(path.c_str());
+    std::remove(file.c_str());
     std::printf(fails ? "%d falhas\n" : "studio_ui_test OK\n", fails);
     return fails ? 1 : 0;
 }

@@ -1,14 +1,21 @@
-// Interface em C++: barras flutuantes arredondadas, semitransparentes, com ícones Lucide desenhados por studio_icon.
-// Regra de ouro: não poluir a área de desenho. Só há três peças pequenas: desfazer/refazer (canto superior esquerdo),
-// ferramentas (coluna fina à esquerda, centrada) e a linha do tempo (pílula em baixo). A cor e a espessura abrem num
-// popover que desaparece ao tocar fora. Desenha-se por cima do buffer final (janela), nunca no buffer da folha.
+// Interface do estúdio em C++: a do desenho original (barra da linha do tempo, painel de ferramentas, pegas azuis para os
+// mover e a aba que abre as camadas), com as mesmas medidas em dp e as mesmas cores. Desenha-se por cima do buffer final da
+// janela, nunca no buffer da folha.
+//
+//   barra:  menu e ⋮ | nomes das camadas | frames | câmara e ajustar / Studio e referência
+//   painel: cor | pincel borracha | laço novo-frame | desfazer refazer | reproduzir | anterior seguinte
 #pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <unordered_map>
 #include <vector>
 #include "studio_app.hpp"
+#include "studio_font.hpp"
 #include "studio_icon.hpp"
 
 namespace studio::ui {
@@ -16,290 +23,768 @@ namespace studio::ui {
 struct Box {
     float x = 0, y = 0, w = 0, h = 0;
     bool has(float px, float py) const { return px >= x && py >= y && px < x + w && py < y + h; }
+    Box inset(float d) const { return Box{x + d, y + d, w - 2 * d, h - 2 * d}; }
 };
 
-enum class Btn : int {
-    None, Undo, Redo, Pen, Eraser, Bucket, EraseStroke, Color, Prev, Next, Play, First, AddFrame, DupFrame, DelFrame, Layer, AddLayer,
-    Swatch, Size
-};
+/** Cores (0xAARRGGBB) do tema cinzento. */
+namespace theme {
+constexpr uint32_t kBar = 0xFF3C4149u, kCell = 0xFF4F545Bu, kOutline = 0xFF666A71u, kActive = 0xFF585D64u, kAccent = 0xFFC8CCD4u,
+                   kInk = 0xFFF1F2F5u, kWhite = 0xFFFFFFFFu, kDim = 0x80A9ADB4u, kBlue = 0xFF6E96FFu, kDark = 0xFF1B1E24u;
+}
 
-struct Hit { Btn b = Btn::None; int arg = 0; };
+/** Ícones Material (Apache 2.0), numa grelha 24 x 24, preenchidos com a regra não-zero. */
+namespace path {
+constexpr const char* kBrush = "M7 14c-1.66 0-3 1.34-3 3 0 1.31-1.16 2-2 2 .92 1.22 2.49 2 4 2 2.21 0 4-1.79 4-4 0-1.66-1.34-3-3-3zm13.71-9.37l-1.34-1.34c-.39-.39-1.02-.39-1.41 0L9 12.25 11.75 15l8.96-8.96c.39-.39.39-1.02 0-1.41z";
+constexpr const char* kUndo = "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z";
+constexpr const char* kRedo = "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z";
+constexpr const char* kPlay = "M8 5v14l11-7z";
+constexpr const char* kPause = "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
+constexpr const char* kAdd = "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+constexpr const char* kVideocam = "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z";
+constexpr const char* kFit = "M17 4h3c1.1 0 2 .9 2 2v2h-2V6h-3V4zM4 8V6h3V4H4c-1.1 0-2 .9-2 2v2h2zm16 8v2h-3v2h3c1.1 0 2-.9 2-2v-2h-2zM7 18H4v-2H2v2c0 1.1.9 2 2 2h3v-2zM18 8H6v8h12V8z";
+constexpr const char* kMovie = "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z";
+constexpr const char* kImage = "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z";
+constexpr const char* kMore = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
+}  // namespace path
 
-namespace detail {
-
-inline const char* glyph(char c) {
-    switch (c) {
-        case '0': return "M1.5 8a3.5 6.5 0 1 0 7 0a3.5 6.5 0 1 0-7 0";
-        case '1': return "M3 4l3-2.5V14.5";
-        case '2': return "M1.8 5a3.3 3.3 0 0 1 6.4 .2c0 2.3-2 3.6-6.4 9.3H8.5";
-        case '3': return "M2 2.5h6L4.5 7a3.2 3.2 0 1 1-2.6 5";
-        case '4': return "M7 14.5v-14L1.5 10.5h7.5";
-        case '5': return "M8 1.5H2.5L2 7.5a3.4 3.4 0 1 1 .3 5";
-        case '6': return "M8 2.5C5 1.5 2 4 2 9a3.3 3.3 0 1 0 6.6 0 3.3 3.3 0 0 0-6.6 0";
-        case '7': return "M1.5 1.5h7l-4.5 13";
-        case '8': return "M2.4 4.2a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0 M1.8 11a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0-6.4 0";
-        case '9': return "M2 13.5C5 14.5 8 12 8 7a3.3 3.3 0 1 0-6.6 0 3.3 3.3 0 0 0 6.6 0";
-        case '/': return "M7.5 1.5l-5 13";
-        default: return nullptr;
+/** Formas já rasterizadas, pelo conteúdo dos polígonos: a interface quase não muda entre imagens, por isso só se mistura. */
+struct MaskCache {
+    std::unordered_map<uint64_t, raster::Mask> map;
+    size_t bytes = 0;
+    const raster::Mask& get(const std::vector<float>& p, int w, int h) {
+        uint64_t k = 1469598103934665603ull ^ (static_cast<uint64_t>(w) << 32) ^ static_cast<uint64_t>(h);
+        for (const float v : p) {
+            uint32_t u;
+            std::memcpy(&u, &v, sizeof u);
+            k = (k ^ u) * 1099511628211ull;
+        }
+        const auto it = map.find(k);
+        if (it != map.end()) return it->second;
+        if (bytes > (size_t{8} << 20) || map.size() > 1024) { map.clear(); bytes = 0; }
+        raster::Mask m = raster::fillNonZero(p, w, h);
+        bytes += m.cov.size();
+        return map.emplace(k, std::move(m)).first->second;
     }
-}
+};
 
-inline void blend(uint8_t* px, uint32_t argb, int cov) {
-    const int a = static_cast<int>(((argb >> 24) & 255) * cov / 255);
-    if (a <= 0) return;
-    const int r = (argb >> 16) & 255, g = (argb >> 8) & 255, b = argb & 255;
-    px[0] = static_cast<uint8_t>((r * a + px[0] * (255 - a)) / 255);
-    px[1] = static_cast<uint8_t>((g * a + px[1] * (255 - a)) / 255);
-    px[2] = static_cast<uint8_t>((b * a + px[2] * (255 - a)) / 255);
-    px[3] = 255;
-}
+/** Pintura sobre o buffer RGBA da janela, com recorte. */
+class Painter {
+public:
+    Painter(uint8_t* p, int stride, int w, int h, MaskCache* cache) : p_(p), stride_(stride), w_(w), h_(h), cache_(cache) { unclip(); }
+    void clip(const Box& b) {
+        cx0_ = std::max(0, static_cast<int>(std::floor(b.x))); cy0_ = std::max(0, static_cast<int>(std::floor(b.y)));
+        cx1_ = std::min(w_, static_cast<int>(std::ceil(b.x + b.w))); cy1_ = std::min(h_, static_cast<int>(std::ceil(b.y + b.h)));
+    }
+    void unclip() { cx0_ = cy0_ = 0; cx1_ = w_; cy1_ = h_; }
 
-struct Surface {
-    uint8_t* p; int stride, w, h;  // RGBA8888, stride em bytes
-    void mask(const raster::Mask& m, uint32_t argb) {
-        for (int y = 0; y < m.h; ++y) {
-            const int yy = m.y0 + y;
-            if (yy < 0 || yy >= h) continue;
-            for (int x = 0; x < m.w; ++x) {
-                const int xx = m.x0 + x, c = m.cov[static_cast<size_t>(y) * m.w + x];
-                if (c && xx >= 0 && xx < w) blend(p + static_cast<size_t>(yy) * stride + xx * 4, argb, c);
+    /** [argb2]: se diferente, a cor passa em degradê vertical de [argb] (em cima) para [argb2] (em baixo). */
+    void mask(const raster::Mask& m, uint32_t argb, uint32_t argb2 = 0) {
+        const int y0 = std::max(m.y0, cy0_), y1 = std::min(m.y0 + m.h, cy1_);
+        const int x0 = std::max(m.x0, cx0_), x1 = std::min(m.x0 + m.w, cx1_);
+        for (int y = y0; y < y1; ++y) {
+            const uint32_t c = argb2 ? mix(argb, argb2, m.h > 1 ? static_cast<float>(y - m.y0) / (m.h - 1) : 0.f) : argb;
+            const uint8_t* cov = m.cov.data() + static_cast<size_t>(y - m.y0) * m.w + (x0 - m.x0);
+            uint8_t* d = p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x0) * 4;
+            const bool solid = (c >> 24) == 255;
+            const uint8_t rgba[4] = {static_cast<uint8_t>(c >> 16), static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c), 255};
+            for (int x = x0; x < x1; ++x, ++cov, d += 4) {
+                if (*cov == 255 && solid) std::memcpy(d, rgba, 4);
+                else if (*cov) blend(d, c, *cov);
             }
         }
     }
-    void rrect(const Box& b, float r, uint32_t argb) {
-        r = std::min(r, std::min(b.w, b.h) * 0.5f);
-        std::vector<float> poly;
-        const int seg = std::max(6, static_cast<int>(r * 0.7f));
+    void polys(const std::vector<float>& p, uint32_t argb, uint32_t argb2 = 0) { mask(cache_->get(p, w_, h_), argb, argb2); }
+
+    /** Retângulo de cantos redondos como polígono; [reverse] inverte o sentido (para fazer um buraco). */
+    static void rrectPoly(std::vector<float>& out, const Box& b, float r, bool reverse = false) {
+        r = std::max(0.f, std::min(r, std::min(b.w, b.h) * 0.5f));
+        const int seg = std::max(4, static_cast<int>(std::ceil(std::sqrt(r) * 2.5f)));
         std::vector<float> pts;
         const float cx[4] = {b.x + b.w - r, b.x + b.w - r, b.x + r, b.x + r}, cy[4] = {b.y + r, b.y + b.h - r, b.y + b.h - r, b.y + r};
         for (int k = 0; k < 4; ++k)
             for (int i = 0; i <= seg; ++i) {
                 const float a = (k * 90 + 90.f * i / seg - 90.f) * 3.14159265f / 180.f;
-                pts.push_back(cx[k] + r * std::cos(a)); pts.push_back(cy[k] + r * std::sin(a));
+                pts.push_back(cx[k] + r * std::cos(a));
+                pts.push_back(cy[k] + r * std::sin(a));
             }
-        poly.push_back(static_cast<float>(pts.size() / 2));
-        poly.insert(poly.end(), pts.begin(), pts.end());
-        mask(raster::fillNonZero(poly, w, h), argb);
+        const size_t n = pts.size() / 2;
+        out.push_back(static_cast<float>(n));
+        for (size_t i = 0; i < n; ++i) {
+            const size_t j = reverse ? n - 1 - i : i;
+            out.push_back(pts[2 * j]);
+            out.push_back(pts[2 * j + 1]);
+        }
+    }
+    void rrect(const Box& b, float r, uint32_t argb) {
+        std::vector<float> p;
+        rrectPoly(p, b, r);
+        polys(p, argb);
+    }
+    void border(const Box& b, float r, float width, uint32_t argb, uint32_t argb2 = 0) {
+        std::vector<float> p;
+        rrectPoly(p, b, r);
+        rrectPoly(p, b.inset(width), r - width, true);
+        polys(p, argb, argb2);
     }
     void circle(float x, float y, float r, uint32_t argb) { rrect(Box{x - r, y - r, 2 * r, 2 * r}, r, argb); }
-    void icon(icon::Id id, const Box& b, float size, uint32_t argb, float stroke = 2.f) {
-        mask(icon::render(id, b.x + (b.w - size) * 0.5f, b.y + (b.h - size) * 0.5f, size, stroke, w, h), argb);
-    }
-    // texto de números e "/" com o tipo vetorial acima; devolve a largura desenhada
-    float text(const char* s, float x, float y, float height, uint32_t argb) {
-        const float sc = height / 16.f, adv = 10.5f * sc;
-        float cx = x;
-        for (; *s; ++s) {
-            if (*s == ' ') { cx += adv * 0.6f; continue; }
-            const char* g = glyph(*s);
-            if (!g) continue;
-            std::vector<std::vector<icon::Polyline>> paths{icon::parse(g, 0.03f)};
-            mask(icon::rasterize(paths, cx, y, sc, std::max(1.4f, 1.7f), w, h), argb);
-            cx += adv;
+
+    /** Ícone de grelha 24 x 24 centrado em [b]. */
+    void icon(const char* d, const Box& b, float size, uint32_t argb) {
+        const float k = size / 24.f, ox = b.x + (b.w - size) * 0.5f, oy = b.y + (b.h - size) * 0.5f;
+        std::vector<float> p;
+        for (const icon::Polyline& l : icon::parse(d, 0.02f)) {
+            if (l.xy.size() < 6) continue;
+            p.push_back(static_cast<float>(l.xy.size() / 2));
+            for (size_t i = 0; i + 1 < l.xy.size(); i += 2) { p.push_back(ox + l.xy[i] * k); p.push_back(oy + l.xy[i + 1] * k); }
         }
-        return cx - x;
+        polys(p, argb);
     }
-    static float textWidth(const char* s, float height) {
-        float n = 0;
-        for (; *s; ++s) n += (*s == ' ') ? 0.6f : 1.f;
-        return n * 10.5f * height / 16.f;
+    /** Linha com pontas redondas. */
+    void line(float ax, float ay, float bx, float by, float width, uint32_t argb) {
+        std::vector<float> p;
+        stroke::detail::lineStroke(p, {{ax, ay}, {bx, by}}, width);
+        polys(p, argb);
     }
+    /** Texto com o peso médio (o contorno repetido um nada ao lado). */
+    void text(const font::Font& f, const std::string& s, float x, float baseline, float size, uint32_t argb) {
+        std::vector<float> p;
+        f.outline(s, x, baseline, size, &p);
+        f.outline(s, x + size * 0.022f, baseline, size, &p);
+        polys(p, argb);
+    }
+    /** Imagem RGBA opaca com cantos redondos. */
+    void image(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
+        std::vector<float> p;
+        rrectPoly(p, b, r);
+        const raster::Mask& m = cache_->get(p, w_, h_);
+        const int bx = static_cast<int>(std::lround(b.x)), by = static_cast<int>(std::lround(b.y));
+        for (int y = std::max(m.y0, cy0_); y < std::min(m.y0 + m.h, cy1_); ++y)
+            for (int x = std::max(m.x0, cx0_); x < std::min(m.x0 + m.w, cx1_); ++x) {
+                const int sx = std::max(0, std::min(iw - 1, x - bx)), sy = std::max(0, std::min(ih - 1, y - by));
+                const uint8_t* q = &rgba[(static_cast<size_t>(sy) * iw + sx) * 4];
+                const uint32_t c = 0xFF000000u | (uint32_t{q[0]} << 16) | (uint32_t{q[1]} << 8) | q[2];
+                const int cov = m.cov[static_cast<size_t>(y - m.y0) * m.w + (x - m.x0)];
+                if (cov) blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, c, cov);
+            }
+    }
+
+private:
+    static uint32_t mix(uint32_t a, uint32_t b, float t) {
+        uint32_t o = 0;
+        for (int s = 0; s < 32; s += 8) {
+            const float u = static_cast<float>((a >> s) & 255), v = static_cast<float>((b >> s) & 255);
+            o |= static_cast<uint32_t>(std::lround(u + (v - u) * t)) << s;
+        }
+        return o;
+    }
+    static void blend(uint8_t* px, uint32_t argb, int cov) {
+        const int a = static_cast<int>(((argb >> 24) & 255) * static_cast<uint32_t>(cov) / 255);
+        if (a <= 0) return;
+        const int r = (argb >> 16) & 255, g = (argb >> 8) & 255, b = argb & 255;
+        px[0] = static_cast<uint8_t>((r * a + px[0] * (255 - a) + 127) / 255);
+        px[1] = static_cast<uint8_t>((g * a + px[1] * (255 - a) + 127) / 255);
+        px[2] = static_cast<uint8_t>((b * a + px[2] * (255 - a) + 127) / 255);
+        px[3] = 255;
+    }
+    uint8_t* p_;
+    int stride_, w_, h_;
+    MaskCache* cache_;
+    int cx0_ = 0, cy0_ = 0, cx1_ = 0, cy1_ = 0;
 };
 
-}  // namespace detail
+enum class Btn : int {
+    None, Blank, Menu, More, Layer, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
+    PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider
+};
+enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size };
+
+struct Hit {
+    Btn b = Btn::None;
+    int layer = -1, frame = -1;
+    bool operator==(const Hit& o) const { return b == o.b && layer == o.layer && frame == o.frame; }
+};
 
 class Ui {
 public:
-    float density = 2.6f;  // píxeis por dp
-    static constexpr uint32_t kBar = 0xE61B1D24u, kInk = 0xF2F4F7FFu, kDim = 0x99C6CBD6u, kAccent = 0xFF7C8CFFu, kPress = 0x40FFFFFFu;
-
+    float density = 2.f;        // píxeis por dp
+    bool timelineBottom = false;  // barra em baixo (arrasta-se pela pega)
+    bool toolsRight = false;      // painel à direita
     static constexpr uint32_t kSwatches[10] = {0xFF111111u, 0xFFFFFFFFu, 0xFFE5484Du, 0xFFF76B15u, 0xFFFFC53Du, 0xFF30A46Cu, 0xFF12A594u, 0xFF3E63DDu, 0xFF8E4EC6u, 0xFFD6409Fu};
-    static constexpr float kSizes[4] = {1.f, 3.f, 8.f, 20.f};
+    static constexpr float kMinSize = 0.3f, kMaxSize = 100.f;
+    static constexpr int64_t kLongPressMs = 420, kToastMs = 1600;
 
+    bool loadFont(const std::string& path) { return font_.load(path); }
     void layout(int w, int h, float insetTop = 0.f, float insetBottom = 0.f) {
-        w_ = w; h_ = h;
-        const float d = density, m = 10 * d, s = 44 * d;
-        // desfazer/refazer
-        const float top = m + insetTop;
-        undoBox_ = Box{m, top, s, s}; redoBox_ = Box{m + s + 4 * d, top, s, s};
-        colorBox_ = Box{w - m - s, top, s, s};
-        // ferramentas: coluna centrada à esquerda
-        const float tools = 4.f;
-        const float ty = std::max(top + s + 12 * d, (h - tools * s) * 0.5f);
-        for (int i = 0; i < 4; ++i) toolBox_[i] = Box{m, ty + i * s, s, s};
-        toolBar_ = Box{m - 4 * d, ty - 4 * d, s + 8 * d, tools * s + 8 * d};
-        // linha do tempo: pílula em baixo, centrada
-        const float bw = std::min(w - 2 * m, 12.f * s + 2 * d * 10), bh = s + 8 * d;
-        timeBar_ = Box{(w - bw) * 0.5f, h - m - insetBottom - bh, bw, bh};
-        const float cell = (bw - 8 * d) / 11.f;
-        for (int i = 0; i < 11; ++i) tl_[i] = Box{timeBar_.x + 4 * d + i * cell, timeBar_.y + 4 * d, cell, s};
-        // popover da cor
-        const float pw = std::min(w - 2 * m, 5 * s + 8 * d), ph = 3 * s + 20 * d;
-        pop_ = Box{std::max(m, w - m - pw), top + s + 8 * d, pw, ph};
+        w_ = w; h_ = h; insetTop_ = insetTop; insetBottom_ = insetBottom;
+    }
+    /** Espaço que a barra (recolhida) ocupa em cima ou em baixo; a folha ajusta-se fora dele. */
+    float topReserve() const { return timelineBottom ? insetTop_ : insetTop_ + dp(79); }
+    float bottomReserve() const { return timelineBottom ? insetBottom_ + dp(79) : insetBottom_; }
+    void fit(app::Session& S) const { S.fitView(dp(8), bottomReserve(), topReserve()); }
+
+    Popup popup() const { return popup_; }
+    bool popoverOpen() const { return popup_ != Popup::None; }
+    bool holding() const { return ptr_ >= 0; }
+    /** Há algo que muda com o tempo (um aviso para apagar). */
+    bool busy() const { return !toast_.empty(); }
+    bool expanded() const { return expanded_; }
+    /** Onde está um comando (para os testes). */
+    Box boxOf(const app::Session& S, Btn b, int layer = -1, int frame = -1) const {
+        const Layout L = arrange(S);
+        for (const Zone& z : L.zones)
+            if (z.hit.b == b && (layer < 0 || z.hit.layer == layer) && (frame < 0 || z.hit.frame == frame)) return z.box;
+        return {};
     }
 
-    Box colorBox() const { return colorBox_; }
-    /** Altura ocupada em baixo pela linha do tempo (a folha ajusta-se acima dela). */
-    float bottomReserve() const { return h_ - timeBar_.y; }
-
-    /** Desenha as barras por cima de dst (RGBA). */
-    void draw(uint8_t* dst, int stride, const app::Session& S) {
-        detail::Surface g{dst, stride, w_, h_};
-        const float d = density, ic = 22 * d;
-        auto shadow = [&](const Box& b, float r) {
-            for (int i = 3; i >= 1; --i) g.rrect(Box{b.x - i * 2 * d, b.y - i * 2 * d + 2 * d, b.w + i * 4 * d, b.h + i * 4 * d}, r + i * 2 * d, 0x0A000000u);
-        };
-        auto pill = [&](const Box& b, float r) { shadow(b, r); g.rrect(b, r, kBar); };
-        auto press = [&](Btn k, int arg, const Box& b, float r) { if (down_.b == k && down_.arg == arg) g.rrect(b, r, kPress); };
-
-        // desfazer / refazer
-        pill(Box{undoBox_.x - 2 * d, undoBox_.y - 2 * d, redoBox_.x + redoBox_.w - undoBox_.x + 4 * d, undoBox_.h + 4 * d}, 24 * d);
-        press(Btn::Undo, 0, undoBox_, 22 * d); press(Btn::Redo, 0, redoBox_, 22 * d);
-        g.icon(icon::Undo, undoBox_, ic, S.canUndo() ? kInk : kDim);
-        g.icon(icon::Redo, redoBox_, ic, S.canRedo() ? kInk : kDim);
-
-        // cor atual
-        shadow(colorBox_, 22 * d);
-        g.circle(colorBox_.x + colorBox_.w * 0.5f, colorBox_.y + colorBox_.h * 0.5f, 22 * d, kBar);
-        g.circle(colorBox_.x + colorBox_.w * 0.5f, colorBox_.y + colorBox_.h * 0.5f, 13 * d, 0xFFFFFFFFu);
-        g.circle(colorBox_.x + colorBox_.w * 0.5f, colorBox_.y + colorBox_.h * 0.5f, 11 * d, S.color | 0xFF000000u);
-
-        // ferramentas
-        pill(toolBar_, 26 * d);
-        static const icon::Id ti[4] = {icon::Pencil, icon::Eraser, icon::PaintBucket, icon::Eraser};
-        static const app::Tool tt[4] = {app::Tool::Pen, app::Tool::Eraser, app::Tool::Bucket, app::Tool::EraseStroke};
-        static const Btn tb[4] = {Btn::Pen, Btn::Eraser, Btn::Bucket, Btn::EraseStroke};
-        for (int i = 0; i < 4; ++i) {
-            const bool on = S.tool == tt[i];
-            if (on) g.rrect(Box{toolBox_[i].x + 2 * d, toolBox_[i].y + 2 * d, toolBox_[i].w - 4 * d, toolBox_[i].h - 4 * d}, 18 * d, kAccent);
-            press(tb[i], 0, toolBox_[i], 20 * d);
-            const uint32_t col = on ? 0xFF10131Au : kInk;
-            g.icon(ti[i], toolBox_[i], i == 3 ? ic * 0.86f : ic, col);
-            if (i == 3) g.icon(icon::Close, Box{toolBox_[i].x + toolBox_[i].w * 0.56f, toolBox_[i].y + toolBox_[i].h * 0.1f, 14 * d, 14 * d}, 11 * d, col, 3.f);
+    /** Devolve true se há algo novo a desenhar (toque longo, aviso que expira). */
+    bool tick(app::Session& S, int64_t tMs) {
+        bool redraw = false;
+        if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Brush || down_.b == Btn::Eraser)) {
+            longDone_ = true;
+            S.tool = down_.b == Btn::Brush ? app::Tool::Pen : app::Tool::Eraser;
+            popup_ = Popup::Size;
+            redraw = true;
         }
-
-        // linha do tempo
-        pill(timeBar_, 28 * d);
-        char buf[32];
-        g.icon(icon::SkipBack, tl_[0], ic * 0.9f, kInk);
-        g.icon(icon::ChevronLeft, tl_[1], ic, kInk);
-        g.icon(S.playing() ? icon::Pause : icon::Play, tl_[2], ic, 0xFFFFFFFFu);
-        g.icon(icon::ChevronRight, tl_[3], ic, kInk);
-        std::snprintf(buf, sizeof buf, "%d/%d", S.frame() + 1, S.length());
-        const Box cnt{tl_[4].x, tl_[4].y, tl_[4].w * 2, tl_[4].h};
-        const float th = 16 * d, tw = detail::Surface::textWidth(buf, th);
-        g.text(buf, cnt.x + (cnt.w - tw) * 0.5f, cnt.y + (cnt.h - th) * 0.5f, th, kInk);
-        g.icon(icon::Plus, tl_[6], ic, kInk);
-        g.icon(icon::Copy, tl_[7], ic * 0.9f, kInk);
-        g.icon(icon::Trash, tl_[8], ic * 0.9f, kDim);
-        g.icon(icon::Layers, tl_[9], ic, kInk);
-        std::snprintf(buf, sizeof buf, "%d", S.layer() + 1);
-        g.circle(tl_[9].x + tl_[9].w * 0.82f, tl_[9].y + tl_[9].h * 0.24f, 8 * d, kAccent);
-        g.text(buf, tl_[9].x + tl_[9].w * 0.82f - detail::Surface::textWidth(buf, 9 * d) * 0.5f, tl_[9].y + tl_[9].h * 0.24f - 4.5f * d, 9 * d, 0xFF10131Au);
-        g.icon(icon::Layers, tl_[10], ic * 0.8f, kDim);
-        g.icon(icon::Plus, Box{tl_[10].x + tl_[10].w * 0.55f, tl_[10].y + tl_[10].h * 0.1f, 14 * d, 14 * d}, 12 * d, kInk, 3.f);
-        for (int i = 0; i < 11; ++i) {
-            static const Btn tbn[11] = {Btn::First, Btn::Prev, Btn::Play, Btn::Next, Btn::None, Btn::None, Btn::AddFrame, Btn::DupFrame, Btn::DelFrame, Btn::Layer, Btn::AddLayer};
-            if (tbn[i] != Btn::None) press(tbn[i], 0, tl_[i], 20 * d);
-        }
-
-        // popover da cor e da espessura
-        if (popOpen_) {
-            pill(pop_, 22 * d);
-            for (int i = 0; i < 10; ++i) {
-                const Box b = swatchBox(i);
-                const bool on = (S.color | 0xFF000000u) == kSwatches[i];
-                if (on) g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, 19 * d, kAccent);
-                g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, 15 * d, 0xFFFFFFFFu);
-                g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, 13.5f * d, kSwatches[i]);
-            }
-            for (int i = 0; i < 4; ++i) {
-                const Box b = sizeBox(i);
-                const bool on = std::fabs(S.width - kSizes[i]) < 0.01f;
-                if (on) g.rrect(Box{b.x + 2 * d, b.y + 2 * d, b.w - 4 * d, b.h - 4 * d}, 16 * d, 0x33FFFFFFu);
-                g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, std::max(1.5f * d, std::min(15.f * d, 1.2f * d * std::sqrt(kSizes[i]) * 2.2f)), on ? kAccent : kInk);
-            }
-        }
+        if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
+        return redraw;
     }
 
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
         if (action == app::Down) {
-            if (ptr_ >= 0) return false;  // 2.º dedo: gestos da sessão
-            Hit h = hit(x, y);
-            if (h.b == Btn::None) {
-                if (popOpen_ && !pop_.has(x, y)) { popOpen_ = false; }
-                return false;
+            if (ptr_ >= 0) return false;
+            const Layout L = arrange(S);
+            const Hit h = hitAt(L, x, y);
+            if (popup_ != Popup::None && !L.popup.has(x, y)) {  // tocar fora fecha, sem desenhar
+                popup_ = Popup::None;
+                if (h.b == Btn::None) { ptr_ = id; down_ = Hit{Btn::Blank}; downT_ = tMs; dragging_ = false; return true; }
             }
-            ptr_ = id; down_ = h;
+            if (h.b == Btn::None) return false;
+            ptr_ = id; down_ = h; downT_ = tMs; dragging_ = false; longDone_ = false;
+            dx0_ = lx_ = x; dy0_ = ly_ = y; acc_ = 0.f;
+            if (h.b == Btn::Slider) slide(S, L, x);
             return true;
         }
         if (id != ptr_) return false;
-        if (action == app::Move) return true;
-        const Hit h = hit(x, y), d = down_;
-        ptr_ = -1; down_ = Hit{};
-        if (action == app::Up && h.b == d.b && h.arg == d.arg) apply(S, d, tMs);
+        if (action == app::Cancel) { release(); return true; }
+        if (!dragging_ && std::hypot(x - dx0_, y - dy0_) > dp(8)) dragging_ = true;
+        if (action == app::Move) {
+            if (dragging_) { drag(S, x, y); lx_ = x; ly_ = y; }  // até passar a folga, o último ponto é o do toque
+            return true;
+        }
+        const Hit d = down_;
+        const bool dragged = dragging_, longDone = longDone_;
+        if (dragged) drop(S, x, y);
+        release();
+        if (!dragged && !longDone && hitAt(arrange(S), x, y) == d) tap(S, d, x, tMs);
         return true;
     }
 
-    bool popoverOpen() const { return popOpen_; }
-    /** Há um dedo a carregar num botão. */
-    bool holding() const { return ptr_ >= 0; }
+    /** Desenha a interface por cima de dst (RGBA). */
+    void draw(uint8_t* dst, int stride, app::Session& S) {
+        if (w_ < 1 || !S.isOpen()) return;
+        follow(S);
+        const Layout L = arrange(S);
+        Painter g(dst, stride, w_, h_, &masks_);
+        drawExpandTab(g, L);
+        drawBar(g, S, L);
+        drawPanel(g, S, L);
+        if (popup_ != Popup::None) drawPopup(g, S, L);
+        if (dragging_ && down_.b == Btn::Swatch) {
+            g.circle(lx_, ly_ - dp(24), dp(17), theme::kInk);
+            g.circle(lx_, ly_ - dp(24), dp(15), S.color | 0xFF000000u);
+        }
+        if (!toast_.empty()) {
+            const float ts = dp(12), tw = font_.width(toast_, ts) + dp(24);
+            const Box b{(w_ - tw) * 0.5f, h_ - bottomReserve() - dp(48), tw, dp(32)};
+            card(g, b, dp(16));
+            g.text(font_, toast_, b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
+        }
+    }
 
 private:
-    Box swatchBox(int i) const {
-        const float s = 44 * density, c = pop_.w / 5.f;
-        return Box{pop_.x + (i % 5) * c + (c - s) * 0.5f, pop_.y + 8 * density + (i / 5) * s, s, s};
-    }
-    Box sizeBox(int i) const {
-        const float s = 44 * density, c = pop_.w / 4.f;
-        return Box{pop_.x + i * c + (c - s) * 0.5f, pop_.y + 12 * density + 2 * s, s, s};
-    }
-    Hit hit(float x, float y) const {
-        if (popOpen_ && pop_.has(x, y)) {
-            for (int i = 0; i < 10; ++i) if (swatchBox(i).has(x, y)) return {Btn::Swatch, i};
-            for (int i = 0; i < 4; ++i) if (sizeBox(i).has(x, y)) return {Btn::Size, i};
-            return {Btn::Swatch, -1};  // consome o toque no popover
+    struct Zone { Box box; Hit hit; };
+    struct Layout {
+        Box bar, names, strip, panel, barTab, panelTab, expand, popup;
+        std::vector<Zone> zones;  // por ordem de desenho: a última ganha o toque
+        int rows = 2, first = 0, frames = 1;
+    };
+    struct Thumb { uint32_t version = 0; int w = 0, h = 0; bool empty = true; std::vector<uint8_t> px; };
+
+    float dp(float v) const { return v * density; }
+
+    int rowsFor(const app::Session& S) const { return std::max(1, std::min(S.layerCount(), expanded_ ? 5 : 2)); }
+
+    Layout arrange(const app::Session& S) const {
+        Layout L;
+        if (!S.isOpen()) return L;
+        const int n = S.layerCount();
+        L.rows = rowsFor(S);
+        L.first = std::max(0, std::min(vscroll_, n - L.rows));
+        L.frames = S.length();
+        const float barH = dp(4 + 4) + std::max(2, L.rows) * dp(33) - dp(3);
+        const float fixed = dp(4 + 30 + 3 + 92 + 3 + 3 + 63 + 4);
+        const float stripW = std::max(dp(41), std::min(L.frames * dp(41), w_ - fixed - dp(16)));
+        const float barW = fixed + stripW;
+        const float off = dragging_ && down_.b == Btn::BarTab ? ly_ - dy0_ : 0.f;
+        L.bar = Box{(w_ - barW) * 0.5f, (timelineBottom ? h_ - insetBottom_ - dp(4) - barH : insetTop_ + dp(4)) + off, barW, barH};
+        const Box& B = L.bar;
+        auto add = [&](const Box& b, Btn t, int layer = -1, int frame = -1) { L.zones.push_back(Zone{b, Hit{t, layer, frame}}); };
+        auto cell = [&](float x, float y) { return Box{x, y, dp(30), dp(30)}; };
+
+        L.expand = Box{(w_ - dp(50)) * 0.5f, timelineBottom ? B.y - dp(13) : B.y + B.h - dp(1), dp(50), dp(14)};
+        add(L.expand, Btn::Expand);
+        add(B, Btn::Blank);
+        add(cell(B.x + dp(4), B.y + dp(4)), Btn::Menu);
+        add(cell(B.x + dp(4), B.y + dp(37)), Btn::More);
+        L.names = Box{B.x + dp(37), B.y + dp(4), dp(92), L.rows * dp(33) - dp(3)};
+        L.strip = Box{B.x + dp(132), B.y + dp(4), stripW, L.names.h};
+        for (int r = 0; r < L.rows; ++r) {
+            const int layer = n - 1 - L.first - r;  // a camada de cima é a primeira linha
+            const float y = L.names.y + r * dp(33);
+            add(Box{L.names.x, y, dp(92), dp(30)}, Btn::Layer, layer);
+            const int len = static_cast<int>(const_cast<app::Session&>(S).project()->doc.layers[static_cast<size_t>(layer)].frames.size());
+            for (int i = 0; i < len; ++i) {
+                const Box b{L.strip.x + i * dp(41) + dp(1.5f) - scroll_, y, dp(38), dp(30)};
+                const float x0 = std::max(b.x, L.strip.x), x1 = std::min(b.x + b.w, L.strip.x + L.strip.w);
+                if (x1 > x0) add(Box{x0, b.y, x1 - x0, b.h}, Btn::Frame, layer, i);
+            }
         }
-        if (undoBox_.has(x, y)) return {Btn::Undo, 0};
-        if (redoBox_.has(x, y)) return {Btn::Redo, 0};
-        if (colorBox_.has(x, y)) return {Btn::Color, 0};
-        static const Btn tb[4] = {Btn::Pen, Btn::Eraser, Btn::Bucket, Btn::EraseStroke};
-        for (int i = 0; i < 4; ++i) if (toolBox_[i].has(x, y)) return {tb[i], 0};
-        static const Btn tbn[11] = {Btn::First, Btn::Prev, Btn::Play, Btn::Next, Btn::None, Btn::None, Btn::AddFrame, Btn::DupFrame, Btn::DelFrame, Btn::Layer, Btn::AddLayer};
-        for (int i = 0; i < 11; ++i) if (tbn[i] != Btn::None && tl_[i].has(x, y)) return {tbn[i], 0};
-        if (timeBar_.has(x, y)) return {Btn::Swatch, -1};  // consome (contador)
+        const float rx = L.strip.x + stripW + dp(3);
+        add(cell(rx, B.y + dp(4)), Btn::Camera);
+        add(cell(rx + dp(33), B.y + dp(4)), Btn::Fit);
+        add(cell(rx, B.y + dp(37)), Btn::Studio);
+        add(cell(rx + dp(33), B.y + dp(37)), Btn::Reference);
+        // pega do fim da exposição, na linha da camada ativa
+        const int row = n - 1 - L.first - S.layer();
+        if (!S.playing() && row >= 0 && row < L.rows) {
+            const Box h{L.strip.x + (S.holdEnd() + 1) * dp(41) - dp(10) - scroll_, L.strip.y + row * dp(33), dp(8), dp(30)};
+            if (h.x >= L.strip.x && h.x + h.w <= L.strip.x + L.strip.w + dp(1)) add(Box{h.x - dp(4), h.y, dp(16), h.h}, Btn::Hold, S.layer());
+        }
+        L.barTab = Box{B.x + B.w - dp(10), B.y + B.h * 0.5f - dp(16), dp(14), dp(32)};
+        add(L.barTab, Btn::BarTab);
+
+        // painel de ferramentas: centrado no espaço que a barra deixa
+        const float pw = dp(71), ph = dp(203);
+        const float areaTop = insetTop_ + (timelineBottom ? 0.f : dp(79)), areaBot = h_ - insetBottom_ - (timelineBottom ? dp(79) : 0.f);
+        const float poff = dragging_ && down_.b == Btn::PanelTab ? lx_ - dx0_ : 0.f;
+        L.panel = Box{(toolsRight ? w_ - dp(6) - pw : dp(6)) + poff, std::max(areaTop + dp(13), areaTop + (areaBot - areaTop - ph) * 0.5f), pw, ph};
+        const Box& P = L.panel;
+        add(P, Btn::Blank);
+        auto row_ = [&](int i) { return P.y + dp(4) + i * dp(33); };
+        add(cell(P.x + dp(20.5f), row_(0)), Btn::Swatch);
+        const Btn left[5] = {Btn::Brush, Btn::Lasso, Btn::Undo, Btn::Play, Btn::Prev}, right[5] = {Btn::Eraser, Btn::AddFrame, Btn::Redo, Btn::None, Btn::Next};
+        for (int i = 0; i < 5; ++i) {
+            if (right[i] == Btn::None) { add(Box{P.x + dp(4), row_(i + 1), dp(63), dp(30)}, left[i]); continue; }
+            add(cell(P.x + dp(4), row_(i + 1)), left[i]);
+            add(cell(P.x + dp(37), row_(i + 1)), right[i]);
+        }
+        L.panelTab = Box{P.x + (P.w - dp(32)) * 0.5f, P.y - dp(13), dp(32), dp(14)};
+        add(L.panelTab, Btn::PanelTab);
+
+        if (popup_ != Popup::None) {
+            const Box M = popupBox(L);
+            L.popup = M;
+            add(M, Btn::Blank);
+            if (popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu)
+                for (int i = 0; i < 2; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
+            else if (popup_ == Popup::Colors)
+                for (int i = 0; i < 10; ++i) add(Box{M.x + dp(6) + (i % 5) * dp(36), M.y + dp(6) + (i / 5) * dp(36), dp(36), dp(36)}, Btn::Item, -1, i);
+            else
+                add(Box{M.x + dp(8), M.y + dp(30), M.w - dp(16), dp(36)}, Btn::Slider);
+        }
+        return L;
+    }
+
+    Box popupBox(const Layout& L) const {
+        float w = dp(190), h = dp(80);
+        if (popup_ == Popup::Colors) { w = dp(192); h = dp(84); }
+        const bool fromBar = popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu;
+        float x, y;
+        if (fromBar) {
+            x = popup_ == Popup::LayerMenu ? L.bar.x : L.strip.x;
+            y = timelineBottom ? L.bar.y - h - dp(6) : L.bar.y + L.bar.h + dp(16);
+        } else {
+            x = toolsRight ? L.panel.x - w - dp(6) : L.panel.x + L.panel.w + dp(6);
+            y = popup_ == Popup::Colors ? L.panel.y : L.panel.y + dp(37);
+        }
+        return Box{std::max(dp(4), std::min(x, w_ - w - dp(4))), std::max(dp(4), std::min(y, h_ - h - dp(4))), w, h};
+    }
+
+    static Hit hitAt(const Layout& L, float x, float y) {
+        for (size_t i = L.zones.size(); i-- > 0;)
+            if (L.zones[i].box.has(x, y)) return L.zones[i].hit;
         return {};
     }
-    void apply(app::Session& S, const Hit& h, int64_t t) {
-        switch (h.b) {
-            case Btn::Undo: S.undo(); break;
-            case Btn::Redo: S.redo(); break;
-            case Btn::Pen: S.tool = app::Tool::Pen; break;
-            case Btn::Eraser: S.tool = app::Tool::Eraser; break;
-            case Btn::Bucket: S.tool = app::Tool::Bucket; break;
-            case Btn::EraseStroke: S.tool = app::Tool::EraseStroke; break;
-            case Btn::Color: popOpen_ = !popOpen_; break;
-            case Btn::First: S.setFrame(0); break;
-            case Btn::Prev: S.setFrame(S.frame() - 1); break;
-            case Btn::Next: S.setFrame(S.frame() + 1); break;
-            case Btn::Play: S.play(!S.playing(), t); break;
-            case Btn::AddFrame: S.addFrame(); break;
-            case Btn::DupFrame: S.duplicateFrame(); break;
-            case Btn::DelFrame: S.removeFrame(); break;
-            case Btn::Layer: S.setLayer((S.layer() + 1) % std::max(1, S.layerCount())); break;
-            case Btn::AddLayer: S.addLayer(); break;
-            case Btn::Swatch: if (h.arg >= 0) { S.color = kSwatches[h.arg]; popOpen_ = false; } break;
-            case Btn::Size: S.width = kSizes[h.arg]; break;
+
+    void release() { ptr_ = -1; down_ = Hit{}; dragging_ = false; }
+
+    void drag(app::Session& S, float x, float y) {
+        switch (down_.b) {
+            case Btn::Frame: {  // arrastar os frames desliza a fita
+                const Layout L = arrange(S);
+                scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), L.frames * dp(41) - L.strip.w));
+                break;
+            }
+            case Btn::Layer: {  // arrastar os nomes desliza as camadas
+                acc_ += ly_ - y;
+                while (acc_ >= dp(33)) { ++vscroll_; acc_ -= dp(33); }
+                while (acc_ <= -dp(33)) { --vscroll_; acc_ += dp(33); }
+                vscroll_ = std::max(0, std::min(vscroll_, S.layerCount() - rowsFor(S)));
+                break;
+            }
+            case Btn::Hold:
+                acc_ += x - lx_;
+                while (acc_ >= dp(41)) { S.holdStep(1); acc_ -= dp(41); }
+                while (acc_ <= -dp(41)) { S.holdStep(-1); acc_ += dp(41); }
+                break;
+            case Btn::Slider: slide(S, arrange(S), x); break;
+            case Btn::Expand: {
+                const float dy = (y - dy0_) * (timelineBottom ? -1.f : 1.f);
+                if (dy > dp(8)) expanded_ = true;
+                if (dy < -dp(8)) expanded_ = false;
+                break;
+            }
             default: break;
         }
     }
 
+    void drop(app::Session& S, float x, float y) {
+        if (down_.b == Btn::BarTab) {  // fica na borda mais próxima
+            const bool bottom = (timelineBottom ? h_ - dp(40) : dp(40)) + (y - dy0_) > h_ * 0.5f;
+            if (bottom != timelineBottom) { timelineBottom = bottom; fit(S); }
+        } else if (down_.b == Btn::PanelTab) {
+            toolsRight = (toolsRight ? w_ - dp(40) : dp(40)) + (x - dx0_) > w_ * 0.5f;
+        } else if (down_.b == Btn::Swatch) {
+            const Layout L = arrange(S);
+            if (hitAt(L, x, y - dp(24)).b == Btn::None) S.bucketAt(x, y - dp(24));  // o ponto é o da bolha, acima do dedo
+        }
+    }
+
+    void slide(app::Session& S, const Layout& L, float x) {
+        const float x0 = L.popup.x + dp(20), x1 = L.popup.x + L.popup.w - dp(20);
+        const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
+        const float v = std::round(kMinSize * std::pow(kMaxSize / kMinSize, u) * 10.f) / 10.f;
+        (S.tool == app::Tool::Eraser ? S.eraserWidth : S.width) = v;
+    }
+
+    void say(const char* text, int64_t t) { toast_ = text; toastUntil_ = t + kToastMs; }
+
+    void tap(app::Session& S, const Hit& h, float x, int64_t t) {
+        (void)x;
+        const bool twice = h.b == lastTap_ && t - lastTapT_ < 320;
+        lastTap_ = h.b; lastTapT_ = t;
+        switch (h.b) {
+            case Btn::Menu: say("Menu: ainda por fazer", t); break;
+            case Btn::Camera: say("Câmara: ainda por fazer", t); break;
+            case Btn::Studio: say("Modo Studio: ainda por fazer", t); break;
+            case Btn::Reference: say("Referência: ainda por fazer", t); break;
+            case Btn::Lasso: say("Laço: ainda por fazer", t); break;
+            case Btn::Fit: fit(S); break;
+            case Btn::More: popup_ = Popup::LayerMenu; break;
+            case Btn::Expand: expanded_ = !expanded_; break;
+            case Btn::Layer: S.setLayer(h.layer); break;
+            case Btn::Frame:
+                if (S.layer() == h.layer && S.frame() == h.frame) popup_ = Popup::FrameMenu;
+                else S.selectCell(h.layer, h.frame);
+                break;
+            case Btn::Swatch: popup_ = Popup::Colors; break;
+            case Btn::Brush:
+                S.tool = app::Tool::Pen;
+                if (twice) popup_ = Popup::Size;
+                break;
+            case Btn::Eraser:
+                S.tool = app::Tool::Eraser;
+                if (twice) popup_ = Popup::Size;
+                break;
+            case Btn::AddFrame: S.addFrame(); break;
+            case Btn::Undo: S.undo(); break;
+            case Btn::Redo: S.redo(); break;
+            case Btn::Play: S.play(!S.playing(), t); break;
+            case Btn::Prev: S.setFrame(S.frame() - 1); break;
+            case Btn::Next: S.setFrame(S.frame() + 1); break;
+            case Btn::Item:
+                if (popup_ == Popup::LayerMenu) { if (h.frame == 0) S.addLayer(); else S.addScenery(); }
+                else if (popup_ == Popup::FrameMenu) { if (h.frame == 0) S.duplicateFrame(); else S.removeFrame(); }
+                else if (popup_ == Popup::Colors) S.color = kSwatches[h.frame];
+                popup_ = Popup::None;
+                break;
+            default: break;
+        }
+    }
+
+    /** A fita acompanha o frame atual e a lista a camada ativa, quando mudam. */
+    void follow(app::Session& S) {
+        if (S.frame() != seenFrame_ || S.length() != seenLength_) {
+            seenFrame_ = S.frame();
+            seenLength_ = S.length();
+            const Layout L = arrange(S);
+            const float left = S.frame() * dp(41), right = left + dp(41);
+            if (S.playing()) scroll_ = left - L.strip.w * 0.3f;
+            else if (left < scroll_) scroll_ = left;
+            else if (right > scroll_ + L.strip.w) scroll_ = right - L.strip.w;
+            scroll_ = std::max(0.f, std::min(scroll_, L.frames * dp(41) - L.strip.w));
+        }
+        if (S.layer() != seenLayer_ || S.layerCount() != seenLayers_) {
+            seenLayer_ = S.layer();
+            seenLayers_ = S.layerCount();
+            const int row = S.layerCount() - 1 - S.layer(), rows = rowsFor(S);
+            if (row < vscroll_) vscroll_ = row;
+            if (row >= vscroll_ + rows) vscroll_ = row - rows + 1;
+            vscroll_ = std::max(0, std::min(vscroll_, S.layerCount() - rows));
+        }
+    }
+
+    // ---------- pintura ----------
+    /** Cartão do estúdio: sombra suave, fundo e contorno em degradê. */
+    void card(Painter& g, const Box& b, float r) const {
+        for (int i = 4; i >= 1; --i) {
+            const Box o{b.x - dp(i * 2.f), b.y - dp(i * 2.f) + dp(3), b.w + dp(i * 4.f), b.h + dp(i * 4.f)};
+            std::vector<float> p;
+            Painter::rrectPoly(p, o, r + dp(i * 2.f));
+            Painter::rrectPoly(p, b.inset(dp(4)), r - dp(4), true);  // o miolo fica tapado pelo cartão
+            g.polys(p, 0x05000000u);
+        }
+        g.rrect(b, r, theme::kBar);
+        g.border(b, r, dp(1), 0xFF90949Cu, theme::kOutline);
+    }
+    /** Célula de botão; devolve a cor do ícone. */
+    uint32_t cellBg(Painter& g, const Box& b, Btn id, bool selected = false, bool enabled = true) const {
+        g.rrect(b, dp(8), selected ? theme::kAccent : theme::kCell);
+        if (!selected) g.border(b, dp(8), dp(1), theme::kOutline);
+        if (down_.b == id && !dragging_) g.rrect(b, dp(8), 0x28FFFFFFu);
+        return selected ? theme::kWhite : enabled ? theme::kInk : theme::kDim;
+    }
+    void iconCell(Painter& g, const Layout& L, Btn id, const char* d, bool selected = false, bool enabled = true) const {
+        for (const Zone& z : L.zones)
+            if (z.hit.b == id) g.icon(d, z.box, dp(15), cellBg(g, z.box, id, selected, enabled));
+    }
+    static Box zone(const Layout& L, Btn id) {
+        for (const Zone& z : L.zones) if (z.hit.b == id) return z.box;
+        return {};
+    }
+
+    void moveTab(Painter& g, const Box& b, bool vertical) const {
+        g.rrect(b, dp(7), theme::kBar);
+        g.border(b, dp(7), dp(1), theme::kOutline);
+        for (int i = -1; i <= 1; ++i) {
+            const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
+            if (vertical) g.rrect(Box{cx + i * dp(4) - dp(1), cy - dp(7), dp(2), dp(14)}, dp(1), theme::kBlue);
+            else g.rrect(Box{cx - dp(7), cy + i * dp(4) - dp(1), dp(14), dp(2)}, dp(1), theme::kBlue);
+        }
+    }
+
+    void drawExpandTab(Painter& g, const Layout& L) const {
+        const Box& t = L.expand;
+        // lado da barra reto, os outros cantos redondos (o resto do retângulo redondo fica fora do recorte)
+        const Box r{t.x, timelineBottom ? t.y : t.y - dp(8), t.w, t.h + dp(8)};
+        g.clip(t);
+        g.rrect(r, dp(8), theme::kBar);
+        g.border(r, dp(8), dp(1), theme::kOutline);
+        g.unclip();
+        g.rrect(Box{t.x + (t.w - dp(20)) * 0.5f, t.y + (t.h - dp(3)) * 0.5f, dp(20), dp(3)}, dp(1.5f), theme::kBlue);
+    }
+
+    const Thumb& thumb(app::Session& S, int64_t drawing) {
+        Thumb& t = thumbs_[drawing];
+        const int w = static_cast<int>(std::lround(dp(38))), h = static_cast<int>(std::lround(dp(30)));
+        const uint32_t v = S.drawingVersion(drawing) + 1;
+        if (t.version == v && t.w == w && t.h == h) return t;
+        t.version = v; t.w = w; t.h = h;
+        const auto it = S.project()->doc.drawings.find(drawing);
+        t.empty = it == S.project()->doc.drawings.end() || it->second.strokes.empty();
+        if (t.empty) { t.px.clear(); return t; }
+        Xform X;
+        X.scale = std::min(static_cast<float>(w) / S.sheetW(), static_cast<float>(h) / S.sheetH());
+        X.ox = (w - S.sheetW() * X.scale) * 0.5f;
+        X.oy = (h - S.sheetH() * X.scale) * 0.5f;
+        canvas::Layer layer(w, h);
+        dpaint::paintDrawing(*S.project(), drawing, layer, true, &X);
+        t.px.assign(static_cast<size_t>(w) * h * 4, 255);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const canvas::Tile* tile = layer.tile(x / canvas::kTile, y / canvas::kTile);
+                if (!tile) continue;
+                const uint8_t* s = tile->data() + ((y % canvas::kTile) * canvas::kTile + x % canvas::kTile) * 4;
+                uint8_t* d = &t.px[(static_cast<size_t>(y) * w + x) * 4];
+                for (int k = 0; k < 3; ++k) d[k] = static_cast<uint8_t>(std::min(255, s[k] + 255 - s[3]));  // sobre branco
+            }
+        return t;
+    }
+
+    void drawBar(Painter& g, app::Session& S, const Layout& L) {
+        card(g, L.bar, dp(14));
+        {
+            const Box m = zone(L, Btn::Menu);
+            const uint32_t c = cellBg(g, m, Btn::Menu);
+            const float s = dp(15), x = m.x + (m.w - s) * 0.5f, y = m.y + (m.h - s) * 0.5f, t = s * 0.15f;
+            g.line(x + t * 0.5f, y + s * 0.36f, x + s - t * 0.5f, y + s * 0.36f, t, c);
+            g.line(x + t * 0.5f, y + s * 0.64f, x + s * 0.66f - t * 0.5f, y + s * 0.64f, t, c);
+        }
+        iconCell(g, L, Btn::More, path::kMore);
+        iconCell(g, L, Btn::Camera, path::kVideocam);
+        iconCell(g, L, Btn::Fit, path::kFit);
+        iconCell(g, L, Btn::Studio, path::kMovie);
+        iconCell(g, L, Btn::Reference, path::kImage);
+        const pdoc::Doc& doc = S.project()->doc;
+        const float ts = dp(11);
+        for (const Zone& z : L.zones) {
+            if (z.hit.b != Btn::Layer) continue;
+            const pdoc::Layer& l = doc.layers[static_cast<size_t>(z.hit.layer)];
+            const bool on = z.hit.layer == S.layer();
+            g.rrect(z.box, dp(8), on ? theme::kActive : theme::kCell);
+            g.border(z.box, dp(8), dp(1), on ? theme::kAccent : theme::kOutline);
+            g.text(font_, ellipsize(l.name, ts, z.box.w - dp(16)), z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, theme::kWhite);
+        }
+        g.clip(L.strip);
+        for (const Zone& z : L.zones) {
+            if (z.hit.b != Btn::Frame) continue;
+            const pdoc::Layer& l = doc.layers[static_cast<size_t>(z.hit.layer)];
+            const int i = z.hit.frame;
+            const Box b{L.strip.x + i * dp(41) + dp(1.5f) - scroll_, z.box.y, dp(38), dp(30)};
+            const int64_t id = l.frames[static_cast<size_t>(i)];
+            const Thumb* t = id >= 0 ? &thumb(S, id) : nullptr;
+            const bool drawn = t && !t->empty, current = i == S.frame();
+            if (drawn) g.image(t->px, t->w, t->h, b, dp(8));
+            else g.rrect(b, dp(8), theme::kCell);
+            g.border(b, dp(8), current ? dp(2) : dp(1), current ? theme::kAccent : theme::kOutline);
+            const float ns = dp(8.5f);  // pequeno, no canto de cima: não tapa o desenho
+            g.text(font_, std::to_string(i + 1), b.x + dp(4), b.y + dp(3) + ns * 0.74f, ns, drawn ? theme::kDark : theme::kWhite);
+        }
+        const Box h = zone(L, Btn::Hold);
+        if (h.w > 0) {
+            const Box bar{h.x + dp(4), h.y, dp(8), h.h};
+            g.rrect(bar, dp(4), theme::kAccent);
+            g.rrect(Box{bar.x + dp(3), bar.y + bar.h * 0.275f, dp(2), bar.h * 0.45f}, dp(1), 0xE6FFFFFFu);
+        }
+        g.unclip();
+        moveTab(g, L.barTab, true);
+    }
+
+    std::string ellipsize(std::string s, float size, float max) const {
+        if (font_.width(s, size) <= max) return s;
+        while (!s.empty() && font_.width(s + "…", size) > max) {
+            while (!s.empty() && (static_cast<uint8_t>(s.back()) & 0xC0) == 0x80) s.pop_back();
+            if (!s.empty()) s.pop_back();
+        }
+        return s + "…";
+    }
+
+    void drawPanel(Painter& g, app::Session& S, const Layout& L) const {
+        card(g, L.panel, dp(14));
+        {
+            const Box c = zone(L, Btn::Swatch);
+            g.circle(c.x + c.w * 0.5f, c.y + c.h * 0.5f, dp(15), theme::kInk);
+            g.circle(c.x + c.w * 0.5f, c.y + c.h * 0.5f, dp(13), S.color | 0xFF000000u);
+        }
+        iconCell(g, L, Btn::Brush, path::kBrush, S.tool == app::Tool::Pen);
+        iconCell(g, L, Btn::AddFrame, path::kAdd);
+        iconCell(g, L, Btn::Undo, path::kUndo, false, S.canUndo() && !S.playing());
+        iconCell(g, L, Btn::Redo, path::kRedo, false, S.canRedo() && !S.playing());
+        iconCell(g, L, Btn::Play, S.playing() ? path::kPause : path::kPlay, S.playing());
+        const float s = dp(15);
+        {  // borracha
+            const Box b = zone(L, Btn::Eraser);
+            const uint32_t col = cellBg(g, b, Btn::Eraser, S.tool == app::Tool::Eraser);
+            const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f, cx = x + s * 0.5f, cy = y + s * 0.5f;
+            auto turned = [&](std::vector<float>& p, size_t from) {  // roda -45° à volta do centro
+                for (size_t k = from; k < p.size();) {
+                    const size_t n = static_cast<size_t>(p[k]);
+                    for (size_t i = 0; i < n; ++i) {
+                        const float dx = p[k + 1 + 2 * i] - cx, dy = p[k + 2 + 2 * i] - cy, q = 0.70710678f;
+                        p[k + 1 + 2 * i] = cx + q * (dx + dy);
+                        p[k + 2 + 2 * i] = cy + q * (dy - dx);
+                    }
+                    k += 1 + 2 * n;
+                }
+            };
+            const Box body{x + s * 0.08f, y + s * 0.30f, s * 0.84f, s * 0.38f};
+            std::vector<float> ring, fill;
+            Painter::rrectPoly(ring, body.inset(-s * 0.04f), s * 0.12f);
+            Painter::rrectPoly(ring, body.inset(s * 0.04f), s * 0.04f, true);
+            turned(ring, 0);
+            g.polys(ring, col);
+            Painter::rrectPoly(fill, Box{body.x + body.w * 0.55f, body.y, body.w * 0.45f, body.h}, s * 0.08f);
+            turned(fill, 0);
+            g.polys(fill, col);
+            g.line(x + s * 0.14f, y + s * 0.9f, x + s * 0.86f, y + s * 0.9f, s * 0.07f, col);
+        }
+        {  // laço: oval tracejada, nó e ponta
+            const Box b = zone(L, Btn::Lasso);
+            const uint32_t col = cellBg(g, b, Btn::Lasso);
+            const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f;
+            const float ox = x + s * 0.5f, oy = y + s * 0.375f, rx = s * 0.42f, ry = s * 0.275f;
+            float walked = 0.f, px = ox + rx, py = oy;
+            for (int i = 1; i <= 64; ++i) {
+                const float a = i * 6.2831853f / 64, nx = ox + rx * std::cos(a), ny = oy + ry * std::sin(a);
+                if (std::fmod(walked, s * 0.23f) < s * 0.14f) g.line(px, py, nx, ny, s * 0.08f, col);
+                walked += std::hypot(nx - px, ny - py);
+                px = nx; py = ny;
+            }
+            for (int i = 0; i < 16; ++i) {
+                const float a = i * 6.2831853f / 16, c = (i + 1) * 6.2831853f / 16, r = s * 0.08f, kx = x + s * 0.30f, ky = y + s * 0.84f;
+                g.line(kx + r * std::cos(a), ky + r * std::sin(a), kx + r * std::cos(c), ky + r * std::sin(c), s * 0.06f, col);
+            }
+            g.line(x + s * 0.36f, y + s * 0.77f, x + s * 0.46f, y + s * 0.64f, s * 0.06f, col);
+        }
+        for (const Btn id : {Btn::Prev, Btn::Next}) {
+            const Box b = zone(L, id);
+            const bool left = id == Btn::Prev;
+            const bool can = !S.playing() && (left ? S.frame() > 0 : S.frame() < S.length() - 1);
+            const uint32_t col = cellBg(g, b, id, false, can);
+            const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f;
+            const float back = left ? 0.72f : 0.28f, tip = left ? 0.24f : 0.76f;
+            g.polys({3.f, x + s * back, y + s * 0.15f, x + s * tip, y + s * 0.5f, x + s * back, y + s * 0.85f}, col);
+        }
+        moveTab(g, L.panelTab, false);
+    }
+
+    void drawPopup(Painter& g, app::Session& S, const Layout& L) const {
+        const Box& M = L.popup;
+        card(g, M, dp(14));
+        const float ts = dp(13);
+        for (const Zone& z : L.zones) {
+            if (z.hit.b == Btn::Item && popup_ == Popup::Colors) {
+                const float cx = z.box.x + z.box.w * 0.5f, cy = z.box.y + z.box.h * 0.5f;
+                const bool on = (S.color | 0xFF000000u) == kSwatches[z.hit.frame];
+                g.circle(cx, cy, dp(on ? 16 : 13.5f), on ? theme::kBlue : theme::kInk);
+                g.circle(cx, cy, dp(on ? 13 : 12.5f), kSwatches[z.hit.frame]);
+            } else if (z.hit.b == Btn::Item) {
+                static const char* const layers[2] = {"Adicionar camada", "Adicionar cenário"};
+                static const char* const frames[2] = {"Duplicar frame", "Apagar frame"};
+                g.text(font_, popup_ == Popup::LayerMenu ? layers[z.hit.frame] : frames[z.hit.frame], z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, theme::kInk);
+            } else if (z.hit.b == Btn::Slider) {
+                const bool er = S.tool == app::Tool::Eraser;
+                const float v = er ? S.eraserWidth : S.width;
+                char buf[48];
+                std::snprintf(buf, sizeof buf, "%s %.1f", er ? "Borracha" : "Pincel", static_cast<double>(v));
+                g.text(font_, buf, M.x + dp(12), M.y + dp(22), ts, theme::kInk);
+                const float x0 = M.x + dp(20), x1 = M.x + M.w - dp(20), cy = z.box.y + z.box.h * 0.5f;
+                const float u = std::max(0.f, std::min(1.f, std::log(v / kMinSize) / std::log(kMaxSize / kMinSize)));
+                g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
+                g.line(x0, cy, x0 + (x1 - x0) * u, cy, dp(4), theme::kBlue);
+                g.circle(x0 + (x1 - x0) * u, cy, dp(9), theme::kInk);
+            }
+        }
+    }
+
+    font::Font font_;
+    MaskCache masks_;
     int w_ = 0, h_ = 0;
-    Box undoBox_, redoBox_, colorBox_, toolBar_, timeBar_, pop_, toolBox_[4], tl_[11];
-    bool popOpen_ = false;
+    float insetTop_ = 0.f, insetBottom_ = 0.f;
+    float scroll_ = 0.f;
+    int vscroll_ = 0;
+    int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;
+    bool expanded_ = false;
+    Popup popup_ = Popup::None;
     int ptr_ = -1;
     Hit down_;
+    int64_t downT_ = 0, lastTapT_ = 0, toastUntil_ = 0;
+    Btn lastTap_ = Btn::None;
+    bool dragging_ = false, longDone_ = false;
+    float dx0_ = 0, dy0_ = 0, lx_ = 0, ly_ = 0, acc_ = 0;
+    std::string toast_;
+    std::map<int64_t, Thumb> thumbs_;
 };
 
 }  // namespace studio::ui
