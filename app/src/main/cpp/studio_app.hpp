@@ -47,6 +47,8 @@ public:
     std::string brush;        // id do catálogo; vazio = traço contínuo
     float stabilizer = 0.25f; // corda: a ponta segue o dedo puxada por 40 px * valor (tira o tremor)
     float smoothing = 0.4f;   // alisamento dos pontos, igual durante o desenho e no fim
+    bool onion = true;        // frames vizinhos transparentes (nunca durante a reprodução nem na exportação)
+    int onionBefore = 1, onionAfter = 1;  // 0 a 3 de cada lado
     bool rotationEnabled = true;
     uint8_t outside[3] = {39, 42, 47};  // cor fora da folha
     float minScale = 0.05f, maxScale = 40.f;
@@ -300,6 +302,9 @@ public:
             liveDirty_ = strokeActive_ && (tool == Tool::Pen || tool == Tool::Eraser);
             screenInvalid_ = true;
         }
+        const bool ghosts = onion && !playing_;
+        vrend_->compositor().onionBefore = ghosts ? onionBefore : 0;
+        vrend_->compositor().onionAfter = ghosts ? onionAfter : 0;
         canvas::Rect r = vrend_->render(frame_);
         if (screenInvalid_) r = canvas::Rect{0, 0, vw_, vh_};
         if (liveDirty_) {

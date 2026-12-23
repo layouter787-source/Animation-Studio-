@@ -210,6 +210,12 @@ public:
     uint8_t background[3] = {255, 255, 255};
     /** Threads para pintar desenhos em falta (1 = sem paralelismo). */
     unsigned threads = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
+    /**
+     * Onion skin: quantos desenhos vizinhos de cada camada de desenho se mostram, numa só cor, por cima do cenário e
+     * por baixo dos desenhos do frame. Um frame prolongado conta uma vez só (mostra-se o desenho diferente mais próximo).
+     */
+    int onionBefore = 0, onionAfter = 0;
+    static constexpr uint32_t kOnionBefore = 0xFFFF5C7Au, kOnionAfter = 0xFF3DD9A0u;  // vermelho e verde
 
     int width() const { return w_; }
     int height() const { return h_; }
@@ -240,6 +246,7 @@ public:
     /** Compõe o frame [frame] do documento. Devolve o retângulo de píxeis que mudou desde a composição anterior
      *  (vazio se nada mudou; a folha toda na primeira vez ou se as camadas mudaram de número ou ordem). */
     Rect compose(const pdoc::Doc& doc, int64_t frame, const Painter& paint) {
+        const std::vector<Ghost> ghosts = onionGhosts(doc, frame);
         if (threads > 1) {
             std::vector<int64_t> want;
             for (const pdoc::Layer& l : doc.layers) {
@@ -247,19 +254,36 @@ public:
                 const int64_t d = (l.visible && op > 0) ? l.drawingAt(frame) : -1;
                 if (d >= 0) want.push_back(d);
             }
+            for (const Ghost& g : ghosts) want.push_back(g.drawing);
             cache.prefetch(want, w_, h_, paint, threads);
         }
-        std::vector<State> now(doc.layers.size());
-        bool structural = prev_.size() != now.size();
-        for (size_t i = 0; i < now.size(); ++i) {
-            const pdoc::Layer& l = doc.layers[i];
-            State& s = now[i];
+        std::vector<State> now;
+        now.reserve(doc.layers.size() + ghosts.size());
+        bool ghostsPlaced = false;
+        auto placeGhosts = [&]() {
+            ghostsPlaced = true;
+            for (const Ghost& g : ghosts) {
+                State s;
+                s.layerId = g.layerId;
+                s.drawing = g.drawing;
+                s.opacity = g.opacity;
+                s.tint = g.tint;
+                s.layer = cache.get(g.drawing, w_, h_, paint);
+                now.push_back(std::move(s));
+            }
+        };
+        for (const pdoc::Layer& l : doc.layers) {
+            if (!ghostsPlaced && l.kind == 0) placeGhosts();
+            State s;
             s.layerId = l.id;
             s.opacity = std::max(0, std::min(100, static_cast<int>(l.opacity)));
             s.drawing = (l.visible && s.opacity > 0) ? l.drawingAt(frame) : -1;
             if (s.drawing >= 0) s.layer = cache.get(s.drawing, w_, h_, paint);
-            if (!structural && prev_[i].layerId != s.layerId) structural = true;
+            now.push_back(std::move(s));
         }
+        bool structural = prev_.size() != now.size();
+        for (size_t i = 0; !structural && i < now.size(); ++i)
+            structural = prev_[i].layerId != now[i].layerId || prev_[i].tint != now[i].tint;
         Rect dirty;
         if (structural) {
             dirty = Rect{0, 0, w_, h_};
@@ -289,8 +313,37 @@ private:
         int64_t layerId = 0;
         int64_t drawing = -1;
         int opacity = 100;
+        uint32_t tint = 0;                            // 0 = cores do desenho; senão é onion skin nesta cor
         std::shared_ptr<const canvas::Layer> layer;  // nulo = a camada não mostra nada
     };
+
+    struct Ghost { int64_t layerId, drawing; int opacity; uint32_t tint; };
+
+    /** Os desenhos vizinhos a mostrar, do mais distante para o mais próximo (o mais próximo fica por cima). */
+    std::vector<Ghost> onionGhosts(const pdoc::Doc& doc, int64_t frame) const {
+        std::vector<Ghost> out;
+        if (onionBefore <= 0 && onionAfter <= 0) return out;
+        const int64_t length = doc.length();
+        for (const pdoc::Layer& l : doc.layers) {
+            if (l.kind != 0 || !l.visible || l.opacity <= 0) continue;
+            const int64_t current = l.drawingAt(frame);
+            for (int side = 0; side < 2; ++side) {
+                const int want = side == 0 ? onionBefore : onionAfter;
+                std::vector<int64_t> found;
+                for (int64_t f = frame + (side == 0 ? -1 : 1); f >= 0 && f < length && static_cast<int>(found.size()) < want; f += side == 0 ? -1 : 1) {
+                    const int64_t d = l.drawingAt(f);
+                    if (d < 0 || d == current || std::find(found.begin(), found.end(), d) != found.end()) continue;
+                    found.push_back(d);
+                }
+                for (size_t k = found.size(); k-- > 0;) {
+                    const int alpha = 34 / static_cast<int>(k + 1);
+                    out.push_back({l.id, found[k], std::max(1, std::min(100, static_cast<int>(l.opacity)) * alpha / 100),
+                                   side == 0 ? kOnionBefore : kOnionAfter});
+                }
+            }
+        }
+        return out;
+    }
 
     /** Refaz os píxeis de [r]: fundo e, por cima, cada camada de baixo para cima (premultiplicado, com a opacidade da camada). */
     void paintRect(const Rect& r) {
@@ -316,7 +369,8 @@ private:
                             if (sa <= 0) continue;
                             const int k = 255 - sa;
                             for (int c = 0; c < 3; ++c) {
-                                const int v = ((src[c] * f) >> 8) + (dst[c] * k + 127) / 255;
+                                const int ink = s.tint ? static_cast<int>((s.tint >> (16 - 8 * c)) & 255u) * sa / 255 : (src[c] * f) >> 8;
+                                const int v = ink + (dst[c] * k + 127) / 255;
                                 dst[c] = static_cast<uint8_t>(v > 255 ? 255 : v);
                             }
                         }

@@ -155,6 +155,43 @@ int main() {
     s.setFrame(0);
     s.render();
     CHECK(strokesOf(s) == 2);
+    // ---- onion skin: anterior a vermelho, seguinte a verde; só no ecrã e nunca na reprodução ----
+    CHECK(s.onion && s.onionBefore == 1 && s.onionAfter == 1);
+    s.setFrame(1);
+    s.render();
+    px(s, 250, 200, c);  // o traço do frame 0
+    CHECK(c[0] > 240 && c[1] < 220 && c[1] > 150);
+    {
+        const std::vector<uint8_t>& sheet = s.sheetPixels();  // o que se exporta não leva onion
+        float cx, cy;
+        s.screenToSheet(250, 200, &cx, &cy);
+        CHECK(sheet[(static_cast<size_t>(cy) * s.sheetW() + static_cast<size_t>(cx)) * 4 + 1] == 255);
+    }
+    s.onion = false;
+    s.render();
+    px(s, 250, 200, c);
+    CHECK(c[0] == 255 && c[1] == 255 && c[2] == 255);
+    s.onion = true;
+    s.setFrame(0);
+    s.render();
+    px(s, 150, 110, c);  // o traço do frame 1
+    CHECK(c[1] > c[0] + 30);
+    s.play(true, t);
+    s.render();
+    px(s, 150, 110, c);
+    CHECK(c[0] == 255 && c[1] == 255 && c[2] == 255);
+    s.play(false, t);
+    // frame prolongado: o vizinho é o desenho diferente mais próximo, não o próprio
+    s.setFrame(1);
+    CHECK(s.holdStep(1) && s.length() == 3);
+    s.setFrame(2);
+    s.render();
+    px(s, 250, 200, c);
+    CHECK(c[0] > 240 && c[1] < 220);
+    CHECK(s.holdStep(-1) && s.length() == 2);
+    s.setFrame(0);
+    s.render();
+
     CHECK(s.addLayer());
     CHECK(s.layerCount() == 3);  // Cenário 1, Camada 1 e a nova
     CHECK(s.length() == 2);  // a camada nova não alonga a animação
