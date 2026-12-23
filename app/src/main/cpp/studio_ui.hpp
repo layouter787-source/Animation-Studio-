@@ -249,6 +249,9 @@ public:
         return redraw;
     }
 
+    /** Mensagem curta em baixo, que desaparece sozinha ao fim de [ms]. */
+    void announce(const std::string& text, int64_t tMs, int64_t ms) { toast_ = text; toastUntil_ = tMs + ms; }
+
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
         if (action == app::Down) {

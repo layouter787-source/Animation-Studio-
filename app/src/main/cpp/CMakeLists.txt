@@ -13,5 +13,12 @@ target_compile_options(animation_engine PRIVATE -O2)
 # Sem isto o ponto de entrada da NativeActivity é retirado pelo ligador.
 target_link_options(animation_engine PRIVATE "-u" "ANativeActivity_onCreate")
 
+# O commit de que este APK foi feito, mostrado ao abrir a app (no CI vem em GITHUB_SHA).
+set(STUDIO_BUILD "local")
+if(DEFINED ENV{GITHUB_SHA})
+    string(SUBSTRING "$ENV{GITHUB_SHA}" 0 7 STUDIO_BUILD)
+endif()
+target_compile_definitions(animation_engine PRIVATE "STUDIO_BUILD=\"${STUDIO_BUILD}\"")
+
 find_library(log-lib log)
 target_link_libraries(animation_engine native_app_glue ${log-lib} android)

@@ -18,6 +18,10 @@
 #include "studio_app.hpp"
 #include "studio_ui.hpp"
 
+#ifndef STUDIO_BUILD
+#define STUDIO_BUILD "local"
+#endif
+
 namespace {
 
 using namespace studio;
@@ -201,6 +205,7 @@ void android_main(android_app* a) {
         __android_log_print(ANDROID_LOG_ERROR, "studio", "sem ficheiro de letras");
     loadPrefs(a, s);
     openProject(a, s);
+    s.ui.announce("Versão C++ " STUDIO_BUILD, nowMs(), 6000);
 
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)
