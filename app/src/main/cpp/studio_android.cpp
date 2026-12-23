@@ -50,10 +50,16 @@ std::string prefsPath(android_app* a) { return std::string(a->activity->internal
 void loadPrefs(android_app* a, State& s) {
     std::FILE* f = std::fopen(prefsPath(a).c_str(), "r");
     if (!f) return;
-    int bottom = 0, right = 0;
-    if (std::fscanf(f, "%d %d", &bottom, &right) == 2) {
+    int bottom = 0, right = 0, onion = 1, before = 1, after = 1;
+    const int n = std::fscanf(f, "%d %d %d %d %d", &bottom, &right, &onion, &before, &after);
+    if (n >= 2) {
         s.ui.timelineBottom = bottom != 0;
         s.ui.toolsRight = right != 0;
+    }
+    if (n == 5) {
+        s.session.onion = onion != 0;
+        s.session.onionBefore = std::max(0, std::min(3, before));
+        s.session.onionAfter = std::max(0, std::min(3, after));
     }
     std::fclose(f);
 }
@@ -61,7 +67,8 @@ void loadPrefs(android_app* a, State& s) {
 void savePrefs(android_app* a, const State& s) {
     std::FILE* f = std::fopen(prefsPath(a).c_str(), "w");
     if (!f) return;
-    std::fprintf(f, "%d %d\n", s.ui.timelineBottom ? 1 : 0, s.ui.toolsRight ? 1 : 0);
+    std::fprintf(f, "%d %d %d %d %d\n", s.ui.timelineBottom ? 1 : 0, s.ui.toolsRight ? 1 : 0,
+                 s.session.onion ? 1 : 0, s.session.onionBefore, s.session.onionAfter);
     std::fclose(f);
 }
 

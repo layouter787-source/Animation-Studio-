@@ -196,7 +196,7 @@ enum class Btn : int {
     None, Blank, Menu, More, Layer, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider
 };
-enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size };
+enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion };
 
 struct Hit {
     Btn b = Btn::None;
@@ -265,7 +265,7 @@ public:
             if (h.b == Btn::None) return false;
             ptr_ = id; down_ = h; downT_ = tMs; dragging_ = false; longDone_ = false;
             dx0_ = lx_ = x; dy0_ = ly_ = y; acc_ = 0.f;
-            if (h.b == Btn::Slider) slide(S, L, x);
+            if (h.b == Btn::Slider) slide(S, L, h, x);
             return true;
         }
         if (id != ptr_) return false;
@@ -389,8 +389,13 @@ private:
             const Box M = popupBox(L);
             L.popup = M;
             add(M, Btn::Blank);
-            if (popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu)
-                for (int i = 0; i < 2; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
+            if (popup_ == Popup::Onion) {
+                add(Box{M.x + dp(8), M.y + dp(36), M.w - dp(16), dp(36)}, Btn::Item, -1, 0);                    // ligar/desligar
+                add(Box{M.x + dp(8), M.y + dp(96), M.w - dp(16), dp(32)}, Btn::Slider, 0);                      // anteriores
+                add(Box{M.x + dp(8), M.y + dp(152), M.w - dp(16), dp(32)}, Btn::Slider, 1);                     // seguintes
+                add(Box{M.x + M.w - dp(76), M.y + M.h - dp(44), dp(64), dp(34)}, Btn::Item, -1, 1);             // OK
+            } else if (popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu)
+                for (int i = 0; i < (popup_ == Popup::LayerMenu ? 3 : 2); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Colors)
                 for (int i = 0; i < 10; ++i) add(Box{M.x + dp(6) + (i % 5) * dp(36), M.y + dp(6) + (i / 5) * dp(36), dp(36), dp(36)}, Btn::Item, -1, i);
             else
@@ -402,6 +407,11 @@ private:
     Box popupBox(const Layout& L) const {
         float w = dp(190), h = dp(80);
         if (popup_ == Popup::Colors) { w = dp(192); h = dp(84); }
+        if (popup_ == Popup::LayerMenu) h = dp(116);
+        if (popup_ == Popup::Onion) {  // diálogo ao centro
+            w = dp(300); h = dp(236);
+            return Box{(w_ - w) * 0.5f, std::max(dp(4), (h_ - h) * 0.5f), w, h};
+        }
         const bool fromBar = popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu;
         float x, y;
         if (fromBar) {
@@ -441,7 +451,7 @@ private:
                 while (acc_ >= dp(41)) { S.holdStep(1); acc_ -= dp(41); }
                 while (acc_ <= -dp(41)) { S.holdStep(-1); acc_ += dp(41); }
                 break;
-            case Btn::Slider: slide(S, arrange(S), x); break;
+            case Btn::Slider: slide(S, arrange(S), down_, x); break;
             case Btn::Expand: {
                 const float dy = (y - dy0_) * (timelineBottom ? -1.f : 1.f);
                 if (dy > dp(8)) expanded_ = true;
@@ -464,7 +474,13 @@ private:
         }
     }
 
-    void slide(app::Session& S, const Layout& L, float x) {
+    void slide(app::Session& S, const Layout& L, const Hit& h, float x) {
+        if (popup_ == Popup::Onion) {  // h.layer: 0 = anteriores, 1 = seguintes; h.frame não se usa
+            const float x0 = L.popup.x + dp(24), x1 = L.popup.x + L.popup.w - dp(24);
+            const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
+            (h.layer == 0 ? S.onionBefore : S.onionAfter) = static_cast<int>(std::lround(u * 3.f));
+            return;
+        }
         const float x0 = L.popup.x + dp(20), x1 = L.popup.x + L.popup.w - dp(20);
         const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
         const float v = std::round(kMinSize * std::pow(kMaxSize / kMinSize, u) * 10.f) / 10.f;
@@ -507,7 +523,12 @@ private:
             case Btn::Prev: S.setFrame(S.frame() - 1); break;
             case Btn::Next: S.setFrame(S.frame() + 1); break;
             case Btn::Item:
-                if (popup_ == Popup::LayerMenu) { if (h.frame == 0) S.addLayer(); else S.addScenery(); }
+                if (popup_ == Popup::Onion) {
+                    if (h.frame == 0) { S.onion = !S.onion; break; }
+                } else if (popup_ == Popup::LayerMenu) {
+                    if (h.frame == 2) { popup_ = Popup::Onion; break; }
+                    if (h.frame == 0) S.addLayer(); else S.addScenery();
+                }
                 else if (popup_ == Popup::FrameMenu) { if (h.frame == 0) S.duplicateFrame(); else S.removeFrame(); }
                 else if (popup_ == Popup::Colors) S.color = kSwatches[h.frame];
                 popup_ = Popup::None;
@@ -752,8 +773,32 @@ private:
                 const bool on = (S.color | 0xFF000000u) == kSwatches[z.hit.frame];
                 g.circle(cx, cy, dp(on ? 16 : 13.5f), on ? theme::kBlue : theme::kInk);
                 g.circle(cx, cy, dp(on ? 13 : 12.5f), kSwatches[z.hit.frame]);
+            } else if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
+                if (z.hit.frame == 0) {  // interruptor
+                    const float cy = z.box.y + z.box.h * 0.5f, x = z.box.x + dp(6);
+                    g.text(font_, "Onion skin", M.x + dp(14), M.y + dp(25), dp(15), theme::kInk);
+                    g.rrect(Box{x, cy - dp(10), dp(38), dp(20)}, dp(10), S.onion ? theme::kBlue : theme::kOutline);
+                    g.circle(x + (S.onion ? dp(28) : dp(10)), cy, dp(8), theme::kInk);
+                    g.text(font_, "Mostrar frames vizinhos", x + dp(48), cy + ts * 0.36f, ts, theme::kInk);
+                } else {
+                    g.rrect(z.box, dp(8), theme::kAccent);
+                    g.text(font_, "OK", z.box.x + (z.box.w - font_.width("OK", ts)) * 0.5f, z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, theme::kBar);
+                }
+            } else if (popup_ == Popup::Onion && z.hit.b == Btn::Slider) {
+                const int v = z.hit.layer == 0 ? S.onionBefore : S.onionAfter;
+                const uint32_t tint = z.hit.layer == 0 ? 0xFFFF5C7Au : 0xFF3DD9A0u;
+                char num[8];
+                std::snprintf(num, sizeof num, "%d", v);
+                g.text(font_, z.hit.layer == 0 ? "Frames anteriores (vermelho)" : "Frames seguintes (verde)", M.x + dp(14), z.box.y - dp(4), dp(11), theme::kInk);
+                g.text(font_, num, M.x + M.w - dp(20), z.box.y - dp(4), dp(12), theme::kInk);
+                const float x0 = M.x + dp(24), x1 = M.x + M.w - dp(24), cy = z.box.y + z.box.h * 0.5f;
+                const float kx = x0 + (x1 - x0) * v / 3.f;
+                g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
+                if (v > 0) g.line(x0, cy, kx, cy, dp(4), tint);
+                for (int i = 0; i <= 3; ++i) g.circle(x0 + (x1 - x0) * i / 3.f, cy, dp(2.5f), theme::kInk);
+                g.circle(kx, cy, dp(9), theme::kInk);
             } else if (z.hit.b == Btn::Item) {
-                static const char* const layers[2] = {"Adicionar camada", "Adicionar cenário"};
+                static const char* const layers[3] = {"Adicionar camada", "Adicionar cenário", "Configurar onion"};
                 static const char* const frames[2] = {"Duplicar frame", "Apagar frame"};
                 g.text(font_, popup_ == Popup::LayerMenu ? layers[z.hit.frame] : frames[z.hit.frame], z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, theme::kInk);
             } else if (z.hit.b == Btn::Slider) {

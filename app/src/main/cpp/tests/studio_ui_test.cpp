@@ -90,6 +90,30 @@ int main(int argc, char** argv) {
     CHECK(S.undo() && S.layerCount() == 2);
     S.setLayer(1);
 
+    // ⋮: configurar onion (interruptor, deslizadores 0..3 e OK)
+    CHECK(S.onion && S.onionBefore == 1 && S.onionAfter == 1);
+    CHECK(tap(U, S, Btn::More) && tap(U, S, Btn::Item, -1, 2) && U.popup() == ui::Popup::Onion);
+    CHECK(tap(U, S, Btn::Item, -1, 0) && !S.onion && U.popup() == ui::Popup::Onion);
+    CHECK(tap(U, S, Btn::Item, -1, 0) && S.onion);
+    ui::Box os = U.boxOf(S, Btn::Slider, 0);
+    drag(U, S, os.x + os.w / 2, os.y + os.h / 2, os.x + os.w + 40, os.y + os.h / 2);
+    CHECK(S.onionBefore == 3);
+    os = U.boxOf(S, Btn::Slider, 1);
+    drag(U, S, os.x + os.w / 2, os.y + os.h / 2, os.x - 40, os.y + os.h / 2);
+    CHECK(S.onionAfter == 0);
+    if (argc > 3) {  // imagem do diálogo, para conferir
+        S.render();
+        std::vector<uint8_t> shot(S.screen());
+        U.draw(shot.data(), W * 4, S);
+        std::FILE* f = std::fopen(argv[3], "wb");
+        std::fprintf(f, "P6 %d %d 255\n", W, H);
+        for (size_t i = 0; i < shot.size(); i += 4) std::fwrite(&shot[i], 1, 3, f);
+        std::fclose(f);
+    }
+    S.onionBefore = 1;
+    S.onionAfter = 1;
+    CHECK(tap(U, S, Btn::Item, -1, 1) && !U.popoverOpen());
+
     // cor: tocar abre a paleta; tocar fora fecha sem desenhar
     CHECK(tap(U, S, Btn::Swatch) && U.popup() == ui::Popup::Colors);
     CHECK(tapAt(U, S, 900, 500) && !U.popoverOpen());
