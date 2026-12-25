@@ -38,15 +38,15 @@ struct Element {
 inline bool isFill(const Element& e) { return e.kind == Element::FILL; }
 inline bool isErase(const Element& e) { return e.kind == Element::FILL ? e.erase : e.spec.erase; }
 
-/** Pinta um preenchimento na camada. Devolve o retângulo alterado. */
-inline canvas::Rect paintFill(canvas::Layer& L, const Element& e) {
+/** A cobertura de um preenchimento à resolução da folha. */
+inline raster::Mask fillMaskCover(const Element& e, int W, int H) {
     const FillMask& f = e.fill;
-    if (f.w <= 0 || f.h <= 0 || f.unit <= 0.f) return canvas::Rect{};
+    if (f.w <= 0 || f.h <= 0 || f.unit <= 0.f) return raster::Mask{};
     canvas::Rect box{static_cast<int>(std::floor(f.x * f.unit)), static_cast<int>(std::floor(f.y * f.unit)),
                      static_cast<int>(std::ceil((f.x + f.w) * f.unit)), static_cast<int>(std::ceil((f.y + f.h) * f.unit))};
     box.x0 = std::max(box.x0, 0); box.y0 = std::max(box.y0, 0);
-    box.x1 = std::min(box.x1, L.width()); box.y1 = std::min(box.y1, L.height());
-    if (box.empty()) return canvas::Rect{};
+    box.x1 = std::min(box.x1, W); box.y1 = std::min(box.y1, H);
+    if (box.empty()) return raster::Mask{};
     const int bw = box.x1 - box.x0, bh = box.y1 - box.y0;
     std::vector<uint8_t> cov(static_cast<size_t>(bw) * bh, 0);
     bool any = false;
@@ -108,44 +108,76 @@ inline canvas::Rect paintFill(canvas::Layer& L, const Element& e) {
         }
     }
     }
-    if (!any) return canvas::Rect{};
-    const canvas::Layer::Op op = e.erase ? canvas::Layer::ERASE : e.mode == 1 ? canvas::Layer::ATOP : canvas::Layer::OVER;
-    return L.blendCoverage(box.x0, box.y0, bw, bh, cov.data(), e.rgb, e.alpha, op);
+    if (!any) return raster::Mask{};
+    raster::Mask m;
+    m.x0 = box.x0; m.y0 = box.y0; m.w = bw; m.h = bh;
+    m.cov = std::move(cov);
+    return m;
 }
 
 /**
  * Preenchimento à resolução do ecrã. A máscara é uma grelha na folha; amostra-se com interpolação e aperta-se a transição
  * para ~1 píxel do ecrã, por isso a borda fica lisa em qualquer zoom (sem escadinhas e sem desfocar).
  */
-inline canvas::Rect paintFillView(canvas::Layer& L, const Element& e, const Xform& X) {
+inline canvas::Layer::Op fillOp(const Element& e) { return e.erase ? canvas::Layer::ERASE : e.mode == 1 ? canvas::Layer::ATOP : canvas::Layer::OVER; }
+
+/** Pinta um preenchimento na camada. Devolve o retângulo alterado. */
+inline canvas::Rect paintFill(canvas::Layer& L, const Element& e) {
+    const raster::Mask m = fillMaskCover(e, L.width(), L.height());
+    if (m.empty()) return canvas::Rect{};
+    return L.blendCoverage(m.x0, m.y0, m.w, m.h, m.cov.data(), e.rgb, e.alpha, fillOp(e));
+}
+
+/** Um preenchimento preparado para um ecrã: a máscara da grelha e a caixa que ocupa; a cobertura calcula-se faixa a faixa. */
+struct FillView {
+    std::vector<uint8_t> mask;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    int n = 1;            // amostras por lado em cada píxel
+    float sharp = 1.f;
+    bool empty() const { return x1 <= x0 || y1 <= y0; }
+};
+
+inline FillView prepareFillView(const Element& e, const Xform& X, int W, int H) {
+    FillView v;
     const FillMask& f = e.fill;
-    if (f.w <= 0 || f.h <= 0 || f.unit <= 0.f) return canvas::Rect{};
+    if (f.w <= 0 || f.h <= 0 || f.unit <= 0.f) return v;
     const size_t total = static_cast<size_t>(f.w) * f.h;
-    std::vector<uint8_t> mask(total, 0);
-    size_t pos = 0;
-    bool on = false;
-    for (int r : f.runs) {
-        const size_t end = std::min(total, pos + static_cast<size_t>(std::max(0, r)));
-        if (on) std::fill(mask.begin() + pos, mask.begin() + end, uint8_t{1});
-        pos = end;
-        on = !on;
-    }
     float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
     for (int i = 0; i < 4; ++i) {
         float x, y;
         X.apply((f.x + ((i & 1) ? f.w : 0)) * f.unit, (f.y + ((i & 2) ? f.h : 0)) * f.unit, &x, &y);
         minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y);
     }
-    const int x0 = std::max(0, static_cast<int>(std::floor(minX)) - 1), y0 = std::max(0, static_cast<int>(std::floor(minY)) - 1);
-    const int x1 = std::min(L.width(), static_cast<int>(std::ceil(maxX)) + 1), y1 = std::min(L.height(), static_cast<int>(std::ceil(maxY)) + 1);
-    if (x1 <= x0 || y1 <= y0) return canvas::Rect{};
-    const int bw = x1 - x0, bh = y1 - y0;
-    std::vector<uint8_t> cov(static_cast<size_t>(bw) * bh, 0);
+    v.x0 = std::max(0, static_cast<int>(std::floor(minX)) - 1);
+    v.y0 = std::max(0, static_cast<int>(std::floor(minY)) - 1);
+    v.x1 = std::min(W, static_cast<int>(std::ceil(maxX)) + 1);
+    v.y1 = std::min(H, static_cast<int>(std::ceil(maxY)) + 1);
+    if (v.empty()) return v;
+    v.mask.assign(total, 0);
+    size_t pos = 0;
+    bool on = false;
+    for (int r : f.runs) {
+        const size_t end = std::min(total, pos + static_cast<size_t>(std::max(0, r)));
+        if (on) std::fill(v.mask.begin() + pos, v.mask.begin() + end, uint8_t{1});
+        pos = end;
+        on = !on;
+    }
     const float cellPx = f.unit * X.scale;  // tamanho de uma célula no ecrã
-    const int n = cellPx >= 1.f ? 1 : std::min(4, static_cast<int>(std::ceil(1.f / cellPx)));
-    const float sharp = std::max(1.f, cellPx * n);
+    v.n = cellPx >= 1.f ? 1 : std::min(4, static_cast<int>(std::ceil(1.f / cellPx)));
+    v.sharp = std::max(1.f, cellPx * v.n);
+    return v;
+}
+
+/** Cobertura das linhas [from, to) de um preenchimento preparado. */
+inline raster::Mask fillViewCover(const Element& e, const FillView& v, const Xform& X, int from, int to) {
+    raster::Mask out;
+    const FillMask& f = e.fill;
+    const int x0 = v.x0, y0 = std::max(v.y0, from), y1 = std::min(v.y1, to);
+    if (v.empty() || y1 <= y0) return out;
+    const int bw = v.x1 - x0, bh = y1 - y0, n = v.n;
+    out.cov.assign(static_cast<size_t>(bw) * bh, 0);
     const float c = std::cos(X.angle), s = std::sin(X.angle), inv = 1.f / (X.scale * f.unit);
-    auto cell = [&](int x, int y) -> float { return (x < 0 || y < 0 || x >= f.w || y >= f.h) ? 0.f : static_cast<float>(mask[static_cast<size_t>(y) * f.w + x]); };
+    auto cell = [&](int x, int y) -> float { return (x < 0 || y < 0 || x >= f.w || y >= f.h) ? 0.f : static_cast<float>(v.mask[static_cast<size_t>(y) * f.w + x]); };
     bool any = false;
     for (int y = 0; y < bh; ++y)
         for (int x = 0; x < bw; ++x) {
@@ -157,15 +189,25 @@ inline canvas::Rect paintFillView(canvas::Layer& L, const Element& e, const Xfor
                     if (gx <= -1.f || gy <= -1.f || gx >= f.w || gy >= f.h) continue;
                     const int ix = static_cast<int>(std::floor(gx)), iy = static_cast<int>(std::floor(gy));
                     const float tx = gx - ix, ty = gy - iy;
-                    const float v = (cell(ix, iy) * (1 - tx) + cell(ix + 1, iy) * tx) * (1 - ty) + (cell(ix, iy + 1) * (1 - tx) + cell(ix + 1, iy + 1) * tx) * ty;
-                    sum += std::min(1.f, std::max(0.f, (v - 0.5f) * sharp + 0.5f));
+                    const float val = (cell(ix, iy) * (1 - tx) + cell(ix + 1, iy) * tx) * (1 - ty) + (cell(ix, iy + 1) * (1 - tx) + cell(ix + 1, iy + 1) * tx) * ty;
+                    sum += std::min(1.f, std::max(0.f, (val - 0.5f) * v.sharp + 0.5f));
                 }
-            const int a = static_cast<int>(std::lround(sum * 255.f / (n * n)));
-            if (a > 0) { cov[static_cast<size_t>(y) * bw + x] = static_cast<uint8_t>(a); any = true; }
+            const int a = static_cast<int>(sum * 255.f / (n * n) + 0.5f);
+            if (a > 0) { out.cov[static_cast<size_t>(y) * bw + x] = static_cast<uint8_t>(a); any = true; }
         }
-    if (!any) return canvas::Rect{};
-    const canvas::Layer::Op op = e.erase ? canvas::Layer::ERASE : e.mode == 1 ? canvas::Layer::ATOP : canvas::Layer::OVER;
-    return L.blendCoverage(x0, y0, bw, bh, cov.data(), e.rgb, e.alpha, op);
+    if (any) { out.x0 = x0; out.y0 = y0; out.w = bw; out.h = bh; }
+    return out;
+}
+
+/**
+ * Preenchimento à resolução do ecrã. A máscara é uma grelha na folha; amostra-se com interpolação e aperta-se a transição
+ * para ~1 píxel do ecrã, por isso a borda fica lisa em qualquer zoom (sem escadinhas e sem desfocar).
+ */
+inline canvas::Rect paintFillView(canvas::Layer& L, const Element& e, const Xform& X) {
+    const FillView v = prepareFillView(e, X, L.width(), L.height());
+    const raster::Mask m = fillViewCover(e, v, X, v.y0, v.y1);
+    if (m.empty()) return canvas::Rect{};
+    return L.blendCoverage(m.x0, m.y0, m.w, m.h, m.cov.data(), e.rgb, e.alpha, fillOp(e));
 }
 
 inline canvas::Rect paint(canvas::Layer& L, const Element& e, const Xform* X = nullptr) {

@@ -11,7 +11,6 @@
 // studio_dpaint.hpp), por isso o núcleo testa-se sem pincéis.
 #pragma once
 #include <algorithm>
-#include <atomic>
 #include <thread>
 #include <cstdint>
 #include <deque>
@@ -22,6 +21,7 @@
 
 #include "studio_canvas.hpp"
 #include "studio_pdoc.hpp"
+#include "studio_pool.hpp"
 
 namespace studio::dcomp {
 
@@ -57,40 +57,6 @@ public:
         auto layer = std::make_shared<canvas::Layer>(w, h);
         if (paint) paint(id, *layer);
         return insert(id, w, h, std::move(layer));
-    }
-
-    /**
-     * Pinta em paralelo os desenhos de [ids] que ainda não estão em cache (cada thread pinta o seu, sem partilhar nada que se escreva:
-     * o documento só é lido) e guarda-os. Com menos de dois em falta não faz nada (o [get] seguinte pinta). O resultado é igual ao de pintar um a um.
-     */
-    void prefetch(const std::vector<int64_t>& ids, int w, int h, const Painter& paint, unsigned maxThreads) {
-        if (!paint) return;
-        std::vector<int64_t> miss;
-        for (int64_t id : ids) {
-            auto it = map_.find(id);
-            if (it != map_.end() && it->second.w == w && it->second.h == h) continue;
-            if (std::find(miss.begin(), miss.end(), id) == miss.end()) miss.push_back(id);
-        }
-        if (miss.size() < 2 || maxThreads < 2) return;
-        std::vector<std::shared_ptr<canvas::Layer>> out(miss.size());
-        std::atomic<size_t> next{0};
-        auto work = [&]() {
-            for (size_t i = next.fetch_add(1); i < miss.size(); i = next.fetch_add(1)) {
-                auto layer = std::make_shared<canvas::Layer>(w, h);
-                paint(miss[i], *layer);
-                out[i] = std::move(layer);
-            }
-        };
-        const unsigned n = static_cast<unsigned>(std::min<size_t>(maxThreads, miss.size()));
-        std::vector<std::thread> pool;
-        for (unsigned t = 1; t < n; ++t) pool.emplace_back(work);
-        work();
-        for (auto& th : pool) th.join();
-        for (size_t i = 0; i < miss.size(); ++i) {
-            auto it = map_.find(miss[i]);
-            if (it != map_.end()) { bytes_ -= it->second.bytes; map_.erase(it); }
-            insert(miss[i], w, h, std::move(out[i]));
-        }
     }
 
     /**
@@ -208,8 +174,8 @@ public:
 
     DrawingCache cache;
     uint8_t background[3] = {255, 255, 255};
-    /** Threads para pintar desenhos em falta (1 = sem paralelismo). */
-    unsigned threads = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
+    /** Juntar as camadas com todos os núcleos (1 = numa só thread; o resultado é o mesmo). */
+    unsigned threads = std::max(1u, std::thread::hardware_concurrency());
     /**
      * Onion skin: quantos desenhos vizinhos de cada camada de desenho se mostram, numa só cor, por cima do cenário e
      * por baixo dos desenhos do frame. Um frame prolongado conta uma vez só (mostra-se o desenho diferente mais próximo).
@@ -247,16 +213,6 @@ public:
      *  (vazio se nada mudou; a folha toda na primeira vez ou se as camadas mudaram de número ou ordem). */
     Rect compose(const pdoc::Doc& doc, int64_t frame, const Painter& paint) {
         const std::vector<Ghost> ghosts = onionGhosts(doc, frame);
-        if (threads > 1) {
-            std::vector<int64_t> want;
-            for (const pdoc::Layer& l : doc.layers) {
-                const int op = std::max(0, std::min(100, static_cast<int>(l.opacity)));
-                const int64_t d = (l.visible && op > 0) ? l.drawingAt(frame) : -1;
-                if (d >= 0) want.push_back(d);
-            }
-            for (const Ghost& g : ghosts) want.push_back(g.drawing);
-            cache.prefetch(want, w_, h_, paint, threads);
-        }
         std::vector<State> now;
         now.reserve(doc.layers.size() + ghosts.size());
         bool ghostsPlaced = false;
@@ -347,7 +303,12 @@ private:
 
     /** Refaz os píxeis de [r]: fundo e, por cima, cada camada de baixo para cima (premultiplicado, com a opacidade da camada). */
     void paintRect(const Rect& r) {
-        for (int ty = r.y0 / kTile; ty <= (r.y1 - 1) / kTile; ++ty)
+        const int first = r.y0 / kTile, rows = (r.y1 - 1) / kTile - first + 1;
+        const auto one = [&](size_t i) { paintTileRow(r, first + static_cast<int>(i)); };
+        if (threads > 1) pool::parallelFor(static_cast<size_t>(rows), one);
+        else for (int i = 0; i < rows; ++i) one(static_cast<size_t>(i));
+    }
+    void paintTileRow(const Rect& r, int ty) {
             for (int tx = r.x0 / kTile; tx <= (r.x1 - 1) / kTile; ++tx) {
                 const int xa = std::max(r.x0, tx * kTile), xb = std::min(r.x1, (tx + 1) * kTile);
                 const int ya = std::max(r.y0, ty * kTile), yb = std::min(r.y1, (ty + 1) * kTile);
@@ -365,6 +326,7 @@ private:
                         uint8_t* dst = px_.data() + (static_cast<size_t>(y) * w_ + xa) * 4;
                         for (int x = xa; x < xb; ++x, src += 4, dst += 4) {
                             if (!src[3]) continue;
+                            if (src[3] == 255 && f == 256 && !s.tint) { dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]; continue; }
                             const int sa = (src[3] * f) >> 8;
                             if (sa <= 0) continue;
                             const int k = 255 - sa;
