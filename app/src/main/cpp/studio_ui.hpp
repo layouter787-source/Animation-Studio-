@@ -300,6 +300,7 @@ public:
             ptr_ = id; down_ = h; downT_ = tMs; dragging_ = false; longDone_ = false;
             dx0_ = lx_ = x; dy0_ = ly_ = y; acc_ = 0.f;
             if (h.b == Btn::Slider) slide(S, L, h, x);
+            if (h.b == Btn::Hold) holdBarX_ = L.bar.x;
             return true;
         }
         if (id != ptr_ && id != ptr2_) return false;
@@ -310,11 +311,19 @@ public:
             if (dragging_) { drag(S, x, y); lx_ = x; ly_ = y; }  // até passar a folga, o último ponto é o do toque
             return true;
         }
-        const Hit d = down_;
+        Hit d = down_;
         const bool dragged = dragging_, longDone = longDone_;
         if (dragged) drop(S, x, y);
         release();
-        if (!dragged && !longDone && hitAt(arrange(S), x, y) == d) tap(S, d, x, tMs);
+        if (!dragged && !longDone) {
+            const Layout now = arrange(S);
+            if (d.b == Btn::Hold) {  // um toque simples na zona da pega vale o que está por baixo (o frame)
+                d = hitAt(now, x, y, Btn::Hold);
+                if (d.b != Btn::None) tap(S, d, x, tMs);
+            } else if (hitAt(now, x, y) == d) {
+                tap(S, d, x, tMs);
+            }
+        }
         return true;
     }
 
@@ -327,6 +336,7 @@ public:
         drawExpandTab(g, L);
         drawBar(g, S, L);
         drawPanel(g, S, L);
+        if (dragging_ && down_.b == Btn::Hold) drawHoldBubble(g, S, L);
         if (popup_ != Popup::None) drawPopup(g, S, L);
         if (dragging_ && down_.b == Btn::Swatch) {
             g.circle(lx_, ly_ - dp(24), dp(17), theme::kInk);
@@ -395,10 +405,13 @@ private:
         L.frames = S.length();
         const float barH = dp(4 + 4) + std::max(2, L.rows) * dp(33) - dp(3);
         const float fixed = dp(4 + 30 + 3 + 92 + 3 + 3 + 63 + 4);
-        const float stripW = std::max(dp(41), std::min(L.frames * cellW(), w_ - fixed - dp(16)));
+        // enquanto se arrasta a pega, a barra não se recentra (a pega fica debaixo do dedo) e cresce só para a direita
+        const bool held = down_.b == Btn::Hold;
+        const float room = held ? w_ - holdBarX_ - fixed - dp(8) : w_ - fixed - dp(16);
+        const float stripW = std::max(dp(41), std::min(L.frames * cellW(), room));
         const float barW = fixed + stripW;
         const float off = dragging_ && down_.b == Btn::BarTab ? ly_ - dy0_ : 0.f;
-        L.bar = Box{(w_ - barW) * 0.5f, (timelineBottom ? h_ - insetBottom_ - dp(4) - barH : insetTop_ + dp(4)) + off, barW, barH};
+        L.bar = Box{held ? holdBarX_ : (w_ - barW) * 0.5f, (timelineBottom ? h_ - insetBottom_ - dp(4) - barH : insetTop_ + dp(4)) + off, barW, barH};
         const Box& B = L.bar;
         auto add = [&](const Box& b, Btn t, int layer = -1, int frame = -1) { L.zones.push_back(Zone{b, Hit{t, layer, frame}}); };
         auto cell = [&](float x, float y) { return Box{x, y, dp(30), dp(30)}; };
@@ -429,10 +442,12 @@ private:
         // pega do fim da exposição, na linha da camada ativa
         const int row = n - 1 - L.first - S.layer();
         if (!S.playing() && row >= 0 && row < L.rows) {
-            // a pega estreita-se com os frames comprimidos, para não tapar o frame inteiro
-            const float grip = std::min(dp(8), cellW() * 0.3f);
-            const Box h{L.strip.x + (S.holdEnd() + 1) * cellW() - grip - dp(2) - scroll_, L.strip.y + row * dp(33), grip, dp(30)};
-            if (h.x >= L.strip.x && h.x + h.w <= L.strip.x + L.strip.w + dp(1)) add(Box{h.x - grip * 0.5f, h.y, grip * 2.f, h.h}, Btn::Hold, S.layer());
+            // a pega assenta no fim da exposição; vê-se pequena, mas apanha-se numa zona do tamanho de um dedo
+            const float end = L.strip.x + (S.holdEnd() + 1) * cellW() - scroll_;
+            const float grip = std::max(dp(10), std::min(dp(14), cellW() * 0.55f));
+            const Box h{end - grip + dp(1), L.strip.y + row * dp(33), grip, dp(30)};
+            if (end > L.strip.x + dp(4) && end <= L.strip.x + L.strip.w + dp(2))
+                add(Box{h.x + h.w * 0.5f - dp(20), h.y - dp(5), dp(40), dp(40)}, Btn::Hold, S.layer());
         }
         L.barTab = Box{B.x + B.w - dp(10), B.y + B.h * 0.5f - dp(16), dp(14), dp(32)};
         add(L.barTab, Btn::BarTab);
@@ -494,9 +509,9 @@ private:
         return Box{std::max(dp(4), std::min(x, w_ - w - dp(4))), std::max(dp(4), std::min(y, h_ - h - dp(4))), w, h};
     }
 
-    static Hit hitAt(const Layout& L, float x, float y) {
+    static Hit hitAt(const Layout& L, float x, float y, Btn skip = Btn::None) {
         for (size_t i = L.zones.size(); i-- > 0;)
-            if (L.zones[i].box.has(x, y)) return L.zones[i].hit;
+            if (L.zones[i].box.has(x, y) && (skip == Btn::None || L.zones[i].hit.b != skip)) return L.zones[i].hit;
         return {};
     }
 
@@ -518,8 +533,10 @@ private:
             }
             case Btn::Hold:
                 acc_ += x - lx_;
-                while (acc_ >= cellW()) { S.holdStep(1); acc_ -= cellW(); }
-                while (acc_ <= -cellW()) { S.holdStep(-1); acc_ += cellW(); }
+                // muda quando o dedo passa de meio frame: responde logo e não treme
+                while (acc_ >= cellW() * 0.6f) { S.holdStep(1); acc_ -= cellW(); }
+                while (acc_ <= -cellW() * 0.6f) { S.holdStep(-1); acc_ += cellW(); }
+                showEnd(S);
                 break;
             case Btn::Slider: slide(S, arrange(S), down_, x); break;
             case Btn::Expand: {
@@ -607,11 +624,21 @@ private:
         }
     }
 
+    /** Desliza a fita o que for preciso para o fim da exposição ficar à vista. */
+    void showEnd(app::Session& S) {
+        const Layout L = arrange(S);
+        const float end = (S.holdEnd() + 1) * cellW();
+        if (end - scroll_ > L.strip.w) scroll_ = end - L.strip.w;
+        if (end - scroll_ < cellW()) scroll_ = std::max(0.f, end - cellW());
+        scroll_ = std::max(0.f, std::min(scroll_, L.frames * cellW() - L.strip.w));
+    }
+
     /** A fita acompanha o frame atual e a lista a camada ativa, quando mudam. */
     void follow(app::Session& S) {
         if (S.frame() != seenFrame_ || S.length() != seenLength_) {
             seenFrame_ = S.frame();
             seenLength_ = S.length();
+            if (down_.b == Btn::Hold) { showEnd(S); return; }  // a arrastar a pega a fita segue o fim, não salta
             const Layout L = arrange(S);
             const float left = S.frame() * cellW(), right = left + cellW();
             if (S.playing()) scroll_ = left - L.strip.w * 0.3f;
@@ -753,12 +780,25 @@ private:
         }
         const Box h = zone(L, Btn::Hold);
         if (h.w > 0) {
-            const Box bar{h.x + dp(4), h.y, dp(8), h.h};
-            g.rrect(bar, dp(4), theme::kAccent);
-            g.rrect(Box{bar.x + dp(3), bar.y + bar.h * 0.275f, dp(2), bar.h * 0.45f}, dp(1), 0xE6FFFFFFu);
+            const float grip = std::max(dp(10), std::min(dp(14), cellW() * 0.55f));
+            const Box bar{h.x + h.w * 0.5f - grip * 0.5f, h.y + dp(5), grip, dp(30)};
+            g.clip(Box{L.strip.x, L.strip.y, L.strip.w + dp(3), L.strip.h});
+            g.rrect(bar, dp(5), theme::kBlue);
+            for (int k = -1; k <= 1; k += 2)  // dois riscos: "arrasta-me"
+                g.rrect(Box{bar.x + bar.w * 0.5f + k * dp(2) - dp(0.75f), bar.y + bar.h * 0.3f, dp(1.5f), bar.h * 0.4f}, dp(0.75f), theme::kWhite);
         }
         g.unclip();
         moveTab(g, L.barTab, true);
+    }
+
+    /** Enquanto se arrasta a pega: até que frame vai o desenho. */
+    void drawHoldBubble(Painter& g, app::Session& S, const Layout& L) const {
+        const std::string text = "até ao frame " + std::to_string(S.holdEnd() + 1);
+        const float ts = dp(12), tw = font_.width(text, ts) + dp(20);
+        const float end = L.strip.x + (S.holdEnd() + 1) * cellW() - scroll_;
+        const Box b{std::max(dp(4), std::min(end - tw * 0.5f, w_ - tw - dp(4))), timelineBottom ? L.bar.y - dp(36) : L.bar.y + L.bar.h + dp(14), tw, dp(28)};
+        card(g, b, dp(10));
+        g.text(font_, text, b.x + dp(10), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kWhite);
     }
 
     std::string ellipsize(std::string s, float size, float max) const {
@@ -897,6 +937,7 @@ private:
     int w_ = 0, h_ = 0;
     float insetTop_ = 0.f, insetBottom_ = 0.f;
     float scroll_ = 0.f;
+    float holdBarX_ = 0.f;  // onde estava a barra quando se pegou na pega
     int ptr2_ = -1;  // segundo dedo na linha do tempo (esticar/comprimir)
     float x2_ = 0.f, pinchSpan_ = 1.f, pinchCell_ = kCellDefault, pinchFrame_ = 0.f;
     int vscroll_ = 0;

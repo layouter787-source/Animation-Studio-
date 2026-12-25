@@ -119,6 +119,28 @@ int main(int argc, char** argv) {
         CHECK(S.length() == 1);
     }
 
+    // a pega é fácil de apanhar (zona de 40 dp), fica debaixo do dedo, e um toque nela escolhe o frame de baixo
+    {
+        const ui::Box z = U.boxOf(S, Btn::Hold), bar = U.boxOf(S, Btn::Menu);
+        CHECK(z.w == 80 && z.h == 80);
+        const float y = z.y + z.h / 2;
+        t += 500;
+        CHECK(U.touch(S, app::Down, 1, z.x + 6, y, t));  // na beira da zona, longe do desenho da pega
+        for (int i = 1; i <= 20; ++i) U.touch(S, app::Move, 1, z.x + 6 + i * 82 * 3 / 20.f, y, t + 10 * i);
+        CHECK(S.length() == 4 && S.holdEnd() == 3);
+        CHECK(U.boxOf(S, Btn::Menu).x == bar.x);  // a barra não foge enquanto se arrasta
+        CHECK(std::fabs(U.boxOf(S, Btn::Hold).x - (z.x + 3 * 82)) <= 1);
+        std::vector<uint8_t> img(static_cast<size_t>(W) * H * 4, 0);
+        U.draw(img.data(), W * 4, S);
+        U.touch(S, app::Up, 1, z.x + 6 + 3 * 82, y, t + 300);
+        CHECK(U.boxOf(S, Btn::Menu).x < bar.x);  // largada, a barra volta ao centro
+        const ui::Box e = U.boxOf(S, Btn::Hold), last = U.boxOf(S, Btn::Frame, 1, 3);
+        CHECK(tapAt(U, S, last.x + last.w - 6, e.y + e.h / 2) && S.frame() == 3 && S.length() == 4);
+        for (int i = 0; i < 3; ++i) CHECK(S.undo());
+        S.setFrame(0);
+        CHECK(S.length() == 1);
+    }
+
     // ⋮: camada e cenário
     CHECK(tap(U, S, Btn::More) && U.popup() == ui::Popup::LayerMenu);
     CHECK(tap(U, S, Btn::Item, -1, 0) && S.layerCount() == 3);
