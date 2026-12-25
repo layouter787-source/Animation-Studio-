@@ -304,30 +304,44 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
     return cov;
 }
 
+/** true se o traço é de cor lisa (sem textura): o seu contorno rasteriza-se diretamente, até faixa a faixa. */
+inline bool isFlat(const Spec& S) { return S.kind == SOLID && S.grain <= 0.f; }
+
+/** Com zoom, um traço todo fora do ecrã nem se calcula. */
+inline bool offScreen(const Spec& S, const std::vector<Pt>& pts, int W, int H, const Xform& X) {
+    float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+    const float c = std::cos(X.angle) * X.scale, s = std::sin(X.angle) * X.scale;
+    for (const Pt& p : pts) {
+        const float x = X.ox + c * p.x - s * p.y, y = X.oy + s * p.x + c * p.y;
+        minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y);
+    }
+    const float reach = (S.width + S.eraserBleed) * X.scale * (S.kind == STAMPS ? 4.f : 1.5f) + 4.f;
+    return maxX < -reach || maxY < -reach || minX > W + reach || minY > H + reach;
+}
+
+/** O contorno de um traço liso, no ecrã. [twice]: borracha cheia, a cobertura aplica-se duas vezes. */
+inline raster::Shape flatShape(const Spec& S, const std::vector<Pt>& pts, int W, int H, const Xform* X, bool* twice) {
+    *twice = S.erase && S.alpha >= 0.999f;
+    if (pts.empty() || (X && offScreen(S, pts, W, H, *X))) return raster::Shape{};
+    const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
+    std::vector<float> polys = detail::inkPolys(pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, X ? X->scale : 1.f);
+    if (X) X->applyPolys(polys);
+    return raster::shape(polys.data(), polys.size(), W, H);
+}
+
 /** Traço já rasterizado, pronto a misturar numa camada. */
 inline raster::Mask prepare(const Spec& S, const std::vector<Pt>& pts, int W, int H, const Xform* X = nullptr) {
     raster::Mask m;
     if (pts.empty()) return m;
-    if (X) {  // com zoom, o que está fora do ecrã nem se calcula
-        float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
-        const float c = std::cos(X->angle) * X->scale, s = std::sin(X->angle) * X->scale;
-        for (const Pt& p : pts) {
-            const float x = X->ox + c * p.x - s * p.y, y = X->oy + s * p.x + c * p.y;
-            minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y);
-        }
-        const float reach = (S.width + S.eraserBleed) * X->scale * (S.kind == STAMPS ? 4.f : 1.5f) + 4.f;
-        if (maxX < -reach || maxY < -reach || minX > W + reach || minY > H + reach) return m;
-    }
-    const bool twice = S.erase && S.kind == SOLID && S.alpha >= 0.999f && S.grain <= 0.f;
-    if (S.kind == SOLID && S.grain <= 0.f) {  // o caso normal vai direto da máscara, sem passar por vírgula flutuante
-        const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
-        std::vector<float> polys = detail::inkPolys(pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, X ? X->scale : 1.f);
-        if (X) X->applyPolys(polys);
-        m = raster::fillNonZero(polys, W, H);
+    if (isFlat(S)) {  // o caso normal vai direto da máscara, sem passar por vírgula flutuante
+        bool twice = false;
+        const raster::Shape sh = flatShape(S, pts, W, H, X, &twice);
+        m = raster::cover(sh, sh.y0, sh.y1);
         if (twice)
             for (auto& v : m.cov) v = static_cast<uint8_t>(255 - ((255 - v) * (255 - v) + 127) / 255);
         return m;
     }
+    if (X && offScreen(S, pts, W, H, *X)) return m;
     const Cov c = coverage(S, pts, W, H, X);
     if (c.empty()) return m;
     m.x0 = c.x0; m.y0 = c.y0; m.w = c.w; m.h = c.h;

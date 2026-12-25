@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 #include "studio_canvas.hpp"
 
@@ -66,30 +67,48 @@ struct Mips {
 
 /** Pinta a imagem (rgba reto, w x h) com a transformação [m] no layer. [tint] (3 bytes) tinge; [alpha] opacidade do grupo; [op] como em
  *  Layer::Op. Devolve o retângulo alterado. */
-inline canvas::Rect draw(canvas::Layer& L, const uint8_t* rgba, int w, int h, const Affine& m, float alpha = 1.f, canvas::Layer::Op op = canvas::Layer::OVER, const uint8_t* tint = nullptr) {
-    if (!rgba || w < 1 || h < 1 || alpha <= 0.f) return canvas::Rect{};
+/** Uma imagem preparada para um destino de [W] x [H]: reduções (mips), transformação inversa e caixa; as linhas pintam-se faixa a faixa. */
+struct Ready {
+    std::shared_ptr<const Mips> mips;
     Affine inv;
-    if (!m.inverse(&inv)) return canvas::Rect{};
+    int w = 0, h = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    float lod = 0.f;
+    bool empty() const { return !mips || x1 <= x0 || y1 <= y0; }
+};
+
+inline Ready prepare(int W, int H, const uint8_t* rgba, int w, int h, const Affine& m) {
+    Ready r;
+    if (!rgba || w < 1 || h < 1 || !m.inverse(&r.inv)) return r;
+    r.w = w; r.h = h;
     const float cx[4] = {0.f, static_cast<float>(w), static_cast<float>(w), 0.f}, cy[4] = {0.f, 0.f, static_cast<float>(h), static_cast<float>(h)};
     float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
     for (int i = 0; i < 4; ++i) {
         const float x = m.a * cx[i] + m.c * cy[i] + m.tx, y = m.b * cx[i] + m.d * cy[i] + m.ty;
         minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y);
     }
-    const int bx0 = std::max(0, static_cast<int>(std::floor(minX))), by0 = std::max(0, static_cast<int>(std::floor(minY)));
-    const int bx1 = std::min(L.width(), static_cast<int>(std::ceil(maxX))), by1 = std::min(L.height(), static_cast<int>(std::ceil(maxY)));
-    if (bx1 <= bx0 || by1 <= by0) return canvas::Rect{};
-    const Mips mips(rgba, w, h);
+    r.x0 = std::max(0, static_cast<int>(std::floor(minX)));
+    r.y0 = std::max(0, static_cast<int>(std::floor(minY)));
+    r.x1 = std::min(W, static_cast<int>(std::ceil(maxX)));
+    r.y1 = std::min(H, static_cast<int>(std::ceil(maxY)));
+    if (r.x1 <= r.x0 || r.y1 <= r.y0) return r;
+    r.mips = std::make_shared<const Mips>(rgba, w, h);
     // nível de redução: log2 do número de píxeis da imagem por píxel da folha
     const float s = std::max(1e-6f, m.scale());
-    const float lod = std::min(static_cast<float>(mips.lv.size() - 1), std::max(0.f, -std::log2(s)));
-    const int L0 = static_cast<int>(std::floor(lod)), L1 = std::min(static_cast<int>(mips.lv.size()) - 1, L0 + 1);
-    const float f = lod - L0;
-    const int bw = bx1 - bx0, bh = by1 - by0;
+    r.lod = std::min(static_cast<float>(r.mips->lv.size() - 1), std::max(0.f, -std::log2(s)));
+    return r;
+}
+
+/** Píxeis RGBA (retos) das linhas [from, to) da imagem preparada, com a largura da caixa. */
+inline std::vector<uint8_t> rows(const Ready& R, int from, int to, const uint8_t* tint = nullptr) {
+    const int bw = R.x1 - R.x0, bh = to - from, w = R.w, h = R.h;
+    const Mips& mips = *R.mips;
+    const Affine& inv = R.inv;
+    const int L0 = static_cast<int>(std::floor(R.lod)), L1 = std::min(static_cast<int>(mips.lv.size()) - 1, L0 + 1);
+    const float f = R.lod - L0;
     std::vector<uint8_t> out(static_cast<size_t>(bw) * bh * 4, 0);
     for (int y = 0; y < bh; ++y)
         for (int x = 0; x < bw; ++x) {
-            const float px = bx0 + x + 0.5f, py = by0 + y + 0.5f;
+            const float px = R.x0 + x + 0.5f, py = from + y + 0.5f;
             const float u = inv.a * px + inv.c * py + inv.tx, v = inv.b * px + inv.d * py + inv.ty;
             if (u < -0.5f || v < -0.5f || u > w + 0.5f || v > h + 0.5f) continue;
             float a[4], b[4], r[4];
@@ -106,7 +125,16 @@ inline canvas::Rect draw(canvas::Layer& L, const uint8_t* rgba, int w, int h, co
             else for (int c = 0; c < 3; ++c) o[c] = static_cast<uint8_t>(std::min(255.f, std::max(0.f, (r[3] > 1e-6f ? r[c] / r[3] : 0.f) * 255.f + 0.5f)));
             o[3] = static_cast<uint8_t>(A);
         }
-    return L.blendPixels(bx0, by0, bw, bh, out.data(), alpha, op);
+    return out;
+}
+
+inline canvas::Rect draw(canvas::Layer& L, const uint8_t* rgba, int w, int h, const Affine& m, float alpha = 1.f, canvas::Layer::Op op = canvas::Layer::OVER, const uint8_t* tint = nullptr) {
+    if (alpha <= 0.f) return canvas::Rect{};
+    const Ready R = prepare(L.width(), L.height(), rgba, w, h, m);
+    if (R.empty()) return canvas::Rect{};
+    const std::vector<uint8_t> out = rows(R, R.y0, R.y1, tint);
+    return L.blendPixels(R.x0, R.y0, R.x1 - R.x0, R.y1 - R.y0, out.data(), alpha, op);
 }
 
 }  // namespace studio::image
+

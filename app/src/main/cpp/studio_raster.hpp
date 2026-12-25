@@ -22,11 +22,17 @@ struct Mask {
 
 constexpr int kSub = 8;  // 8 sub-linhas: 32 níveis de borda, sem degraus visíveis em linhas quase horizontais
 
-/** Cobertura da união dos polígonos, recortada a [0,maxW) x [0,maxH). */
-inline Mask fillNonZero(const float* polys, size_t count, int maxW, int maxH) {
-    Mask m;
-    struct Edge { float x0, y0, x1, y1; int dir; };
+struct Edge { float x0, y0, x1, y1; int dir; };
+
+/** As arestas de uma lista de polígonos e a caixa que ocupam, prontas a rasterizar por inteiro ou faixa a faixa. */
+struct Shape {
     std::vector<Edge> edges;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // recortada a [0,maxW) x [0,maxH)
+    bool empty() const { return x1 <= x0 || y1 <= y0; }
+};
+
+inline Shape shape(const float* polys, size_t count, int maxW, int maxH) {
+    Shape sh;
     float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
     for (size_t k = 0; k < count;) {
         int n = (int)polys[k];
@@ -38,14 +44,24 @@ inline Mask fillNonZero(const float* polys, size_t count, int maxW, int maxH) {
             minX = std::min(minX, ax); maxX = std::max(maxX, ax);
             minY = std::min(minY, ay); maxY = std::max(maxY, ay);
             if (ay == by) continue;
-            if (ay < by) edges.push_back({ax, ay, bx, by, 1}); else edges.push_back({bx, by, ax, ay, -1});
+            if (ay < by) sh.edges.push_back({ax, ay, bx, by, 1}); else sh.edges.push_back({bx, by, ax, ay, -1});
         }
         k += 1 + 2 * (size_t)n;
     }
-    if (edges.empty()) return m;
-    int x0 = std::max(0, (int)std::floor(minX)), y0 = std::max(0, (int)std::floor(minY));
-    int x1 = std::min(maxW, (int)std::ceil(maxX) + 1), y1 = std::min(maxH, (int)std::ceil(maxY) + 1);
-    if (x1 <= x0 || y1 <= y0) return m;
+    if (sh.edges.empty()) return sh;
+    sh.x0 = std::max(0, (int)std::floor(minX));
+    sh.y0 = std::max(0, (int)std::floor(minY));
+    sh.x1 = std::min(maxW, (int)std::ceil(maxX) + 1);
+    sh.y1 = std::min(maxH, (int)std::ceil(maxY) + 1);
+    return sh;
+}
+
+/** Cobertura das linhas [from, to) da forma. Uma linha dá o mesmo resultado seja qual for a faixa pedida. */
+inline Mask cover(const Shape& sh, int from, int to) {
+    Mask m;
+    const int x0 = sh.x0, x1 = sh.x1, y0 = std::max(sh.y0, from), y1 = std::min(sh.y1, to);
+    if (sh.edges.empty() || x1 <= x0 || y1 <= y0) return m;
+    const std::vector<Edge>& edges = sh.edges;
     m.x0 = x0; m.y0 = y0; m.w = x1 - x0; m.h = y1 - y0;
     m.cov.assign((size_t)m.w * m.h, 0);
 
@@ -109,6 +125,12 @@ inline Mask fillNonZero(const float* polys, size_t count, int maxW, int maxH) {
         if (hi >= 0 && hi <= m.w) acc[hi] = run[hi] = 0.f;
     }
     return m;
+}
+
+/** Cobertura da união dos polígonos, recortada a [0,maxW) x [0,maxH). */
+inline Mask fillNonZero(const float* polys, size_t count, int maxW, int maxH) {
+    const Shape sh = shape(polys, count, maxW, maxH);
+    return cover(sh, sh.y0, sh.y1);
 }
 
 inline Mask fillNonZero(const std::vector<float>& polys, int maxW, int maxH) { return fillNonZero(polys.data(), polys.size(), maxW, maxH); }

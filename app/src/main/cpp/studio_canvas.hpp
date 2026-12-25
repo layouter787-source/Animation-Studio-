@@ -29,15 +29,20 @@ using Tile = std::array<uint8_t, kTile * kTile * 4>;  // RGBA premultiplicado
 
 class Layer {
 public:
-    Layer(int w, int h) : w_(w), h_(h), tx_((w + kTile - 1) / kTile), ty_((h + kTile - 1) / kTile) {}
+    Layer(int w, int h)
+        : w_(w), h_(h), tx_((w + kTile - 1) / kTile), ty_((h + kTile - 1) / kTile), tiles_(static_cast<size_t>(std::max(0, tx_)) * std::max(0, ty_)) {}
     int width() const { return w_; }
     int height() const { return h_; }
 
     const Tile* tile(int tx, int ty) const {
-        auto it = tiles_.find(key(tx, ty));
-        return it == tiles_.end() ? nullptr : it->second.get();
+        if (tx < 0 || ty < 0 || tx >= tx_ || ty >= ty_) return nullptr;
+        return tiles_[index(tx, ty)].get();
     }
-    size_t tileCount() const { return tiles_.size(); }
+    size_t tileCount() const {
+        size_t n = 0;
+        for (const auto& t : tiles_) if (t) ++n;
+        return n;
+    }
 
     void pixel(int x, int y, uint8_t out[4]) const {
         out[0] = out[1] = out[2] = out[3] = 0;
@@ -108,53 +113,66 @@ public:
     // (premultiplicado). É o que põe no canvas o contorno de um traço rasterizado de uma só vez (sem somar a opacidade onde os
     // pedaços do contorno se sobrepõem). Devolve o retângulo alterado.
     Rect blendCoverage(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, Op op) {
+        const Rect changed = blendCoverageTiles(x0, y0, w, h, cov, rgb, alpha, op);
+        dirty_.add(changed);
+        return changed;
+    }
+
+    /**
+     * O mesmo que [blendCoverage] sem atualizar o retângulo sujo. Várias threads podem chamar isto ao mesmo tempo desde que cada
+     * uma fique nas suas filas de tiles e não haja traço aberto para desfazer (é assim que um desenho se pinta em paralelo).
+     */
+    Rect blendCoverageTiles(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, Op op) {
         Rect box{std::max(x0, 0), std::max(y0, 0), std::min(x0 + w, w_), std::min(y0 + h, h_)};
         if (box.empty() || alpha <= 0.f) return Rect{};
         alpha = std::min(alpha, 1.f);
+        const bool opaque = alpha >= 1.f && op == OVER;  // cobertura total escreve a cor sem contas
         Rect changed;
         for (int ty = box.y0 / kTile; ty <= (box.y1 - 1) / kTile; ++ty)
             for (int tx = box.x0 / kTile; tx <= (box.x1 - 1) / kTile; ++tx) {
-                int xa = std::max(box.x0, tx * kTile), xb = std::min(box.x1, (tx + 1) * kTile);
-                int ya = std::max(box.y0, ty * kTile), yb = std::min(box.y1, (ty + 1) * kTile);
+                const int xa = std::max(box.x0, tx * kTile), xb = std::min(box.x1, (tx + 1) * kTile);
+                const int ya = std::max(box.y0, ty * kTile), yb = std::min(box.y1, (ty + 1) * kTile);
                 bool any = false;
-                for (int y = ya; y < yb && !any; ++y)
-                    for (int x = xa; x < xb; ++x)
-                        if (cov[(size_t)(y - y0) * w + (x - x0)]) { any = true; break; }
-                if (!any) continue;
-                if (op == UNDER || op == ATOP || op == ERASE) {
-                    // Sem tinta neste tile: por trás ainda pinta; só-onde-há-tinta e apagar não fazem nada.
-                    if (op != UNDER && !tile(tx, ty)) continue;
+                for (int y = ya; y < yb && !any; ++y) {
+                    const uint8_t* c = cov + static_cast<size_t>(y - y0) * w + (xa - x0);
+                    for (int x = 0; x < xb - xa; ++x)
+                        if (c[x]) { any = true; break; }
                 }
+                if (!any) continue;
+                // Sem tinta neste tile: por trás ainda pinta; só-onde-há-tinta e apagar não fazem nada.
+                if ((op == ATOP || op == ERASE) && !tile(tx, ty)) continue;
                 Tile* t = touch(tx, ty);
-                for (int y = ya; y < yb; ++y)
-                    for (int x = xa; x < xb; ++x) {
-                        uint8_t c = cov[(size_t)(y - y0) * w + (x - x0)];
+                for (int y = ya; y < yb; ++y) {
+                    const uint8_t* cr = cov + static_cast<size_t>(y - y0) * w + (xa - x0);
+                    uint8_t* p = t->data() + ((y % kTile) * kTile + (xa % kTile)) * 4;
+                    for (int x = xa; x < xb; ++x, ++cr, p += 4) {
+                        const uint8_t c = *cr;
                         if (!c) continue;
-                        float a = alpha * (c / 255.f), k = 1.f - a;
-                        uint8_t* p = t->data() + ((y % kTile) * kTile + (x % kTile)) * 4;
+                        if (opaque && c == 255) { p[0] = rgb[0]; p[1] = rgb[1]; p[2] = rgb[2]; p[3] = 255; continue; }
+                        const float a = alpha * (c / 255.f), k = 1.f - a;
                         switch (op) {
                             case ERASE:
-                                for (int i = 0; i < 4; ++i) p[i] = (uint8_t)std::lround(p[i] * k);
+                                for (int i = 0; i < 4; ++i) p[i] = round8(p[i] * k);
                                 break;
                             case ATOP: {  // cor * alfa do destino por cima; o alfa do destino não muda
-                                float da = p[3] / 255.f;
-                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(rgb[i] * a * da + p[i] * k);
+                                const float da = p[3] / 255.f;
+                                for (int i = 0; i < 3; ++i) p[i] = round8(rgb[i] * a * da + p[i] * k);
                                 break;
                             }
                             case UNDER: {  // o destino fica à frente; a cor entra só onde ainda há transparência
-                                float room = (1.f - p[3] / 255.f) * a;
-                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(p[i] + rgb[i] * room);
-                                p[3] = (uint8_t)std::lround(p[3] + 255.f * room);
+                                const float room = (1.f - p[3] / 255.f) * a;
+                                for (int i = 0; i < 3; ++i) p[i] = round8(p[i] + rgb[i] * room);
+                                p[3] = round8(p[3] + 255.f * room);
                                 break;
                             }
                             default:
-                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(rgb[i] * a + p[i] * k);
-                                p[3] = (uint8_t)std::lround(255.f * a + p[3] * k);
+                                for (int i = 0; i < 3; ++i) p[i] = round8(rgb[i] * a + p[i] * k);
+                                p[3] = round8(255.f * a + p[3] * k);
                         }
                     }
+                }
                 changed.add(Rect{xa, ya, xb, yb});
             }
-        dirty_.add(changed);
         return changed;
     }
     Rect blendCoverage(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, bool erase) {
@@ -164,6 +182,12 @@ public:
     // Mistura uma imagem RGBA reta (4 bytes por píxel, w x h a partir de x0,y0) com opacidade `alpha` conforme `op`: cada píxel traz
     // a sua cor (ao contrário da máscara com cor uniforme). ERASE usa o alfa da imagem como cobertura. Devolve o retângulo alterado.
     Rect blendPixels(int x0, int y0, int w, int h, const uint8_t* rgba, float alpha, Op op) {
+        const Rect changed = blendPixelsTiles(x0, y0, w, h, rgba, alpha, op);
+        dirty_.add(changed);
+        return changed;
+    }
+    /** Como [blendCoverageTiles], para uma imagem. */
+    Rect blendPixelsTiles(int x0, int y0, int w, int h, const uint8_t* rgba, float alpha, Op op) {
         Rect box{std::max(x0, 0), std::max(y0, 0), std::min(x0 + w, w_), std::min(y0 + h, h_)};
         if (box.empty() || alpha <= 0.f) return Rect{};
         alpha = std::min(alpha, 1.f);
@@ -187,35 +211,40 @@ public:
                         uint8_t* p = t->data() + ((y % kTile) * kTile + (x % kTile)) * 4;
                         switch (op) {
                             case ERASE:
-                                for (int i = 0; i < 4; ++i) p[i] = (uint8_t)std::lround(p[i] * k);
+                                for (int i = 0; i < 4; ++i) p[i] = round8(p[i] * k);
                                 break;
                             case ATOP: {
                                 const float da = p[3] / 255.f;
-                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(s[i] * a * da + p[i] * k);
+                                for (int i = 0; i < 3; ++i) p[i] = round8(s[i] * a * da + p[i] * k);
                                 break;
                             }
                             case UNDER: {
                                 const float room = (1.f - p[3] / 255.f) * a;
-                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(p[i] + s[i] * room);
-                                p[3] = (uint8_t)std::lround(p[3] + 255.f * room);
+                                for (int i = 0; i < 3; ++i) p[i] = round8(p[i] + s[i] * room);
+                                p[3] = round8(p[3] + 255.f * room);
                                 break;
                             }
                             default:
-                                for (int i = 0; i < 3; ++i) p[i] = (uint8_t)std::lround(s[i] * a + p[i] * k);
-                                p[3] = (uint8_t)std::lround(255.f * a + p[3] * k);
+                                for (int i = 0; i < 3; ++i) p[i] = round8(s[i] * a + p[i] * k);
+                                p[3] = round8(255.f * a + p[3] * k);
                         }
                     }
                 changed.add(Rect{xa, ya, xb, yb});
             }
-        dirty_.add(changed);
         return changed;
     }
 
     // Põe `top` (mesmo tamanho) por cima desta camada (fonte sobre destino, premultiplicado). Devolve o retângulo alterado.
     Rect compositeOver(const Layer& top) {
+        const Rect changed = compositeOverRows(top, 0, ty_);
+        dirty_.add(changed);
+        return changed;
+    }
+    /** O mesmo só nas filas de tiles [from, to), sem atualizar o retângulo sujo (para pintar em paralelo). */
+    Rect compositeOverRows(const Layer& top, int from, int to) {
         Rect changed;
         if (top.w_ != w_ || top.h_ != h_) return changed;
-        for (int ty = 0; ty < ty_; ++ty)
+        for (int ty = std::max(0, from); ty < std::min(ty_, to); ++ty)
             for (int tx = 0; tx < tx_; ++tx) {
                 const Tile* src = top.tile(tx, ty);
                 if (!src) continue;
@@ -229,9 +258,9 @@ public:
                 }
                 changed.add(Rect{tx * kTile, ty * kTile, std::min((tx + 1) * kTile, w_), std::min((ty + 1) * kTile, h_)});
             }
-        dirty_.add(changed);
         return changed;
     }
+    int tileRows() const { return ty_; }
 
     const Rect& dirty() const { return dirty_; }
     void clearDirty() { dirty_ = Rect{}; }
@@ -249,12 +278,10 @@ public:
     UndoStep apply(UndoStep&& s) {
         UndoStep inv;
         for (auto& kv : s.before) {
-            auto it = tiles_.find(kv.first);
-            std::unique_ptr<Tile> cur;
-            if (it != tiles_.end()) cur = std::move(it->second);
-            inv.before.emplace_back(kv.first, std::move(cur));
-            if (kv.second) tiles_[kv.first] = std::move(kv.second); else tiles_.erase(kv.first);
-            int tx = (int)(kv.first & 0xffffffff), ty = (int)(kv.first >> 32);
+            const int tx = (int)(kv.first & 0xffffffff), ty = (int)(kv.first >> 32);
+            std::unique_ptr<Tile>& slot = tiles_[index(tx, ty)];
+            inv.before.emplace_back(kv.first, std::move(slot));
+            slot = std::move(kv.second);
             dirty_.add(Rect{tx * kTile, ty * kTile, std::min((tx + 1) * kTile, w_), std::min((ty + 1) * kTile, h_)});
         }
         return inv;
@@ -263,21 +290,22 @@ public:
 private:
     static float smooth(float x) { x = std::clamp(x, 0.f, 1.f); return x * x * (3.f - 2.f * x); }
     static int64_t key(int tx, int ty) { return ((int64_t)ty << 32) | (uint32_t)tx; }
+    size_t index(int tx, int ty) const { return static_cast<size_t>(ty) * tx_ + tx; }
+    static uint8_t round8(float v) { return static_cast<uint8_t>(static_cast<int>(v + 0.5f)); }  // v >= 0
     Tile* touch(int tx, int ty) {
-        int64_t k = key(tx, ty);
-        auto it = tiles_.find(k);
-        if (strokeOpen_ && saved_.find(k) == saved_.end()) {
-            saved_[k] = it == tiles_.end() ? nullptr : std::make_unique<Tile>(*it->second);
+        std::unique_ptr<Tile>& slot = tiles_[index(tx, ty)];
+        if (strokeOpen_) {
+            const int64_t k = key(tx, ty);
+            if (saved_.find(k) == saved_.end()) saved_[k] = slot ? std::make_unique<Tile>(*slot) : nullptr;
         }
-        if (it == tiles_.end()) {
-            auto t = std::make_unique<Tile>();
-            t->fill(0);
-            it = tiles_.emplace(k, std::move(t)).first;
+        if (!slot) {
+            slot = std::make_unique<Tile>();
+            slot->fill(0);
         }
-        return it->second.get();
+        return slot.get();
     }
     int w_, h_, tx_, ty_;
-    std::unordered_map<int64_t, std::unique_ptr<Tile>> tiles_;
+    std::vector<std::unique_ptr<Tile>> tiles_;  // tx_ * ty_ lugares; nulo = tile vazio
     std::unordered_map<int64_t, std::unique_ptr<Tile>> saved_;
     Rect dirty_;
     bool strokeOpen_ = false;
