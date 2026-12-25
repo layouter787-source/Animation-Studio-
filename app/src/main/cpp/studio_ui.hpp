@@ -152,6 +152,37 @@ public:
         f.outline(s, x + size * 0.022f, baseline, size, &p);
         polys(p, argb);
     }
+    /**
+     * Miniatura numa célula de qualquer largura: a imagem vê-se inteira, com as proporções certas, centrada sobre branco. Se a
+     * célula é mais estreita do que a imagem, reduz-se por média das áreas (nunca se estica nem se corta).
+     */
+    void thumbnail(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
+        const int dw = std::max(1, std::min(iw, static_cast<int>(std::lround(b.w))));
+        const int dh = std::max(1, static_cast<int>(std::lround(static_cast<float>(ih) * dw / iw)));
+        const int cw = std::max(1, static_cast<int>(std::lround(b.w))), ch = std::max(1, static_cast<int>(std::lround(b.h)));
+        std::vector<uint8_t> cell(static_cast<size_t>(cw) * ch * 4, 255);
+        const int ox = (cw - dw) / 2, oy = (ch - dh) / 2;
+        const float kx = static_cast<float>(iw) / dw, ky = static_cast<float>(ih) / dh;
+        for (int y = 0; y < dh; ++y) {
+            if (y + oy < 0 || y + oy >= ch) continue;
+            const float v0 = y * ky, v1 = std::min<float>(static_cast<float>(ih), v0 + ky);
+            for (int x = 0; x < dw; ++x) {
+                const float u0 = x * kx, u1 = std::min<float>(static_cast<float>(iw), u0 + kx);
+                float sum[3] = {0, 0, 0}, area = 0;
+                for (int sy = static_cast<int>(v0); sy < ih && sy < v1; ++sy)
+                    for (int sx = static_cast<int>(u0); sx < iw && sx < u1; ++sx) {
+                        const float a = (std::min(u1, sx + 1.f) - std::max(u0, static_cast<float>(sx))) * (std::min(v1, sy + 1.f) - std::max(v0, static_cast<float>(sy)));
+                        const uint8_t* q = &rgba[(static_cast<size_t>(sy) * iw + sx) * 4];
+                        for (int k = 0; k < 3; ++k) sum[k] += q[k] * a;
+                        area += a;
+                    }
+                if (area <= 0) continue;
+                uint8_t* d = &cell[(static_cast<size_t>(y + oy) * cw + x + ox) * 4];
+                for (int k = 0; k < 3; ++k) d[k] = static_cast<uint8_t>(std::min(255.f, sum[k] / area + 0.5f));
+            }
+        }
+        image(cell, cw, ch, b, r);
+    }
     /** Imagem RGBA opaca com cantos redondos. */
     void image(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
         std::vector<float> p;
@@ -194,7 +225,7 @@ private:
 
 enum class Btn : int {
     None, Blank, Menu, More, Layer, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
-    PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider
+    PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, Swallow
 };
 enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion };
 
@@ -212,6 +243,9 @@ public:
     static constexpr uint32_t kSwatches[10] = {0xFF111111u, 0xFFFFFFFFu, 0xFFE5484Du, 0xFFF76B15u, 0xFFFFC53Du, 0xFF30A46Cu, 0xFF12A594u, 0xFF3E63DDu, 0xFF8E4EC6u, 0xFFD6409Fu};
     static constexpr float kMinSize = 0.3f, kMaxSize = 100.f;
     static constexpr int64_t kLongPressMs = 420, kToastMs = 1600;
+    /** Largura (dp) de cada frame na linha do tempo: dois dedos na barra esticam ou comprimem. Não muda o número de frames. */
+    static constexpr float kCellMin = 14.f, kCellDefault = 41.f, kCellMax = 96.f;
+    float frameWidth = kCellDefault;
 
     bool loadFont(const std::string& path) { return font_.load(path); }
     void layout(int w, int h, float insetTop = 0.f, float insetBottom = 0.f) {
@@ -255,7 +289,7 @@ public:
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
         if (action == app::Down) {
-            if (ptr_ >= 0) return false;
+            if (ptr_ >= 0) return startPinch(S, id, x, y);
             const Layout L = arrange(S);
             const Hit h = hitAt(L, x, y);
             if (popup_ != Popup::None && !L.popup.has(x, y)) {  // tocar fora fecha, sem desenhar
@@ -268,8 +302,9 @@ public:
             if (h.b == Btn::Slider) slide(S, L, h, x);
             return true;
         }
-        if (id != ptr_) return false;
+        if (id != ptr_ && id != ptr2_) return false;
         if (action == app::Cancel) { release(); return true; }
+        if (ptr2_ >= 0) { pinch(S, action, id, x, y); return true; }
         if (!dragging_ && std::hypot(x - dx0_, y - dy0_) > dp(8)) dragging_ = true;
         if (action == app::Move) {
             if (dragging_) { drag(S, x, y); lx_ = x; ly_ = y; }  // até passar a folga, o último ponto é o do toque
@@ -315,6 +350,39 @@ private:
     struct Thumb { uint32_t version = 0; int w = 0, h = 0; bool empty = true; std::vector<uint8_t> px; };
 
     float dp(float v) const { return v * density; }
+    /** Largura de um frame na fita, em píxeis inteiros (todas as células ficam iguais). */
+    float cellW() const { return std::round(dp(std::max(kCellMin, std::min(kCellMax, frameWidth)))); }
+
+    // ---------- dois dedos na linha do tempo ----------
+    bool startPinch(app::Session& S, int id, float x, float y) {
+        if (ptr2_ >= 0 || id == ptr_) return false;
+        const bool onStrip = down_.b == Btn::Frame || down_.b == Btn::Blank || (down_.b == Btn::Hold && !dragging_);
+        if (!onStrip) return false;
+        const Layout L = arrange(S);
+        const Box area{L.bar.x, L.bar.y - dp(24), L.bar.w, L.bar.h + dp(48)};
+        if (!area.has(x, y) || !area.has(dx0_, dy0_)) return false;
+        ptr2_ = id;
+        x2_ = x;
+        pinchSpan_ = std::max(dp(24), std::fabs(x2_ - lx_));
+        pinchCell_ = frameWidth;
+        pinchFrame_ = ((lx_ + x2_) * 0.5f - L.strip.x + scroll_) / cellW();
+        return true;
+    }
+    /** Os dedos afastam ou juntam os frames; o frame que está entre eles acompanha-os (também serve para deslizar). */
+    void pinch(app::Session& S, int action, int id, float x, float y) {
+        if (action == app::Up) {  // o dedo que fica já não toca em nada: espera que saia
+            if (id == ptr_) { ptr_ = ptr2_; lx_ = x2_; }
+            ptr2_ = -1;
+            down_ = Hit{Btn::Swallow};
+            dragging_ = true;
+            return;
+        }
+        if (id == ptr_) { lx_ = x; ly_ = y; } else x2_ = x;
+        frameWidth = std::max(kCellMin, std::min(kCellMax, pinchCell_ * std::max(dp(24), std::fabs(x2_ - lx_)) / pinchSpan_));
+        const Layout L = arrange(S);
+        scroll_ = pinchFrame_ * cellW() - ((lx_ + x2_) * 0.5f - L.strip.x);
+        scroll_ = std::max(0.f, std::min(scroll_, L.frames * cellW() - L.strip.w));
+    }
 
     int rowsFor(const app::Session& S) const { return std::max(1, std::min(S.layerCount(), expanded_ ? 5 : 2)); }
 
@@ -327,7 +395,7 @@ private:
         L.frames = S.length();
         const float barH = dp(4 + 4) + std::max(2, L.rows) * dp(33) - dp(3);
         const float fixed = dp(4 + 30 + 3 + 92 + 3 + 3 + 63 + 4);
-        const float stripW = std::max(dp(41), std::min(L.frames * dp(41), w_ - fixed - dp(16)));
+        const float stripW = std::max(dp(41), std::min(L.frames * cellW(), w_ - fixed - dp(16)));
         const float barW = fixed + stripW;
         const float off = dragging_ && down_.b == Btn::BarTab ? ly_ - dy0_ : 0.f;
         L.bar = Box{(w_ - barW) * 0.5f, (timelineBottom ? h_ - insetBottom_ - dp(4) - barH : insetTop_ + dp(4)) + off, barW, barH};
@@ -348,7 +416,7 @@ private:
             add(Box{L.names.x, y, dp(92), dp(30)}, Btn::Layer, layer);
             const int len = static_cast<int>(const_cast<app::Session&>(S).project()->doc.layers[static_cast<size_t>(layer)].frames.size());
             for (int i = 0; i < len; ++i) {
-                const Box b{L.strip.x + i * dp(41) + dp(1.5f) - scroll_, y, dp(38), dp(30)};
+                const Box b{L.strip.x + i * cellW() + dp(1.5f) - scroll_, y, cellW() - dp(3), dp(30)};
                 const float x0 = std::max(b.x, L.strip.x), x1 = std::min(b.x + b.w, L.strip.x + L.strip.w);
                 if (x1 > x0) add(Box{x0, b.y, x1 - x0, b.h}, Btn::Frame, layer, i);
             }
@@ -361,8 +429,10 @@ private:
         // pega do fim da exposição, na linha da camada ativa
         const int row = n - 1 - L.first - S.layer();
         if (!S.playing() && row >= 0 && row < L.rows) {
-            const Box h{L.strip.x + (S.holdEnd() + 1) * dp(41) - dp(10) - scroll_, L.strip.y + row * dp(33), dp(8), dp(30)};
-            if (h.x >= L.strip.x && h.x + h.w <= L.strip.x + L.strip.w + dp(1)) add(Box{h.x - dp(4), h.y, dp(16), h.h}, Btn::Hold, S.layer());
+            // a pega estreita-se com os frames comprimidos, para não tapar o frame inteiro
+            const float grip = std::min(dp(8), cellW() * 0.3f);
+            const Box h{L.strip.x + (S.holdEnd() + 1) * cellW() - grip - dp(2) - scroll_, L.strip.y + row * dp(33), grip, dp(30)};
+            if (h.x >= L.strip.x && h.x + h.w <= L.strip.x + L.strip.w + dp(1)) add(Box{h.x - grip * 0.5f, h.y, grip * 2.f, h.h}, Btn::Hold, S.layer());
         }
         L.barTab = Box{B.x + B.w - dp(10), B.y + B.h * 0.5f - dp(16), dp(14), dp(32)};
         add(L.barTab, Btn::BarTab);
@@ -430,13 +500,13 @@ private:
         return {};
     }
 
-    void release() { ptr_ = -1; down_ = Hit{}; dragging_ = false; }
+    void release() { ptr_ = ptr2_ = -1; down_ = Hit{}; dragging_ = false; }
 
     void drag(app::Session& S, float x, float y) {
         switch (down_.b) {
             case Btn::Frame: {  // arrastar os frames desliza a fita
                 const Layout L = arrange(S);
-                scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), L.frames * dp(41) - L.strip.w));
+                scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), L.frames * cellW() - L.strip.w));
                 break;
             }
             case Btn::Layer: {  // arrastar os nomes desliza as camadas
@@ -448,8 +518,8 @@ private:
             }
             case Btn::Hold:
                 acc_ += x - lx_;
-                while (acc_ >= dp(41)) { S.holdStep(1); acc_ -= dp(41); }
-                while (acc_ <= -dp(41)) { S.holdStep(-1); acc_ += dp(41); }
+                while (acc_ >= cellW()) { S.holdStep(1); acc_ -= cellW(); }
+                while (acc_ <= -cellW()) { S.holdStep(-1); acc_ += cellW(); }
                 break;
             case Btn::Slider: slide(S, arrange(S), down_, x); break;
             case Btn::Expand: {
@@ -543,11 +613,11 @@ private:
             seenFrame_ = S.frame();
             seenLength_ = S.length();
             const Layout L = arrange(S);
-            const float left = S.frame() * dp(41), right = left + dp(41);
+            const float left = S.frame() * cellW(), right = left + cellW();
             if (S.playing()) scroll_ = left - L.strip.w * 0.3f;
             else if (left < scroll_) scroll_ = left;
             else if (right > scroll_ + L.strip.w) scroll_ = right - L.strip.w;
-            scroll_ = std::max(0.f, std::min(scroll_, L.frames * dp(41) - L.strip.w));
+            scroll_ = std::max(0.f, std::min(scroll_, L.frames * cellW() - L.strip.w));
         }
         if (S.layer() != seenLayer_ || S.layerCount() != seenLayers_) {
             seenLayer_ = S.layer();
@@ -611,7 +681,9 @@ private:
 
     const Thumb& thumb(app::Session& S, int64_t drawing) {
         Thumb& t = thumbs_[drawing];
-        const int w = static_cast<int>(std::lround(dp(38))), h = static_cast<int>(std::lround(dp(30)));
+        // uma miniatura com as proporções da folha, do maior tamanho que a célula mostra; células estreitas reduzem-na
+        const int h = static_cast<int>(std::lround(dp(30)));
+        const int w = std::max(1, static_cast<int>(std::lround(dp(30) * S.sheetW() / std::max(1, S.sheetH()))));
         const uint32_t v = S.drawingVersion(drawing) + 1;
         if (t.version == v && t.w == w && t.h == h) return t;
         t.version = v; t.w = w; t.h = h;
@@ -665,15 +737,19 @@ private:
             if (z.hit.b != Btn::Frame) continue;
             const pdoc::Layer& l = doc.layers[static_cast<size_t>(z.hit.layer)];
             const int i = z.hit.frame;
-            const Box b{L.strip.x + i * dp(41) + dp(1.5f) - scroll_, z.box.y, dp(38), dp(30)};
+            const Box b{L.strip.x + i * cellW() + dp(1.5f) - scroll_, z.box.y, cellW() - dp(3), dp(30)};
+            const float radius = std::min(dp(8), b.w * 0.3f);
             const int64_t id = l.frames[static_cast<size_t>(i)];
             const Thumb* t = id >= 0 ? &thumb(S, id) : nullptr;
             const bool drawn = t && !t->empty, current = i == S.frame();
-            if (drawn) g.image(t->px, t->w, t->h, b, dp(8));
-            else g.rrect(b, dp(8), theme::kCell);
-            g.border(b, dp(8), current ? dp(2) : dp(1), current ? theme::kAccent : theme::kOutline);
+            if (drawn) g.thumbnail(t->px, t->w, t->h, b, radius);
+            else g.rrect(b, radius, theme::kCell);
+            g.border(b, radius, current ? dp(2) : dp(1), current ? theme::kAccent : theme::kOutline);
+            // comprimidos, numera-se só de tantos em tantos frames (e o atual, se couber)
+            const int every = std::max(1, static_cast<int>(std::ceil(dp(22) / cellW())));
+            if (i % every != 0) continue;
             const float ns = dp(8.5f);  // pequeno, no canto de cima: não tapa o desenho
-            g.text(font_, std::to_string(i + 1), b.x + dp(4), b.y + dp(3) + ns * 0.74f, ns, drawn ? theme::kDark : theme::kWhite);
+            g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, drawn ? theme::kDark : theme::kWhite);
         }
         const Box h = zone(L, Btn::Hold);
         if (h.w > 0) {
@@ -821,6 +897,8 @@ private:
     int w_ = 0, h_ = 0;
     float insetTop_ = 0.f, insetBottom_ = 0.f;
     float scroll_ = 0.f;
+    int ptr2_ = -1;  // segundo dedo na linha do tempo (esticar/comprimir)
+    float x2_ = 0.f, pinchSpan_ = 1.f, pinchCell_ = kCellDefault, pinchFrame_ = 0.f;
     int vscroll_ = 0;
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;
     bool expanded_ = false;

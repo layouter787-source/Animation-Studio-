@@ -84,6 +84,41 @@ int main(int argc, char** argv) {
     CHECK(S.length() == 2 && S.holdEnd() == 1);
     CHECK(S.undo() && S.length() == 1);
 
+    // dois dedos na linha do tempo: esticam e comprimem os frames sem mudar quantos há
+    {
+        S.addFrame(); S.addFrame(); S.addFrame(); S.addFrame();
+        const int length = S.length(), frame = S.frame();
+        const ui::Box a = U.boxOf(S, Btn::Frame, 1, 0), b = U.boxOf(S, Btn::Frame, 1, 3);
+        CHECK(a.w == 76 && b.w == 76);  // 38 dp
+        const float y = a.y + a.h / 2;
+        auto two = [&](float from0, float from1, float to0, float to1) {
+            t += 500;
+            CHECK(U.touch(S, app::Down, 1, from0, y, t));
+            CHECK(U.touch(S, app::Down, 2, from1, y, t + 5));
+            for (int i = 1; i <= 8; ++i) {
+                U.touch(S, app::Move, 1, from0 + (to0 - from0) * i / 8, y, t + 10 * i);
+                U.touch(S, app::Move, 2, from1 + (to1 - from1) * i / 8, y, t + 10 * i);
+            }
+            U.touch(S, app::Up, 2, to1, y, t + 100);
+            CHECK(U.touch(S, app::Move, 1, to0 + 200, y, t + 110));  // o dedo que fica não desliza nem escolhe
+            CHECK(U.touch(S, app::Up, 1, to0 + 200, y, t + 120));
+        };
+        const float mid = a.x + 120;
+        two(mid - 60, mid + 60, mid - 120, mid + 120);  // afastar: dobro da largura
+        CHECK(U.frameWidth > 80.f && U.boxOf(S, Btn::Frame, 1, 3).w > 150);
+        CHECK(S.length() == length && S.frame() == frame && U.popup() == ui::Popup::None);
+        two(mid - 200, mid + 200, mid - 20, mid + 20);  // juntar: comprime até ao mínimo
+        CHECK(U.frameWidth == ui::Ui::kCellMin);
+        CHECK(U.boxOf(S, Btn::Frame, 1, 3).w == 22);
+        CHECK(S.length() == length && !U.holding());
+        std::vector<uint8_t> img(static_cast<size_t>(W) * H * 4, 0);
+        U.draw(img.data(), W * 4, S);
+        CHECK(tap(U, S, Btn::Frame, 1, 2) && S.frame() == 2);  // comprimido, continua a escolher-se o frame certo
+        U.frameWidth = ui::Ui::kCellDefault;
+        for (int i = 0; i < 4; ++i) CHECK(S.undo());
+        CHECK(S.length() == 1);
+    }
+
     // ⋮: camada e cenário
     CHECK(tap(U, S, Btn::More) && U.popup() == ui::Popup::LayerMenu);
     CHECK(tap(U, S, Btn::Item, -1, 0) && S.layerCount() == 3);
