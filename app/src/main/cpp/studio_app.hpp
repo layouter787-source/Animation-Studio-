@@ -617,18 +617,13 @@ private:
 
     // ---------- ecrã: a imagem composta, recortada à folha ----------
     void drawScreen(const canvas::Rect& r) {
-        const long area = static_cast<long>(r.x1 - r.x0) * (r.y1 - r.y0);
-        const unsigned hw = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
         const int rows = r.y1 - r.y0;
-        if (area < 120000 || hw < 2 || rows < 8) { drawRows(r, r.y0, r.y1); return; }
-        const unsigned n = std::min<unsigned>(hw, static_cast<unsigned>(rows / 4));
-        std::vector<std::thread> pool;
-        for (unsigned t = 1; t < n; ++t) {
-            const int a = r.y0 + rows * static_cast<int>(t) / static_cast<int>(n), b = r.y0 + rows * static_cast<int>(t + 1) / static_cast<int>(n);
-            pool.emplace_back([this, r, a, b]() { drawRows(r, a, b); });
-        }
-        drawRows(r, r.y0, r.y0 + rows / static_cast<int>(n));
-        for (auto& th : pool) th.join();
+        if (static_cast<long>(r.x1 - r.x0) * rows < 120000) { drawRows(r, r.y0, r.y1); return; }
+        constexpr int kBand = 32;
+        pool::parallelFor(static_cast<size_t>((rows + kBand - 1) / kBand), [&](size_t i) {
+            const int a = r.y0 + static_cast<int>(i) * kBand;
+            drawRows(r, a, std::min(r.y1, a + kBand));
+        });
     }
 
     void drawRows(const canvas::Rect& r, int ya, int yb) {
