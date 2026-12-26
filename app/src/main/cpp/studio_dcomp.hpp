@@ -212,7 +212,7 @@ public:
     /** Compõe o frame [frame] do documento. Devolve o retângulo de píxeis que mudou desde a composição anterior
      *  (vazio se nada mudou; a folha toda na primeira vez ou se as camadas mudaram de número ou ordem). */
     Rect compose(const pdoc::Doc& doc, int64_t frame, const Painter& paint) {
-        const std::vector<Ghost> ghosts = onionGhosts(doc, frame);
+        const std::vector<Ghost> ghosts = onionGhosts(doc, frame, onionBefore, onionAfter);
         std::vector<State> now;
         now.reserve(doc.layers.size() + ghosts.size());
         bool ghostsPlaced = false;
@@ -264,19 +264,10 @@ public:
         return dirty;
     }
 
-private:
-    struct State {
-        int64_t layerId = 0;
-        int64_t drawing = -1;
-        int opacity = 100;
-        uint32_t tint = 0;                            // 0 = cores do desenho; senão é onion skin nesta cor
-        std::shared_ptr<const canvas::Layer> layer;  // nulo = a camada não mostra nada
-    };
-
     struct Ghost { int64_t layerId, drawing; int opacity; uint32_t tint; };
 
     /** Os desenhos vizinhos a mostrar, do mais distante para o mais próximo (o mais próximo fica por cima). */
-    std::vector<Ghost> onionGhosts(const pdoc::Doc& doc, int64_t frame) const {
+    static std::vector<Ghost> onionGhosts(const pdoc::Doc& doc, int64_t frame, int onionBefore, int onionAfter) {
         std::vector<Ghost> out;
         if (onionBefore <= 0 && onionAfter <= 0) return out;
         const int64_t length = doc.length();
@@ -300,6 +291,15 @@ private:
         }
         return out;
     }
+
+private:
+    struct State {
+        int64_t layerId = 0;
+        int64_t drawing = -1;
+        int opacity = 100;
+        uint32_t tint = 0;                            // 0 = cores do desenho; senão é onion skin nesta cor
+        std::shared_ptr<const canvas::Layer> layer;  // nulo = a camada não mostra nada
+    };
 
     /** Refaz os píxeis de [r]: fundo e, por cima, cada camada de baixo para cima (premultiplicado, com a opacidade da camada). */
     void paintRect(const Rect& r) {

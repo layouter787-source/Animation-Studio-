@@ -1,0 +1,563 @@
+// Desenho do ecrã na GPU (OpenGL ES 3). Cada desenho do documento é pintado numa textura do tamanho do ecrã, com várias amostras
+// por píxel, e fica guardado até a vista ou o desenho mudarem; o ecrã junta essas texturas pela ordem das camadas (com opacidade
+// e onion skin), recorta à folha e põe a interface por cima.
+//  - Traços lisos: só vértices e matriz (o zoom não recalcula o contorno).
+//  - Pincéis com textura, baldes e imagens: a cobertura calcula-se como na CPU e vai para a GPU numa textura.
+//  - Traço em curso: a textura do desenho mais o traço, exatamente como ao levantar o dedo.
+// Não depende do Android nem do EGL: recebe um contexto já ativo (testa-se no computador).
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "studio_app.hpp"
+#include "studio_glstroke.hpp"
+#include "studio_pool.hpp"
+
+namespace studio::gpu {
+
+/** As duas funções de GL_EXT_multisampled_render_to_texture (o MSAA resolve-se na própria GPU). Nulas = alvo MSAA à parte. */
+struct Msaa {
+    void (*texture2D)(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level, GLsizei samples) = nullptr;
+    void (*renderbufferStorage)(GLenum target, GLsizei samples, GLenum format, GLsizei w, GLsizei h) = nullptr;
+};
+
+class Renderer {
+public:
+    Renderer() = default;
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    /** Com o contexto ativo. false = esta GPU não serve (usa-se a CPU). */
+    bool init(const Msaa& ext) {
+        ext_ = ext;
+        GLint count = 0, first = 0;
+        glGetInternalformativ(GL_RENDERBUFFER, GL_RGBA8, GL_NUM_SAMPLE_COUNTS, 1, &count);
+        if (count > 0) glGetInternalformativ(GL_RENDERBUFFER, GL_RGBA8, GL_SAMPLES, 1, &first);
+        samples_ = std::min(16, static_cast<int>(first));
+        if (samples_ < 4) return false;
+        const char* vs =
+            "#version 300 es\nvoid main(){ vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+            "  gl_Position = vec4(p*2.0-1.0, 0.0, 1.0); }";
+        const char* fs =
+            "#version 300 es\nprecision highp float; precision highp int;\n"
+            "uniform sampler2D tex; uniform int mode; uniform ivec2 origin; uniform float flipH, opacity; uniform vec4 color;\n"
+            "uniform vec4 view; uniform vec3 sheet;\n"
+            "out vec4 c;\n"
+            "void main(){\n"
+            "  vec2 f = gl_FragCoord.xy; if (flipH > 0.0) f.y = flipH - f.y;\n"
+            "  if (mode == 2) {\n"  // fora da folha
+            "    vec2 d = (f - view.xy) / view.z; float cs = cos(view.w), sn = sin(view.w);\n"
+            "    vec2 s = vec2(cs*d.x + sn*d.y, -sn*d.x + cs*d.y);\n"
+            "    float a = clamp(min(s.x, sheet.x - s.x)*view.z + 0.5, 0.0, 1.0) * clamp(min(s.y, sheet.y - s.y)*view.z + 0.5, 0.0, 1.0);\n"
+            "    c = vec4(color.rgb, 1.0 - a); return; }\n"
+            "  vec4 t = texelFetch(tex, ivec2(f) - origin, 0);\n"
+            "  if (mode == 1) c = color * t.r;\n"                                  // máscara de cobertura com cor uniforme
+            "  else if (color.a > 0.0) { float a = t.a * opacity; c = vec4(color.rgb * a, a); }\n"  // onion: uma só cor
+            "  else c = t * opacity; }";
+        quad_ = gl::link(vs, fs);
+        if (!quad_ || !strokes_.init()) return false;
+        uMode_ = glGetUniformLocation(quad_, "mode");
+        uOrigin_ = glGetUniformLocation(quad_, "origin");
+        uFlip_ = glGetUniformLocation(quad_, "flipH");
+        uOpacity_ = glGetUniformLocation(quad_, "opacity");
+        uColor_ = glGetUniformLocation(quad_, "color");
+        uView_ = glGetUniformLocation(quad_, "view");
+        uSheet_ = glGetUniformLocation(quad_, "sheet");
+        glGenVertexArrays(1, &empty_);
+        glGenFramebuffers(1, &msFbo_);
+        glGenFramebuffers(1, &plainFbo_);
+        glDisable(GL_DITHER);
+        return selfTest();
+    }
+
+    int samples() const { return samples_; }
+
+    /** Há algum erro do OpenGL pendente? (quem chama desiste da GPU). */
+    static bool failed() {
+        bool bad = false;
+        for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) bad = true;
+        return bad;
+    }
+
+    /** A interface: imagem RGBA premultiplicada do tamanho do ecrã; só se envia quando muda. */
+    void setUi(const uint8_t* rgba, int w, int h) {
+        if (!ui_ || uiW_ != w || uiH_ != h) {
+            if (ui_) glDeleteTextures(1, &ui_);
+            ui_ = makeTexture(w, h);
+            uiW_ = w; uiH_ = h;
+        }
+        glBindTexture(GL_TEXTURE_2D, ui_);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
+
+    /** Desenha o ecrã no framebuffer [out]. [flip]: a primeira linha do alvo é a de baixo (janela). */
+    void draw(app::Session& S, GLuint out, bool flip) {
+        if (!S.isOpen()) return;
+        const int w = S.viewportW(), h = S.viewportH();
+        if (w < 1 || h < 1) return;
+        resize(w, h);
+        if (project_ != S.project()) { releaseCels(); project_ = S.project(); }
+        ++tick_;
+
+        // 1. o que se vê, de baixo para cima (como na composição da CPU)
+        const pdoc::Doc& doc = project_->doc;
+        const int64_t frame = S.frame();
+        const bool ghosting = S.onion && !S.playing();
+        const auto ghosts = dcomp::Compositor::onionGhosts(doc, frame, ghosting ? S.onionBefore : 0, ghosting ? S.onionAfter : 0);
+        struct Shown { int64_t drawing; int opacity; uint32_t tint; GLuint tex; };
+        std::vector<Shown> list;
+        bool placed = false;
+        auto place = [&]() {
+            placed = true;
+            for (const auto& g : ghosts) list.push_back({g.drawing, g.opacity, g.tint, 0});
+        };
+        for (const pdoc::Layer& l : doc.layers) {
+            if (!placed && l.kind == 0) place();
+            const int op = std::max(0, std::min(100, static_cast<int>(l.opacity)));
+            const int64_t d = l.visible && op > 0 ? l.drawingAt(frame) : -1;
+            if (d >= 0) list.push_back({d, op, 0, 0});
+        }
+
+        // 2. pintar (ou reaproveitar) a textura de cada desenho
+        const dpaint::Item* live = S.liveItem();
+        for (Shown& s : list) {
+            Cel& c = cel(S, s.drawing);
+            s.tex = c.tex;
+            if (live && !s.tint && s.drawing == S.liveDrawing()) s.tex = liveTexture(S, c, *live);
+        }
+
+        // 3. juntar no ecrã
+        glBindFramebuffer(GL_FRAMEBUFFER, out);
+        glViewport(0, 0, w, h);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_BLEND);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(1.f, 1.f, 1.f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        const float fh = flip ? static_cast<float>(h) : 0.f;
+        gl::blendFor(canvas::Layer::OVER);
+        for (const Shown& s : list) {
+            if (!s.tex) continue;
+            float tint[4] = {0, 0, 0, 0};
+            if (s.tint) {
+                tint[0] = static_cast<float>((s.tint >> 16) & 255) / 255.f;
+                tint[1] = static_cast<float>((s.tint >> 8) & 255) / 255.f;
+                tint[2] = static_cast<float>(s.tint & 255) / 255.f;
+                tint[3] = 1.f;
+            }
+            quad(s.tex, 0, 0, 0, fh, static_cast<float>(s.opacity) / 100.f, tint);
+        }
+        // fora da folha
+        const Xform& X = S.view();
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        glUseProgram(quad_);
+        glUniform4f(uView_, X.ox, X.oy, X.scale, X.angle);
+        glUniform3f(uSheet_, static_cast<float>(S.sheetW()), static_cast<float>(S.sheetH()), 0.f);
+        const float outside[4] = {S.outside[0] / 255.f, S.outside[1] / 255.f, S.outside[2] / 255.f, 1.f};
+        quad(0, 2, 0, 0, fh, 1.f, outside);
+        if (ui_ && uiW_ == w && uiH_ == h) {
+            gl::blendFor(canvas::Layer::OVER);
+            const float none[4] = {0, 0, 0, 0};
+            quad(ui_, 0, 0, 0, fh, 1.f, none);
+        }
+        trim();
+    }
+
+    /** Liberta tudo (com o contexto ainda ativo). */
+    void release() {
+        releaseCels();
+        strokes_.release();
+        if (quad_) glDeleteProgram(quad_);
+        if (empty_) glDeleteVertexArrays(1, &empty_);
+        if (msFbo_) glDeleteFramebuffers(1, &msFbo_);
+        if (plainFbo_) glDeleteFramebuffers(1, &plainFbo_);
+        releaseTargets();
+        if (ui_) glDeleteTextures(1, &ui_);
+        quad_ = empty_ = msFbo_ = plainFbo_ = ui_ = 0;
+    }
+
+    /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
+    int fullPaints = 0, appendPaints = 0;
+
+private:
+    static constexpr size_t kBudget = size_t{120} << 20;  // texturas de desenhos guardadas
+
+    /** Os itens de um desenho (lidos uma vez) e a malha dos traços lisos para um patamar de zoom. */
+    struct Cel {
+        GLuint tex = 0;
+        std::vector<dpaint::Item> items;
+        std::vector<gl::Stroke> mesh;  // um por item (vazio nos que não são traço liso)
+        gl::Mesh geo;
+        gl::Buffers buf;
+        float bucket = 0.f;
+        size_t strokes = 0;  // traços do documento já lidos
+        uint32_t rewrite = 0;
+        bool loaded = false, anyFill = false;
+        Xform painted;
+        bool valid = false;  // a textura está certa para [painted]
+        uint64_t used = 0, generation = 0;
+    };
+
+    static bool flat(const dpaint::Item& it) {
+        return !it.isImage && it.el.kind == render::Element::INK && stroke::isFlat(it.el.spec);
+    }
+    /** O patamar de zoom: potência de 2 que não fica abaixo da escala (a malha nunca é mais grosseira do que o ecrã pede). */
+    static float bucketFor(float scale) {
+        return std::pow(2.f, std::ceil(std::log2(std::max(0.25f, std::min(64.f, scale))) - 1e-4f));
+    }
+    static void tessellate(const dpaint::Item& it, float bucket, gl::Mesh& geo, gl::Stroke* out) {
+        *out = gl::Stroke{};
+        if (!flat(it) || it.el.pts.empty()) return;
+        const stroke::Spec& S = it.el.spec;
+        const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
+        const std::vector<float> polys = stroke::detail::inkPolys(it.el.pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, bucket);
+        *out = gl::append(geo, polys, 0.12f / bucket);
+    }
+
+    Cel& cel(app::Session& S, int64_t id) {
+        std::unique_ptr<Cel>& slot = cels_[id];
+        if (!slot) slot = std::make_unique<Cel>();
+        Cel& c = *slot;
+        c.used = tick_;
+        pstore::Project& P = *project_;
+        const auto d = P.doc.drawings.find(id);
+        const size_t n = d == P.doc.drawings.end() ? 0 : d->second.strokes.size();
+        const uint32_t rewrite = S.rewriteCount(id);
+        const float bucket = bucketFor(S.view().scale);
+        const bool reload = !c.loaded || c.rewrite != rewrite || n < c.strokes;
+        size_t fresh = c.items.size();  // primeiro item novo
+        if (reload) {
+            c.items.clear();
+            c.strokes = 0;
+            c.anyFill = false;
+            c.valid = false;
+            fresh = 0;
+        }
+        bool newFill = false;
+        for (size_t i = c.strokes; i < n; ++i) {
+            dpaint::Item it;
+            if (!dpaint::itemAt(P, id, i, true, &it)) continue;
+            if (!it.isImage && render::isFill(it.el)) newFill = true;
+            c.items.push_back(std::move(it));
+        }
+        c.strokes = n;
+        c.rewrite = rewrite;
+        c.loaded = true;
+        c.anyFill = c.anyFill || newFill;
+
+        // a malha: toda de novo se o patamar mudou, senão só os itens novos
+        const bool remesh = reload || c.bucket != bucket;
+        if (remesh) { c.geo.verts.clear(); c.geo.idx.clear(); c.mesh.clear(); c.bucket = bucket; }
+        if (c.mesh.size() < c.items.size()) {
+            const size_t from = c.mesh.size();
+            c.mesh.resize(c.items.size());
+            for (size_t i = from; i < c.items.size(); ++i) tessellate(c.items[i], bucket, c.geo, &c.mesh[i]);
+            if (!c.geo.idx.empty()) c.buf.upload(c.geo);
+        }
+
+        if (c.items.empty()) {  // desenho vazio: nem gasta uma textura
+            if (c.tex) glDeleteTextures(1, &c.tex);
+            c.tex = 0;
+            c.valid = false;
+            c.generation = ++generation_;
+            return c;
+        }
+        if (!c.tex) { c.tex = makeTexture(w_, h_); c.valid = false; }
+        const Xform& X = S.view();
+        const bool sameView = c.valid && c.painted == X;
+        if (sameView && fresh == c.items.size()) return c;
+        // com preenchimentos o desenho tem dois grupos: acrescentar não é só pintar por cima (como na CPU)
+        if (sameView && !c.anyFill) {
+            paint(c, c.tex, true, X, fresh, c.items.size(), All);
+            ++appendPaints;
+        } else if (!c.anyFill) {
+            paint(c, c.tex, false, X, 0, c.items.size(), All);
+            ++fullPaints;
+        } else {
+            if (!group_) group_ = makeTexture(w_, h_);
+            paint(c, group_, false, X, 0, c.items.size(), Ink);
+            paint(c, c.tex, false, X, 0, c.items.size(), Fills, group_);
+            ++fullPaints;
+        }
+        c.painted = X;
+        c.valid = true;
+        c.generation = ++generation_;
+        return c;
+    }
+
+    GLuint liveTexture(app::Session& S, const Cel& base, const dpaint::Item& it) {
+        if (!live_) live_ = makeTexture(w_, h_);
+        if (liveSerial_ == S.liveSerial() && liveBase_ == base.generation) return live_;
+        liveSerial_ = S.liveSerial();
+        liveBase_ = base.generation;
+        liveCel_.items.assign(1, it);
+        liveCel_.geo.verts.clear();
+        liveCel_.geo.idx.clear();
+        liveCel_.mesh.assign(1, gl::Stroke{});
+        tessellate(it, bucketFor(S.view().scale), liveCel_.geo, &liveCel_.mesh[0]);
+        if (!liveCel_.geo.idx.empty()) liveCel_.buf.upload(liveCel_.geo);
+        beginTarget(live_, false, base.tex);
+        items(liveCel_, S.view(), 0, 1, All);
+        endTarget(live_);
+        return live_;
+    }
+
+    enum Group { All, Ink, Fills };
+
+    /** Pinta os itens [from, to) do grupo na textura [target]; [load]: por cima do que lá está; [over]: textura a pôr por cima no fim. */
+    void paint(const Cel& c, GLuint target, bool load, const Xform& X, size_t from, size_t to, Group group, GLuint over = 0) {
+        beginTarget(target, load, 0);
+        items(c, X, from, to, group);
+        if (over) {
+            gl::blendFor(canvas::Layer::OVER);
+            const float none[4] = {0, 0, 0, 0};
+            quad(over, 0, 0, 0, 0.f, 1.f, none);
+        }
+        endTarget(target);
+    }
+
+    void items(const Cel& c, const Xform& X, size_t from, size_t to, Group group) {
+        std::vector<size_t> pick;
+        for (size_t i = from; i < to; ++i) {
+            const dpaint::Item& it = c.items[i];
+            const bool fill = !it.isImage && render::isFill(it.el);
+            if (group == Fills && !(fill || (!it.isImage && render::isErase(it.el)))) continue;
+            if (group == Ink && fill) continue;
+            pick.push_back(i);
+        }
+        // o que não é traço liso calcula-se na CPU (em paralelo) e envia-se como textura, pela ordem
+        constexpr size_t kBatch = 32;
+        for (size_t at = 0; at < pick.size(); at += kBatch) {
+            const size_t n = std::min(kBatch, pick.size() - at);
+            std::vector<Pixels> ready(n);
+            pool::parallelFor(n, [&](size_t k) {
+                const dpaint::Item& it = c.items[pick[at + k]];
+                if (!flat(it)) ready[k] = rasterize(it, X);
+            });
+            for (size_t k = 0; k < n; ++k) {
+                const size_t i = pick[at + k];
+                const dpaint::Item& it = c.items[i];
+                if (flat(it)) {
+                    const stroke::Spec& S = it.el.spec;
+                    strokes_.draw(c.buf, c.mesh[i], X, w_, h_, S.rgb, S.alpha, dpaint::inkOp(S));
+                } else {
+                    upload(ready[k]);
+                }
+            }
+        }
+    }
+
+    struct Pixels {
+        std::vector<uint8_t> data;
+        int x0 = 0, y0 = 0, w = 0, h = 0;
+        bool image = false;  // RGBA premultiplicado (imagem) ou cobertura (1 byte) com cor uniforme
+        float color[4] = {0, 0, 0, 0};
+        canvas::Layer::Op op = canvas::Layer::OVER;
+    };
+
+    Pixels rasterize(const dpaint::Item& it, const Xform& X) const {
+        Pixels out;
+        dpaint::Prepared p = dpaint::prepareItem(it, w_, h_, &X);
+        auto mask = [&](raster::Mask m, const uint8_t rgb[3], float alpha, canvas::Layer::Op op) {
+            if (m.empty()) return;
+            out.x0 = m.x0; out.y0 = m.y0; out.w = m.w; out.h = m.h;
+            out.data = std::move(m.cov);
+            for (int k = 0; k < 3; ++k) out.color[k] = rgb[k] / 255.f * alpha;
+            out.color[3] = alpha;
+            out.op = op;
+        };
+        if (p.kind == dpaint::Prepared::MASK) {
+            if (it.el.kind == render::Element::INK) mask(std::move(p.mask), it.el.spec.rgb, it.el.spec.alpha, dpaint::inkOp(it.el.spec));
+            else mask(std::move(p.mask), it.el.rgb, it.el.alpha, render::fillOp(it.el));
+        } else if (p.kind == dpaint::Prepared::FILL_VIEW) {
+            mask(render::fillViewCover(it.el, p.fill, X, p.y0, p.y1), it.el.rgb, it.el.alpha, render::fillOp(it.el));
+        } else if (p.kind == dpaint::Prepared::IMAGE) {
+            out.image = true;
+            out.x0 = p.img.x0; out.y0 = p.y0; out.w = p.img.x1 - p.img.x0; out.h = p.y1 - p.y0;
+            out.data = image::rows(p.img, p.y0, p.y1);
+            for (size_t i = 0; i + 3 < out.data.size(); i += 4) {
+                const int a = out.data[i + 3];
+                for (int k = 0; k < 3; ++k) out.data[i + k] = static_cast<uint8_t>((out.data[i + k] * a + 127) / 255);
+            }
+        }
+        return out;
+    }
+
+    void upload(const Pixels& p) {
+        if (p.w <= 0 || p.h <= 0 || p.data.empty()) return;
+        GLuint t = 0;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, p.image ? GL_RGBA8 : GL_R8, p.w, p.h, 0, p.image ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, p.data.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(p.x0, p.y0, p.w, p.h);
+        gl::blendFor(p.op);
+        const float none[4] = {0, 0, 0, 0};
+        quad(t, p.image ? 0 : 1, p.x0, p.y0, 0.f, 1.f, p.image ? none : p.color);
+        glDisable(GL_SCISSOR_TEST);
+        glDeleteTextures(1, &t);
+    }
+
+    void quad(GLuint tex, int mode, int ox, int oy, float flipH, float opacity, const float color[4]) {
+        glUseProgram(quad_);
+        glBindVertexArray(empty_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glUniform1i(uMode_, mode);
+        glUniform2i(uOrigin_, ox, oy);
+        glUniform1f(uFlip_, flipH);
+        glUniform1f(uOpacity_, opacity);
+        glUniform4f(uColor_, color[0], color[1], color[2], color[3]);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+    }
+
+    static GLuint makeTexture(int w, int h) {
+        GLuint t = 0;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        return t;
+    }
+
+    /** Prepara o alvo com várias amostras para pintar na textura [tex]; começa vazio, com o que já lá está ([load]) ou com [from]. */
+    void beginTarget(GLuint tex, bool load, GLuint from) {
+        glBindFramebuffer(GL_FRAMEBUFFER, msFbo_);
+        if (ext_.texture2D) ext_.texture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0, samples_);
+        glViewport(0, 0, w_, h_);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glStencilMask(0xFF);
+        glClearColor(0.f, 0.f, 0.f, 0.f);
+        glClearStencil(0);
+        glClear(GL_STENCIL_BUFFER_BIT | (load && ext_.texture2D ? 0u : static_cast<GLbitfield>(GL_COLOR_BUFFER_BIT)));
+        const GLuint copy = from ? from : (load && !ext_.texture2D ? tex : 0u);
+        if (copy) {
+            glDisable(GL_BLEND);
+            const float none[4] = {0, 0, 0, 0};
+            quad(copy, 0, 0, 0, 0.f, 1.f, none);
+        }
+    }
+    void endTarget(GLuint tex) {
+        const GLenum drop[2] = {GL_STENCIL_ATTACHMENT, GL_COLOR_ATTACHMENT0};
+        if (ext_.texture2D) {
+            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, drop);
+            return;
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, plainFbo_);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, msFbo_);
+        glBlitFramebuffer(0, 0, w_, h_, 0, 0, w_, h_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 2, drop);
+    }
+
+    void releaseTargets() {
+        if (stencil_) glDeleteRenderbuffers(1, &stencil_);
+        if (color_) glDeleteRenderbuffers(1, &color_);
+        if (live_) glDeleteTextures(1, &live_);
+        if (group_) glDeleteTextures(1, &group_);
+        stencil_ = color_ = live_ = group_ = 0;
+        w_ = h_ = 0;
+        liveSerial_ = ~uint64_t{0};
+    }
+
+    void resize(int w, int h) {
+        if (w == w_ && h == h_) return;
+        releaseCels();
+        releaseTargets();
+        w_ = w; h_ = h;
+        glBindFramebuffer(GL_FRAMEBUFFER, msFbo_);
+        glGenRenderbuffers(1, &stencil_);
+        glBindRenderbuffer(GL_RENDERBUFFER, stencil_);
+        if (ext_.texture2D) {
+            ext_.renderbufferStorage(GL_RENDERBUFFER, samples_, GL_STENCIL_INDEX8, w, h);
+        } else {
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples_, GL_STENCIL_INDEX8, w, h);
+            glGenRenderbuffers(1, &color_);
+            glBindRenderbuffer(GL_RENDERBUFFER, color_);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples_, GL_RGBA8, w, h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color_);
+        }
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, stencil_);
+    }
+
+    void drop(Cel& c) {
+        if (c.tex) glDeleteTextures(1, &c.tex);
+        c.buf.release();
+        c.tex = 0;
+    }
+    void releaseCels() {
+        for (auto& kv : cels_) drop(*kv.second);
+        cels_.clear();
+        liveCel_.buf.release();
+    }
+    /** Acima do orçamento saem os desenhos usados há mais tempo (nunca os do ecrã atual). */
+    void trim() {
+        const size_t each = static_cast<size_t>(w_) * h_ * 4;
+        size_t textures = 0;
+        for (const auto& kv : cels_) textures += kv.second->tex ? 1 : 0;
+        while (textures * each > kBudget) {
+            auto victim = cels_.end();
+            for (auto it = cels_.begin(); it != cels_.end(); ++it)
+                if (it->second->used != tick_ && (victim == cels_.end() || it->second->used < victim->second->used)) victim = it;
+            if (victim == cels_.end()) return;
+            textures -= victim->second->tex ? 1 : 0;
+            drop(*victim->second);
+            cels_.erase(victim);
+        }
+    }
+
+    /** Pinta um traço conhecido e lê os píxeis: se o stencil, o MSAA ou a resolução falharem nesta GPU, não se usa. */
+    bool selfTest() {
+        resize(64, 64);
+        gl::Mesh m;
+        // dois quadrados sobrepostos, no mesmo sentido, com bordas a meio píxel
+        const std::vector<float> polys = {4, 8.5f, 8.5f, 40.5f, 8.5f, 40.5f, 40.5f, 8.5f, 40.5f,
+                                          4, 24.5f, 24.5f, 56.5f, 24.5f, 56.5f, 56.5f, 24.5f, 56.5f};
+        const gl::Stroke s = gl::append(m, polys, 0.f);
+        gl::Buffers b;
+        b.upload(m);
+        const GLuint tex = makeTexture(64, 64);
+        const uint8_t black[3] = {0, 0, 0};
+        Xform X;
+        beginTarget(tex, false, 0);
+        strokes_.draw(b, s, X, 64, 64, black, 1.f, canvas::Layer::OVER);
+        endTarget(tex);
+        std::vector<uint8_t> px(64 * 64 * 4, 7);
+        glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        glReadPixels(0, 0, 64, 64, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        b.release();
+        glDeleteTextures(1, &tex);
+        auto a = [&](int x, int y) { return static_cast<int>(px[static_cast<size_t>(y * 64 + x) * 4 + 3]); };
+        const bool ok = a(32, 32) == 255 && a(16, 16) == 255 && a(48, 48) == 255 && a(2, 2) == 0 && a(48, 16) == 0 &&
+                        a(8, 16) > 60 && a(8, 16) < 196;
+        releaseTargets();
+        return ok && !failed();
+    }
+
+    Msaa ext_;
+    int samples_ = 0, w_ = 0, h_ = 0, uiW_ = 0, uiH_ = 0;
+    GLuint quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0;
+    GLint uMode_ = -1, uOrigin_ = -1, uFlip_ = -1, uOpacity_ = -1, uColor_ = -1, uView_ = -1, uSheet_ = -1;
+    gl::Strokes strokes_;
+    std::map<int64_t, std::unique_ptr<Cel>> cels_;
+    Cel liveCel_;
+    pstore::Project* project_ = nullptr;
+    uint64_t tick_ = 0, generation_ = 0, liveSerial_ = ~uint64_t{0}, liveBase_ = 0;
+};
+
+}  // namespace studio::gpu

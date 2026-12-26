@@ -18,8 +18,6 @@ struct Stroke {
     int first = 0, count = 0;  // índices
     int cover = 0;             // primeiro dos seis vértices da caixa
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // a caixa, na folha (o que está fora do ecrã nem se envia à GPU)
-    float rgba[4] = {0, 0, 0, 1};  // cor direta e opacidade
-    bool erase = false;
 };
 
 struct Mesh {
