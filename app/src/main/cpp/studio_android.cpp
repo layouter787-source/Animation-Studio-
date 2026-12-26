@@ -16,6 +16,7 @@
 #include <string>
 
 #include "studio_app.hpp"
+#include "studio_gpuinfo.hpp"
 #include "studio_ui.hpp"
 
 #ifndef STUDIO_BUILD
@@ -214,7 +215,9 @@ void android_main(android_app* a) {
         __android_log_print(ANDROID_LOG_ERROR, "studio", "sem ficheiro de letras");
     loadPrefs(a, s);
     openProject(a, s);
-    s.ui.announce("Versão C++ " STUDIO_BUILD, nowMs(), 6000);
+    const std::string gpu = gpu::describe(gpu::query());
+    __android_log_print(ANDROID_LOG_INFO, "animstudio", "GPU: %s", gpu.c_str());
+    s.ui.announce("Versão C++ " STUDIO_BUILD " · " + gpu, nowMs(), 15000);
 
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)

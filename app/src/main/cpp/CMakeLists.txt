@@ -21,4 +21,4 @@ endif()
 target_compile_definitions(animation_engine PRIVATE "STUDIO_BUILD=\"${STUDIO_BUILD}\"")
 
 find_library(log-lib log)
-target_link_libraries(animation_engine native_app_glue ${log-lib} android)
+target_link_libraries(animation_engine native_app_glue ${log-lib} android EGL GLESv3)
