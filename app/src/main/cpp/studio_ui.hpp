@@ -215,7 +215,8 @@ private:
         px[0] = static_cast<uint8_t>((r * a + px[0] * (255 - a) + 127) / 255);
         px[1] = static_cast<uint8_t>((g * a + px[1] * (255 - a) + 127) / 255);
         px[2] = static_cast<uint8_t>((b * a + px[2] * (255 - a) + 127) / 255);
-        px[3] = 255;
+        // o alfa também se mistura: sobre fundo opaco fica 255; sobre uma camada vazia (GPU) sai a interface premultiplicada
+        px[3] = static_cast<uint8_t>(a + (px[3] * (255 - a) + 127) / 255);
     }
     uint8_t* p_;
     int stride_, w_, h_;
