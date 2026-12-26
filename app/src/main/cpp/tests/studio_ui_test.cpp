@@ -235,6 +235,18 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < out.size(); i += 4) std::fwrite(&out[i], 1, 3, f);
         std::fclose(f);
     }
+    {  // sobre uma imagem vazia a interface sai premultiplicada (é o que a GPU põe por cima do desenho)
+        std::vector<uint8_t> over(static_cast<size_t>(W) * H * 4, 0);
+        U.draw(over.data(), W * 4, S);
+        size_t clear = 0, solid = 0, wrong = 0;
+        for (size_t i = 0; i + 3 < over.size(); i += 4) {
+            const int al = over[i + 3];
+            clear += al == 0;
+            solid += al == 255;
+            wrong += over[i] > al + 1 || over[i + 1] > al + 1 || over[i + 2] > al + 1;
+        }
+        CHECK(clear > static_cast<size_t>(W) * H / 2 && solid > 1000 && wrong == 0);
+    }
     std::remove(file.c_str());
     std::printf(fails ? "%d falhas\n" : "studio_ui_test OK\n", fails);
     return fails ? 1 : 0;

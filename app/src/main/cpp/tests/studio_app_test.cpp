@@ -208,6 +208,38 @@ int main() {
     CHECK(static_cast<int>(r.project()->doc.drawings.size()) == before);
     CHECK(r.length() == 2);
     px(r, 250, 200, c);
+    // ---- com a GPU: a sessão não compõe na CPU, só diz o que mudou e qual é o traço em curso ----
+    {
+        app::Session g;
+        const std::string p = tmp("gpu");
+        CHECK(g.create(p, 400, 300, 12));
+        g.setViewport(500, 400);
+        g.render();
+        g.setGpu(true);
+        CHECK(!g.render().empty());
+        CHECK(g.render().empty() && g.screen().empty() && !g.liveItem());
+        int64_t tg = 1000;
+        g.width = 10.f;
+        draw(g, 100, 200, 400, 200, tg, 20, false);
+        CHECK(g.liveItem() && g.strokeActive() && strokesOf(g) == 0);
+        const uint64_t serial = g.liveSerial();
+        g.pointer(app::Move, 1, 420, 230, 0.7f, tg + 8);
+        CHECK(!g.render().empty() && g.liveSerial() != serial);
+        const uint64_t rev = g.revision();
+        g.pointer(app::Up, 1, 420, 230, 0.7f, tg + 16);
+        CHECK(!g.liveItem() && strokesOf(g) == 1 && g.revision() != rev);
+        const int64_t d = g.liveDrawing();
+        const uint32_t again = g.rewriteCount(d);
+        CHECK(g.undo() && g.rewriteCount(d) != again && !g.render().empty());  // desfazer obriga a repintar o desenho
+        CHECK(g.redo());
+        g.setGpu(false);
+        CHECK(!g.render().empty() && g.screen().size() == 500u * 400u * 4u);
+        uint8_t q[3];
+        px(g, 250, 200, q);
+        CHECK(q[0] < 80);  // de volta à CPU, o desenho está lá
+        g.close();
+        std::remove(p.c_str());
+    }
     std::remove(path.c_str());
     if (fails) { std::printf("%d falhas\n", fails); return 1; }
     std::printf("studio_app_test OK\n");

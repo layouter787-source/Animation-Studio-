@@ -108,6 +108,11 @@ public:
         ed_.reset();
         P_.reset();
         strokeActive_ = false;
+        liveOn_ = false;
+        versions_.clear();
+        rewrites_.clear();
+        ++revision_;
+        screenInvalid_ = true;
         ptrs_.clear();
     }
 
@@ -125,7 +130,7 @@ public:
         const bool first = vw_ == 0;
         vw_ = std::max(1, w);
         vh_ = std::max(1, h);
-        screen_.assign(static_cast<size_t>(vw_) * vh_ * 4, 255);
+        if (!gpu_) screen_.assign(static_cast<size_t>(vw_) * vh_ * 4, 255);
         screenInvalid_ = true;
         makeViewRenderer();
         if (first && P_) fitView();
@@ -168,28 +173,28 @@ public:
         const size_t at = std::min(static_cast<size_t>(frame_) + 1, P_->doc.layers[static_cast<size_t>(layer_)].frames.size());
         if (ed_->insertFrame(static_cast<size_t>(layer_), at) < 0) return false;
         frame_ = static_cast<int>(at);
-        dirty_ = true;
+        touched();
         return true;
     }
     bool duplicateFrame() {
         if (!P_ || strokeActive_) return false;
         if (ed_->duplicateFrame(static_cast<size_t>(layer_), static_cast<size_t>(frame_)) < 0) return false;
         ++frame_;
-        dirty_ = true;
+        touched();
         return true;
     }
     bool removeFrame() {
         if (!P_ || strokeActive_) return false;
         if (!ed_->removeFrame(static_cast<size_t>(layer_), static_cast<size_t>(frame_))) return false;
         frame_ = std::min(frame_, length() - 1);
-        dirty_ = true;
+        touched();
         return true;
     }
     bool addLayer() {
         if (!P_ || strokeActive_) return false;
         if (ed_->addLayer(P_->doc.layers.size(), "Camada " + std::to_string(P_->doc.layers.size() + 1), 0) < 0) return false;
         layer_ = layerCount() - 1;
-        dirty_ = true;
+        touched();
         return true;
     }
 
@@ -200,7 +205,7 @@ public:
         for (const pdoc::Layer& l : P_->doc.layers) n += l.kind == 1 ? 1 : 0;
         if (ed_->addLayer(0, "Cenário " + std::to_string(n), 1) < 0) return false;
         ++layer_;
-        dirty_ = true;
+        touched();
         return true;
     }
     /** Toque numa célula da linha do tempo: camada e frame. */
@@ -229,7 +234,7 @@ public:
             if (!ed_->removeFrame(l, static_cast<size_t>(end))) return false;
             frame_ = std::min(frame_, length() - 1);
         }
-        dirty_ = true;
+        touched();
         return true;
     }
     /** Cor largada na folha (arrastar a amostra de cor): pinta a região nesse ponto do ecrã. */
@@ -241,7 +246,7 @@ public:
         if (sx < 0 || sy < 0 || sx >= W_ || sy >= H_) return false;
         const int64_t d = currentDrawing();
         if (d < 0 || !dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color)) return false;
-        dirty_ = true;
+        touched();
         return true;
     }
     /** Muda sempre que o desenho [id] muda (para refazer só as miniaturas que mudaram). */
@@ -294,6 +299,7 @@ public:
      */
     canvas::Rect render() {
         canvas::Rect none;
+        if (gpu_) return renderGpu();
         if (!P_ || !vrend_) return none;
         if (view_ != painted_) {
             painted_ = view_;
@@ -324,11 +330,63 @@ public:
         return rend_->pixels();
     }
 
+    // ---------- desenho na GPU ----------
+    /** Com a GPU ligada a sessão não compõe nada na CPU: a GPU lê o documento, a vista e o traço em curso daqui. */
+    void setGpu(bool on) {
+        if (on == gpu_) return;
+        gpu_ = on;
+        vrend_.reset();
+        livePatched_ = false;
+        liveOn_ = false;
+        liveDirty_ = strokeActive_ && (tool == Tool::Pen || tool == Tool::Eraser);
+        screenInvalid_ = true;
+        if (gpu_) { screen_.clear(); screen_.shrink_to_fit(); }
+        else if (vw_ > 0) { screen_.assign(static_cast<size_t>(vw_) * vh_ * 4, 255); makeViewRenderer(); }
+    }
+    bool gpu() const { return gpu_; }
+    /** Sobe quando algum desenho ou a estrutura do documento muda (a interface refaz as miniaturas). */
+    uint64_t revision() const { return revision_; }
+    /** Sobe quando um desenho muda sem ser por traços acrescentados no fim (há que o repintar do princípio). */
+    uint32_t rewriteCount(int64_t id) const {
+        const auto it = rewrites_.find(id);
+        return it == rewrites_.end() ? 0u : it->second;
+    }
+    /** O traço em curso (nulo se não há) e o desenho onde está; [liveSerial] sobe a cada mudança. */
+    const dpaint::Item* liveItem() const { return liveOn_ ? &live_ : nullptr; }
+    int64_t liveDrawing() const { return drawing_; }
+    uint64_t liveSerial() const { return liveSerial_; }
+
     bool strokeActive() const { return strokeActive_; }
     bool dirty() const { return dirty_; }
 
 private:
     struct Ptr { float x, y, p; int64_t t; };
+
+    /** Só marca o que mudou; devolve o ecrã todo se há que desenhar. */
+    canvas::Rect renderGpu() {
+        if (!P_ || vw_ < 1) return canvas::Rect{};
+        if (liveDirty_) {
+            liveDirty_ = false;
+            liveOn_ = false;
+            if (strokeActive_) {
+                buildPoints();
+                liveOn_ = dpaint::inkItem(cur_, true, &live_, /*live=*/true);
+            }
+            ++liveSerial_;
+            screenInvalid_ = true;
+        }
+        const bool ghosts = onion && !playing_;
+        const uint64_t onionKey = ghosts ? 1u + static_cast<uint64_t>(onionBefore) * 8 + static_cast<uint64_t>(onionAfter) : 0u;
+        const bool changed = screenInvalid_ || view_ != painted_ || frame_ != paintedFrame_ || revision_ != paintedRevision_ || onionKey != paintedOnion_;
+        painted_ = view_;
+        paintedFrame_ = frame_;
+        paintedRevision_ = revision_;
+        paintedOnion_ = onionKey;
+        screenInvalid_ = false;
+        return changed ? canvas::Rect{0, 0, vw_, vh_} : canvas::Rect{};
+    }
+
+    void touched() { dirty_ = true; ++revision_; }
 
     void start(int w, int h, int fps) {
         W_ = w; H_ = h; fps_ = std::max(1, fps);
@@ -345,7 +403,7 @@ private:
     }
 
     void makeViewRenderer() {
-        if (!P_ || vw_ < 1) return;
+        if (!P_ || vw_ < 1 || gpu_) return;
         vrend_ = std::make_unique<dpaint::DocRenderer>(P_.get(), vw_, vh_, size_t{192} << 20, &painted_);
         painted_ = view_;
         livePatched_ = false;
@@ -355,16 +413,21 @@ private:
         if (!ed_) return;
         ed_->onDrawingChanged = [this](int64_t id) {
             ++versions_[id];
+            ++rewrites_[id];
+            ++revision_;
             if (rend_) rend_->drawingChanged(id);
             if (vrend_) vrend_->drawingChanged(id);
         };
         ed_->onStrokesAppended = [this](int64_t id, size_t first, size_t count) {
             ++versions_[id];
+            ++revision_;
             if (rend_) rend_->strokesAppended(id, first, count);
             if (vrend_) vrend_->strokesAppended(id, first, count);
         };
         ed_->onStrokesTruncated = [this](int64_t id, size_t n) {
             ++versions_[id];
+            ++rewrites_[id];
+            ++revision_;
             if (rend_) rend_->strokesTruncated(id, n);
             if (vrend_) vrend_->strokesTruncated(id, n);
         };
@@ -382,7 +445,7 @@ private:
         if (ok) {
             frame_ = std::max(0, std::min(frame_, length() - 1));
             layer_ = std::max(0, std::min(layer_, layerCount() - 1));
-            dirty_ = true;
+            touched();
         }
         return ok;
     }
@@ -397,7 +460,7 @@ private:
             while (static_cast<int>(P_->doc.layers[static_cast<size_t>(layer_)].frames.size()) <= frame_)
                 ed_->insertFrame(static_cast<size_t>(layer_), P_->doc.layers[static_cast<size_t>(layer_)].frames.size());
             ed_->endGroup();
-            dirty_ = true;
+            touched();
         }
         return P_->doc.layers[static_cast<size_t>(layer_)].frames[static_cast<size_t>(frame_)];
     }
@@ -531,6 +594,7 @@ private:
     void paintLive() {
         dropLive();
         if (!strokeActive_) return;
+        if (!vrend_) return;
         buildPoints();
         dpaint::Item it;
         if (!dpaint::inkItem(cur_, true, &it, /*live=*/true)) return;
@@ -538,6 +602,8 @@ private:
     }
 
     void dropLive() {
+        if (liveOn_) { liveOn_ = false; ++liveSerial_; screenInvalid_ = true; }
+        if (!vrend_) return;
         if (livePatched_) { vrend_->strokesTruncated(drawing_, base_); livePatched_ = false; }
     }
 
@@ -559,7 +625,7 @@ private:
             buildPoints();
             raw_.clear();
             if (!cur_.pts.empty()) {
-                if (ed_->addStroke(drawing_, std::move(cur_))) dirty_ = true;
+                if (ed_->addStroke(drawing_, std::move(cur_))) touched();
             }
             cur_ = pdoc::Stroke{};
         } else if (tool == Tool::Bucket) {
@@ -567,10 +633,10 @@ private:
                 float cx, cy;
                 screenToSheet(x, y, &cx, &cy);
                 const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
-                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color)) dirty_ = true;
+                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color)) touched();
             }
         } else if (tool == Tool::EraseStroke) {
-            if (!path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f)) > 0) dirty_ = true;
+            if (!path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f)) > 0) touched();
             path_.clear();
         }
     }
@@ -678,6 +744,12 @@ private:
     float rope_[4] = {0, 0, 0, 0};
     bool liveDirty_ = false;
     bool screenInvalid_ = true;
+
+    bool gpu_ = false, liveOn_ = false;
+    dpaint::Item live_;
+    uint64_t liveSerial_ = 0, revision_ = 0, paintedRevision_ = 0, paintedOnion_ = 0;
+    int paintedFrame_ = -1;
+    std::map<int64_t, uint32_t> rewrites_;
 
     gesture::Recognizer rec_;
     std::map<int, Ptr> ptrs_;
