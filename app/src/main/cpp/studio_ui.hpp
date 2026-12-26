@@ -363,6 +363,14 @@ private:
     /** Largura de um frame na fita, em píxeis inteiros (todas as células ficam iguais). */
     float cellW() const { return std::round(dp(std::max(kCellMin, std::min(kCellMax, frameWidth)))); }
 
+    /** Frames comprimidos: a pega não cabe dentro da célula e assenta logo a seguir, com este espaço no fim da fita. */
+    float gripPad() const { return cellW() < dp(28) ? dp(10) : 0.f; }
+    float gripWidth(const app::Session& S) const {
+        if (gripPad() > 0 && S.holdEnd() + 1 < S.length()) return dp(6);
+        return std::max(dp(10), std::min(dp(14), cellW() * 0.55f));
+    }
+    float maxScroll(int frames, float stripW) const { return std::max(0.f, frames * cellW() + gripPad() - stripW); }
+
     // ---------- dois dedos na linha do tempo ----------
     bool startPinch(app::Session& S, int id, float x, float y) {
         if (ptr2_ >= 0 || id == ptr_) return false;
@@ -391,7 +399,7 @@ private:
         frameWidth = std::max(kCellMin, std::min(kCellMax, pinchCell_ * std::max(dp(24), std::fabs(x2_ - lx_)) / pinchSpan_));
         const Layout L = arrange(S);
         scroll_ = pinchFrame_ * cellW() - ((lx_ + x2_) * 0.5f - L.strip.x);
-        scroll_ = std::max(0.f, std::min(scroll_, L.frames * cellW() - L.strip.w));
+        scroll_ = std::max(0.f, std::min(scroll_, maxScroll(L.frames, L.strip.w)));
     }
 
     int rowsFor(const app::Session& S) const { return std::max(1, std::min(S.layerCount(), expanded_ ? 5 : 2)); }
@@ -408,7 +416,7 @@ private:
         // enquanto se arrasta a pega, a barra não se recentra (a pega fica debaixo do dedo) e cresce só para a direita
         const bool held = down_.b == Btn::Hold;
         const float room = held ? w_ - holdBarX_ - fixed - dp(8) : w_ - fixed - dp(16);
-        const float stripW = std::max(dp(41), std::min(L.frames * cellW(), room));
+        const float stripW = std::max(dp(41), std::min(L.frames * cellW() + gripPad(), room));
         const float barW = fixed + stripW;
         const float off = dragging_ && down_.b == Btn::BarTab ? ly_ - dy0_ : 0.f;
         L.bar = Box{held ? holdBarX_ : (w_ - barW) * 0.5f, (timelineBottom ? h_ - insetBottom_ - dp(4) - barH : insetTop_ + dp(4)) + off, barW, barH};
@@ -444,8 +452,10 @@ private:
         if (!S.playing() && row >= 0 && row < L.rows) {
             // a pega assenta no fim da exposição; vê-se pequena, mas apanha-se numa zona do tamanho de um dedo
             const float end = L.strip.x + (S.holdEnd() + 1) * cellW() - scroll_;
-            const float grip = std::max(dp(10), std::min(dp(14), cellW() * 0.55f));
-            const Box h{end - grip + dp(1), L.strip.y + row * dp(33), grip, dp(30)};
+            const float grip = gripWidth(S);
+            // comprimidos: no último frame assenta logo a seguir; a meio fica fina, sobre a divisão, sem tapar nenhum
+            const float gx = gripPad() <= 0 ? end - grip + dp(1) : S.holdEnd() + 1 >= S.length() ? end - dp(1) : end - grip * 0.5f;
+            const Box h{gx, L.strip.y + row * dp(33), grip, dp(30)};
             if (end > L.strip.x + dp(4) && end <= L.strip.x + L.strip.w + dp(2))
                 add(Box{h.x + h.w * 0.5f - dp(20), h.y - dp(5), dp(40), dp(40)}, Btn::Hold, S.layer());
         }
@@ -521,7 +531,7 @@ private:
         switch (down_.b) {
             case Btn::Frame: {  // arrastar os frames desliza a fita
                 const Layout L = arrange(S);
-                scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), L.frames * cellW() - L.strip.w));
+                scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(L.frames, L.strip.w)));
                 break;
             }
             case Btn::Layer: {  // arrastar os nomes desliza as camadas
@@ -627,10 +637,10 @@ private:
     /** Desliza a fita o que for preciso para o fim da exposição ficar à vista. */
     void showEnd(app::Session& S) {
         const Layout L = arrange(S);
-        const float end = (S.holdEnd() + 1) * cellW();
+        const float end = (S.holdEnd() + 1) * cellW() + gripPad();
         if (end - scroll_ > L.strip.w) scroll_ = end - L.strip.w;
-        if (end - scroll_ < cellW()) scroll_ = std::max(0.f, end - cellW());
-        scroll_ = std::max(0.f, std::min(scroll_, L.frames * cellW() - L.strip.w));
+        if (end - scroll_ < cellW() + gripPad()) scroll_ = std::max(0.f, end - cellW() - gripPad());
+        scroll_ = std::max(0.f, std::min(scroll_, maxScroll(L.frames, L.strip.w)));
     }
 
     /** A fita acompanha o frame atual e a lista a camada ativa, quando mudam. */
@@ -640,11 +650,11 @@ private:
             seenLength_ = S.length();
             if (down_.b == Btn::Hold) { showEnd(S); return; }  // a arrastar a pega a fita segue o fim, não salta
             const Layout L = arrange(S);
-            const float left = S.frame() * cellW(), right = left + cellW();
+            const float left = S.frame() * cellW(), right = left + cellW() + (S.frame() + 1 >= S.length() ? gripPad() : 0.f);
             if (S.playing()) scroll_ = left - L.strip.w * 0.3f;
             else if (left < scroll_) scroll_ = left;
             else if (right > scroll_ + L.strip.w) scroll_ = right - L.strip.w;
-            scroll_ = std::max(0.f, std::min(scroll_, L.frames * cellW() - L.strip.w));
+            scroll_ = std::max(0.f, std::min(scroll_, maxScroll(L.frames, L.strip.w)));
         }
         if (S.layer() != seenLayer_ || S.layerCount() != seenLayers_) {
             seenLayer_ = S.layer();
@@ -780,7 +790,7 @@ private:
         }
         const Box h = zone(L, Btn::Hold);
         if (h.w > 0) {
-            const float grip = std::max(dp(10), std::min(dp(14), cellW() * 0.55f));
+            const float grip = gripWidth(S);
             const Box bar{h.x + h.w * 0.5f - grip * 0.5f, h.y + dp(5), grip, dp(30)};
             g.clip(Box{L.strip.x, L.strip.y, L.strip.w + dp(3), L.strip.h});
             g.rrect(bar, dp(5), theme::kBlue);
