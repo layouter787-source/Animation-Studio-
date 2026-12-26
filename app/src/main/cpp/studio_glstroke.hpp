@@ -1,5 +1,5 @@
 // Traços na GPU: o contorno de cada traço (o mesmo da CPU) vai como vértices em unidades da folha; a GPU aplica a vista (zoom,
-// rotação) e preenche com a regra "não-zero" no stencil (leque por polígono, depois a caixa a pintar), com várias amostras por
+// rotação) e preenche com a regra "não-zero" no stencil (triângulos do contorno, depois a caixa a pintar), com várias amostras por
 // píxel para a borda. No zoom os vértices não mudam: só a matriz. Precisa de um alvo com stencil (8 bits).
 #pragma once
 #include <GLES3/gl3.h>
@@ -10,39 +10,10 @@
 #include <cstdio>
 #include <vector>
 
+#include "studio_glmesh.hpp"
 #include "studio_xform.hpp"
 
 namespace studio::gl {
-
-/** Um traço pronto na memória da GPU: os seus triângulos e a caixa que ocupa (na folha). */
-struct Stroke {
-    GLint first = 0, cover = 0;
-    GLsizei count = 0;
-    float rgba[4] = {0, 0, 0, 1};  // cor direta e opacidade
-    bool erase = false;
-};
-
-/** Junta os polígonos [n, x0, y0, …] num só buffer de triângulos: os leques e, a seguir, a caixa de cobertura. */
-inline Stroke append(std::vector<float>& verts, const std::vector<float>& polys) {
-    Stroke s;
-    s.first = static_cast<GLint>(verts.size() / 2);
-    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
-    for (size_t k = 0; k < polys.size();) {
-        const int n = static_cast<int>(polys[k]);
-        if (n < 3 || k + 1 + 2 * static_cast<size_t>(n) > polys.size()) break;
-        const float* p = polys.data() + k + 1;
-        for (int i = 0; i < n; ++i) {
-            x0 = std::min(x0, p[2 * i]); x1 = std::max(x1, p[2 * i]);
-            y0 = std::min(y0, p[2 * i + 1]); y1 = std::max(y1, p[2 * i + 1]);
-        }
-        for (int i = 1; i + 1 < n; ++i) verts.insert(verts.end(), {p[0], p[1], p[2 * i], p[2 * i + 1], p[2 * i + 2], p[2 * i + 3]});
-        k += 1 + 2 * static_cast<size_t>(n);
-    }
-    s.count = static_cast<GLsizei>(verts.size() / 2) - s.first;
-    s.cover = static_cast<GLint>(verts.size() / 2);
-    if (s.count > 0) verts.insert(verts.end(), {x0, y0, x1, y0, x0, y1, x0, y1, x1, y0, x1, y1});
-    return s;
-}
 
 class Strokes {
 public:
@@ -68,13 +39,16 @@ public:
         size_ = glGetUniformLocation(prog_, "size");
         color_ = glGetUniformLocation(prog_, "color");
         glGenBuffers(1, &buf_);
+        glGenBuffers(1, &ibuf_);
         glGenVertexArrays(1, &vao_);
         return true;
     }
-    void upload(const std::vector<float>& verts) {
+    void upload(const Mesh& m) {
         glBindVertexArray(vao_);
         glBindBuffer(GL_ARRAY_BUFFER, buf_);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts.size() * sizeof(float)), verts.data(), GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m.verts.size() * sizeof(float)), m.verts.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibuf_);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m.idx.size() * sizeof(uint32_t)), m.idx.data(), GL_STATIC_DRAW);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
         glEnableVertexAttribArray(0);
     }
@@ -91,13 +65,13 @@ public:
         glEnable(GL_STENCIL_TEST);
         glEnable(GL_BLEND);
         for (const Stroke& k : list) {
-            if (k.count <= 0) continue;
+            if (k.count <= 0 || offScreen(k, X, w, h)) continue;
             // 1: contar voltas no stencil (frente soma, trás subtrai), sem escrever cor
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
             glStencilFunc(GL_ALWAYS, 0, 0xFF);
             glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
             glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
-            glDrawArrays(GL_TRIANGLES, k.first, k.count);
+            glDrawElements(GL_TRIANGLES, k.count, GL_UNSIGNED_INT, reinterpret_cast<const void*>(k.first * sizeof(uint32_t)));
             // 2: pintar a caixa onde a contagem não é zero, e limpar o stencil ao passar
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glStencilFunc(GL_NOTEQUAL, 0, 0xFF);
@@ -111,6 +85,16 @@ public:
     }
 
 private:
+    static bool offScreen(const Stroke& k, const Xform& X, int w, int h) {
+        float lx = 1e30f, ly = 1e30f, hx = -1e30f, hy = -1e30f;
+        for (int i = 0; i < 4; ++i) {
+            float x, y;
+            X.apply(i & 1 ? k.x1 : k.x0, i & 2 ? k.y1 : k.y0, &x, &y);
+            lx = std::min(lx, x); hx = std::max(hx, x);
+            ly = std::min(ly, y); hy = std::max(hy, y);
+        }
+        return hx < 0.f || hy < 0.f || lx > static_cast<float>(w) || ly > static_cast<float>(h);
+    }
     static GLuint compile(GLenum type, const char* src) {
         const GLuint s = glCreateShader(type);
         glShaderSource(s, 1, &src, nullptr);
@@ -121,7 +105,7 @@ private:
         glDeleteShader(s);
         return 0;
     }
-    GLuint prog_ = 0, buf_ = 0, vao_ = 0;
+    GLuint prog_ = 0, buf_ = 0, ibuf_ = 0, vao_ = 0;
     GLint m_ = -1, o_ = -1, size_ = -1, color_ = -1;
 };
 

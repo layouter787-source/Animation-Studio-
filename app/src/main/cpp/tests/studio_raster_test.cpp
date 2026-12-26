@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cstdio>
+#include "../studio_glmesh.hpp"
 #include "../studio_raster.hpp"
 #include "../studio_ink.hpp"
 using namespace studio;
@@ -87,6 +88,39 @@ int main() {
         raster::fillLayer(L, e, red, 1.f, true);
         L.pixel(55, 30, a);
         CHECK(a[3] == 0 && a[0] == 0);
+    }
+    // Malha para a GPU: os triângulos (com sinal) pintam o mesmo que o contorno, também onde o traço se dobra.
+    {
+        std::vector<ink::Sample> in;
+        for (int i = 0; i < 60; ++i) in.push_back({20.f + i * 3.f + 30.f * std::sin(i * 0.5f), 80.f + 50.f * std::sin(i * 0.31f), 1.f, i * 8.f});
+        ink::Params P;
+        P.width = 16.f;
+        const std::vector<float> polys = ink::outline(in, P);
+        const raster::Mask want = raster::fillNonZero(polys, 256, 160);
+        size_t full = 0;
+        for (size_t k = 0; k < polys.size(); k += 1 + 2 * static_cast<size_t>(polys[k])) full += static_cast<size_t>(polys[k]);
+        for (float tol : {0.f, 0.12f}) {
+            gl::Mesh m;
+            const gl::Stroke st = gl::append(m, polys, tol);
+            CHECK(st.count > 0 && st.count % 3 == 0 && st.x1 > st.x0 && st.y1 > st.y0);
+            std::vector<float> tri;
+            for (int i = st.first; i < st.first + st.count; i += 3) {
+                tri.push_back(3.f);
+                for (int c = 0; c < 3; ++c) { const uint32_t v = m.idx[static_cast<size_t>(i + c)]; tri.push_back(m.verts[2 * v]); tri.push_back(m.verts[2 * v + 1]); }
+            }
+            const raster::Mask got = raster::fillNonZero(tri, 256, 160);
+            // o interior e o fora têm de coincidir; nas bordas, a soma por triângulos arredonda de outra forma
+            int wrong = 0;
+            for (int y = 0; y < 160; ++y)
+                for (int x = 0; x < 256; ++x) {
+                    auto at = [&](const raster::Mask& k) { return x >= k.x0 && y >= k.y0 && x < k.x0 + k.w && y < k.y0 + k.h ? k.cov[static_cast<size_t>(y - k.y0) * k.w + (x - k.x0)] : 0; };
+                    const int a = at(want), b = at(got);
+                    if ((a == 255 && b < 160) || (a == 0 && b > 96)) ++wrong;
+                }
+            CHECK(wrong == 0);
+            CHECK(std::fabs(area(got) - area(want)) / area(want) < 0.01);
+            if (tol > 0.f) CHECK(m.verts.size() / 2 < full * 9 / 10);
+        }
     }
     std::printf(fails ? "FALHOU (%d)\n" : "OK\n", fails);
     return fails ? 1 : 0;
