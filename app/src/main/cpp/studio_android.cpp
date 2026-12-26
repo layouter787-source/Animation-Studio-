@@ -1,5 +1,6 @@
 // Ligação ao Android, toda em C++: NativeActivity + native_app_glue. Não há Java nem Kotlin na aplicação.
-// Recebe os toques, entrega-os à interface (studio_ui) ou à sessão (studio_app) e copia a imagem para a janela.
+// Recebe os toques, entrega-os à interface (studio_ui) ou à sessão (studio_app) e mostra a imagem na janela: desenhada pela GPU
+// (studio_gpu) ou, em telemóveis cuja GPU não serve, pela CPU.
 #include <android/configuration.h>
 #include <android/input.h>
 #include <android/log.h>
@@ -13,10 +14,13 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "studio_app.hpp"
-#include "studio_gpuinfo.hpp"
+#include "studio_egl.hpp"
+#include "studio_gpu.hpp"
 #include "studio_ui.hpp"
 
 #ifndef STUDIO_BUILD
@@ -43,6 +47,13 @@ struct State {
     int shownFrame = -1;
     bool shownPlaying = false;
     int width = 0, height = 0;
+    // desenho na GPU (nulo = CPU)
+    gpu::Egl egl;
+    std::unique_ptr<gpu::Renderer> gpu;
+    std::vector<uint8_t> overlay;  // a interface, para a GPU juntar por cima
+    uint64_t uiRevision = 0;
+    bool uiStale = true;
+    int gpuFrames = 0;
 };
 
 // De que lado o utilizador deixou a barra e o painel.
@@ -88,6 +99,92 @@ void openProject(android_app* a, State& s) {
         __android_log_print(ANDROID_LOG_ERROR, "studio", "não criou o projeto: %s", s.session.error().c_str());
 }
 
+// ---------- GPU ou CPU ----------
+// Guarda-se como correu o arranque da GPU desta versão: se a app caiu a meio, na vez seguinte abre na CPU.
+std::string gpuFlagPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/gpu.txt"; }
+
+void writeGpuFlag(android_app* a, const char* state) {
+    std::FILE* f = std::fopen(gpuFlagPath(a).c_str(), "w");
+    if (!f) return;
+    std::fprintf(f, "%s %s\n", STUDIO_BUILD, state);
+    std::fclose(f);
+}
+
+bool gpuFailedBefore(android_app* a) {
+    std::FILE* f = std::fopen(gpuFlagPath(a).c_str(), "r");
+    if (!f) return false;
+    char build[64] = {}, state[32] = {};
+    const int n = std::fscanf(f, "%63s %31s", build, state);
+    std::fclose(f);
+    return n == 2 && std::strcmp(build, STUDIO_BUILD) == 0 && std::strcmp(state, "ok") != 0;
+}
+
+void useCpu(android_app* a, State& s) {
+    if (s.gpu) {
+        s.gpu->release();
+        s.gpu.reset();
+    }
+    s.egl.stop();
+    s.session.setGpu(false);
+    s.overlay.clear();
+    s.overlay.shrink_to_fit();
+    if (a->window) ANativeWindow_setBuffersGeometry(a->window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+    s.redraw = true;
+}
+
+/** Liga a GPU se ela passar o teste; devolve a linha a mostrar ao abrir. */
+std::string startGpu(android_app* a, State& s) {
+    if (gpuFailedBefore(a)) return "CPU (a GPU falhou antes)";
+    writeGpuFlag(a, "arranque");
+    std::string line = "CPU (GPU sem OpenGL ES 3)";
+    if (s.egl.start()) {
+        const std::string name = gpu::Egl::name();
+        auto r = std::make_unique<gpu::Renderer>();
+        if (r->init(s.egl.msaa())) {
+            line = "GPU " + std::to_string(r->samples()) + "x · " + name;
+            s.gpu = std::move(r);
+            s.session.setGpu(true);
+        } else {
+            line = "CPU (" + name + " não passou no teste)";
+            r->release();
+        }
+    }
+    if (!s.gpu) {
+        s.egl.stop();
+        writeGpuFlag(a, "ok");  // não caiu: apenas não serve
+    }
+    return line;
+}
+
+/** Desenha um ecrã com a GPU; se ela falhar passa-se para a CPU. */
+void presentGpu(android_app* a, State& s, int w, int h) {
+    if (!s.egl.attached()) return;
+    const canvas::Rect changed = s.session.render();
+    const bool state = s.session.frame() != s.shownFrame || s.session.playing() != s.shownPlaying;
+    if (!s.redraw && !state && changed.empty()) return;
+    const size_t bytes = static_cast<size_t>(w) * h * 4;
+    const bool edited = !s.session.strokeActive() && s.session.revision() != s.uiRevision;
+    if (s.redraw || state || edited || s.uiStale || s.overlay.size() != bytes) {
+        s.overlay.assign(bytes, 0);
+        s.ui.draw(s.overlay.data(), w * 4, s.session);
+        s.gpu->setUi(s.overlay.data(), w, h);
+        s.uiRevision = s.session.revision();
+        s.uiStale = false;
+    }
+    s.gpu->draw(s.session, 0, true);
+    if (gpu::Renderer::failed() || !s.egl.swap()) {
+        __android_log_print(ANDROID_LOG_ERROR, "studio", "a GPU falhou: passa-se para a CPU");
+        if (s.gpuFrames < 3) writeGpuFlag(a, "falhou");  // nem chegou a funcionar: nesta versão não se volta a tentar
+        useCpu(a, s);
+        s.ui.announce("A GPU falhou: a usar a CPU", nowMs(), 6000);
+        return;
+    }
+    if (++s.gpuFrames == 3) writeGpuFlag(a, "ok");
+    s.redraw = false;
+    s.shownFrame = s.session.frame();
+    s.shownPlaying = s.session.playing();
+}
+
 void present(android_app* a, State& s) {
     if (!a->window || !s.session.isOpen()) return;
     const int w = ANativeWindow_getWidth(a->window), h = ANativeWindow_getHeight(a->window);
@@ -99,6 +196,10 @@ void present(android_app* a, State& s) {
         s.ui.layout(w, h);
         s.ui.fit(s.session);
         s.redraw = true;
+    }
+    if (s.gpu) {
+        presentGpu(a, s, w, h);
+        return;
     }
     const canvas::Rect changed = s.session.render();
     const bool state = s.session.frame() != s.shownFrame || s.session.playing() != s.shownPlaying;
@@ -179,8 +280,12 @@ void onCommand(android_app* a, int32_t cmd) {
     State& s = *static_cast<State*>(a->userData);
     switch (cmd) {
         case APP_CMD_INIT_WINDOW:
-            ANativeWindow_setBuffersGeometry(a->window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+            if (s.gpu && !s.egl.attach(a->window)) useCpu(a, s);
+            if (!s.gpu) ANativeWindow_setBuffersGeometry(a->window, 0, 0, WINDOW_FORMAT_RGBA_8888);
             s.redraw = true;
+            break;
+        case APP_CMD_TERM_WINDOW:
+            if (s.gpu) s.egl.detach();
             break;
         case APP_CMD_WINDOW_RESIZED:
         case APP_CMD_WINDOW_REDRAW_NEEDED:
@@ -190,6 +295,7 @@ void onCommand(android_app* a, int32_t cmd) {
             break;
         case APP_CMD_PAUSE:
         case APP_CMD_SAVE_STATE:
+            if (s.gpu && s.gpuFrames > 0) writeGpuFlag(a, "ok");
             savePrefs(a, s);
             s.session.pointer(app::Cancel, 0, 0, 0, 0, nowMs());
             s.fingers = 0;
@@ -215,9 +321,9 @@ void android_main(android_app* a) {
         __android_log_print(ANDROID_LOG_ERROR, "studio", "sem ficheiro de letras");
     loadPrefs(a, s);
     openProject(a, s);
-    const std::string gpu = gpu::describe(gpu::query());
-    __android_log_print(ANDROID_LOG_INFO, "animstudio", "GPU: %s", gpu.c_str());
-    s.ui.announce("Versão C++ " STUDIO_BUILD " · " + gpu, nowMs(), 15000);
+    const std::string mode = startGpu(a, s);
+    __android_log_print(ANDROID_LOG_INFO, "animstudio", "%s", mode.c_str());
+    s.ui.announce("Versão C++ " STUDIO_BUILD " · " + mode, nowMs(), 15000);
 
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)
@@ -237,4 +343,9 @@ void android_main(android_app* a) {
         else s.redraw = false;
     }
     s.session.close();
+    if (s.gpu) {
+        s.gpu->release();
+        s.gpu.reset();
+    }
+    s.egl.stop();
 }
