@@ -114,6 +114,16 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> img(static_cast<size_t>(W) * H * 4, 0);
         U.draw(img.data(), W * 4, S);
         CHECK(tap(U, S, Btn::Frame, 1, 2) && S.frame() == 2);  // comprimido, continua a escolher-se o frame certo
+        {  // comprimida: a meio é fina e fica sobre a divisão; no último frame assenta a seguir, sem o tapar nem invadir os botões
+            const ui::Box mid_ = U.boxOf(S, Btn::Hold), cur = U.boxOf(S, Btn::Frame, 1, S.holdEnd());
+            CHECK(std::fabs(mid_.x + mid_.w / 2 - (cur.x + cur.w)) <= 4);
+            CHECK(tap(U, S, Btn::Frame, 1, length - 1) && S.frame() == length - 1);
+            const ui::Box g = U.boxOf(S, Btn::Hold), last = U.boxOf(S, Btn::Frame, 1, length - 1), cam = U.boxOf(S, Btn::Camera);
+            CHECK(g.x + g.w / 2 >= last.x + last.w);
+            CHECK(g.x + g.w / 2 + 10 <= cam.x);
+            U.draw(img.data(), W * 4, S);
+            S.setFrame(frame);
+        }
         U.frameWidth = ui::Ui::kCellDefault;
         for (int i = 0; i < 4; ++i) CHECK(S.undo());
         CHECK(S.length() == 1);
