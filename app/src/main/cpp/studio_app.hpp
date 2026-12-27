@@ -19,6 +19,7 @@
 
 #include "studio_dedit.hpp"
 #include "studio_derase.hpp"
+#include "studio_snap.hpp"
 #include "studio_dfill.hpp"
 #include "studio_dpaint.hpp"
 #include "studio_dthumb.hpp"
@@ -49,6 +50,7 @@ public:
     std::string eraserBrush;  // a borracha tem o seu próprio pincel; vazio = traço contínuo
     float eraserOpacity = 1.f, eraserTaper = 0.6f, eraserHardness = 1.f;
     float stabilizer = 0.25f; // corda: a ponta segue o dedo puxada por 40 px * valor (tira o tremor)
+    bool snapShapes = true;   // segurar no fim do traço vira a forma que parece ser (studio_snap.hpp)
     float smoothing = 0.4f;   // alisamento dos pontos, igual durante o desenho e no fim
     bool onion = true;        // frames vizinhos transparentes (nunca durante a reprodução nem na exportação)
     int onionBefore = 1, onionAfter = 1;  // 0 a 3 de cada lado
@@ -289,6 +291,7 @@ public:
         const gesture::Result r = rec_.tick(tMs);
         if (r.action == gesture::Undo) undo();
         else if (r.action == gesture::Redo) redo();
+        holdStill(tMs);
         if (playing_) {
             const int n = length();
             const int64_t f = playStartFrame_ + (tMs - playStartMs_) * fps_ / 1000;
@@ -513,7 +516,11 @@ private:
         if (strokeActive_ && id == strokeId_) {
             float cx, cy;
             screenToSheet(x, y, &cx, &cy);
-            if (tool == Tool::Pen || tool == Tool::Eraser) follow(x, y, p, t);
+            if ((tool == Tool::Pen || tool == Tool::Eraser) && snapped_.kind) pullShape(x, y);
+            else if (tool == Tool::Pen || tool == Tool::Eraser) {
+                if (std::hypot(x - restX_, y - restY_) > kRestPx) { restX_ = x; restY_ = y; restT_ = t; restTried_ = false; }
+                follow(x, y, p, t);
+            }
             else if (tool == Tool::EraseStroke) { path_.push_back(cx); path_.push_back(cy); }
             else if (tool == Tool::Bucket) bucketMoved_ = bucketMoved_ || std::hypot(x - downX_, y - downY_) > 12.f;
         }
@@ -528,7 +535,7 @@ private:
         if (strokeActive_ && id == strokeId_ && !ignoreSingle_) {
             float cx, cy;
             screenToSheet(x, y, &cx, &cy);
-            if (tool == Tool::Pen || tool == Tool::Eraser) {
+            if ((tool == Tool::Pen || tool == Tool::Eraser) && !snapped_.kind) {
                 follow(x, y, p, t);
                 // a corda junta-se ao dedo por uma curva
                 const std::vector<float> tail = ink::rope::finish(rope_, x, y, ropePx());
@@ -575,12 +582,66 @@ private:
             base_ = P_->doc.drawings[drawing_].strokes.size();
             livePatched_ = false;
             raw_.clear();
+            snapped_ = snap::Shape{};
+            restX_ = x; restY_ = y; restT_ = t; restTried_ = false;
             ink::rope::start(rope_, x, y);
             addScreenPoint(x, y, p, t);
         } else if (tool == Tool::EraseStroke) {
             path_.clear();
             path_.push_back(cx); path_.push_back(cy);
         }
+    }
+
+    // ---------- desenhar e segurar ----------
+    static constexpr float kRestPx = 10.f, kPullPx = 8.f;
+    static constexpr int64_t kRestMs = 550;
+
+    /** Com a caneta parada no fim do traço, troca-o pela forma que parece ser. */
+    void holdStill(int64_t t) {
+        if (!snapShapes || !strokeActive_ || tool != Tool::Pen || snapped_.kind || restTried_ || ptrs_.size() != 1 || t - restT_ < kRestMs) return;
+        restTried_ = true;
+        const catalog::Preset* p = library::preset(brush.c_str());
+        if (p && tip::physical(p->tip)) return;  // numa nuvem ou num fogo, parar é só parar
+        std::vector<snap::V> hand;
+        float walked = 0.f;
+        for (size_t i = 0; i + 3 < raw_.size(); i += 4) {
+            hand.push_back({raw_[i], raw_[i + 1]});
+            if (i) walked += std::hypot(raw_[i] - raw_[i - 4], raw_[i + 1] - raw_[i - 3]);
+        }
+        if (walked * view_.scale < 60.f) return;  // um ponto ou um risquinho
+        snapped_ = snap::recognize(hand);
+        if (!snapped_.kind) return;
+        // a mesma força do princípio ao fim: a do meio do traço da mão
+        std::vector<float> force;
+        for (size_t i = 2; i < raw_.size(); i += 4) force.push_back(raw_[i]);
+        std::nth_element(force.begin(), force.begin() + static_cast<std::ptrdiff_t>(force.size() / 2), force.end());
+        snapForce_ = force[force.size() / 2];
+        snapMs_ = std::max(200.f, raw_[raw_.size() - 1] - static_cast<float>(kRestMs));
+        const Ptr& at = ptrs_.begin()->second;
+        restX_ = at.x; restY_ = at.y;
+        if (snapped_.closed()) cur_.taper = 0.f;  // o princípio e o fim juntam-se
+        setShape(snapped_.outline);
+    }
+    /** A arrastar sem levantar, a reta e o arco seguem o dedo pela ponta; as outras rodam e crescem à volta do centro. */
+    void pullShape(float x, float y) {
+        const float dx = x - restX_, dy = y - restY_, d = std::hypot(dx, dy);
+        const float k = d > kPullPx ? 1.f - kPullPx / d : 0.f;  // a folga: o tremor não mexe na forma
+        float ax, ay, bx, by;
+        screenToSheet(restX_, restY_, &ax, &ay);
+        screenToSheet(restX_ + dx * k, restY_ + dy * k, &bx, &by);
+        const snap::V from = snapped_.closed() ? snap::V{ax, ay} : snapped_.outline.back();
+        setShape(snap::pulled(snapped_, from, from + snap::V{bx - ax, by - ay}));
+    }
+    void setShape(const std::vector<snap::V>& line) {
+        float total = 0.f, at = 0.f;
+        for (size_t i = 1; i < line.size(); ++i) total += snap::len(line[i] - line[i - 1]);
+        raw_.clear();
+        for (size_t i = 0; i < line.size(); ++i) {  // sempre à mesma velocidade
+            if (i) at += snap::len(line[i] - line[i - 1]);
+            const float ms = snapMs_ * at / std::max(1e-6f, total);
+            for (const float v : {line[i].x, line[i].y, snapForce_, ms}) raw_.push_back(v);
+        }
+        liveDirty_ = true;
     }
 
     float ropePx() const { return std::max(0.f, std::min(1.f, stabilizer)) * 40.f; }
@@ -633,7 +694,7 @@ private:
      */
     void buildPoints() {
         const float a = std::max(0.f, std::min(1.f, smoothing));
-        const int radius = static_cast<int>(std::lround(a * 4.f));
+        const int radius = snapped_.kind ? 0 : static_cast<int>(std::lround(a * 4.f));  // uma forma já vem lisa, e os cantos ficam
         const std::vector<float> s = radius > 0 && raw_.size() >= 12 ? smooth::movingAverage(raw_, radius) : raw_;
         cur_.pts.resize(s.size() / 4);
         for (size_t i = 0; i < cur_.pts.size(); ++i) {
@@ -809,6 +870,10 @@ private:
 
     bool gpu_ = false, liveOn_ = false;
     dpaint::Item live_;
+    snap::Shape snapped_;  // a forma em que o traço em curso se tornou (kind = 0: ainda é o da mão)
+    float restX_ = 0, restY_ = 0, snapForce_ = 1, snapMs_ = 0;  // onde a caneta parou
+    int64_t restT_ = 0;
+    bool restTried_ = false;
     uint64_t projectSerial_ = 0, liveSerial_ = 0, liveStroke_ = 0, revision_ = 0, paintedRevision_ = 0, paintedOnion_ = 0;
     int paintedFrame_ = -1;
     std::map<int64_t, uint32_t> rewrites_;

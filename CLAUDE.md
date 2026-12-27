@@ -68,6 +68,8 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   desenhos de nuvem ou de fogo: quer a física (luz, sombra, calor). As imagens que ele manda são para estudar, nunca para copiar.
 - Biblioteca na app: tocar no pincel já escolhido abre o tamanho; o botão com o nome abre a biblioteca, ao centro, com Todos,
   Recentes, Personalizados e pesquisa. O dono achou grande o painel maior do que este: não aumentar.
+- `studio_snap.hpp`: desenhar e segurar (550 ms parado) vira reta, arco, círculo, elipse, triângulo, quadrilátero ou retângulo;
+  arrastar sem levantar ajusta. Só com a caneta, e não nos pincéis com física. Um rabisco ou uma letra ficam como estão.
 - `studio_brushlist.hpp`: pesquisa sem acentos, usados há pouco e guardados (pincel com tamanho e opacidade), gravados em
   `pinceis.txt`. O teclado da pesquisa é desenhado pela app: o do sistema, sem Java, não é de fiar.
 - Teste da GPU no computador (não está no Gradle porque precisa de EGL), a partir de `app/src/main/cpp`:

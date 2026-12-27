@@ -283,6 +283,65 @@ int main() {
         k.close();
         ::unlink(p.c_str());
     }
+    {  // desenhar e segurar: o círculo da mão fica certo, arrastar muda-o, levantar grava-o; sem parar nada muda
+        const std::string p = tmp("snap");
+        app::Session k;
+        CHECK(k.create(p, 400, 300, 12));
+        k.setViewport(800, 600);
+        k.setView(Xform{2.f, 0.f, 0.f, 0.f});
+        k.tool = app::Tool::Pen;
+        k.brush = "";
+        auto strokes = [&]() -> std::vector<pdoc::Stroke>& {
+            auto* P = k.project();
+            return P->doc.drawings[P->doc.layers[static_cast<size_t>(k.layer())].frames[static_cast<size_t>(k.frame())]].strokes;
+        };
+        int64_t t = 1000;
+        float x = 0, y = 0;
+        auto circle = [&] {
+            for (int i = 0; i <= 60; ++i) {
+                const float a = 6.2f * i / 60;
+                x = 400 + 200 * std::cos(a) + 5 * std::sin(i * 0.4f); y = 300 + 190 * std::sin(a);
+                k.pointer(i ? app::Move : app::Down, 1, x, y, 0.7f, t += 10);
+                k.tick(t);
+            }
+        };
+        auto spread = [&](const pdoc::Stroke& s) {
+            float lo = 1e9f, hi = 0;
+            for (const auto& q : s.pts) { const float r = std::hypot(q.x - 200.f, q.y - 150.f); lo = std::min(lo, r); hi = std::max(hi, r); }
+            return std::pair<float, float>{lo, hi};
+        };
+        circle();
+        k.pointer(app::Up, 1, x, y, 0.7f, t += 10);
+        CHECK(strokes().size() == 1);
+        k.undo();
+        t += 1000;
+        circle();
+        k.pointer(app::Move, 1, x + 2, y - 1, 0.7f, t += 300);
+        k.tick(t);
+        CHECK(!k.render().empty());
+        k.tick(t += 400);  // parado, sem mais toques do sistema
+        CHECK(!k.render().empty());
+        k.pointer(app::Up, 1, x + 2, y - 1, 0.7f, t += 10);
+        CHECK(strokes().size() == 1);
+        const auto [lo, hi] = spread(strokes().back());
+        CHECK(hi - lo < 4.f && lo > 92.f && hi < 102.f && strokes().back().taper == 0.f);
+        k.undo();
+        t += 1000;
+        circle();
+        k.tick(t += 600);
+        for (int i = 1; i <= 20; ++i) k.pointer(app::Move, 1, x + 5.f * i, y, 0.7f, t += 10);
+        k.pointer(app::Up, 1, x + 100, y, 0.7f, t += 10);
+        CHECK(spread(strokes().back()).first > 130.f);  // cresceu com o dedo
+        k.undo();
+        t += 1000;
+        k.snapShapes = false;
+        circle();
+        k.tick(t += 2000);
+        k.pointer(app::Up, 1, x, y, 0.7f, t += 10);
+        CHECK(strokes().back().taper > 0.f);
+        k.close();
+        ::unlink(p.c_str());
+    }
     if (fails) { std::printf("%d falhas\n", fails); return 1; }
     std::printf("studio_app_test OK\n");
     return 0;
