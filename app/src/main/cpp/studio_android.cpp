@@ -495,6 +495,7 @@ void android_main(android_app* a) {
     s.keyboard.start(a->activity, a->looper);
     s.gallery.start(a->activity);
     s.ui.photos = &s.gallery;
+    s.desk->home().photos = &s.gallery;
     gallery::Receiver::tidy(a->activity->internalDataPath, {});
     s.outbox.start(a->activity, &s.gallery);
     s.desk->device = &s.outbox;
@@ -544,6 +545,7 @@ void android_main(android_app* a) {
     s.ui.stopImport(s.session);
     s.desk->stopExport();
     s.ui.photos = nullptr;
+    s.desk->home().photos = nullptr;
     s.gallery.stop();
     s.keyboard.stop();
     s.desk->pause(nowMs());

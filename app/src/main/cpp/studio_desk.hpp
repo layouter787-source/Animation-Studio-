@@ -43,6 +43,7 @@ public:
         if (atHome()) {
             if (covers_.finished()) { home_.recover(); redraw = true; }
             redraw = home_.tick(t) || redraw;
+            if (media::Finder::Open open = home_.takeSeek()) { receive(std::move(open), t); redraw = true; }
             redraw = serve(t) || redraw;
             return redraw;
         }

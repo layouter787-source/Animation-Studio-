@@ -1,0 +1,186 @@
+// A galeria do telemóvel num painel pequeno: escolher imagens ou um vídeo, e a ajuda para um ZIP. A mesma dentro de um projeto e na lista
+// deles; quem a mostra diz onde fica e o que se faz com o que se escolheu.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "studio_font.hpp"
+#include "studio_media.hpp"
+#include "studio_painter.hpp"
+
+namespace studio::album {
+
+using ui::Box;
+using ui::Painter;
+namespace theme = ui::theme;
+
+enum class Part : int { Area, Ask, Done, Zip, Pick };
+
+class Album {
+public:
+    Album(const float& density, const font::Font& letters) : density_(density), font_(letters) {}
+    std::vector<media::Loader::Want> chosen;  // as imagens escolhidas, por ordem
+
+    /** O painel, ao centro do espaço dado; [help]: o da ajuda do ZIP. */
+    Box sheet(float x, float y, float w, float h, bool help) const {
+        const float mine = std::min(w - dp(12), dp(244)), tall = help ? dp(142) : std::min(h - dp(12), dp(184));
+        return Box{std::round(x + (w - mine) * 0.5f), std::round(y + (h - tall) * 0.5f), mine, tall};
+    }
+    Box filesBox(const Box& M) const { return Box{M.x + (M.w - dp(140)) * 0.5f, M.y + M.h - dp(38), dp(140), dp(30)}; }
+
+    void open(media::Source* from) {
+        scroll_ = 0.f;
+        chosen.clear();
+        allowed_ = from->allowed();
+        if (allowed_) from->refresh(); else from->ask();
+    }
+    /** true = é preciso voltar a desenhar. */
+    bool tick(media::Source* from) {
+        if (!from) return false;
+        const bool news = from->news();
+        if (allowed_ || !from->allowed()) return news;
+        allowed_ = true;  // acabou de autorizar
+        from->refresh();
+        return true;
+    }
+    /** Um toque na amostra [i]: escolhe (ou larga) uma imagem. true = é um vídeo, que se importa sozinho. */
+    bool tap(media::Source* from, int i, media::Entry* film) {
+        const media::List all = from->list();
+        if (!all || i < 0 || i >= static_cast<int>(all->size())) return false;
+        const media::Entry& e = (*all)[static_cast<size_t>(i)];
+        if (e.ms >= 0) { *film = e; return true; }
+        const auto at = place(e.id);
+        if (at != chosen.end()) chosen.erase(at); else chosen.push_back({e.id, 1});
+        return false;
+    }
+    void pan(media::Source* from, const Box& M, float dy) {
+        const Box a = area(M);
+        const media::List all = from ? from->list() : nullptr;
+        const int rows = all ? (static_cast<int>(all->size()) + kCols - 1) / kCols : 0;
+        scroll_ = std::max(0.f, std::min(scroll_ + dy, std::max(0.f, static_cast<float>(rows) * a.w / kCols - a.h)));
+    }
+    /** O que se pode tocar: add(caixa, parte, amostra). */
+    template <class Add> void zones(media::Source* from, const Box& M, const Add& add) const {
+        if (!from || !from->allowed()) { add(askBox(M), Part::Ask, -1); return; }
+        const media::List all = from->list();
+        const Box a = area(M);
+        add(a, Part::Area, -1);
+        for (int i = 0; all && i < static_cast<int>(all->size()); ++i) {
+            const Box b = seen(box(M, i), a);
+            if (b.y > a.y + a.h) break;
+            if (b.h > 0) add(b, Part::Pick, i);
+        }
+        if (!chosen.empty()) add(doneBox(M), Part::Done, -1);
+        add(zipBox(M), Part::Zip, -1);
+    }
+
+    void draw(media::Source* from, Painter& g, const Box& M) const {
+        g.text(font_, "Galeria", M.x + dp(14), M.y + dp(27), dp(14), theme::kInk);
+        if (!from || !from->allowed()) {
+            middle(g, "Para importar, a app precisa de ver", Box{M.x, M.y + M.h * 0.30f, M.w, dp(22)}, dp(13.5f), theme::kInk);
+            middle(g, "as imagens e os vídeos do telemóvel.", Box{M.x, M.y + M.h * 0.30f + dp(22), M.w, dp(22)}, dp(13.5f), theme::kInk);
+            g.rrect(askBox(M), dp(10), theme::kBlue);
+            middle(g, "Autorizar", askBox(M), dp(14), theme::kWhite);
+            return;
+        }
+        const media::List all = from->list();
+        const Box a = area(M);
+        if (!all || all->empty()) { middle(g, all ? "Não há imagens nem vídeos" : "A procurar", a, dp(13.5f), theme::kInk); return; }
+        if (!chosen.empty()) {
+            const Box b = doneBox(M);
+            g.rrect(b, dp(10), theme::kBlue);
+            middle(g, chosen.size() == 1 ? "Importar" : "Importar " + std::to_string(chosen.size()), b, dp(13.5f), theme::kWhite);
+        }
+        g.rrect(zipBox(M), dp(10), theme::kCell);
+        middle(g, "ZIP", zipBox(M), dp(12.5f), theme::kInk);
+        g.clip(a);
+        for (int i = 0; i < static_cast<int>(all->size()); ++i) {
+            const Box b = box(M, i);
+            if (b.y > a.y + a.h) break;
+            if (seen(b, a).h <= 0) continue;
+            const int64_t id = (*all)[static_cast<size_t>(i)].id;
+            const std::shared_ptr<const media::Thumb> t = from->thumb(id);
+            if (t && t->w > 0) g.cover(t->rgba, t->w, t->h, b, dp(6)); else g.rrect(b, dp(6), theme::kCell);
+            if (const int64_t ms = (*all)[static_cast<size_t>(i)].ms; ms >= 0) {  // um vídeo diz quanto dura
+                const int64_t s = (ms + 500) / 1000;
+                const std::string time = std::to_string(s / 60) + (s % 60 < 10 ? ":0" : ":") + std::to_string(s % 60);
+                const float wide = font_.width(time, dp(10)) + dp(8);
+                const Box tag{b.x + b.w - wide - dp(3), b.y + b.h - dp(18), wide, dp(15)};
+                g.rrect(tag, dp(5), 0xC01B1E24u);
+                middle(g, time, tag, dp(10), theme::kWhite);
+                continue;
+            }
+            const auto at = place(id);
+            if (at == chosen.end()) continue;
+            g.border(b, dp(6), dp(3), theme::kBlue);
+            const std::string n = std::to_string(at - chosen.begin() + 1);  // a ordem em que entram
+            const Box dot{b.x + b.w - dp(8) - std::max(dp(20), font_.width(n, dp(11)) + dp(10)) + dp(4), b.y + dp(4), std::max(dp(20), font_.width(n, dp(11)) + dp(10)), dp(20)};
+            g.rrect(dot, dp(10), theme::kBlue);
+            middle(g, n, dot, dp(11), theme::kWhite);
+        }
+        g.unclip();
+    }
+    void drawHelp(Painter& g, const Box& M) const {
+        const char* const lines[] = {"Uma sequência importa-se num ZIP.", "Escolhe o ZIP nos ficheiros,", "toca em Partilhar ou Abrir com", "e depois em Animation Studio."};
+        for (int i = 0; i < 4; ++i) middle(g, lines[i], Box{M.x, M.y + dp(10) + static_cast<float>(i) * dp(19), M.w, dp(19)}, dp(12.5f), theme::kInk);
+        g.rrect(filesBox(M), dp(10), theme::kBlue);
+        middle(g, "Abrir os ficheiros", filesBox(M), dp(13), theme::kWhite);
+    }
+
+private:
+    static constexpr int kCols = 5;
+
+    float dp(float v) const { return v * density_; }
+    static Box seen(const Box& b, const Box& c) {
+        const float y0 = std::max(b.y, c.y), y1 = std::min(b.y + b.h, c.y + c.h);
+        return Box{b.x, y0, b.w, std::max(0.f, y1 - y0)};
+    }
+    std::vector<media::Loader::Want>::const_iterator place(int64_t id) const {
+        return std::find_if(chosen.begin(), chosen.end(), [id](const media::Loader::Want& w) { return w.id == id; });
+    }
+    Box area(const Box& M) const { return Box{M.x + dp(8), M.y + dp(40), M.w - dp(16), M.h - dp(48)}; }
+    Box box(const Box& M, int i) const {
+        const Box a = area(M);
+        const float side = a.w / kCols;
+        return Box{a.x + static_cast<float>(i % kCols) * side + dp(2), a.y + static_cast<float>(i / kCols) * side - scroll_ + dp(2), side - dp(4), side - dp(4)};
+    }
+    Box askBox(const Box& M) const { return Box{M.x + (M.w - dp(104)) * 0.5f, M.y + M.h * 0.62f, dp(104), dp(30)}; }
+    Box doneBox(const Box& M) const { return Box{M.x + M.w - dp(8 + 90), M.y + dp(7), dp(90), dp(28)}; }
+    Box zipBox(const Box& M) const { return Box{M.x + M.w - dp(8 + 90 + 6 + 46), M.y + dp(7), dp(46), dp(28)}; }
+    void middle(Painter& g, const std::string& text, const Box& b, float size, uint32_t color) const {
+        g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
+    }
+
+    const float& density_;
+    const font::Font& font_;
+    float scroll_ = 0.f;
+    bool allowed_ = false;
+};
+
+/** As imagens escolhidas na galeria como uma sequência, uma por frame, pela ordem em que se tocaram. */
+class Picked : public media::Reel {
+public:
+    static std::shared_ptr<media::Reel> open(media::Source* from, std::vector<media::Loader::Want> what) {
+        auto r = std::make_shared<Picked>();
+        r->from_ = from;
+        r->what_ = std::move(what);
+        r->count = r->what_.size();
+        if (const media::List all = from->list())
+            for (const media::Entry& e : *all) if (!r->what_.empty() && e.id == r->what_[0].id) r->name = e.name.substr(0, e.name.rfind('.'));
+        // o tamanho é o da primeira que se consegue abrir
+        for (size_t i = 0; i < std::min<size_t>(r->count, 3) && r->w < 1; ++i)
+            if (media::Loaded l; r->load(i, &l)) { r->w = l.w; r->h = l.h; }
+        return r->w > 0 ? r : nullptr;
+    }
+    bool load(size_t i, media::Loaded* out) override { return i < what_.size() && from_->read(what_[i].id, &out->file) && out->open(); }
+
+private:
+    media::Source* from_ = nullptr;
+    std::vector<media::Loader::Want> what_;
+};
+
+}  // namespace studio::album

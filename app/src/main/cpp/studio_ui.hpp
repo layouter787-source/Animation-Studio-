@@ -15,6 +15,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "studio_album.hpp"
 #include "studio_app.hpp"
 #include "studio_painter.hpp"
 #include "studio_typing.hpp"
@@ -329,13 +330,11 @@ private:
     bool stop_ = false, share_ = false, outOk_ = false;
     int outDone_ = 0, outTotal_ = 0;
     std::string outText_;
-    std::vector<media::Loader::Want> chosen_;  // o que se escolheu, por ordem
+    album::Album album_{density, font_};  // a galeria
     std::shared_ptr<media::Reel> film_;        // o vídeo ou ZIP de que se está a perguntar o destino
     media::Finder::Open seek_;
     std::string layerName_;                    // a camada nova onde entra o que se importa; vazio = na camada atual
     bool reading_ = false, wantsProject_ = false;
-    float photoScroll_ = 0.f;
-    bool allowed_ = false;
     int unread_ = 0;
     struct Zone { Box box; Hit hit; };
     struct Layout {
@@ -624,7 +623,8 @@ private:
         }
         if (popup_ == Popup::Photos) {  // pequeno, ao centro
             const float tall = h_ - insetTop_ - insetBottom_;
-            w = loader_.active() ? dp(190) : std::min(w_ - dp(12), dp(244)); h = loader_.active() ? dp(98) : std::min(tall - dp(12), dp(184));
+            if (!loader_.active()) return album_.sheet(0, insetTop_, static_cast<float>(w_), tall, false);
+            w = dp(190); h = dp(98);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Library) {
@@ -683,7 +683,7 @@ private:
             case Btn::Wheel: pick(S, arrange(S), x, y); break;
             case Btn::Category: case Btn::BrushItem: case Btn::MyBrush: case Btn::KeepBrush: case Btn::ForgetBrush: case Btn::Blank: case Btn::Photo:
                 if (popup_ == Popup::Library) scrollLibrary(S, down_.b == Btn::Category, ly_ - y);
-                if (popup_ == Popup::Photos) scrollPhotos(S, ly_ - y);
+                if (popup_ == Popup::Photos) album_.pan(photos, popupBox(arrange(S)), ly_ - y);
                 if (popup_ == Popup::Colors) scrollPalettes(ly_ - y);
                 break;
             case Btn::Item: case Btn::MyColor: case Btn::KeepColor:
@@ -767,7 +767,7 @@ private:
             case Btn::PhotoDone:
                 if (!S.project()->doc.layers[static_cast<size_t>(S.layer())].visible) { say("Escolhe uma camada que se veja", t); break; }
                 S.beginImages();
-                loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, chosen_);
+                loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, album_.chosen);
                 break;
             case Btn::Lasso:
                 S.tool = app::Tool::Lasso;
@@ -983,68 +983,33 @@ private:
 
     // ---------- imagens do telemóvel ----------
 
-    static constexpr int kPhotoCols = 5;
-    Box photoArea(const Box& M) const { return Box{M.x + dp(8), M.y + dp(40), M.w - dp(16), M.h - dp(48)}; }
-    Box photoBox(const Box& M, int i) const {
-        const Box a = photoArea(M);
-        const float side = a.w / kPhotoCols;
-        return Box{a.x + static_cast<float>(i % kPhotoCols) * side + dp(2), a.y + static_cast<float>(i / kPhotoCols) * side - photoScroll_ + dp(2), side - dp(4), side - dp(4)};
-    }
-    Box photoAsk(const Box& M) const { return Box{M.x + (M.w - dp(104)) * 0.5f, loader_.active() ? M.y + dp(58) : M.y + M.h * 0.62f, dp(104), dp(30)}; }
-    Box photoDone(const Box& M) const { return Box{M.x + M.w - dp(8 + 90), M.y + dp(7), dp(90), dp(28)}; }
-    Box zipHelp(const Box& M) const { return Box{M.x + M.w - dp(8 + 90 + 6 + 46), M.y + dp(7), dp(46), dp(28)}; }
-    Box zipFiles(const Box& M) const { return Box{M.x + (M.w - dp(140)) * 0.5f, M.y + M.h - dp(38), dp(140), dp(30)}; }
+    Box stopImportBox(const Box& M) const { return Box{M.x + (M.w - dp(104)) * 0.5f, M.y + dp(58), dp(104), dp(30)}; }
+    Box zipFiles(const Box& M) const { return album_.filesBox(M); }
     Box filmButton(const Box& M, int i) const {
         const float w = (M.w - dp(24)) * 0.5f;
         return Box{M.x + dp(8) + static_cast<float>(i) * (w + dp(8)), M.y + M.h - dp(38), w, dp(30)};
     }
 
     template <class Add> void photoZones(const Box& M, Add& add) const {
-        if (loader_.active()) { add(photoAsk(M), Btn::PhotoStop); return; }  // está a importar: só se pode parar
-        if (!photos || !photos->allowed()) { add(photoAsk(M), Btn::PhotoAsk); return; }
-        const media::List all = photos->list();
-        const Box a = photoArea(M);
-        add(a, Btn::Blank);
-        for (int i = 0; all && i < static_cast<int>(all->size()); ++i) {
-            const Box b = inside(photoBox(M, i), a);
-            if (b.y > a.y + a.h) break;
-            if (b.h > 0) add(b, Btn::Photo, -1, i);
-        }
-        if (!chosen_.empty()) add(photoDone(M), Btn::PhotoDone);
-        add(zipHelp(M), Btn::ZipHelp);
+        if (loader_.active()) { add(stopImportBox(M), Btn::PhotoStop); return; }  // está a importar: só se pode parar
+        constexpr Btn as[] = {Btn::Blank, Btn::PhotoAsk, Btn::PhotoDone, Btn::ZipHelp, Btn::Photo};
+        album_.zones(photos, M, [&](const Box& b, album::Part p, int i) { add(b, as[static_cast<int>(p)], -1, i); });
     }
     void openPhotos(app::Session& S, int64_t t) {
         if (!photos) { say("Só no telemóvel", t); return; }
         S.unpick();
         popup_ = Popup::Photos;
-        photoScroll_ = 0.f;
-        chosen_.clear();
         layerName_.clear();
-        allowed_ = photos->allowed();
-        if (allowed_) photos->refresh(); else photos->ask();
+        album_.open(photos);
     }
     void tapPhoto(app::Session& S, int i) {
-        const media::List all = photos->list();
-        if (!all || i < 0 || i >= static_cast<int>(all->size())) return;
-        const media::Entry& e = (*all)[static_cast<size_t>(i)];
-        if (e.ms >= 0) {  // um vídeo importa-se sozinho
+        if (media::Entry e; album_.tap(photos, i, &e)) {  // um vídeo importa-se sozinho
             seek_ = [from = photos, e] { return from->video(e); };
             reading(S);
-            return;
         }
-        const int64_t id = e.id;
-        const auto at = std::find_if(chosen_.begin(), chosen_.end(), [&](const media::Loader::Want& w) { return w.id == id; });
-        if (at != chosen_.end()) chosen_.erase(at); else chosen_.push_back({id, 1});
-    }
-    void scrollPhotos(const app::Session& S, float dy) {
-        const Box M = popupBox(arrange(S)), a = photoArea(M);
-        const media::List all = photos ? photos->list() : nullptr;
-        const int rows = all ? (static_cast<int>(all->size()) + kPhotoCols - 1) / kPhotoCols : 0;
-        photoScroll_ = std::max(0.f, std::min(photoScroll_ + dy, std::max(0.f, static_cast<float>(rows) * a.w / kPhotoCols - a.h)));
     }
     bool tickPhotos(app::Session& S, int64_t t) {
-        bool redraw = photos && photos->news();
-        if (photos && !allowed_ && photos->allowed()) { allowed_ = true; photos->refresh(); redraw = true; }  // acabou de autorizar
+        bool redraw = album_.tick(photos);
         media::Loaded one;
         for (int n = 0; n < 4 && loader_.active() && loader_.take(&one); ++n) {
             redraw = true;
@@ -1073,16 +1038,9 @@ private:
         loader_.stop();
         S.cancelImages();
         unread_ = 0;
-        chosen_.clear();
+        album_.chosen.clear();
         layerName_.clear();
         popup_ = Popup::None;
-    }
-    void drawZip(Painter& g, const Box& M) {
-        const char* const lines[] = {"Uma sequência importa-se num ZIP.", "Escolhe o ZIP nos ficheiros,", "toca em Partilhar ou Abrir com", "e depois em Animation Studio."};
-        for (int i = 0; i < 4; ++i) g.text(font_, lines[i], M.x + (M.w - font_.width(lines[i], dp(12.5f))) * 0.5f, M.y + dp(24) + static_cast<float>(i) * dp(19), dp(12.5f), theme::kInk);
-        const Box b = zipFiles(M);
-        g.rrect(b, dp(10), theme::kBlue);
-        g.text(font_, "Abrir os ficheiros", b.x + (b.w - font_.width("Abrir os ficheiros", dp(13))) * 0.5f, b.y + b.h * 0.5f + dp(4.7f), dp(13), theme::kWhite);
     }
     Box sideBox(const Box& M, int i) const {
         const float w = (M.w - dp(24)) * 0.5f;
@@ -1161,59 +1119,16 @@ private:
         auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
         };
-        if (!loader_.active()) g.text(font_, "Galeria", M.x + dp(14), M.y + dp(27), dp(14), theme::kInk);
         if (loader_.active()) {
             const Box bar{M.x + dp(20), M.y + dp(40), M.w - dp(40), dp(6)};
             middle("A importar " + std::to_string(std::min(loader_.taken() + 1, loader_.total())) + " de " + std::to_string(loader_.total()), Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(13.5f), theme::kInk);
             g.rrect(bar, dp(3), theme::kDark);
             g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(loader_.taken()) / static_cast<float>(loader_.total())), bar.h}, dp(3), theme::kBlue);
-            g.rrect(photoAsk(M), dp(10), theme::kCell);
-            middle("Parar", photoAsk(M), dp(14), theme::kInk);
+            g.rrect(stopImportBox(M), dp(10), theme::kCell);
+            middle("Parar", stopImportBox(M), dp(14), theme::kInk);
             return;
         }
-        if (!photos || !photos->allowed()) {
-            middle("Para importar, a app precisa de ver", Box{M.x, M.y + M.h * 0.30f, M.w, dp(22)}, dp(13.5f), theme::kInk);
-            middle("as imagens e os vídeos do telemóvel.", Box{M.x, M.y + M.h * 0.30f + dp(22), M.w, dp(22)}, dp(13.5f), theme::kInk);
-            g.rrect(photoAsk(M), dp(10), theme::kBlue);
-            middle("Autorizar", photoAsk(M), dp(14), theme::kWhite);
-            return;
-        }
-        const media::List all = photos->list();
-        const Box a = photoArea(M);
-        if (!all || all->empty()) { middle(all ? "Não há imagens nem vídeos" : "A procurar", a, dp(13.5f), theme::kInk); return; }
-        if (!chosen_.empty()) {
-            const Box b = photoDone(M);
-            g.rrect(b, dp(10), theme::kBlue);
-            middle(chosen_.size() == 1 ? "Importar" : "Importar " + std::to_string(chosen_.size()), b, dp(13.5f), theme::kWhite);
-        }
-        g.rrect(zipHelp(M), dp(10), theme::kCell);
-        middle("ZIP", zipHelp(M), dp(12.5f), theme::kInk);
-        g.clip(a);
-        for (int i = 0; i < static_cast<int>(all->size()); ++i) {
-            const Box b = photoBox(M, i);
-            if (b.y > a.y + a.h) break;
-            if (inside(b, a).h <= 0) continue;
-            const int64_t id = (*all)[static_cast<size_t>(i)].id;
-            const std::shared_ptr<const media::Thumb> t = photos->thumb(id);
-            if (t && t->w > 0) g.cover(t->rgba, t->w, t->h, b, dp(6)); else g.rrect(b, dp(6), theme::kCell);
-            if (const int64_t ms = (*all)[static_cast<size_t>(i)].ms; ms >= 0) {  // um vídeo diz quanto dura
-                const int64_t s = (ms + 500) / 1000;
-                const std::string time = std::to_string(s / 60) + (s % 60 < 10 ? ":0" : ":") + std::to_string(s % 60);
-                const float wide = font_.width(time, dp(10)) + dp(8);
-                const Box tag{b.x + b.w - wide - dp(3), b.y + b.h - dp(18), wide, dp(15)};
-                g.rrect(tag, dp(5), 0xC01B1E24u);
-                middle(time, tag, dp(10), theme::kWhite);
-                continue;
-            }
-            const auto at = std::find_if(chosen_.begin(), chosen_.end(), [&](const media::Loader::Want& w) { return w.id == id; });
-            if (at == chosen_.end()) continue;
-            g.border(b, dp(6), dp(3), theme::kBlue);
-            const std::string n = std::to_string(at - chosen_.begin() + 1);  // a ordem em que entram
-            const Box dot{b.x + b.w - dp(8) - std::max(dp(20), font_.width(n, dp(11)) + dp(10)) + dp(4), b.y + dp(4), std::max(dp(20), font_.width(n, dp(11)) + dp(10)), dp(20)};
-            g.rrect(dot, dp(10), theme::kBlue);
-            middle(n, dot, dp(11), theme::kWhite);
-        }
-        g.clip(Box{0, 0, static_cast<float>(w_), static_cast<float>(h_)});
+        album_.draw(photos, g, M);
     }
 
     template <class Add> void libraryZones(const app::Session& S, const Box& M, Add& add) const {
@@ -1874,7 +1789,7 @@ private:
         card(g, M, dp(14));
         if (popup_ == Popup::Library) { drawLibrary(g, S, M); return; }
         if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
-        if (popup_ == Popup::Zip) { drawZip(g, M); return; }
+        if (popup_ == Popup::Zip) { album_.drawHelp(g, M); return; }
         if (popup_ == Popup::Film) { drawFilm(g, M); return; }
         if (popup_ == Popup::Export || popup_ == Popup::Exporting || popup_ == Popup::Exported) { drawExport(g, S, M); return; }
         if (popup_ == Popup::Rename) { drawRename(g, M); return; }

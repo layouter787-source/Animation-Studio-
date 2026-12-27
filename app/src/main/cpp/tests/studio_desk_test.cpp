@@ -302,6 +302,80 @@ int main(int argc, char** argv) {
     settle([&] { return !D->waiting(); });
     CHECK(U.popup() == ui::Popup::None && !D->atHome());
 
+    // importar na lista: um vídeo, imagens (uma por frame) ou a ajuda para um ZIP; tudo vai para um projeto novo
+    {
+        struct Roll : media::Source {
+            bool ok = false, asked = false, browsed = false;
+            std::shared_ptr<std::vector<media::Entry>> all = std::make_shared<std::vector<media::Entry>>();
+            std::shared_ptr<media::Thumb> look = std::make_shared<media::Thumb>();
+            Roll() {
+                all->push_back({7, "praia.mp4", 0, 2000});
+                for (int i = 0; i < 40; ++i) all->push_back({100 + i, "gato " + std::to_string(i) + ".jpg", 0, -1});
+                look->w = look->h = 8; look->rgba.assign(256, 170);
+            }
+            bool allowed() override { return ok; }
+            void ask() override { asked = true; }
+            void refresh() override {}
+            void browse() override { browsed = true; }
+            std::shared_ptr<media::Reel> video(const media::Entry&) override { return std::make_shared<Clip>(); }
+            media::List list() override { return ok ? all : nullptr; }
+            std::shared_ptr<const media::Thumb> thumb(int64_t) override { return look; }
+            bool news() override { return false; }
+            bool read(int64_t id, std::vector<uint8_t>* f) override { *f = {'C', 'R', static_cast<uint8_t>(id)}; return id != 105; }
+        } roll;
+        photo::others() = [](const uint8_t* d, size_t n, png::Image* img) {
+            if (n < 3 || d[0] != 'C') return false;
+            img->w = 640; img->h = 480; img->rgba.assign(640 * 480 * 4, 200);
+            return true;
+        };
+        CHECK(D->leave(t));
+        run(*D, S, 2);
+        const size_t n0 = D->shelf().list().size(), bin0 = D->shelf().trash().size();
+        h.photos = nullptr;
+        CHECK(tap(h, Btn::Import) && h.sheet() == home::Sheet::None);
+        h.photos = &roll;
+        const auto part = [&](album::Part p) { return static_cast<int>(p); };
+        CHECK(tap(h, Btn::Import) && h.sheet() == home::Sheet::Album && roll.asked && h.boxOf(Btn::Photo, 0).w == 0);
+        shot(h, "importar-autorizar");
+        roll.ok = true;
+        run(*D, S, 1);
+        shot(h, "importar");
+        CHECK(h.boxOf(Btn::Photo, 0).w > 0 && h.boxOf(Btn::Album, part(album::Part::Done)).w == 0);
+        CHECK(tap(h, Btn::Album, part(album::Part::Zip)) && h.sheet() == home::Sheet::Zip && tap(h, Btn::Files) && roll.browsed);
+        shot(h, "importar-zip");
+        CHECK(D->shelf().list().size() == n0 && D->shelf().trash().size() == bin0);  // não se mexeu em projeto nenhum
+        CHECK(h.back() && h.sheet() == home::Sheet::Album);
+        // deslizar a galeria não escolhe nada nem mexe na lista por trás
+        const float list0 = h.boxOf(Btn::Card, 0).y;
+        const ui::Box z = h.boxOf(Btn::Photo, 7);
+        h.touch(app::Down, 1, z.x + 20, z.y + 20, t += 100);
+        for (int i = 1; i <= 8; ++i) h.touch(app::Move, 1, z.x + 20, z.y + 20 - 15.f * i, t += 8);
+        h.touch(app::Up, 1, z.x + 20, z.y - 100, t += 8);
+        CHECK(!h.moving() && h.boxOf(Btn::Card, 0).y == list0 && h.boxOf(Btn::Photo, 0).w == 0 && h.boxOf(Btn::Album, part(album::Part::Done)).w == 0);
+        CHECK(h.back() && h.sheet() == home::Sheet::None);
+        // um vídeo
+        CHECK(tap(h, Btn::Import) && tap(h, Btn::Photo, 0));
+        run(*D, S, 1);
+        settle([&] { return !D->atHome() && !U.waitingImport(); });
+        CHECK(S.length() == 60 && S.fps() == 30 && S.sheetH() == 1920);
+        CHECK(D->leave(t));
+        run(*D, S, 2);
+        // três imagens, pela ordem em que se tocam; a que não se abre não estraga as outras
+        CHECK(tap(h, Btn::Import) && tap(h, Btn::Photo, 3) && tap(h, Btn::Photo, 6) && tap(h, Btn::Photo, 1));
+        shot(h, "importar-escolhidas");
+        CHECK(tap(h, Btn::Album, part(album::Part::Done)));
+        run(*D, S, 1);
+        settle([&] { return !D->atHome() && !U.waitingImport(); });
+        CHECK(S.length() == 3 && S.sheetW() * 3 == S.sheetH() * 4 && S.project()->doc.meta["name"] == "gato 2");
+        CHECK(D->leave(t));
+        run(*D, S, 2);
+        CHECK(D->shelf().list().size() == n0 + 2);
+        h.photos = nullptr;
+        CHECK(tap(h, Btn::Card, at("Praia")));
+        run(*D, S, 4);
+        CHECK(!D->atHome() && S.length() == 60);
+    }
+
     // exportar: o vídeo a partir do menu ⋮, o projeto a partir da lista, e o projeto que volta
     struct Box9 : out::Sink {
         int* frames; explicit Box9(int* f) : frames(f) {}

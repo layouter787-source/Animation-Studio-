@@ -9,8 +9,10 @@
 #include <future>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "studio_album.hpp"
 #include "studio_cover.hpp"
 #include "studio_dthumb.hpp"
 #include "studio_painter.hpp"
@@ -36,9 +38,9 @@ constexpr int kFormatCount = 5, kCustom = 4;
 constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};
 constexpr int kRateCount = 8;
 
-enum class Btn : int { None, Swallow, Card, More, New, Bin, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Field, Clear };
+enum class Btn : int { None, Swallow, Card, More, New, Bin, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Field, Clear, Import, Photo, Album, Files };
 enum class Page : int { Projects, Bin, New };
-enum class Sheet : int { None, Menu, Write, Discard, Destroy };
+enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip };
 
 struct Hit {
     Btn b = Btn::None;
@@ -57,6 +59,7 @@ struct Want {
 class Home {
 public:
     float density = 2.f;
+    media::Source* photos = nullptr;  // a galeria do telemóvel
     static constexpr int64_t kLongPressMs = 420, kToastMs = 2200;
 
     Home(shelf::Shelf& s, const font::Font& f) : shelf_(s), font_(f) { refresh(); }
@@ -80,9 +83,11 @@ public:
     Sheet sheet() const { return sheet_; }
     const std::vector<shelf::Card>& cards() const { return list_; }
     Want take() { Want w = std::move(want_); want_ = Want{}; return w; }
+    /** O que se quer importar para um projeto novo; vazio = nada. Lê-se uma vez. */
+    media::Finder::Open takeSeek() { return std::exchange(seek_, nullptr); }
     /** O próximo ecrã tem de vir já (a lista a deslizar)? */
     bool moving() const { return speed_ != 0; }
-    bool waiting() const { return copying_.valid() || !toast_.empty() || (ptr_ >= 0 && down_.b == Btn::Card); }
+    bool waiting() const { return copying_.valid() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && down_.b == Btn::Card); }
 
     /** O campo onde se está a escrever, ou nulo: enquanto houver um, o teclado do telemóvel está aberto. */
     typing::Field* typing() { return sheet_ == Sheet::Write ? &field_ : nullptr; }
@@ -92,7 +97,7 @@ public:
     /** O botão de voltar do telemóvel. false = não há nada para fechar: sai-se da app. */
     bool back() {
         if (!busy_.empty()) return true;
-        if (sheet_ != Sheet::None) { sheet_ = Sheet::None; return true; }
+        if (sheet_ != Sheet::None) { sheet_ = sheet_ == Sheet::Zip ? Sheet::Album : Sheet::None; return true; }
         if (page_ != Page::Projects) { turn(Page::Projects); return true; }
         return false;
     }
@@ -102,7 +107,7 @@ public:
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, tMs - last_)));
         last_ = tMs;
         now_ = static_cast<int64_t>(std::time(nullptr));
-        bool redraw = false;
+        bool redraw = sheet_ == Sheet::Album && album_.tick(photos);
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !held_ && down_.b == Btn::Card && tMs - downT_ >= kLongPressMs) {
             held_ = true;
@@ -139,8 +144,9 @@ public:
         }
         if (id != ptr_ && action != app::Cancel) return false;
         if (action == app::Move) {
-            if (!dragging_ && !held_ && sheet_ == Sheet::None && page_ != Page::New && busy_.empty() && std::hypot(x - dx_, y - dy_) > 8 * density) { dragging_ = true; ly_ = y; lastT_ = t; }
+            if (!dragging_ && !held_ && ((sheet_ == Sheet::None && page_ != Page::New) || sheet_ == Sheet::Album) && busy_.empty() && std::hypot(x - dx_, y - dy_) > 8 * density) { dragging_ = true; ly_ = y; lastT_ = t; }
             if (!dragging_) return false;
+            if (sheet_ == Sheet::Album) { if ((down_.b == Btn::Photo || down_ == Hit{Btn::Album, static_cast<int>(album::Part::Area)})) album_.pan(photos, albumBox(), ly_ - y); ly_ = y; return true; }
             const float dy = y - ly_, dt = static_cast<float>(t - lastT_);
             const float was = scroll_;
             scroll_ -= dy;
@@ -209,7 +215,8 @@ private:
 
     Box topBar() const { return Box{0, 0, static_cast<float>(w_), dp(54)}; }
     Box newButton() const { return Box{w_ - dp(16 + 138), dp(10), dp(138), dp(34)}; }
-    Box binButton() const { return Box{newButton().x - dp(10 + 104), dp(10), dp(104), dp(34)}; }
+    Box importButton() const { return Box{newButton().x - dp(10 + 108), dp(10), dp(108), dp(34)}; }
+    Box binButton() const { return Box{importButton().x - dp(10 + 104), dp(10), dp(104), dp(34)}; }
     int columns() const { return std::max(1, static_cast<int>((w_ - dp(32) + dp(12)) / dp(176 + 12))); }
     float cardW() const { return std::floor((w_ - dp(32) - static_cast<float>(columns() - 1) * dp(12)) / static_cast<float>(columns())); }
     float coverH() const { return std::floor(cardW() * 9.f / 16.f); }
@@ -242,6 +249,7 @@ private:
     }
     Box itemBox(int i) const { const Box m = menuBox(); return Box{m.x + dp(4), m.y + dp(4) + static_cast<float>(i) * dp(38), m.w - dp(8), dp(38)}; }
 
+    Box albumBox() const { return album_.sheet(0, 0, static_cast<float>(w_), static_cast<float>(h_), sheet_ == Sheet::Zip); }
     Box askBox() const { return Box{(w_ - dp(340)) * 0.5f, (h_ - dp(150)) * 0.5f, dp(340), dp(150)}; }
     Box noBox() const { const Box a = askBox(); return Box{a.x + dp(14), a.y + a.h - dp(50), (a.w - dp(38)) * 0.5f, dp(36)}; }
     Box yesBox() const { const Box n = noBox(); return Box{n.x + n.w + dp(10), n.y, n.w, n.h}; }
@@ -294,6 +302,7 @@ private:
             if (page_ == Page::Bin) add(backButton(), Btn::Back);
             else {
                 add(newButton(), Btn::New);
+                add(list_.empty() ? secondButton() : importButton(), Btn::Import);
                 if (binned_) add(binButton(), Btn::Bin);
                 if (list_.empty()) add(firstButton(), Btn::New);
             }
@@ -303,6 +312,12 @@ private:
             if (sheet_ == Sheet::Menu) {
                 add(menuBox(), Btn::Swallow);
                 for (int i = 0; i < static_cast<int>(items().size()); ++i) add(itemBox(i), Btn::Item, i);
+            } else if (sheet_ == Sheet::Album) {
+                add(albumBox(), Btn::Swallow);
+                album_.zones(photos, albumBox(), [&](const Box& b, album::Part p, int k) { add(b, p == album::Part::Pick ? Btn::Photo : Btn::Album, p == album::Part::Pick ? k : static_cast<int>(p)); });
+            } else if (sheet_ == Sheet::Zip) {
+                add(albumBox(), Btn::Swallow);
+                add(album_.filesBox(albumBox()), Btn::Files);
             } else if (sheet_ == Sheet::Write) {
                 add(writeBox(), Btn::Swallow);
                 add(fieldBox(), Btn::Field);
@@ -363,6 +378,19 @@ private:
                 name_ = shelf_.freeName();
                 turn(Page::New);
                 break;
+            case Btn::Import:
+                if (!photos) { say("Só no telemóvel", t); break; }
+                sheet_ = Sheet::Album;
+                album_.open(photos);
+                break;
+            case Btn::Photo:
+                if (media::Entry film; album_.tap(photos, h.i, &film)) {
+                    seek_ = [from = photos, film] { return from->video(film); };
+                    sheet_ = Sheet::None;
+                }
+                break;
+            case Btn::Album: part(static_cast<album::Part>(h.i)); break;
+            case Btn::Files: photos->browse(); break;
             case Btn::Bin: turn(Page::Bin); break;
             case Btn::Back: turn(Page::Projects); break;
             case Btn::No: sheet_ = Sheet::None; break;
@@ -392,6 +420,18 @@ private:
     void open(int i) {
         const shelf::Card& c = list_[static_cast<size_t>(i)];
         want_ = Want{Want::Open, c.id, c.name, 0, 0, 0};
+    }
+    /** Um dos botões da galeria. */
+    void part(album::Part p) {
+        switch (p) {
+            case album::Part::Ask: photos->ask(); break;
+            case album::Part::Zip: sheet_ = Sheet::Zip; break;
+            case album::Part::Done:
+                seek_ = [from = photos, what = album_.chosen] { return album::Picked::open(from, what); };
+                sheet_ = Sheet::None;
+                break;
+            default: break;
+        }
     }
     void choose(int item, int64_t t) {
         sheet_ = Sheet::None;
@@ -496,7 +536,8 @@ private:
         return p;
     }
 
-    Box firstButton() const { return Box{(w_ - dp(190)) * 0.5f, h_ * 0.5f + dp(22), dp(190), dp(42)}; }
+    Box firstButton() const { return Box{(w_ - dp(150 + 10 + 130)) * 0.5f, h_ * 0.5f + dp(22), dp(150), dp(42)}; }
+    Box secondButton() const { const Box a = firstButton(); return Box{a.x + a.w + dp(10), a.y, dp(130), a.h}; }
 
     void drawGrid(Painter& g, uint8_t* dst, int stride) {
         const int from = static_cast<int>(topBar().h);
@@ -508,7 +549,7 @@ private:
             const int n = std::min(p.w, w_ - x);
             for (int y = std::max(0, from - y0); y < p.h && y0 + y < h_; ++y)
                 std::memcpy(dst + static_cast<size_t>(y0 + y) * stride + static_cast<size_t>(x) * 4, &p.rgba[static_cast<size_t>(y) * p.w * 4], static_cast<size_t>(n) * 4);
-            const bool on = pressed(Btn::Card, i) || (sheet_ != Sheet::None && chosen_ == i);
+            const bool on = pressed(Btn::Card, i) || (sheet_ != Sheet::None && sheet_ != Sheet::Album && sheet_ != Sheet::Zip && chosen_ == i);
             if (on) {
                 g.clip(Box{0, static_cast<float>(from), static_cast<float>(w_), static_cast<float>(h_ - from)});
                 g.border(b, dp(12), dp(2), theme::kBlue);
@@ -525,6 +566,7 @@ private:
         } else {
             g.text(font_, "Os meus projetos", dp(18), dp(34), dp(19), theme::kWhite);
             if (!list_.empty()) button(g, newButton(), "Novo projeto", Btn::New, kGo, ui::path::kAdd);
+            if (!list_.empty()) button(g, importButton(), "Importar", Btn::Import, theme::kCell, ui::path::kImage);
             if (binned_) button(g, binButton(), "Apagados", Btn::Bin, theme::kCell, kBinIcon);
         }
         if (!list_.empty()) return;
@@ -533,6 +575,7 @@ private:
         middle(g, "Ainda não há projetos", mid, dp(20), theme::kWhite);
         middle(g, "Cria o primeiro e começa a desenhar", Box{0, mid.y + dp(30), mid.w, dp(24)}, dp(12.5f), kSoft);
         button(g, firstButton(), "Novo projeto", Btn::New, kGo, ui::path::kAdd);
+        button(g, secondButton(), "Importar", Btn::Import, theme::kCell, ui::path::kImage);
     }
 
     void title(Painter& g, const char* s, float x, float y) const { g.text(font_, s, x, y, dp(11), kSoft); }
@@ -595,6 +638,11 @@ private:
             return;
         }
         shade(g);
+        if (sheet_ == Sheet::Album || sheet_ == Sheet::Zip) {
+            panel(g, albumBox());
+            if (sheet_ == Sheet::Zip) album_.drawHelp(g, albumBox()); else album_.draw(photos, g, albumBox());
+            return;
+        }
         if (sheet_ == Sheet::Write) {
             const Box m = writeBox();
             panel(g, m);
@@ -626,6 +674,8 @@ private:
     // projeto novo
     std::string name_;
     int format_ = 0, customW_ = 1280, customH_ = 720, rate_ = 12;
+    album::Album album_{density, font_};  // a galeria, para importar
+    media::Finder::Open seek_;
     typing::Field field_;
     Btn writing_ = Btn::None;
     // dedo

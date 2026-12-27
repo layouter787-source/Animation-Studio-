@@ -175,6 +175,8 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
 - As imagens abrem-se noutro fio (`photo::Opener`): a GPU prepara as dos frames à volta (`Renderer::ahead`), volta a desenhar quando
   chegam (`wants`), e as miniaturas usam uma reduzida. Nunca abrir uma imagem no fio principal (`dpaint::Known`). Ainda o faz: o balde
   num desenho com imagem, o laço num PNG, e a capa ao sair.
+- `studio_album.hpp`: o painel da galeria, o mesmo dentro de um projeto e na lista deles. Na lista ("Importar") o que se escolhe vai sempre para
+  um projeto novo: um vídeo, ou imagens uma por frame (`album::Picked`).
 - O painel é pequeno por pedido do dono; durante a importação só se vê o cartão do progresso e a folha não muda de frame.
 
 ## Exportar
