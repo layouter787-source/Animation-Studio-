@@ -328,6 +328,20 @@ public:
         return true;
     }
 
+    /**
+     * Um segundo dedo pousou na folha logo a seguir a um dedo num botão: é um zoom em que o primeiro caiu na interface.
+     * Larga o botão (não o aciona) e devolve onde está esse dedo, para quem chama começar o zoom com os dois.
+     */
+    bool yieldToCanvas(app::Session& S, float x, float y, int64_t tMs, int* id, float* px, float* py) {
+        if (ptr_ < 0 || ptr2_ >= 0 || dragging_ || longDone_ || down_.b == Btn::Swallow || tMs - downT_ > kPinchJoinMs) return false;
+        const Layout L = arrange(S);
+        if (hitAt(L, x, y).b != Btn::None || (popup_ != Popup::None && L.popup.has(x, y))) return false;
+        *id = ptr_; *px = lx_; *py = ly_;
+        release();
+        return true;
+    }
+    static constexpr int64_t kPinchJoinMs = 300;
+
     /** Desenha a interface por cima de dst (RGBA). */
     void draw(uint8_t* dst, int stride, app::Session& S) {
         if (w_ < 1 || !S.isOpen()) return;
