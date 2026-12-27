@@ -177,6 +177,19 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
   num desenho com imagem, o laço num PNG, e a capa ao sair.
 - O painel é pequeno por pedido do dono; durante a importação só se vê o cartão do progresso e a folha não muda de frame.
 
+## Exportar
+
+- Menu ⋮ do projeto, ou da lista: painel pequeno com 720p ou 1080p, **Vídeo** (MP4 em Filmes) e **Projeto** (ZIP em Transferências), e no
+  fim Partilhar. Durante a exportação só se vê o cartão do progresso; Parar não deixa nada para trás. Falta: som, GIF, imagens soltas.
+- `studio_export.hpp` (`Exporter`): o fio principal pinta uma imagem por volta e outro fio escreve. Frames seguidos com os mesmos desenhos
+  pintam-se uma vez (`takesOf`). Sem GPU pinta-se na CPU. `Desk::deliver` liga-o à interface; `out::Device` é o que só o telemóvel faz.
+- Pinta-se com `Renderer::film`, num segundo Renderer, para o do ecrã não perder nada: o mesmo código do ecrã, ao tamanho do vídeo (nunca
+  uma imagem esticada). O teste da GPU exige zero píxeis de diferença para o ecrã.
+- `studio_outbox.hpp`: o MP4 (AMediaCodec, AMediaMuxer), pôr na galeria (MediaStore) e partilhar. Antes de cada vídeo faz-se um pequeno de
+  prova e lê-se, para saber a ordem das cores que este telemóvel quer. Sem teste no computador.
+- Um projeto exportado é um ZIP com `projeto.studio` lá dentro: volta pelo mesmo caminho das sequências (Partilhar ou Abrir com) e fica
+  como um projeto novo (`Desk::adopt`).
+
 ## Estado em 27/12/2026
 
 O dono mediu na versão f382e75 16 fps e 120 ms de GPU com 11 traços, e viu um fio branco pontilhado dentro de um traço
@@ -195,4 +208,4 @@ O dono achou o laço incompleto e estranho (só pegava em traços inteiros) e pe
 ## Por fazer
 
 Medir abertura, muitas camadas, reprodução, importar e exportar; câmara;
-exportar vídeo; faixas de som; ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
+faixas de som (importar, ouvir e juntar ao vídeo); ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

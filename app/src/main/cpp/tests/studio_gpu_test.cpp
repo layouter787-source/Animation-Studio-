@@ -11,6 +11,7 @@
 #include <string>
 #include <unistd.h>
 
+#include "studio_cover.hpp"
 #include "studio_gpu.hpp"
 using namespace studio;
 static int fails = 0;
@@ -641,6 +642,47 @@ int main(int argc, char** argv) {
         out.shot(R, s);
         std::printf("desfazer: %.1f ms, %d itens calculados\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count(), R.stats.built);
         CHECK(R.stats.built == 0);
+    }
+
+    // ---- exportar: outro Renderer pinta o mesmo que o ecrã, sem lhe mexer; ao dobro do tamanho é desenhado de novo, não esticado ----
+    {
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        for (const char* b : {"caneta-b", "pencil_6b", "luz.neon", "natureza.grama", "ceu.nuvens"}) { s.brush = b; s.width = 24; s.color = 0xFF2040C0u; swipe(s, 60, 60.f + 40 * static_cast<float>(t % 5), 420, 240, t); }
+        s.color = 0xFFE0A020u; s.bucketAt(10, 10);
+        s.addFrame(); s.brush = "caneta-b"; swipe(s, 60, 200, 400, 60, t);
+        s.selectCell(s.layer(), 0);
+        s.render();
+        const Image screen = out.shot(R, s);
+        gpu::Renderer F;
+        CHECK(F.init(gpu::Msaa{}));
+        std::vector<uint8_t> film, other, again;
+        CHECK(F.film(s, 0, Xform{}, W, H, &film));
+        CHECK(film.size() == screen.size() && std::memcmp(film.data(), screen.data(), film.size()) == 0);
+        CHECK(F.film(s, 1, Xform{}, W, H, &other) && other != film);
+        const int painted = R.fullPaints;
+        CHECK(out.shot(R, s) == screen && R.fullPaints == painted);
+        s.onion = true;
+        CHECK(F.film(s, 1, Xform{}, W, H, &again) && again == other);  // sem fantasmas
+        s.onion = false;
+        Xform two; two.scale = 2;
+        CHECK(F.film(s, 0, two, 2 * W, 2 * H, &again));
+        Image half(screen.size(), 255);
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) for (int k = 0; k < 3; ++k) {
+            const size_t a = (static_cast<size_t>(2 * y) * 2 * W + 2 * x) * 4 + static_cast<size_t>(k), b = a + 2 * W * 4;
+            half[(static_cast<size_t>(y) * W + x) * 4 + static_cast<size_t>(k)] = static_cast<uint8_t>((again[a] + again[a + 4] + again[b] + again[b + 4]) / 4);
+        }
+        const Diff d = compare(averaged(half, W, H), averaged(screen, W, H));
+        std::printf("exportar ao dobro: diferença média %.2f\n", d.mean);
+        CHECK(d.mean < 6);
+        // e na CPU, para quem não tem GPU
+        const cover::Picture cpu = cover::paint(cover::sceneAt(s, 0, Xform{}, W, H));
+        const Diff e = compare(averaged(cpu.rgba, W, H), averaged(screen, W, H));
+        std::printf("exportar na CPU: diferença média %.2f\n", e.mean);
+        CHECK(e.mean < 6);
+        F.release();
+        CHECK(!gpu::Renderer::failed() && out.shot(R, s) == screen);
     }
 
     CHECK(!gpu::Renderer::failed());

@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Guardar o que se exporta; desde o Android 10 já não é precisa. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <!-- A aplicação é 100% C++: não há código Java nem Kotlin (hasCode="false"). -->
     <application
         android:allowBackup="true"

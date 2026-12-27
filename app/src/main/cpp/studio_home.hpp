@@ -51,6 +51,7 @@ struct Want {
     enum Kind { None, Open, Create } kind = None;
     std::string id, name;
     int w = 0, h = 0, fps = 0;
+    bool sharing = false;  // abrir já com o painel de exportar
 };
 
 class Home {
@@ -229,7 +230,7 @@ private:
     // o menu de um cartão
     std::vector<const char*> items() const {
         if (page_ == Page::Bin) return {"Recuperar", "Apagar para sempre"};
-        return {"Abrir", "Mudar o nome", "Duplicar", "Apagar"};
+        return {"Abrir", "Mudar o nome", "Duplicar", "Exportar", "Apagar"};
     }
     Box menuBox() const {
         const Box c = cardBox(chosen_);
@@ -402,7 +403,8 @@ private:
         }
         if (item == 0) open(chosen_);
         else if (item == 1) write(Btn::Name, chosen().name);
-        else if (item == 3) sheet_ = Sheet::Discard;
+        else if (item == 3) { open(chosen_); want_.sharing = true; }
+        else if (item == 4) sheet_ = Sheet::Discard;
         else if (!copying_.valid()) {
             const std::string id = chosen().id, name = chosen().name + " (cópia)";
             busy_ = "A duplicar…";

@@ -6,6 +6,7 @@
 
 #include "studio_app.hpp"
 #include "studio_cover.hpp"
+#include "studio_export.hpp"
 #include "studio_home.hpp"
 #include "studio_shelf.hpp"
 #include "studio_ui.hpp"
@@ -16,6 +17,14 @@ class Desk {
 public:
     /** [root]: a pasta da aplicação. A [ui] já tem as letras e a densidade. */
     Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()) { home_.density = u.density; u.room = [this] { return shelf_.room(); }; }
+
+    /** Quem guarda o que se exporta, e quem pinta (a GPU; sem ela pinta-se na CPU). [painted]: acabou, pode largar o que tinha. */
+    out::Device* device = nullptr;
+    out::Paint paint;
+    std::function<void()> painted;
+    bool exporting() const { return exporter_.active(); }
+    /** Deixa de exportar (a app vai fechar). */
+    void stopExport() { if (exporter_.active()) { exporter_.stop(); if (painted) painted(); } }
 
     bool atHome() const { return !session_.isOpen(); }
     home::Home& home() { return home_; }
@@ -42,6 +51,7 @@ public:
             warnAt_ = t + 20000;
             redraw = true;
         }
+        redraw = deliver(t) || redraw;
         if (ui_.takeLeaving()) { leave(t); redraw = true; }
         if (ui_.seeking() && !finder_.busy()) { toHome_ = false; finder_.start(ui_.takeSeek()); }
         if (std::shared_ptr<media::Reel> reel = ui_.takeProject()) { if (leave(t)) make(std::move(reel), t); redraw = true; }
@@ -49,13 +59,13 @@ public:
     }
     /** Chegou um vídeo ou um ZIP de fora da app: abre-se noutro fio, e depois ou se pergunta para onde vai ou, na lista, faz-se um projeto. */
     void receive(media::Finder::Open how, int64_t t) {
-        if (finder_.busy() || ui_.waitingImport()) { say("Espera que acabe esta importação", t); return; }
+        if (finder_.busy() || ui_.waitingImport() || exporting()) { say(exporting() ? "Espera que acabe de exportar" : "Espera que acabe esta importação", t); return; }
         finder_.start(std::move(how));
         toHome_ = atHome();
         if (atHome()) home_.busy("A ler o ficheiro…"); else ui_.reading(session_);
     }
     /** Falta fazer algo já na próxima volta? */
-    bool pressing() const { return atHome() && (job_.kind != home::Want::None || home_.moving()); }
+    bool pressing() const { return exporting() || (atHome() && (job_.kind != home::Want::None || home_.moving())); }
     bool waiting() const { return finder_.busy() || covers_.working() || (atHome() && home_.waiting()); }
 
     // ---------- escrever ----------
@@ -102,6 +112,35 @@ public:
     void finish() { covers_.wait(); }
 
 private:
+    /** Exportar: o que se pediu na interface, uma imagem por volta, e o fim. */
+    bool deliver(int64_t t) {
+        if (const ui::Ui::Out o = ui_.takeExport(); o != ui::Ui::Out::None && device && !exporting()) {
+            if (!device->ready()) { ui_.exported(false, "Autoriza e volta a exportar"); return true; }
+            session_.play(false, t);
+            const auto name = session_.project()->doc.meta.find("name");
+            const std::string called = out::fileName(name == session_.project()->doc.meta.end() ? "" : name->second);
+            if (o == ui::Ui::Out::Film) exporter_.film(session_, ui_.exportSide, device->film(called));
+            else if (!session_.save()) { ui_.exported(false, "Não foi possível guardar: liberta espaço"); return true; }
+            else exporter_.task([d = device, file = shelf_.file(id_), called] { return d->project(file, called); });
+            film_ = o == ui::Ui::Out::Film;
+            ui_.exporting(0, exporter_.total());
+            return true;
+        }
+        if (ui_.takeShare() && device) device->share();
+        if (ui_.takeStop()) { stopExport(); return true; }
+        if (!exporting()) return false;
+        exporter_.step(session_, paint);
+        const out::Exporter::End end = exporter_.poll();
+        if (end != out::Exporter::End::None) {
+            if (painted) painted();
+            ui_.exported(end == out::Exporter::End::Done, end != out::Exporter::End::Done ? "Não se conseguiu exportar" : film_ ? "Vídeo guardado na galeria" : "Projeto guardado em Transferências");
+            return true;
+        }
+        if (t - told_ < 200 && t >= told_) return false;  // o cartão só se pinta de vez em quando: o tempo é para o vídeo
+        told_ = t;
+        ui_.exporting(exporter_.written(), exporter_.total());
+        return true;
+    }
     /** O que o ecrã dos projetos pediu. Primeiro mostra-se o aviso; o trabalho faz-se na volta seguinte. */
     bool serve(int64_t t) {
         if (job_.kind == home::Want::None) {
@@ -124,6 +163,7 @@ private:
             return;
         }
         enter(w.id);
+        if (w.sharing) ui_.askExport(session_);
         if (session_.rescued().ok) ui_.announce(session_.rescued().text(), t, 9000);
     }
     void create(const home::Want& w, int64_t t) {
@@ -136,6 +176,7 @@ private:
     }
     /** Um projeto feito para isto: a folha, a velocidade e o nome são os dele. */
     void make(std::shared_ptr<media::Reel> reel, int64_t t) {
+        if (!reel->project.empty()) { adopt(*reel, t); return; }
         const auto sheet = intake::sheetFor(reel->w, reel->h, 2560);
         const std::string id = shelf_.reserve();
         if (id.empty() || !session_.create(shelf_.file(id), sheet.first, sheet.second, reel->fps(), shelf::Shelf::birth(id, reel->name))) {
@@ -144,6 +185,23 @@ private:
         }
         enter(id);
         ui_.bring(session_, std::move(reel), t, shelf_.room());
+    }
+    /** Um projeto exportado que volta: fica com um lugar novo na estante, e abre-se. */
+    void adopt(const media::Reel& reel, int64_t t) {
+        const std::string id = shelf_.reserve();
+        if (id.empty() || std::rename(reel.project.c_str(), shelf_.file(id).c_str()) != 0) {
+            home_.say("Não foi possível criar o projeto: liberta espaço no telemóvel", t, 6000);
+            return;
+        }
+        if (!shelf_.rename(id, reel.name) || !session_.open(shelf_.file(id), shelf_.known(id))) {
+            shelf_.discard(id);
+            shelf_.destroy(id);
+            home_.refresh();
+            home_.say("Este ficheiro não é um projeto que se consiga abrir", t, 6000);
+            return;
+        }
+        enter(id);
+        if (session_.rescued().ok) ui_.announce(session_.rescued().text(), t, 9000);
     }
     void say(const std::string& text, int64_t t) { if (atHome()) home_.say(text, t, 4000); else ui_.announce(text, t, 4000); }
     void enter(const std::string& id) {
@@ -156,6 +214,9 @@ private:
     app::Session& session_;
     ui::Ui& ui_;
     media::Finder finder_;
+    out::Exporter exporter_;
+    bool film_ = false;   // o que se está a exportar é um vídeo
+    int64_t told_ = 0;    // quando se disse à interface quanto falta
     bool toHome_ = false;  // o que se está a ler é para um projeto novo, pedido na lista
     shelf::Shelf shelf_;
     home::Home home_;

@@ -29,7 +29,7 @@ namespace studio::ui {
 enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
-    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipHelp, ZipFiles, FilmLayer, FilmProject,
+    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipHelp, ZipFiles, FilmLayer, FilmProject, ExportSide, ExportFilm, ExportProject, ExportStop, ExportShare,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked
 };
@@ -37,7 +37,7 @@ enum class Btn : int {
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
 enum class ColorTab : int { Wheel, Hsb, Rgb, Palettes };
-enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film };
+enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Exported };
 
 struct Hit {
     Btn b = Btn::None;
@@ -69,7 +69,7 @@ public:
     bool popoverOpen() const { return popup_ != Popup::None; }
     bool holding() const { return ptr_ >= 0; }
     /** Há algo que muda com o tempo (um aviso para apagar). */
-    bool busy() const { return !toast_.empty() || popup_ == Popup::Photos || popup_ == Popup::Film; }
+    bool busy() const { return !toast_.empty() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
     const font::Font& letters() const { return font_; }
@@ -92,12 +92,26 @@ public:
     /** O botão de voltar do telemóvel: fecha o que estiver aberto. false = não havia nada. */
     bool back(app::Session& S) {
         if (keys_) { keys_ = false; return true; }
+        if (popup_ == Popup::Exporting) { stop_ = true; popup_ = Popup::None; return true; }
         if (loader_.active()) { cancelImport(S); return true; }
         if (popup_ != Popup::None) { release(); popup_ = Popup::None; return true; }
         if (S.picked()) { S.unpick(); return true; }
         return false;
     }
     void stopImport(app::Session& S) { if (loader_.active()) cancelImport(S); }
+
+    // ---------- exportar ----------
+    enum class Out : int { None, Film, Project };
+    int exportSide = 1080;  // o lado menor do vídeo
+    /** Mostra o que se pode exportar. */
+    void askExport(app::Session& S) { release(); S.unpick(); popup_ = Popup::Export; }
+    /** O que se pediu; lê-se uma vez. Quem exporta responde com [exporting] e, no fim, [exported]. */
+    Out takeExport() { return std::exchange(out_, Out::None); }
+    bool takeStop() { return std::exchange(stop_, false); }
+    bool takeShare() { return std::exchange(share_, false); }
+    /** [total] 0 = não se conta. */
+    void exporting(int done, int total) { popup_ = Popup::Exporting; outDone_ = done; outTotal_ = total; }
+    void exported(bool ok, const std::string& text) { popup_ = Popup::Exported; outOk_ = ok; outText_ = text; }
 
     bool waitingImport() const { return loader_.active() || reading_; }
 
@@ -222,7 +236,7 @@ public:
             if (ptr_ >= 0) return startPinch(S, id, x, y);
             const Layout L = arrange(S);
             const Hit h = hitAt(L, x, y);
-            if (loader_.active() && h.b != Btn::PhotoStop) { ptr_ = id; down_ = Hit{Btn::Swallow}; downT_ = tMs; dragging_ = false; return true; }  // a folha é da importação
+            if ((loader_.active() && h.b != Btn::PhotoStop) || (popup_ == Popup::Exporting && h.b != Btn::ExportStop)) { ptr_ = id; down_ = Hit{Btn::Swallow}; downT_ = tMs; dragging_ = false; return true; }  // a folha é da importação
             if (popup_ != Popup::None && !L.popup.has(x, y)) {  // tocar fora fecha, sem desenhar
                 if (popup_ == Popup::Rename) applyName(S);
                 popup_ = Popup::None;
@@ -290,7 +304,7 @@ public:
         if (!S.gpu()) marks::paint(dst, stride, w_, h_, S.marks());  // com a GPU é ela que as pinta
         const Layout L = arrange(S);
         Painter g(dst, stride, w_, h_, &masks_);
-        if (loader_.active()) { drawPopup(g, S, L); return; }  // a importar: só o progresso
+        if (loader_.active() || popup_ == Popup::Exporting) { drawPopup(g, S, L); return; }  // a importar ou a exportar: só o progresso
         drawExpandTab(g, L);
         drawBar(g, S, L);
         drawPanel(g, S, L);
@@ -311,6 +325,10 @@ public:
 
 private:
     media::Loader loader_;
+    Out out_ = Out::None;
+    bool stop_ = false, share_ = false, outOk_ = false;
+    int outDone_ = 0, outTotal_ = 0;
+    std::string outText_;
     std::vector<media::Loader::Want> chosen_;  // o que se escolheu, por ordem
     std::shared_ptr<media::Reel> film_;        // o vídeo ou ZIP de que se está a perguntar o destino
     media::Finder::Open seek_;
@@ -550,7 +568,7 @@ private:
                 if (!name_.text.empty()) add(typing::Field::clearBox(nameField(M), density), Btn::SearchClear);
                 add(nameDone(M), Btn::Done);
             } else if (popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu)
-                for (int i = 0; i < (popup_ == Popup::LayerMenu ? 3 : 2); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
+                for (int i = 0; i < (popup_ == Popup::LayerMenu ? 4 : 2); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Colors)
                 colorZones(M, add);
             else if (popup_ == Popup::Library)
@@ -560,7 +578,18 @@ private:
             else if (popup_ == Popup::Zip)
                 add(zipFiles(M), Btn::ZipFiles);
             else if (popup_ == Popup::Film) {
-                if (film_) { add(filmButton(M, 0), Btn::FilmLayer); add(filmButton(M, 1), Btn::FilmProject); }
+                if (film_ && !film_->project.empty()) add(zipFiles(M), Btn::FilmProject);
+                else if (film_) { add(filmButton(M, 0), Btn::FilmLayer); add(filmButton(M, 1), Btn::FilmProject); }
+            }
+            else if (popup_ == Popup::Export) {
+                for (int i = 0; i < 2; ++i) add(sideBox(M, i), Btn::ExportSide, -1, i);
+                add(filmButton(M, 0), Btn::ExportProject);
+                add(filmButton(M, 1), Btn::ExportFilm);
+            }
+            else if (popup_ == Popup::Exporting) add(stopBox(M), Btn::ExportStop);
+            else if (popup_ == Popup::Exported) {
+                if (outOk_) add(filmButton(M, 1), Btn::ExportShare);
+                add(outOk_ ? filmButton(M, 0) : zipFiles(M), Btn::Done);
             }
             else {
                 add(Box{M.x + dp(8), M.y + dp(8), M.w - dp(16), dp(34)}, Btn::OpenLibrary);
@@ -574,7 +603,7 @@ private:
     Box popupBox(const Layout& L) const {
         float w = dp(190), h = dp(80);
         if (popup_ == Popup::Colors) { w = dp(214); h = dp(inks.recent.empty() ? 240 : 272); }
-        if (popup_ == Popup::LayerMenu) h = dp(116);
+        if (popup_ == Popup::LayerMenu) h = dp(152);
         if (popup_ == Popup::Onion) {  // diálogo ao centro
             w = dp(300); h = dp(236);
             return Box{(w_ - w) * 0.5f, std::max(dp(4), (h_ - h) * 0.5f), w, h};
@@ -587,6 +616,10 @@ private:
         }
         if (popup_ == Popup::Zip || popup_ == Popup::Film) {
             w = std::min(w_ - dp(12), dp(244)); h = popup_ == Popup::Zip ? dp(142) : dp(116);
+            return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
+        }
+        if (popup_ == Popup::Export || popup_ == Popup::Exporting || popup_ == Popup::Exported) {
+            w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(244)); h = popup_ == Popup::Export ? dp(144) : popup_ == Popup::Exporting ? dp(98) : dp(86);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Photos) {  // pequeno, ao centro
@@ -725,6 +758,11 @@ private:
             case Btn::ZipHelp: popup_ = Popup::Zip; break;
             case Btn::ZipFiles: if (photos) photos->browse(); break;
             case Btn::FilmLayer: bring(S, std::move(film_), t, room ? room() : -1); break;
+            case Btn::ExportSide: exportSide = h.frame ? 1080 : 720; break;
+            case Btn::ExportFilm: out_ = Out::Film; break;
+            case Btn::ExportProject: out_ = Out::Project; break;
+            case Btn::ExportStop: stop_ = true; popup_ = Popup::None; break;
+            case Btn::ExportShare: share_ = true; break;
             case Btn::FilmProject: wantsProject_ = true; popup_ = Popup::None; break;
             case Btn::PhotoDone:
                 if (!S.project()->doc.layers[static_cast<size_t>(S.layer())].visible) { say("Escolhe uma camada que se veja", t); break; }
@@ -785,7 +823,7 @@ private:
                 if (!keys_) { keys_ = true; scrollLibrary(S, false, 0.f); }
                 ++find_.serial;
                 break;
-            case Btn::Done: endTyping(S); break;
+            case Btn::Done: if (popup_ == Popup::Exported) popup_ = Popup::None; else endTyping(S); break;
             case Btn::SearchClear:
                 if (popup_ == Popup::Rename) { name_.clear(); break; }
                 find_.clear(); listScroll_ = 0.f; break;
@@ -819,6 +857,7 @@ private:
                     if (h.frame == 0) { S.onion = !S.onion; break; }
                 } else if (popup_ == Popup::LayerMenu) {
                     if (h.frame == 2) { popup_ = Popup::Onion; break; }
+                    if (h.frame == 3) { askExport(S); break; }
                     if (h.frame == 0) S.addLayer(); else S.addScenery();
                 }
                 else if (popup_ == Popup::LayerProps) {
@@ -1045,6 +1084,48 @@ private:
         g.rrect(b, dp(10), theme::kBlue);
         g.text(font_, "Abrir os ficheiros", b.x + (b.w - font_.width("Abrir os ficheiros", dp(13))) * 0.5f, b.y + b.h * 0.5f + dp(4.7f), dp(13), theme::kWhite);
     }
+    Box sideBox(const Box& M, int i) const {
+        const float w = (M.w - dp(24)) * 0.5f;
+        return Box{M.x + dp(8) + static_cast<float>(i) * (w + dp(8)), M.y + dp(60), w, dp(30)};
+    }
+    Box stopBox(const Box& M) const { return Box{M.x + (M.w - dp(104)) * 0.5f, M.y + dp(58), dp(104), dp(30)}; }
+    void drawExport(Painter& g, const app::Session& S, const Box& M) {
+        const auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
+            g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
+        };
+        const auto button = [&](const char* text, const Box& b, bool strong) {
+            g.rrect(b, dp(10), strong ? theme::kBlue : theme::kCell);
+            middle(text, b, dp(13), strong ? theme::kWhite : theme::kInk);
+        };
+        if (popup_ == Popup::Exporting) {
+            const Box bar{M.x + dp(20), M.y + dp(40), M.w - dp(40), dp(6)};
+            const bool counted = outTotal_ > 0 && outDone_ < outTotal_;
+            middle(counted ? "A exportar " + std::to_string(outDone_) + " de " + std::to_string(outTotal_) : "A guardar…", Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(13.5f), theme::kInk);
+            g.rrect(bar, dp(3), theme::kDark);
+            if (outTotal_ > 0) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(std::min(outDone_, outTotal_)) / static_cast<float>(outTotal_)), bar.h}, dp(3), theme::kBlue);
+            button("Parar", stopBox(M), false);
+            return;
+        }
+        if (popup_ == Popup::Exported) {
+            middle(outText_, Box{M.x, M.y + dp(8), M.w, dp(34)}, dp(13.5f), theme::kInk);
+            button("Fechar", outOk_ ? filmButton(M, 0) : zipFiles(M), false);
+            if (outOk_) button("Partilhar", filmButton(M, 1), true);
+            return;
+        }
+        middle("Exportar", Box{M.x, M.y + dp(6), M.w, dp(24)}, dp(14), theme::kInk);
+        const int tenths = static_cast<int>(std::lround(S.length() * 10.0 / std::max(1, S.fps())));
+        const std::string time = tenths < 600 ? std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s" : std::to_string(tenths / 600) + " min " + std::to_string(tenths % 600 / 10) + " s";
+        middle(std::to_string(S.length()) + " frames · " + std::to_string(S.fps()) + " por segundo · " + time, Box{M.x, M.y + dp(30), M.w, dp(22)}, dp(12.5f), theme::kInk);
+        for (int i = 0; i < 2; ++i) {
+            const Box b = sideBox(M, i);
+            const bool on = exportSide == (i ? 1080 : 720);
+            g.rrect(b, dp(10), on ? theme::kActive : theme::kDark);
+            if (on) g.border(b, dp(10), dp(2), theme::kBlue);
+            middle(i ? "1080p" : "720p", b, dp(13), theme::kInk);
+        }
+        button("Projeto", filmButton(M, 0), false);
+        button("Vídeo", filmButton(M, 1), true);
+    }
     void drawFilm(Painter& g, const Box& M) {
         const auto middle = [&](std::string text, const Box& b, float size, uint32_t color) {
             if (font_.width(text, size) > b.w - dp(12)) {  // um nome comprido corta-se
@@ -1057,6 +1138,13 @@ private:
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
         };
         if (!film_) { middle("A ler…", M, dp(14), theme::kInk); return; }
+        if (!film_->project.empty()) {
+            middle(film_->name, Box{M.x, M.y + dp(14), M.w, dp(24)}, dp(14), theme::kInk);
+            middle("Projeto do Animation Studio", Box{M.x, M.y + dp(40), M.w, dp(20)}, dp(12.5f), theme::kInk);
+            g.rrect(zipFiles(M), dp(10), theme::kBlue);
+            middle("Abrir", zipFiles(M), dp(13), theme::kWhite);
+            return;
+        }
         const size_t frames = film_->video() ? intake::framesOf(film_->times, film_->fps()).size() : film_->count;
         middle(film_->name, Box{M.x, M.y + dp(6), M.w, dp(24)}, dp(14), theme::kInk);
         const std::string format = intake::formatName(film_->w, film_->h);
@@ -1788,6 +1876,7 @@ private:
         if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
         if (popup_ == Popup::Zip) { drawZip(g, M); return; }
         if (popup_ == Popup::Film) { drawFilm(g, M); return; }
+        if (popup_ == Popup::Export || popup_ == Popup::Exporting || popup_ == Popup::Exported) { drawExport(g, S, M); return; }
         if (popup_ == Popup::Rename) { drawRename(g, M); return; }
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         const float ts = dp(13);
@@ -1817,7 +1906,7 @@ private:
                 for (int i = 0; i <= 3; ++i) g.circle(x0 + (x1 - x0) * i / 3.f, cy, dp(2.5f), theme::kInk);
                 g.circle(kx, cy, dp(9), theme::kInk);
             } else if (z.hit.b == Btn::Item) {
-                static const char* const layers[3] = {"Adicionar camada", "Adicionar cenário", "Configurar onion"};
+                static const char* const layers[4] = {"Adicionar camada", "Adicionar cenário", "Configurar onion", "Exportar"};
                 static const char* const frames[2] = {"Duplicar frame", "Apagar frame"};
                 const bool shown = S.project()->doc.layers[static_cast<size_t>(S.layer())].visible;
                 const char* const layer[5] = {"Mudar o nome", shown ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar"};

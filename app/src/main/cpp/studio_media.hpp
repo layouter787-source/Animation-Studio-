@@ -126,6 +126,7 @@ public:
     int w = 0, h = 0;
     std::vector<int64_t> times;  // vídeo: o instante de cada imagem (us, por ordem)
     size_t count = 0;            // ZIP: quantas imagens
+    std::string project;         // ZIP que é um projeto exportado: o ficheiro dele, já cá fora
     /** Lê a imagem [i]; pedem-se por ordem, saltando algumas. */
     virtual bool load(size_t i, Loaded* out) = 0;
 
@@ -144,12 +145,21 @@ public:
 /** As imagens de um ZIP, uma por frame, pela ordem dos nomes. O ficheiro é uma cópia nossa: apaga-se no fim. */
 class ZipReel : public Reel {
 public:
-    ~ZipReel() override { std::remove(path_.c_str()); }
+    static constexpr const char* kProject = "projeto.studio";  // o que está num projeto exportado
+    ~ZipReel() override { std::remove(path_.c_str()); if (!project.empty()) std::remove(project.c_str()); }
     static std::shared_ptr<Reel> open(const std::string& path, const std::string& name) {
         auto r = std::make_shared<ZipReel>();
         r->path_ = path;
         r->name = name;
         if (!r->zip_.open(path)) return nullptr;
+        for (const zip::Entry& e : r->zip_.list()) {
+            const size_t slash = e.name.rfind('/');
+            if ((slash == std::string::npos ? e.name : e.name.substr(slash + 1)) != kProject) continue;
+            const std::string own = path + ".studio";
+            if (!r->zip_.extract(e, own)) return nullptr;
+            r->project = own;
+            return r;
+        }
         for (const zip::Entry& e : r->zip_.list()) if (picture(e.name)) r->all_.push_back(e);
         std::sort(r->all_.begin(), r->all_.end(), [](const zip::Entry& a, const zip::Entry& b) { return zip::before(a.name, b.name); });
         r->count = r->all_.size();

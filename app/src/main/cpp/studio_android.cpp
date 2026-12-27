@@ -5,6 +5,7 @@
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
+#include <android/window.h>
 #include <android/looper.h>
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
@@ -26,6 +27,7 @@
 #include "studio_egl.hpp"
 #include "studio_gpu.hpp"
 #include "studio_meter.hpp"
+#include "studio_outbox.hpp"
 #include "studio_ui.hpp"
 
 #ifndef STUDIO_BUILD
@@ -53,6 +55,9 @@ struct State {
     ui::Ui ui;
     std::unique_ptr<desk::Desk> desk;  // os projetos: a lista, abrir, guardar
     gallery::Gallery gallery;     // as imagens do telemóvel
+    outbox::Outbox outbox;        // guardar e partilhar o que se exporta
+    std::unique_ptr<gpu::Renderer> film;  // pinta o que se exporta, à parte do ecrã
+    bool awake = false;           // o ecrã não se apaga (a importar ou a exportar)
     keyboard::Keyboard keyboard;  // o do telemóvel
     float keysHeight = 0;
     bool redraw = true;
@@ -140,6 +145,7 @@ void useCpu(android_app* a, State& s) {
         s.gpu->release();
         s.gpu.reset();
     }
+    if (s.film) { s.film->release(); s.film.reset(); }
     s.egl.stop();
     s.session.setGpu(false);
     s.overlay.clear();
@@ -490,6 +496,17 @@ void android_main(android_app* a) {
     s.gallery.start(a->activity);
     s.ui.photos = &s.gallery;
     gallery::Receiver::tidy(a->activity->internalDataPath, {});
+    s.outbox.start(a->activity, &s.gallery);
+    s.desk->device = &s.outbox;
+    s.desk->paint = [&s](app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba) {
+        if (!s.gpu) return false;
+        if (!s.film) {
+            s.film = std::make_unique<gpu::Renderer>();
+            if (!s.film->init(s.egl.msaa())) return false;
+        }
+        return s.film->film(S, frame, view, w, h, rgba);
+    };
+    s.desk->painted = [&s] { if (s.film) { s.film->release(); s.film.reset(); } };
     const std::string mode = startGpu(a, s);
     __android_log_print(ANDROID_LOG_INFO, "animstudio", "%s", mode.c_str());
     s.ui.announce("Versão C++ " STUDIO_BUILD " · " + mode, nowMs(), 15000);
@@ -514,6 +531,10 @@ void android_main(android_app* a) {
         s.session.tick(nowMs());
         if (s.session.isOpen() && s.ui.tick(s.session, nowMs())) s.redraw = true;
         if (s.desk->tick(nowMs())) s.redraw = true;
+        if (const bool awake = s.desk->exporting() || (s.session.isOpen() && s.ui.waitingImport()); awake != s.awake) {
+            s.awake = awake;
+            ANativeActivity_setWindowFlags(a->activity, awake ? AWINDOW_FLAG_KEEP_SCREEN_ON : 0, awake ? 0 : AWINDOW_FLAG_KEEP_SCREEN_ON);
+        }
         type(s);
         reportZoom(s);
         if (a->window) present(a, s);
@@ -521,6 +542,7 @@ void android_main(android_app* a) {
     }
     papers.join();
     s.ui.stopImport(s.session);
+    s.desk->stopExport();
     s.ui.photos = nullptr;
     s.gallery.stop();
     s.keyboard.stop();

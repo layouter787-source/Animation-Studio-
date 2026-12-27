@@ -1,4 +1,4 @@
-// Uma imagem de vídeo (luz e cor separadas, a cor com metade do tamanho) em píxeis RGBA, já direita.
+// Uma imagem de vídeo (luz e cor separadas, a cor com metade do tamanho) em píxeis RGBA, já direita; e ao contrário, para exportar.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -37,6 +37,29 @@ inline void toRgba(const Picture& p, int turn, png::Image* out) {
             const int Y = (l[static_cast<std::ptrdiff_t>(sx) * p.y.pixel] - black) * cy;
             const int U = u[static_cast<std::ptrdiff_t>(c) * p.u.pixel] - 128, V = v[static_cast<std::ptrdiff_t>(c) * p.v.pixel] - 128;
             o[0] = put(Y + rv * V); o[1] = put(Y - gu * U - gv * V); o[2] = put(Y + bu * U); o[3] = 255;
+        }
+    }
+}
+
+/** RGBA opaco (medidas pares) para a gama de vídeo (16 a 235). A cor é a média de cada quadrado de 4 píxeis. */
+struct Target { uint8_t *y = nullptr, *u = nullptr, *v = nullptr; int row = 0, colourRow = 0, pixel = 1; };
+inline void fromRgba(const uint8_t* rgba, int w, int h, int bt, const Target& t) {
+    const double kr = bt == 601 ? 0.299 : 0.2126, kb = bt == 601 ? 0.114 : 0.0722, kg = 1 - kr - kb;
+    const auto fix = [](double v) { return static_cast<int>(std::lround(v * 65536)); };
+    const double sy = 219.0 / 255, sc = 224.0 / 255;
+    const int yr = fix(kr * sy), yg = fix(kg * sy), yb = fix(kb * sy);
+    const int ur = fix(-kr / (2 * (1 - kb)) * sc), ub = fix(0.5 * sc), ug = -ur - ub, vr = fix(0.5 * sc), vb = fix(-kb / (2 * (1 - kr)) * sc), vg = -vr - vb;
+    for (int j = 0; j < h; j += 2) {
+        const uint8_t* a = rgba + static_cast<size_t>(j) * w * 4;
+        const uint8_t* b = a + static_cast<size_t>(w) * 4;
+        uint8_t *l = t.y + static_cast<std::ptrdiff_t>(j) * t.row, *m = l + t.row;
+        uint8_t *u = t.u + static_cast<std::ptrdiff_t>(j / 2) * t.colourRow, *v = t.v + static_cast<std::ptrdiff_t>(j / 2) * t.colourRow;
+        for (int i = 0; i < w; i += 2, a += 8, b += 8, l += 2, m += 2, u += t.pixel, v += t.pixel) {
+            const auto light = [&](const uint8_t* p) { return static_cast<uint8_t>((yr * p[0] + yg * p[1] + yb * p[2] + (16 << 16) + 32768) >> 16); };
+            l[0] = light(a); l[1] = light(a + 4); m[0] = light(b); m[1] = light(b + 4);
+            const int R = a[0] + a[4] + b[0] + b[4], G = a[1] + a[5] + b[1] + b[5], B = a[2] + a[6] + b[2] + b[6];
+            *u = static_cast<uint8_t>((ur * R + ug * G + ub * B + (512 << 16) + 131072) >> 18);
+            *v = static_cast<uint8_t>((vr * R + vg * G + vb * B + (512 << 16) + 131072) >> 18);
         }
     }
 }

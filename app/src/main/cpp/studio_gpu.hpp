@@ -166,96 +166,45 @@ public:
 
     /** Desenha o ecrã no framebuffer [out]. [flip]: a primeira linha do alvo é a de baixo (janela). */
     void draw(app::Session& S, GLuint out, bool flip) {
-        if (!S.isOpen()) return;
-        const int w = S.viewportW(), h = S.viewportH();
-        if (w < 1 || h < 1) return;
-        resize(w, h);
-        stats = Stats{};
-        project_ = S.project();
-        if (projectSerial_ != S.projectSerial()) {  // outro projeto: nada do que está guardado serve
-            releaseCels();
-            projectSerial_ = S.projectSerial();
-            liveSerial_ = ~uint64_t{0};
+        if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
+        at_ = Look{S.frame(), S.view(), S.viewportW(), S.viewportH(), false};
+        compose(S, out, flip);
+    }
+    /**
+     * Para exportar: o frame [frame] visto por [view] numa imagem de [w] x [h], só com o que é desenho (nem fantasmas, nem interface).
+     * Usa-se noutro Renderer, para o do ecrã não perder o que tem guardado. false = não conseguiu.
+     */
+    bool film(app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba) {
+        if (!S.isOpen() || w < 1 || h < 1 || w > maxTexture_ || h > maxTexture_) return false;
+        at_ = Look{frame, view, w, h, true};
+        if (!film_ || filmW_ != w || filmH_ != h) {
+            if (film_) glDeleteTextures(1, &film_);
+            film_ = makeTexture(w, h);
+            filmW_ = w; filmH_ = h;
+            if (!filmFbo_) glGenFramebuffers(1, &filmFbo_);
+            glBindFramebuffer(GL_FRAMEBUFFER, filmFbo_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, film_, 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
         }
-        ++tick_;
-        arrivals_ = photo::opener().arrivals();
-        waiting_ = more_ = false;
-
-        // 1. o que se vê, de baixo para cima (como na composição da CPU)
-        const pdoc::Doc& doc = project_->doc;
-        const int64_t frame = S.frame();
-        const bool ghosting = S.onion && !S.playing();
-        const auto ghosts = dcomp::Compositor::onionGhosts(doc, frame, ghosting ? S.onionBefore : 0, ghosting ? S.onionAfter : 0);
-        struct Shown { int64_t drawing; int opacity; uint32_t tint; GLuint tex; };
-        std::vector<Shown> list;
-        bool placed = false;
-        auto place = [&]() {
-            placed = true;
-            for (const auto& g : ghosts) list.push_back({g.drawing, g.opacity, g.tint, 0});
-        };
-        for (const pdoc::Layer& l : doc.layers) {
-            if (!placed && l.kind == 0) place();
-            const int op = std::max(0, std::min(100, static_cast<int>(l.opacity)));
-            const int64_t d = l.visible && op > 0 ? l.drawingAt(frame) : -1;
-            if (d >= 0) list.push_back({d, op, 0, 0});
+        // as imagens abrem-se noutro fio: aqui espera-se por todas
+        for (int k = 0, still = 0; k < 100; ++k) {
+            compose(S, filmFbo_, false);
+            if (!missing_) break;
+            if (!photo::opener().working() && ++still > 3) break;
         }
-
-        // 2. pintar (ou reaproveitar) a textura de cada desenho
-        const dpaint::Item* live = S.liveItem();
-        for (Shown& s : list) {
-            Cel& c = cel(S, s.drawing);
-            s.tex = c.tex;
-            if (live && !s.tint && s.drawing == S.liveDrawing()) s.tex = liveTexture(S, c, *live);
-        }
-
-        if (!S.lifted() && hold_.drawing >= 0) dropHold();
-        if (!live && !S.lifted() && !S.navigating()) ahead(S);
-
-        // 3. juntar no ecrã
-        glBindFramebuffer(GL_FRAMEBUFFER, out);
-        glViewport(0, 0, w, h);
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_STENCIL_TEST);
-        glDisable(GL_BLEND);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glClearColor(1.f, 1.f, 1.f, 1.f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        const float fh = flip ? static_cast<float>(h) : 0.f;
-        gl::blendFor(canvas::Layer::OVER);
-        for (const Shown& s : list) {
-            if (!s.tex) continue;
-            float tint[4] = {0, 0, 0, 0};
-            if (s.tint) {
-                tint[0] = static_cast<float>((s.tint >> 16) & 255) / 255.f;
-                tint[1] = static_cast<float>((s.tint >> 8) & 255) / 255.f;
-                tint[2] = static_cast<float>(s.tint & 255) / 255.f;
-                tint[3] = 1.f;
-            }
-            quad(s.tex, 0, 0, 0, fh, static_cast<float>(s.opacity) / 100.f, tint);
-        }
-        // fora da folha
-        const Xform& X = S.view();
-        if (!sheetCovers(S)) {
-            glEnable(GL_BLEND);
-            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-            glUseProgram(quad_);
-            glUniform4f(uView_, X.ox, X.oy, X.scale, 0.f);
-            glUniform2f(uSheet_, static_cast<float>(S.sheetW()), static_cast<float>(S.sheetH()));
-            glUniform2f(uRot_, std::cos(X.angle), std::sin(X.angle));
-            const float outside[4] = {S.outside[0] / 255.f, S.outside[1] / 255.f, S.outside[2] / 255.f, 1.f};
-            quad(0, 2, 0, 0, fh, 1.f, outside);
-        }
-        marks_.draw(S.marks(), w, h, flip);
-        if (ui_ && uiW_ == w && uiH_ == h && uiAt_.count) {
-            gl::blendFor(canvas::Layer::OVER);
-            const float none[4] = {0, 0, 0, 0};
-            quad(ui_, 0, 0, 0, fh, 1.f, none, &uiAt_);
-        }
-        trim();
+        if (missing_) return false;
+        rgba->resize(static_cast<size_t>(w) * h * 4);
+        glBindFramebuffer(GL_FRAMEBUFFER, filmFbo_);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba->data());
+        return !failed();
     }
 
     /** Liberta tudo (com o contexto ainda ativo). */
     void release() {
+        if (film_) glDeleteTextures(1, &film_);
+        if (filmFbo_) glDeleteFramebuffers(1, &filmFbo_);
+        film_ = filmFbo_ = 0;
         releaseCels();
         strokes_.release();
         marks_.release();
@@ -285,6 +234,98 @@ public:
     Stats stats;
 
 private:
+    /** O que se está a pintar: o ecrã, ou uma imagem para exportar. */
+    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; };
+
+    void compose(app::Session& S, GLuint out, bool flip) {
+        const int w = at_.w, h = at_.h;
+        resize(w, h);
+        stats = Stats{};
+        project_ = S.project();
+        if (projectSerial_ != S.projectSerial()) {  // outro projeto: nada do que está guardado serve
+            releaseCels();
+            projectSerial_ = S.projectSerial();
+            liveSerial_ = ~uint64_t{0};
+        }
+        ++tick_;
+        arrivals_ = photo::opener().arrivals();
+        waiting_ = more_ = false;
+
+        // 1. o que se vê, de baixo para cima (como na composição da CPU)
+        const pdoc::Doc& doc = project_->doc;
+        const int64_t frame = at_.frame;
+        const bool ghosting = S.onion && !S.playing() && !at_.film;
+        const auto ghosts = dcomp::Compositor::onionGhosts(doc, frame, ghosting ? S.onionBefore : 0, ghosting ? S.onionAfter : 0);
+        struct Shown { int64_t drawing; int opacity; uint32_t tint; GLuint tex; };
+        std::vector<Shown> list;
+        bool placed = false;
+        auto place = [&]() {
+            placed = true;
+            for (const auto& g : ghosts) list.push_back({g.drawing, g.opacity, g.tint, 0});
+        };
+        for (const pdoc::Layer& l : doc.layers) {
+            if (!placed && l.kind == 0) place();
+            const int op = std::max(0, std::min(100, static_cast<int>(l.opacity)));
+            const int64_t d = l.visible && op > 0 ? l.drawingAt(frame) : -1;
+            if (d >= 0) list.push_back({d, op, 0, 0});
+        }
+
+        // 2. pintar (ou reaproveitar) a textura de cada desenho
+        const dpaint::Item* live = at_.film ? nullptr : S.liveItem();
+        for (Shown& s : list) {
+            Cel& c = cel(S, s.drawing);
+            s.tex = c.tex;
+            if (live && !s.tint && s.drawing == S.liveDrawing()) s.tex = liveTexture(S, c, *live);
+        }
+
+        if (!S.lifted() && hold_.drawing >= 0) dropHold();
+        missing_ = waiting_;
+        if (!live && !S.lifted() && !S.navigating()) ahead(S);
+
+        // 3. juntar no ecrã
+        glBindFramebuffer(GL_FRAMEBUFFER, out);
+        glViewport(0, 0, w, h);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_BLEND);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(1.f, 1.f, 1.f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        const float fh = flip ? static_cast<float>(h) : 0.f;
+        gl::blendFor(canvas::Layer::OVER);
+        for (const Shown& s : list) {
+            if (!s.tex) continue;
+            float tint[4] = {0, 0, 0, 0};
+            if (s.tint) {
+                tint[0] = static_cast<float>((s.tint >> 16) & 255) / 255.f;
+                tint[1] = static_cast<float>((s.tint >> 8) & 255) / 255.f;
+                tint[2] = static_cast<float>(s.tint & 255) / 255.f;
+                tint[3] = 1.f;
+            }
+            quad(s.tex, 0, 0, 0, fh, static_cast<float>(s.opacity) / 100.f, tint);
+        }
+        if (at_.film) { trim(); return; }
+        // fora da folha
+        const Xform& X = at_.view;
+        if (!sheetCovers(S)) {
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+            glUseProgram(quad_);
+            glUniform4f(uView_, X.ox, X.oy, X.scale, 0.f);
+            glUniform2f(uSheet_, static_cast<float>(S.sheetW()), static_cast<float>(S.sheetH()));
+            glUniform2f(uRot_, std::cos(X.angle), std::sin(X.angle));
+            const float outside[4] = {S.outside[0] / 255.f, S.outside[1] / 255.f, S.outside[2] / 255.f, 1.f};
+            quad(0, 2, 0, 0, fh, 1.f, outside);
+        }
+        marks_.draw(S.marks(), w, h, flip);
+        if (ui_ && uiW_ == w && uiH_ == h && uiAt_.count) {
+            gl::blendFor(canvas::Layer::OVER);
+            const float none[4] = {0, 0, 0, 0};
+            quad(ui_, 0, 0, 0, fh, 1.f, none, &uiAt_);
+        }
+        trim();
+    }
+
     static constexpr size_t kBudget = size_t{120} << 20;  // texturas de desenhos guardadas
 
     /** O que um item manda para a GPU: as peças da malha (uma; quatro na borda suave) ou os toques. */
@@ -354,7 +395,7 @@ private:
 
     /** A folha tapa o ecrã inteiro (de perto): fora dela não há nada para pintar. */
     bool sheetCovers(app::Session& S) const {
-        const Xform& X = S.view();
+        const Xform& X = at_.view;
         const float edge = 1.f / std::max(0.01f, X.scale);
         for (int i = 0; i < 4; ++i) {
             float x, y;
@@ -463,7 +504,7 @@ private:
     void ahead(app::Session& S) {
         const pdoc::Doc& doc = project_->doc;
         for (const int step : {1, 2, -1}) {
-            int64_t f = S.frame() + step;
+            int64_t f = at_.frame + step;
             if (S.playing() && f >= S.length()) f -= S.length();
             if (f < 0 || f >= S.length()) continue;
             for (const pdoc::Layer& l : doc.layers) {
@@ -491,7 +532,7 @@ private:
         pstore::Project& P = *project_;
         const auto d = P.doc.drawings.find(id);
         const size_t n = d == P.doc.drawings.end() ? 0 : d->second.strokes.size();
-        arrive(c, early ? 0 : S.playing() ? 120 : 25);
+        arrive(c, early ? 0 : at_.film ? 2000 : S.playing() ? 120 : 25);
         const uint32_t rewrite = S.rewriteCount(id);
         const bool reload = !c.loaded || c.rewrite != rewrite || n < c.strokes;
         size_t fresh = c.items.size();  // primeiro item novo
@@ -549,7 +590,7 @@ private:
             c.grids.push_back(grid);
         }
         if (reload) dropGrids(old);
-        if (more && !early) arrive(c, S.playing() ? 120 : 25);
+        if (more && !early) arrive(c, at_.film ? 2000 : S.playing() ? 120 : 25);
         if (c.waiting) waiting_ = true;
         c.strokes = n;
         c.rewrite = rewrite;
@@ -592,7 +633,7 @@ private:
             return c;
         }
         if (!c.tex) { c.tex = makeTexture(w_, h_); c.valid = false; }
-        const Xform& X = S.view();
+        const Xform& X = at_.view;
         const bool sameView = c.valid && c.painted == X;
         if (sameView && fresh == c.items.size()) return c;
         // Com baldes o desenho tem dois grupos, os baldes por baixo de toda a tinta. Se a tinta é toda normal, é o mesmo que pintar
@@ -631,7 +672,7 @@ private:
         clearLive(it);
         liveCel_.mesh.assign(1, join(prepare(it), liveCel_));  // a mesma geometria de quando ficar no desenho
         upload(liveCel_);
-        paint(liveCel_, live_, false, S.view(), 0, 1, All, 0, base.tex);
+        paint(liveCel_, live_, false, at_.view, 0, 1, All, 0, base.tex);
         return live_;
     }
 
@@ -643,7 +684,7 @@ private:
      */
     GLuint liveDabs(app::Session& S, const Cel& base, const dpaint::Item& it, bool sameBase) {
         constexpr int kBatch = 48;  // guardam-se aos lotes: menos passagens
-        const Xform& X = S.view();
+        const Xform& X = at_.view;
         std::vector<float> all;
         gl::DabStroke s = gl::append(all, gl::sheetDabs(it.el.spec, it.el.pts));
         const size_t stride = dabs::kStride;
@@ -707,7 +748,7 @@ private:
      * mudou alguma, com todas as que lá tocam e pela mesma ordem. O resto do ecrã já está certo.
      */
     GLuint liveShapes(app::Session& S, const Cel& base, const dpaint::Item& it, bool sameBase) {
-        const Xform& X = S.view();
+        const Xform& X = at_.view;
         const stroke::Spec& spec = it.el.spec;
         std::vector<shapes::Cast> all = stroke::shapeCasts(spec, it.el.pts);
         const bool anew = !(sameBase && tip_.stroke == S.liveStroke() && tip_.view == X && tip_.seed == spec.seed && !tip_.casts.empty());
@@ -1385,7 +1426,10 @@ private:
     pstore::Project* project_ = nullptr;
     size_t bytes_ = 0;                       // o que os desenhos guardados ocupavam na última imagem
     uint64_t arrivals_ = 0, ahead_ = ~uint64_t{0};  // [photo::Opener::arrivals] da última vez
-    bool waiting_ = false, more_ = false;
+    bool waiting_ = false, more_ = false, missing_ = false;
+    Look at_;
+    GLuint film_ = 0, filmFbo_ = 0;  // a imagem que se exporta
+    int filmW_ = 0, filmH_ = 0;
     uint64_t projectSerial_ = 0, tick_ = 0, generation_ = 0, liveSerial_ = ~uint64_t{0}, liveBase_ = 0;
 };
 

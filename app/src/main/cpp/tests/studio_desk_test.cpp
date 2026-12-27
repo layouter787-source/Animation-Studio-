@@ -198,12 +198,12 @@ int main(int argc, char** argv) {
     }
 
     // apagar, recuperar, apagar para sempre
-    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 3) && h.sheet() == home::Sheet::Discard);
+    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 4) && h.sheet() == home::Sheet::Discard);
     shot(h, "apagar");
     CHECK(tap(h, Btn::No, 0) || h.boxOf(Btn::No).w > 0);
     h.back();
     CHECK(h.sheet() == home::Sheet::None && at("Salsa") >= 0);
-    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 3) && tap(h, Btn::Yes));
+    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 4) && tap(h, Btn::Yes));
     CHECK(at("Salsa") < 0 && h.cards().size() == 3);
     CHECK(tap(h, Btn::Bin) && h.page() == home::Page::Bin && at("Salsa") == 0);
     shot(h, "apagados");
@@ -213,7 +213,7 @@ int main(int argc, char** argv) {
     run(*D, S);
     CHECK(S.isOpen() && !S.rescued().ok && S.length() == 2);
     CHECK(D->back(t));
-    CHECK(tap(h, Btn::More, at("Salsa (cópia)")) && tap(h, Btn::Item, 3) && tap(h, Btn::Yes) && tap(h, Btn::Bin));
+    CHECK(tap(h, Btn::More, at("Salsa (cópia)")) && tap(h, Btn::Item, 4) && tap(h, Btn::Yes) && tap(h, Btn::Bin));
     CHECK(tap(h, Btn::Card, 0) && tap(h, Btn::Item, 1) && h.sheet() == home::Sheet::Destroy && tap(h, Btn::Yes));
     CHECK(h.cards().empty());
     CHECK(h.back() && !h.back());
@@ -301,6 +301,91 @@ int main(int argc, char** argv) {
     D->receive([] { return std::shared_ptr<media::Reel>(); }, t);  // um que não presta
     settle([&] { return !D->waiting(); });
     CHECK(U.popup() == ui::Popup::None && !D->atHome());
+
+    // exportar: o vídeo a partir do menu ⋮, o projeto a partir da lista, e o projeto que volta
+    struct Box9 : out::Sink {
+        int* frames; explicit Box9(int* f) : frames(f) {}
+        bool start(int w, int h, int fps) override { return w == 1080 && h == 1920 && fps == 30; }
+        bool frame(const std::vector<uint8_t>& p, int hold) override { *frames += hold; return p.size() == size_t{1080} * 1920 * 4; }
+        bool finish() override { return true; }
+    };
+    struct Phone : out::Device {
+        std::string zip, name; int frames = 0; bool shared = false, can = true;
+        bool ready() override { return can; }
+        std::unique_ptr<out::Sink> film(const std::string& n) override { name = n; frames = 0; return std::make_unique<Box9>(&frames); }
+        bool project(const std::string& file, const std::string& n) override { name = n; return zip::pack(zip, media::ZipReel::kProject, file); }
+        void share() override { shared = true; }
+    } phone;
+    phone.zip = root + "/saida.zip";
+    D->device = &phone;
+    int painted = 0, ended = 0;
+    D->paint = [&](app::Session&, int64_t, const Xform&, int w, int hh, std::vector<uint8_t>* p) { ++painted; p->assign(static_cast<size_t>(w) * hh * 4, 9); return true; };
+    D->painted = [&] { ++ended; };
+    const auto press = [&](ui::Btn b, int frame = -1) {
+        const ui::Box z = U.boxOf(S, b, -1, frame);
+        if (z.w <= 0) return false;
+        U.touch(S, app::Down, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t += 300);
+        U.touch(S, app::Up, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t += 30);
+        return true;
+    };
+    const auto screen = [&](const char* name) {
+        if (shots.empty()) return;
+        std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 90);
+        U.draw(px.data(), W * 4, S);
+        std::ofstream f(shots + "/" + name + ".ppm", std::ios::binary);
+        f << "P6\n" << W << " " << H << "\n255\n";
+        for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
+    };
+    CHECK(press(ui::Btn::More) && U.popup() == ui::Popup::LayerMenu);
+    screen("menu-projeto");
+    CHECK(press(ui::Btn::Item, 3) && U.popup() == ui::Popup::Export);
+    screen("exportar");
+    CHECK(press(ui::Btn::ExportSide, 0) && U.exportSide == 720 && press(ui::Btn::ExportSide, 1) && U.exportSide == 1080);
+    phone.can = false;
+    CHECK(press(ui::Btn::ExportFilm));
+    run(*D, S, 1);
+    CHECK(U.popup() == ui::Popup::Exported && !D->exporting() && press(ui::Btn::Done) && U.popup() == ui::Popup::None);
+    phone.can = true;
+    U.askExport(S);
+    const uint64_t untouched = S.revision();
+    const int64_t at0 = S.frame();
+    CHECK(press(ui::Btn::ExportFilm));
+    run(*D, S, 1);
+    CHECK(D->exporting() && U.popup() == ui::Popup::Exporting);
+    screen("a-exportar");
+    CHECK(U.touch(S, app::Down, 1, 800, 700, t) && U.touch(S, app::Up, 1, 800, 700, t + 20));  // a folha não se toca
+    settle([&] { return U.popup() == ui::Popup::Exported; });
+    CHECK(phone.frames == 60 && painted == 60 && ended == 1 && phone.name == "Praia" && S.revision() == untouched && S.frame() == at0);
+    screen("exportado");
+    CHECK(press(ui::Btn::ExportShare));
+    run(*D, S, 1);
+    CHECK(phone.shared && press(ui::Btn::Done));
+    // parar
+    U.askExport(S);
+    CHECK(press(ui::Btn::ExportFilm));
+    run(*D, S, 3);
+    CHECK(D->exporting() && D->back(t));
+    run(*D, S, 1);
+    CHECK(!D->exporting() && U.popup() == ui::Popup::None && !D->atHome() && ended == 2);
+    // o projeto, a partir da lista
+    CHECK(D->leave(t));
+    run(*D, S, 2);
+    const size_t before9 = D->shelf().list().size();
+    CHECK(tap(h, Btn::More, at("Praia")) && tap(h, Btn::Item, 3));
+    run(*D, S, 4);
+    CHECK(!D->atHome() && U.popup() == ui::Popup::Export && press(ui::Btn::ExportProject));
+    settle([&] { return U.popup() == ui::Popup::Exported; });
+    CHECK(press(ui::Btn::Done) && D->leave(t));
+    D->receive([&] { return media::ZipReel::open(phone.zip, "Praia de volta"); }, t);
+    settle([&] { return !D->atHome(); });
+    CHECK(S.length() == 60 && S.fps() == 30 && !S.rescued().ok && S.project()->doc.meta["name"] == "Praia de volta" && S.project()->doc.meta["id"] == D->current());
+    CHECK(D->leave(t) && D->shelf().list().size() == before9 + 1);
+    // um ZIP que diz ser um projeto e não é
+    { std::ofstream f(root + "/lixo", std::ios::binary); f << std::string(5000, 'x'); }
+    CHECK(zip::pack(phone.zip, media::ZipReel::kProject, root + "/lixo"));
+    D->receive([&] { return media::ZipReel::open(phone.zip, "Lixo"); }, t);
+    settle([&] { return !D->waiting(); });
+    CHECK(D->atHome() && D->shelf().list().size() == before9 + 1);
 
     D.reset();
     S.close();

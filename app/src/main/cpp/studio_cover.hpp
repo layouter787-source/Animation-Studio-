@@ -72,25 +72,20 @@ struct Scene {
     std::vector<Sheet> sheets;  // de baixo para cima
 };
 
-/** O frame atual ou, se estiver em branco, o primeiro que não esteja. */
-inline Scene sceneOf(app::Session& S) {
+/** O desenho da camada que se vê nesse frame; -1 = nenhum. */
+inline int64_t shownAt(const pdoc::Doc& doc, int64_t frame, const pdoc::Layer& l) {
+    const int64_t id = l.visible && l.opacity > 0 ? l.drawingAt(frame) : -1;
+    const auto d = doc.drawings.find(id);
+    return id >= 0 && d != doc.drawings.end() && !d->second.strokes.empty() ? id : -1;
+}
+/** O frame [frame], visto por [view], numa imagem de [w] x [h]. */
+inline Scene sceneAt(app::Session& S, int64_t frame, const Xform& view, int w, int h) {
     Scene c;
-    if (!S.isOpen()) return c;
-    const float k = static_cast<float>(kSide) / static_cast<float>(std::max(S.sheetW(), S.sheetH()));
-    c.w = std::max(1, static_cast<int>(std::lround(S.sheetW() * k)));
-    c.h = std::max(1, static_cast<int>(std::lround(S.sheetH() * k)));
-    c.view.scale = k;
-    pdoc::Doc& doc = S.project()->doc;
-    auto shown = [&](int64_t frame, const pdoc::Layer& l) -> int64_t {
-        const int64_t id = l.visible && l.opacity > 0 ? l.drawingAt(frame) : -1;
-        const auto d = doc.drawings.find(id);
-        return id >= 0 && d != doc.drawings.end() && !d->second.strokes.empty() ? id : -1;
-    };
-    auto drawn = [&](int64_t frame) { return std::any_of(doc.layers.begin(), doc.layers.end(), [&](const pdoc::Layer& l) { return l.kind == 0 && shown(frame, l) >= 0; }); };
-    int64_t frame = S.frame();
-    if (!drawn(frame)) for (int64_t f = 0; f < doc.length(); ++f) if (drawn(f)) { frame = f; break; }
+    c.w = w; c.h = h;
+    c.view = view;
+    const pdoc::Doc& doc = S.project()->doc;
     for (const pdoc::Layer& l : doc.layers) {
-        const int64_t id = shown(frame, l);
+        const int64_t id = shownAt(doc, frame, l);
         if (id < 0) continue;
         Scene::Sheet s;
         s.opacity = std::min(100, static_cast<int>(l.opacity));
@@ -98,6 +93,17 @@ inline Scene sceneOf(app::Session& S) {
         c.sheets.push_back(std::move(s));
     }
     return c;
+}
+/** O frame atual ou, se estiver em branco, o primeiro que não esteja. */
+inline Scene sceneOf(app::Session& S) {
+    if (!S.isOpen()) return {};
+    const pdoc::Doc& doc = S.project()->doc;
+    auto drawn = [&](int64_t frame) { return std::any_of(doc.layers.begin(), doc.layers.end(), [&](const pdoc::Layer& l) { return l.kind == 0 && shownAt(doc, frame, l) >= 0; }); };
+    int64_t frame = S.frame();
+    if (!drawn(frame)) for (int64_t f = 0; f < doc.length(); ++f) if (drawn(f)) { frame = f; break; }
+    Xform view;
+    view.scale = static_cast<float>(kSide) / static_cast<float>(std::max(S.sheetW(), S.sheetH()));
+    return sceneAt(S, frame, view, std::max(1, static_cast<int>(std::lround(S.sheetW() * view.scale))), std::max(1, static_cast<int>(std::lround(S.sheetH() * view.scale))));
 }
 
 inline Picture paint(const Scene& c) {
