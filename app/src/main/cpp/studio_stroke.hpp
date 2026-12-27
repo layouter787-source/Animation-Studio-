@@ -114,13 +114,10 @@ inline void over(Cov& acc, const Cov& add, float k) {
 
 inline Cov fromPolys(const std::vector<float>& polys, int W, int H) { return fromMask(raster::fillNonZero(polys, W, H)); }
 
-/** Polígonos do contorno de tinta; vazio se não há amostras. Um só ponto dá um círculo. */
-inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, float taper, float endTaper, float scale = 1.f,
-                                   bool pen = false) {
-    std::vector<float> out;
-    if (pts.empty()) return out;
-    if (pts.size() == 1) { ink::detail::circle(out, pts[0].x, pts[0].y, width * 0.5f, scale); return out; }
-    std::vector<ink::Sample> s(pts.size());
+/** As amostras e os parâmetros de tinta de um traço (os mesmos para o contorno e para a malha). */
+inline ink::Params inkParams(const std::vector<Pt>& pts, float width, float taper, float endTaper, float scale, bool pen,
+                             std::vector<ink::Sample>& s) {
+    s.resize(pts.size());
     for (size_t i = 0; i < pts.size(); ++i) s[i] = {pts[i].x, pts[i].y, pts[i].p, pts[i].t};
     ink::Params P;
     P.width = width; P.minWidthFraction = 0.01f; P.pressureWidth = 0.f; P.speedWidth = 0.f;
@@ -128,6 +125,17 @@ inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, floa
     P.endTaper = std::min(1.5f, std::max(0.f, endTaper));
     P.taperSize = 1.f; P.taperMs = 100.f; P.smooth = 0.5f; P.scale = scale;
     if (pen) { P.speedWidth = 0.2f; P.taperSize = 0.9f; P.smooth = 0.3f; P.roundSlow = true; }
+    return P;
+}
+
+/** Polígonos do contorno de tinta; vazio se não há amostras. Um só ponto dá um círculo. */
+inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, float taper, float endTaper, float scale = 1.f,
+                                   bool pen = false) {
+    std::vector<float> out;
+    if (pts.empty()) return out;
+    if (pts.size() == 1) { ink::detail::circle(out, pts[0].x, pts[0].y, width * 0.5f, scale); return out; }
+    std::vector<ink::Sample> s;
+    const ink::Params P = inkParams(pts, width, taper, endTaper, scale, pen, s);
     return ink::outline(s, P);
 }
 

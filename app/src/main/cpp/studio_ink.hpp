@@ -108,13 +108,16 @@ inline void circle(std::vector<float>& out, float cx, float cy, float r, float s
 
 }  // namespace detail
 
-/**
- * Polígonos do traço: lista de [n, x0, y0, ..., x(n-1), y(n-1)] seguidos. Preencher com a regra "não-zero".
- * Vazio se não há amostras.
- */
-inline std::vector<float> outline(const std::vector<Sample>& input, const Params& P) {
+/** O traço já resolvido: linha central suave, raio e normal em cada ponto. Daqui saem o contorno (CPU) e a malha (GPU). */
+struct Spine {
+    std::vector<detail::V> c;    // linha central (um só ponto = um círculo)
+    std::vector<float> r;        // raio em cada ponto
+    std::vector<detail::V> nrm;  // normal unitária em cada ponto
+};
+
+inline Spine spine(const std::vector<Sample>& input, const Params& P) {
     using namespace detail;
-    std::vector<float> out;
+    Spine out;
     if (input.empty()) return out;
     const float R = std::max(0.05f, P.width * 0.5f);
 
@@ -128,7 +131,9 @@ inline std::vector<float> outline(const std::vector<Sample>& input, const Params
         s.push_back(b);
     }
     if (s.size() == 1) {
-        circle(out, s[0].x, s[0].y, R, P.scale);
+        out.c = {{s[0].x, s[0].y}};
+        out.r = {R};
+        out.nrm = {{0.f, 1.f}};
         return out;
     }
     // Sem tempos (traços antigos): 8 ms por amostra.
@@ -316,6 +321,31 @@ inline std::vector<float> outline(const std::vector<Sample>& input, const Params
         const float l = std::hypot(tx, ty);
         if (l > 1e-6f) { tx /= l; ty /= l; } else if (i > 0) { tx = -nrm[i - 1].y; ty = nrm[i - 1].x; } else { tx = 1.f; ty = 0.f; }
         nrm[i] = {-ty, tx};
+    }
+
+    out.c = std::move(c);
+    out.r = std::move(r);
+    out.nrm = std::move(nrm);
+    return out;
+}
+
+/**
+ * Polígonos do traço: lista de [n, x0, y0, ..., x(n-1), y(n-1)] seguidos. Preencher com a regra "não-zero".
+ * Vazio se não há amostras.
+ */
+inline std::vector<float> outline(const std::vector<Sample>& input, const Params& P) {
+    using namespace detail;
+    std::vector<float> out;
+    const Spine sp = spine(input, P);
+    const size_t N = sp.c.size();
+    if (!N) return out;
+    const std::vector<V>& c = sp.c;
+    const std::vector<V>& nrm = sp.nrm;
+    const std::vector<float>& r = sp.r;
+    const float scale = std::max(1e-3f, P.scale);
+    if (N == 1) {
+        circle(out, c[0].x, c[0].y, r[0], P.scale);
+        return out;
     }
 
     // 9. Fitas: enquanto a curva é suave, os segmentos seguidos formam UM polígono (lado esquerdo para a frente, direito para
