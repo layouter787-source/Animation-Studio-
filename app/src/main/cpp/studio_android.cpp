@@ -55,7 +55,7 @@ struct State {
     ui::Ui ui;
     std::unique_ptr<desk::Desk> desk;  // os projetos: a lista, abrir, guardar
     gallery::Gallery gallery;     // as imagens do telemóvel
-    outbox::Outbox outbox;        // guardar e partilhar o que se exporta
+    outbox::Outbox outbox;        // guardar o que se exporta
     std::unique_ptr<gpu::Renderer> film;  // pinta o que se exporta, à parte do ecrã
     bool awake = false;           // o ecrã não se apaga (a importar ou a exportar)
     keyboard::Keyboard keyboard;  // o do telemóvel

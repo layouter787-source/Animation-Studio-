@@ -384,11 +384,10 @@ int main(int argc, char** argv) {
         bool finish() override { return true; }
     };
     struct Phone : out::Device {
-        std::string zip, name; int frames = 0; bool shared = false, can = true;
+        std::string zip, name; int frames = 0; bool can = true;
         bool ready() override { return can; }
         std::unique_ptr<out::Sink> film(const std::string& n) override { name = n; frames = 0; return std::make_unique<Box9>(&frames); }
         bool project(const std::string& file, const std::string& n) override { name = n; return zip::pack(zip, media::ZipReel::kProject, file); }
-        void share() override { shared = true; }
     } phone;
     phone.zip = root + "/saida.zip";
     D->device = &phone;
@@ -418,7 +417,7 @@ int main(int argc, char** argv) {
     phone.can = false;
     CHECK(press(ui::Btn::ExportFilm));
     run(*D, S, 1);
-    CHECK(U.popup() == ui::Popup::Exported && !D->exporting() && press(ui::Btn::Done) && U.popup() == ui::Popup::None);
+    CHECK(U.popup() == ui::Popup::None && !D->exporting());
     phone.can = true;
     U.askExport(S);
     const uint64_t untouched = S.revision();
@@ -428,12 +427,16 @@ int main(int argc, char** argv) {
     CHECK(D->exporting() && U.popup() == ui::Popup::Exporting);
     screen("a-exportar");
     CHECK(U.touch(S, app::Down, 1, 800, 700, t) && U.touch(S, app::Up, 1, 800, 700, t + 20));  // a folha não se toca
-    settle([&] { return U.popup() == ui::Popup::Exported; });
+    settle([&] { return !D->exporting() && U.popup() == ui::Popup::None; });
     CHECK(phone.frames == 60 && painted == 60 && ended == 1 && phone.name == "Praia" && S.revision() == untouched && S.frame() == at0);
     screen("exportado");
-    CHECK(press(ui::Btn::ExportShare));
-    run(*D, S, 1);
-    CHECK(phone.shared && press(ui::Btn::Done));
+    const auto told = [&](int64_t at) {  // a mensagem em baixo, a meio
+        U.tick(S, at);
+        std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 90);
+        U.draw(px.data(), W * 4, S);
+        return px[(static_cast<size_t>(H - 78) * W + W / 2) * 4] != 90;
+    };
+    CHECK(told(t + 2900) && !told(t + 3100));  // sai sozinha ao fim de 3 s
     // parar
     U.askExport(S);
     CHECK(press(ui::Btn::ExportFilm));
@@ -448,8 +451,8 @@ int main(int argc, char** argv) {
     CHECK(tap(h, Btn::More, at("Praia")) && tap(h, Btn::Item, 3));
     run(*D, S, 4);
     CHECK(!D->atHome() && U.popup() == ui::Popup::Export && press(ui::Btn::ExportProject));
-    settle([&] { return U.popup() == ui::Popup::Exported; });
-    CHECK(press(ui::Btn::Done) && D->leave(t));
+    settle([&] { return !D->exporting() && U.popup() == ui::Popup::None; });
+    CHECK(D->leave(t));
     D->receive([&] { return media::ZipReel::open(phone.zip, "Praia de volta"); }, t);
     settle([&] { return !D->atHome(); });
     CHECK(S.length() == 60 && S.fps() == 30 && !S.rescued().ok && S.project()->doc.meta["name"] == "Praia de volta" && S.project()->doc.meta["id"] == D->current());

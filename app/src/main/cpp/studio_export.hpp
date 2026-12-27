@@ -41,8 +41,6 @@ public:
     virtual std::unique_ptr<Sink> film(const std::string& name) = 0;
     /** Guarda uma cópia do projeto [file] onde a pessoa a encontre. Corre noutro fio. */
     virtual bool project(const std::string& file, const std::string& name) = 0;
-    /** Manda o último que se guardou para outra app. */
-    virtual void share() = 0;
 };
 
 /** Um nome que serve para um ficheiro. */

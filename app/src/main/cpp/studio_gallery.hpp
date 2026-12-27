@@ -270,11 +270,6 @@ public:
         for (const char* p : permissions()) all = all && j.num(activity_->clazz, "checkSelfPermission", "(Ljava/lang/String;)I", e->NewStringUTF(p)) == 0;
         return allowed_ = j.ok && all;
     }
-    /** Manda um ficheiro da galeria para a app que a pessoa escolher. */
-    void send(const std::string& uri, const std::string& mime) {
-        { std::lock_guard<std::mutex> g(m_); send_ = {uri, mime}; }
-        ask();
-    }
     void browse() override { browse_ = true; ask(); }
     std::shared_ptr<media::Reel> video(const media::Entry& one) override {
         JNIEnv* e = java::here();
@@ -342,9 +337,6 @@ private:
         java::Frame frame(e, 24);
         if (!frame.ok) return;
         java::Java j{e};
-        std::pair<std::string, std::string> send;
-        { std::lock_guard<std::mutex> g(m_); send.swap(send_); }
-        if (!send.first.empty()) { offer(j, send.first, send.second); return; }
         if (browse_.exchange(false)) { files(j); return; }
         bool again = false;
         for (const char* p : permissions()) again = again || j.yes(activity_->clazz, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", e->NewStringUTF(p));
@@ -366,18 +358,6 @@ private:
         if (j.good() && names) j.run(activity_->clazz, "requestPermissions", "([Ljava/lang/String;I)V", names, 1);
     }
 
-    void offer(java::Java& j, const std::string& uri, const std::string& mime) {
-        jclass c = j.cls("android/content/Intent");
-        jobject intent = j.make(c, "(Ljava/lang/String;)V", j.e->NewStringUTF("android.intent.action.SEND"));
-        j.get(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", j.e->NewStringUTF(mime.c_str()));
-        j.get(intent, "putExtra", "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;", j.e->NewStringUTF("android.intent.extra.STREAM"), parse(j, uri));
-        j.get(intent, "addFlags", "(I)Landroid/content/Intent;", static_cast<jint>(1));  // a outra app pode lê-lo
-        if (!j.ok) return;
-        jmethodID m = j.e->GetStaticMethodID(c, "createChooser", "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;");
-        if (!j.good()) return;
-        jobject chooser = j.e->CallStaticObjectMethod(c, m, intent, static_cast<jobject>(nullptr));
-        if (j.good() && chooser) j.run(activity_->clazz, "startActivity", "(Landroid/content/Intent;)V", chooser);
-    }
     /** Os ficheiros transferidos, na app de ficheiros do telemóvel. */
     void files(java::Java& j) {
         jobject intent = j.make(j.cls("android/content/Intent"), "(Ljava/lang/String;)V", j.e->NewStringUTF("android.intent.action.VIEW_DOWNLOADS"));
@@ -502,7 +482,6 @@ private:
     ANativeActivity* activity_ = nullptr;
     int fd_ = -1;
     std::atomic<bool> browse_{false};
-    std::pair<std::string, std::string> send_;  // o que se quer partilhar: endereço e tipo
     bool allowed_ = false, asked_ = false;
     int64_t checked_ = 0;
     std::thread worker_;

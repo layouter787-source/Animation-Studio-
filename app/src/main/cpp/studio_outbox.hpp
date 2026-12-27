@@ -14,7 +14,6 @@
 #include <ctime>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -221,10 +220,6 @@ public:
         std::remove(path.c_str());
         return ok;
     }
-    void share() override {
-        std::lock_guard<std::mutex> g(m_);
-        if (!uri_.empty()) gallery_->send(uri_, mime_);
-    }
 
 private:
     static bool copy(const std::string& path, int to) {
@@ -288,18 +283,12 @@ private:
                 return false;
             }
         }
-        const std::string address = gallery::textOf(j, j.get(uri, "toString", "()Ljava/lang/String;"));
-        std::lock_guard<std::mutex> g(m_);
-        uri_ = address;
-        mime_ = mime;
         return true;
     }
 
     ANativeActivity* activity_ = nullptr;
     gallery::Gallery* gallery_ = nullptr;
     std::string folder_;
-    std::mutex m_;
-    std::string uri_, mime_;
 };
 
 }  // namespace studio::outbox

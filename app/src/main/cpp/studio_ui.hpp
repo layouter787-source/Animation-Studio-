@@ -30,7 +30,7 @@ namespace studio::ui {
 enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
-    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipHelp, ZipFiles, FilmLayer, FilmProject, ExportSide, ExportFilm, ExportProject, ExportStop, ExportShare,
+    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipHelp, ZipFiles, FilmLayer, FilmProject, ExportSide, ExportFilm, ExportProject, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked
 };
@@ -38,7 +38,7 @@ enum class Btn : int {
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
 enum class ColorTab : int { Wheel, Hsb, Rgb, Palettes };
-enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Exported };
+enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting };
 
 struct Hit {
     Btn b = Btn::None;
@@ -109,10 +109,10 @@ public:
     /** O que se pediu; lê-se uma vez. Quem exporta responde com [exporting] e, no fim, [exported]. */
     Out takeExport() { return std::exchange(out_, Out::None); }
     bool takeStop() { return std::exchange(stop_, false); }
-    bool takeShare() { return std::exchange(share_, false); }
     /** [total] 0 = não se conta. */
     void exporting(int done, int total) { popup_ = Popup::Exporting; outDone_ = done; outTotal_ = total; }
-    void exported(bool ok, const std::string& text) { popup_ = Popup::Exported; outOk_ = ok; outText_ = text; }
+    /** Acabou (bem ou mal): o painel fecha-se sozinho e fica só a mensagem pequena. */
+    void exported(const std::string& text, int64_t t) { popup_ = Popup::None; announce(text, t, 3000); }
 
     bool waitingImport() const { return loader_.active() || reading_; }
 
@@ -327,9 +327,8 @@ public:
 private:
     media::Loader loader_;
     Out out_ = Out::None;
-    bool stop_ = false, share_ = false, outOk_ = false;
+    bool stop_ = false;
     int outDone_ = 0, outTotal_ = 0;
-    std::string outText_;
     album::Album album_{density, font_};  // a galeria
     std::shared_ptr<media::Reel> film_;        // o vídeo ou ZIP de que se está a perguntar o destino
     media::Finder::Open seek_;
@@ -586,10 +585,6 @@ private:
                 add(filmButton(M, 1), Btn::ExportFilm);
             }
             else if (popup_ == Popup::Exporting) add(stopBox(M), Btn::ExportStop);
-            else if (popup_ == Popup::Exported) {
-                if (outOk_) add(filmButton(M, 1), Btn::ExportShare);
-                add(outOk_ ? filmButton(M, 0) : zipFiles(M), Btn::Done);
-            }
             else {
                 add(Box{M.x + dp(8), M.y + dp(8), M.w - dp(16), dp(34)}, Btn::OpenLibrary);
                 add(Box{M.x + dp(8), M.y + dp(68), M.w - dp(16), dp(32)}, Btn::Slider, 0);
@@ -617,8 +612,8 @@ private:
             w = std::min(w_ - dp(12), dp(244)); h = popup_ == Popup::Zip ? dp(142) : dp(116);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
-        if (popup_ == Popup::Export || popup_ == Popup::Exporting || popup_ == Popup::Exported) {
-            w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(244)); h = popup_ == Popup::Export ? dp(144) : popup_ == Popup::Exporting ? dp(98) : dp(86);
+        if (popup_ == Popup::Export || popup_ == Popup::Exporting) {
+            w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(244)); h = popup_ == Popup::Export ? dp(144) : dp(98);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Photos) {  // pequeno, ao centro
@@ -762,7 +757,6 @@ private:
             case Btn::ExportFilm: out_ = Out::Film; break;
             case Btn::ExportProject: out_ = Out::Project; break;
             case Btn::ExportStop: stop_ = true; popup_ = Popup::None; break;
-            case Btn::ExportShare: share_ = true; break;
             case Btn::FilmProject: wantsProject_ = true; popup_ = Popup::None; break;
             case Btn::PhotoDone:
                 if (!S.project()->doc.layers[static_cast<size_t>(S.layer())].visible) { say("Escolhe uma camada que se veja", t); break; }
@@ -823,7 +817,7 @@ private:
                 if (!keys_) { keys_ = true; scrollLibrary(S, false, 0.f); }
                 ++find_.serial;
                 break;
-            case Btn::Done: if (popup_ == Popup::Exported) popup_ = Popup::None; else endTyping(S); break;
+            case Btn::Done: endTyping(S); break;
             case Btn::SearchClear:
                 if (popup_ == Popup::Rename) { name_.clear(); break; }
                 find_.clear(); listScroll_ = 0.f; break;
@@ -1062,12 +1056,6 @@ private:
             g.rrect(bar, dp(3), theme::kDark);
             if (outTotal_ > 0) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(std::min(outDone_, outTotal_)) / static_cast<float>(outTotal_)), bar.h}, dp(3), theme::kBlue);
             button("Parar", stopBox(M), false);
-            return;
-        }
-        if (popup_ == Popup::Exported) {
-            middle(outText_, Box{M.x, M.y + dp(8), M.w, dp(34)}, dp(13.5f), theme::kInk);
-            button("Fechar", outOk_ ? filmButton(M, 0) : zipFiles(M), false);
-            if (outOk_) button("Partilhar", filmButton(M, 1), true);
             return;
         }
         middle("Exportar", Box{M.x, M.y + dp(6), M.w, dp(24)}, dp(14), theme::kInk);
@@ -1791,7 +1779,7 @@ private:
         if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
         if (popup_ == Popup::Zip) { album_.drawHelp(g, M); return; }
         if (popup_ == Popup::Film) { drawFilm(g, M); return; }
-        if (popup_ == Popup::Export || popup_ == Popup::Exporting || popup_ == Popup::Exported) { drawExport(g, S, M); return; }
+        if (popup_ == Popup::Export || popup_ == Popup::Exporting) { drawExport(g, S, M); return; }
         if (popup_ == Popup::Rename) { drawRename(g, M); return; }
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         const float ts = dp(13);

@@ -181,13 +181,13 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
 
 ## Exportar
 
-- Menu ⋮ do projeto, ou da lista: painel pequeno com 720p ou 1080p, **Vídeo** (MP4 em Filmes) e **Projeto** (ZIP em Transferências), e no
-  fim Partilhar. Durante a exportação só se vê o cartão do progresso; Parar não deixa nada para trás. Falta: som, GIF, imagens soltas.
+- Menu ⋮ do projeto, ou da lista: painel pequeno com 720p ou 1080p, **Vídeo** (MP4 em Filmes) e **Projeto** (ZIP em Transferências). No fim o
+  painel fecha-se sozinho e fica uma mensagem pequena 3 s (pedido do dono: sem Fechar nem Partilhar). Durante a exportação só se vê o cartão do progresso; Parar não deixa nada para trás. Falta: som, GIF, imagens soltas.
 - `studio_export.hpp` (`Exporter`): o fio principal pinta uma imagem por volta e outro fio escreve. Frames seguidos com os mesmos desenhos
   pintam-se uma vez (`takesOf`). Sem GPU pinta-se na CPU. `Desk::deliver` liga-o à interface; `out::Device` é o que só o telemóvel faz.
 - Pinta-se com `Renderer::film`, num segundo Renderer, para o do ecrã não perder nada: o mesmo código do ecrã, ao tamanho do vídeo (nunca
   uma imagem esticada). O teste da GPU exige zero píxeis de diferença para o ecrã.
-- `studio_outbox.hpp`: o MP4 (AMediaCodec, AMediaMuxer), pôr na galeria (MediaStore) e partilhar. Antes de cada vídeo faz-se um pequeno de
+- `studio_outbox.hpp`: o MP4 (AMediaCodec, AMediaMuxer), pôr na galeria (MediaStore). Antes de cada vídeo faz-se um pequeno de
   prova e lê-se, para saber a ordem das cores que este telemóvel quer. Sem teste no computador.
 - Um projeto exportado é um ZIP com `projeto.studio` lá dentro: volta pelo mesmo caminho das sequências (Partilhar ou Abrir com) e fica
   como um projeto novo (`Desk::adopt`).
