@@ -10,26 +10,42 @@ namespace studio::marks {
 
 struct Mark { float x0, y0, x1, y1, r; uint32_t argb; };
 
-/** Uma linha partida: por fora escura e por dentro azul, para se ver em qualquer fundo. [dash] = 0: cheia. */
-inline void line(std::vector<Mark>& out, const std::vector<float>& xy, float r, float edge, float dash = 0.f, bool closed = false) {
+/** A parte (0..1) do troço que passa no ecrã w x h, com folga. false se não passa. */
+inline bool within(float x0, float y0, float dx, float dy, float w, float h, float* from, float* to) {
+    constexpr float kRoom = 40.f;
+    float a = 0.f, b = 1.f;
+    const float p[4] = {-dx, dx, -dy, dy}, q[4] = {x0 + kRoom, w + kRoom - x0, y0 + kRoom, h + kRoom - y0};
+    for (int i = 0; i < 4; ++i) {
+        if (p[i] == 0.f) { if (q[i] < 0.f) return false; continue; }
+        const float t = q[i] / p[i];
+        if (p[i] < 0.f) a = std::max(a, t); else b = std::min(b, t);
+    }
+    *from = a; *to = b;
+    return a < b;
+}
+
+/** Uma linha partida: por fora escura e por dentro azul, para se ver em qualquer fundo. [dash] = 0: cheia. Só o que cabe em w x h. */
+inline void line(std::vector<Mark>& out, const std::vector<float>& xy, float r, float edge, float dash = 0.f, bool closed = false, float w = 1e9f, float h = 1e9f) {
     constexpr uint32_t kDark = 0xB0101318u, kLight = 0xFF6E96FFu;
     const size_t n = xy.size() / 2;
     if (n < 2) return;
     for (int pass = 0; pass < 2; ++pass) {
-        const float w = pass == 0 ? r + edge : r;
+        const float half = pass == 0 ? r + edge : r;
         const uint32_t c = pass == 0 ? kDark : kLight;
         float walked = 0.f;
         for (size_t i = 0; i + (closed ? 0 : 1) < n; ++i) {
             const size_t j = (i + 1) % n;
             const float x0 = xy[2 * i], y0 = xy[2 * i + 1], dx = xy[2 * j] - x0, dy = xy[2 * j + 1] - y0, len = std::hypot(dx, dy);
             if (len <= 0.f) continue;
-            if (dash <= 0.f) { out.push_back({x0, y0, x0 + dx, y0 + dy, w, c}); continue; }
-            for (float at = 0.f; at < len;) {  // traço, falha, traço, falha
+            float a, b;
+            if (!within(x0, y0, dx, dy, w, h, &a, &b)) { walked = std::fmod(walked + len, 2.f * dash); continue; }
+            if (dash <= 0.f) { out.push_back({x0, y0, x0 + dx, y0 + dy, half, c}); continue; }
+            for (float at = a * len; at < b * len;) {  // traço, falha, traço, falha
                 const float in = std::fmod(walked + at, 2.f * dash), to = std::min(len, at + (in < dash ? dash - in : 2.f * dash - in) + 1e-3f);
-                if (in < dash) out.push_back({x0 + dx * at / len, y0 + dy * at / len, x0 + dx * to / len, y0 + dy * to / len, w, c});
+                if (in < dash) out.push_back({x0 + dx * at / len, y0 + dy * at / len, x0 + dx * to / len, y0 + dy * to / len, half, c});
                 at = to;
             }
-            walked += len;
+            walked = std::fmod(walked + len, 2.f * dash);
         }
     }
 }

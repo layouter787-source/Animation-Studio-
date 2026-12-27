@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -28,6 +29,21 @@ namespace studio::pdoc {
 
 struct Pt {
     float x = 0, y = 0, p = 1, t = 0;  // posição, pressão 0..1, ms desde o início do traço
+};
+
+// Uma zona da folha feita com riscos fechados, pela ordem: cada um junta o que tem dentro ou ([off]) tira-o. [all]: começa com a folha toda.
+struct Loop {
+    bool off = false;
+    std::vector<float> xy;
+};
+struct Region {
+    bool all = false;
+    std::vector<Loop> loops;
+};
+/** O recorte de um traço: só se vê dentro da zona ([keep]) ou só fora dela. A zona está no sistema do traço (antes de [place]). */
+struct Cut {
+    bool keep = true;
+    Region area;
 };
 
 struct Stroke {
@@ -49,7 +65,9 @@ struct Stroke {
     // Um conjunto: traços seguidos com o mesmo número (0 = nenhum) pintam-se à parte e só depois se juntam ao desenho, e as borrachas
     // do conjunto só apagam nele. É assim que o que estava apagado num traço continua apagado, e só nele, depois de o laço o levar.
     uint32_t set = 0;
-    uint64_t uid = 0;  // só em memória: o mesmo número é o mesmo traço (pontos, cor e pincel), esteja onde estiver
+    // Os recortes que o laço lhe fez: o traço continua inteiro e vê-se só onde todos deixam. Nunca se muda um recorte já feito.
+    std::vector<std::shared_ptr<const Cut>> cuts;
+    uint64_t uid = 0;  // só em memória: o mesmo número é o mesmo traço (pontos, cor, pincel e recortes), esteja onde estiver
 };
 inline uint64_t freshUid() {
     static std::atomic<uint64_t> last{0};
@@ -229,6 +247,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
 constexpr uint32_t kSeedMagic = 0x53454544u;   // "SEED"
 constexpr uint32_t kPlaceMagic = 0x504C4143u;  // "PLAC"
 constexpr uint32_t kSetMagic = 0x53455453u;    // "SETS"
+constexpr uint32_t kCutMagic = 0x43555453u;    // "CUTS"
 
 inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
     Out o;
@@ -277,6 +296,35 @@ inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
         for (size_t i = 0; i < d.strokes.size(); ++i)
             if (d.strokes[i].set) { o.u32(static_cast<uint32_t>(i)); o.u32(d.strokes[i].set); }
     }
+    // Os recortes: cada um escrito uma vez, e depois quem os usa.
+    std::map<const Cut*, uint32_t> number;
+    std::vector<const Cut*> cuts;
+    uint32_t trimmed = 0;
+    for (const Stroke& s : d.strokes) {
+        trimmed += !s.cuts.empty();
+        for (const auto& c : s.cuts) if (number.emplace(c.get(), static_cast<uint32_t>(cuts.size())).second) cuts.push_back(c.get());
+    }
+    if (trimmed > 0) {
+        o.u32(kCutMagic);
+        o.u32(static_cast<uint32_t>(cuts.size()));
+        for (const Cut* c : cuts) {
+            o.u8(c->keep ? 1 : 0);
+            o.u8(c->area.all ? 1 : 0);
+            o.u32(static_cast<uint32_t>(c->area.loops.size()));
+            for (const Loop& l : c->area.loops) {
+                o.u8(l.off ? 1 : 0);
+                o.u32(static_cast<uint32_t>(l.xy.size() / 2));
+                for (size_t k = 0; k < l.xy.size() / 2 * 2; ++k) o.f32(l.xy[k]);
+            }
+        }
+        o.u32(trimmed);
+        for (size_t i = 0; i < d.strokes.size(); ++i) {
+            if (d.strokes[i].cuts.empty()) continue;
+            o.u32(static_cast<uint32_t>(i));
+            o.u32(static_cast<uint32_t>(d.strokes[i].cuts.size()));
+            for (const auto& c : d.strokes[i].cuts) o.u32(number[c.get()]);
+        }
+    }
     return o.b;
 }
 inline bool decodeDrawing(const std::vector<uint8_t>& v, Drawing* d) {
@@ -322,6 +370,32 @@ inline bool decodeDrawing(const std::vector<uint8_t>& v, Drawing* d) {
             for (uint32_t i = 0; i < grouped && in.ok(); ++i) {
                 const uint32_t idx = in.u32(), set = in.u32();
                 if (in.ok() && idx < d->strokes.size()) d->strokes[idx].set = set;
+            }
+        } else if (block == kCutMagic) {
+            std::vector<std::shared_ptr<const Cut>> cuts;
+            const uint32_t n = in.count(6);
+            for (uint32_t i = 0; i < n && in.ok(); ++i) {
+                auto c = std::make_shared<Cut>();
+                c->keep = in.u8() != 0;
+                c->area.all = in.u8() != 0;
+                const uint32_t loops = in.count(5);
+                for (uint32_t k = 0; k < loops && in.ok(); ++k) {
+                    Loop l;
+                    l.off = in.u8() != 0;
+                    const uint32_t points = in.count(8);
+                    l.xy.reserve(2 * static_cast<size_t>(points));
+                    for (uint32_t q = 0; q < 2 * points && in.ok(); ++q) { const float v = in.f32(); l.xy.push_back(std::isfinite(v) ? v : 0.f); }
+                    c->area.loops.push_back(std::move(l));
+                }
+                cuts.push_back(std::move(c));
+            }
+            const uint32_t trimmed = in.count(8);
+            for (uint32_t i = 0; i < trimmed && in.ok(); ++i) {
+                const uint32_t idx = in.u32(), used = in.count(4);
+                for (uint32_t k = 0; k < used && in.ok(); ++k) {
+                    const uint32_t c = in.u32();
+                    if (in.ok() && idx < d->strokes.size() && c < cuts.size()) d->strokes[idx].cuts.push_back(cuts[c]);
+                }
             }
         } else break;  // de uma versão mais nova
     }

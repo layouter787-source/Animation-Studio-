@@ -116,8 +116,10 @@ struct FileSource : Source {
     bool read(uint64_t off, void* dst, size_t len) const override {
         if (!f || off + len > sz) return false;
         if (len == 0) return true;
-        if (fseeko(f, static_cast<off_t>(off), SEEK_SET) != 0) return false;
-        return std::fread(dst, 1, len, f) == len;
+        flockfile(f);  // ir ao sítio e ler são um só passo: vários fios podem ler ao mesmo tempo
+        const bool ok = fseeko(f, static_cast<off_t>(off), SEEK_SET) == 0 && std::fread(dst, 1, len, f) == len;
+        funlockfile(f);
+        return ok;
     }
 };
 

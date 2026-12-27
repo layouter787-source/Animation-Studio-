@@ -313,6 +313,67 @@ int main() {
         }
     }
 
+    // ---- cortar pelo risco: enquanto nada sai do sítio a imagem é a mesma, amostra a amostra; depois é a que a CPU dá ----
+    for (const char* brush : {"", "caneta-b", "oil", "airbrush", "lapis.6b", "natureza.grama", "ceu.nuvens", "bristle_eraser", "balde"}) {
+        const bool fill = std::string(brush) == "balde";
+        app::Session g, c;
+        Image cut[2], whole[2];
+        for (app::Session* s : {&g, &c}) {
+            const bool gpu = s == &g;
+            open(*s, gpu);
+            int64_t t = 1000;
+            auto look = [&]() { s->render(); return gpu ? out.shot(R, *s) : s->screen(); };
+            s->brush = fill ? "" : brush; s->width = 40.f; s->color = 0xFFC03010u;
+            swipe(*s, 60, 100, 400, 120, t);
+            s->brush = ""; s->width = 5.f; s->color = 0xFF000000u;
+            swipe(*s, 60, 140, 400, 90, t);
+            const int64_t d = s->project()->doc.layers[static_cast<size_t>(s->layer())].drawingAt(0);
+            if (fill) {
+                const float box[] = {80, 60, 300, 60, 300, 200, 80, 200};
+                CHECK(dlasso::fillInside(*s->editor(), *s->project(), d, W, H, box, 4, 0xFF20A040u));
+            }
+            whole[gpu] = look();
+            const std::vector<float> a = {120.3f, 40.f, 240.7f, 52.2f, 231.1f, 170.9f, 110.f, 180.4f}, b = {200.f, 60.f, 330.f, 70.f, 320.f, 160.f, 210.f, 150.f}, hole = {150.f, 70.f, 180.f, 70.f, 170.f, 150.f};
+            // uma vez com um risco só, outra com três (dois juntos, menos um), e o pedaço cortado outra vez
+            dlasso::Picked p = dlasso::select(*s->project(), d, a.data(), 4);
+            CHECK(p.split() && dlasso::split(*s->editor(), *s->project(), d, &p));
+            if (gpu) { const Diff e = compare(look(), whole[1]); if (e.worst) std::printf("cortar %s: %d\n", brush, e.worst); CHECK(e.worst <= 1); }
+            CHECK(s->undo());
+            p = dlasso::select(*s->project(), d, a.data(), 4);
+            p = dlasso::select(*s->project(), d, b.data(), 4, p, dlasso::Join::Add);
+            p = dlasso::select(*s->project(), d, hole.data(), 3, p, dlasso::Join::Take);
+            CHECK(p.split() && dlasso::split(*s->editor(), *s->project(), d, &p));
+            dlasso::Picked q = dlasso::select(*s->project(), d, b.data(), 4);
+            CHECK(dlasso::split(*s->editor(), *s->project(), d, &q));
+            if (gpu) { const Diff e = compare(look(), whole[1]); if (e.worst) std::printf("cortar mais %s: %d\n", brush, e.worst); CHECK(e.worst <= 1); }
+            CHECK(dlasso::transform(*s->editor(), *s->project(), d, &q, Xform::around(250.f, 200.f, 1.3f, 0.5f)));
+            cut[gpu] = look();
+        }
+        const Diff was = compare(whole[1], whole[0]), now = compare(cut[1], cut[0]);
+        if (now.mean > was.mean + 2 || now.far > was.far + 0.05) std::printf("cortado %-16s média %.1f (antes %.1f), longe %.3f (%.3f)\n", brush, now.mean, was.mean, now.far, was.far);
+        CHECK(now.mean < was.mean + 2.5 && now.far < was.far + 0.06);
+    }
+    {   // mais traços cortados do que marcas há no stencil
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        s.snapShapes = false;
+        s.width = 3.f;
+        for (int i = 0; i < 300; ++i) swipe(s, 40.f, 20.f + i * 0.9f, 440.f, 24.f + i * 0.9f, t);
+        s.render();
+        const Image before = out.shot(R, s);
+        const int64_t d = s.project()->doc.layers[static_cast<size_t>(s.layer())].drawingAt(0);
+        const std::vector<float> a = {120.3f, 10.f, 240.7f, 12.2f, 231.1f, 310.9f, 110.f, 300.4f};
+        const auto t0 = std::chrono::steady_clock::now();
+        dlasso::Picked p = dlasso::select(*s.project(), d, a.data(), 4);
+        const auto t1 = std::chrono::steady_clock::now();
+        CHECK(p.seen.size() == 300 && dlasso::lift(*s.editor(), *s.project(), d, &p));
+        const auto t2 = std::chrono::steady_clock::now();
+        s.render();
+        CHECK(compare(before, out.shot(R, s)).worst <= 1);
+        std::printf("300 traços: escolher %.0f ms, partir %.0f ms\n", std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(t2 - t1).count());
+    }
+
     // ---- aumentar com o laço é o mesmo que fazer zoom: nada se estica, tudo se calcula de novo ----
     for (const char* brush : moved) {
         app::Session s;

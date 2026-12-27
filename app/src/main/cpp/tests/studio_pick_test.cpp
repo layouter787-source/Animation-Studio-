@@ -184,6 +184,51 @@ int main() {
         s.tool = app::Tool::Lasso;
         CHECK(!s.picked() && !s.canPaste());
     }
+    {   // cortar com o dedo: metade da linha sai, a outra fica; somar, tirar e desfazer
+        app::Session s;
+        ::unlink(file.c_str());
+        CHECK(s.create(file, W, H, 12));
+        s.setViewport(W, H);
+        s.setView(Xform{});
+        s.onion = false;
+        s.snapShapes = false;
+        int64_t t = 1000;
+        auto shown = [&]() { const app::Tool was = s.tool; s.tool = app::Tool::Pen; s.setView(s.view()); s.render(); s.tool = was; return s.screen(); };
+        const auto ink = [&](const std::vector<uint8_t>& p, int x, int y) { return p[(static_cast<size_t>(y) * W + x) * 4] < 60; };
+        s.width = 10.f; s.color = 0xFF000000u;
+        path(s, {{40, 100}, {260, 100}}, t);
+        const std::vector<uint8_t> before = shown();
+        s.tool = app::Tool::Lasso;
+        const auto left = [&]() { path(s, {{20, 60}, {120, 60}, {120, 140}, {20, 140}, {20, 62}}, t); };
+        left();
+        CHECK(s.pickedCount() == 1 && shown() == before);
+        s.pointer(app::Down, 1, 80, 100, 1.f, t += 400);
+        for (int k = 1; k <= 10; ++k) { s.pointer(app::Move, 1, 80, 100 + 6.f * k, 1.f, t += 8); s.render(); }
+        const std::vector<uint8_t> live = shown();  // anda 48: os primeiros 12 são o dedo a pousar
+        s.pointer(app::Up, 1, 80, 160, 1.f, t += 8);
+        const std::vector<uint8_t> cut = shown();
+        CHECK(live == cut);
+        CHECK(!ink(cut, 100, 100) && ink(cut, 100, 148) && ink(cut, 140, 100) && !ink(cut, 140, 148));
+        CHECK(s.undo() && shown() == before && s.pickedCount() == 1);
+        CHECK(s.redo() && shown() == cut && s.undo());
+        // somar outra ponta e tirar um bocado do meio
+        s.lassoJoin = dlasso::Join::Add;
+        path(s, {{200, 60}, {290, 60}, {290, 140}, {200, 140}, {200, 62}}, t);
+        s.lassoJoin = dlasso::Join::Take;
+        path(s, {{70, 60}, {90, 60}, {90, 140}, {70, 140}, {70, 62}}, t);
+        CHECK(s.pickedCount() == 1 && s.lassoJoin == dlasso::Join::Take);
+        s.lassoJoin = dlasso::Join::New;
+        CHECK(s.erasePicked());
+        const std::vector<uint8_t> rest = shown();
+        CHECK(!ink(rest, 55, 100) && ink(rest, 80, 100) && !ink(rest, 105, 100) && ink(rest, 160, 100) && !ink(rest, 230, 100));
+        CHECK(s.undo() && shown() == before);
+        // traços inteiros: meia linha não chega
+        s.lassoWhole = true;
+        s.unpick();
+        left();
+        CHECK(!s.picked() && s.takeMissed());
+        s.close();
+    }
     ::unlink(file.c_str());
     if (!fails) std::printf("studio_pick_test OK\n");
     return fails ? 1 : 0;

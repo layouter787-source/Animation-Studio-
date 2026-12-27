@@ -247,7 +247,7 @@ public:
         drawExpandTab(g, L);
         drawBar(g, S, L);
         drawPanel(g, S, L);
-        drawPicked(g, L);
+        drawPicked(g, S, L);
         if (dragging_ && down_.b == Btn::Hold) drawHoldBubble(g, S, L);
         if (popup_ != Popup::None) drawPopup(g, S, L);
         if (dragging_ && down_.b == Btn::Swatch) {
@@ -462,15 +462,17 @@ private:
         add(L.panelTab, Btn::PanelTab);
 
         // o que se pode fazer com o que o laço apanhou: ao lado do painel, só enquanto há alguma coisa para fazer
-        if (S.tool == app::Tool::Lasso && !S.playing() && (S.picked() || S.canPaste())) {
+        if (S.tool == app::Tool::Lasso && !S.playing()) {
             const bool some = S.picked();
-            const int n = some ? kPickedCount - (S.canPaste() ? 0 : 1) : 1;
+            const auto there = [&](int i) { return i == kWhole || (i == kPaste ? S.canPaste() : some); };
+            int n = 0;
+            for (const int i : kPickedOrder) n += there(i);
             const float w = dp(76), h = dp(5) + n * dp(33);
             L.picked = Box{toolsRight ? P.x - dp(6) - w : P.x + P.w + dp(6), P.y + (P.h - h) * 0.5f, w, h};
             add(L.picked, Btn::Blank);
             float y = L.picked.y + dp(4);
-            for (int i = 0; i < kPickedCount; ++i) {
-                if (i == kPaste ? !S.canPaste() : !some) continue;
+            for (const int i : kPickedOrder) {
+                if (!there(i)) continue;
                 add(Box{L.picked.x + dp(4), y, w - dp(8), dp(30)}, Btn::Picked, -1, i);
                 y += dp(33);
             }
@@ -654,6 +656,13 @@ private:
                 else if (h.frame == 1) S.mirrorPicked();
                 else if (h.frame == 2) { if (S.copyPicked()) say("Copiado: muda de frame e toca em Colar", t); }
                 else if (h.frame == kPaste) S.paste();
+                else if (h.frame == kAdd || h.frame == kTake) {
+                    const dlasso::Join j = h.frame == kAdd ? dlasso::Join::Add : dlasso::Join::Take;
+                    S.lassoJoin = S.lassoJoin == j ? dlasso::Join::New : j;
+                } else if (h.frame == kWhole) {
+                    S.lassoWhole = !S.lassoWhole;
+                    say(S.lassoWhole ? "O laço leva os traços inteiros" : "O laço corta pelo risco", t);
+                }
                 else S.erasePicked();
                 break;
             case Btn::Fit: fit(S); break;
@@ -1489,10 +1498,11 @@ private:
         moveTab(g, L.panelTab, false);
     }
 
-    static constexpr int kPickedCount = 5, kPaste = 3;
-    void drawPicked(Painter& g, const Layout& L) const {
+    static constexpr int kPickedCount = 8, kPaste = 3, kAdd = 5, kTake = 6, kWhole = 7;
+    static constexpr int kPickedOrder[kPickedCount] = {kWhole, kAdd, kTake, 0, 1, 2, kPaste, 4};
+    void drawPicked(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.picked.w <= 0.f) return;
-        static constexpr const char* kNames[kPickedCount] = {"Duplicar", "Espelhar", "Copiar", "Colar", "Apagar"};
+        static constexpr const char* kNames[kPickedCount] = {"Duplicar", "Espelhar", "Copiar", "Colar", "Apagar", "Somar", "Tirar", "Recorta"};
         card(g, L.picked, dp(12));
         const float ts = dp(12);
         for (const Zone& z : L.zones) {
@@ -1501,7 +1511,9 @@ private:
             g.rrect(b, dp(8), theme::kCell);
             g.border(b, dp(8), dp(1), theme::kOutline);
             if (down_ == z.hit && !dragging_) g.rrect(b, dp(8), 0x28FFFFFFu);
-            const char* name = kNames[z.hit.frame];
+            const char* name = z.hit.frame == kWhole && S.lassoWhole ? "Inteiros" : kNames[z.hit.frame];
+            const bool on = (z.hit.frame == kAdd && S.lassoJoin == dlasso::Join::Add) || (z.hit.frame == kTake && S.lassoJoin == dlasso::Join::Take);
+            if (on) g.border(b, dp(8), dp(2), theme::kAccent);
             g.text(font_, name, b.x + (b.w - font_.width(name, ts)) * 0.5f, b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
         }
     }

@@ -21,6 +21,7 @@
 #include "studio_blocks.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_gldabs.hpp"
+#include "studio_glcut.hpp"
 #include "studio_glmarks.hpp"
 #include "studio_glstroke.hpp"
 #include "studio_pool.hpp"
@@ -98,7 +99,7 @@ public:
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(gl::kBlockVs, fill);
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
-        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init()) return false;
+        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init()) return false;
         quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
@@ -255,6 +256,7 @@ public:
         releaseCels();
         strokes_.release();
         marks_.release();
+        cutter_.release();
         dabs_.papers.release();
         dabs_.release();
         if (quad_) glDeleteProgram(quad_);
@@ -864,6 +866,10 @@ private:
     void items(Cel& c, const Xform& view, const std::vector<Step>& steps, size_t from, size_t to, const std::vector<gl::Slot>& slots) {
         // carimbos, borracha de cerdas e imagens calculam-se na CPU (em paralelo) e enviam-se como textura, pela ordem
         constexpr size_t kBatch = 32;
+        const dpaint::Item* cutOf = nullptr;  // de quem é o recorte que está no stencil
+        const auto same = [](const dpaint::Item* was, const dpaint::Item& it) {
+            return was ? was->cuts == it.cuts && (it.cuts.empty() || was->place == it.place) : it.cuts.empty();
+        };
         for (size_t at = from; at < to; at += kBatch) {
             const size_t n = std::min(kBatch, to - at);
             std::vector<Pixels> ready(n);
@@ -874,6 +880,7 @@ private:
             });
             for (size_t k = 0; k < n; ++k) {
                 if (steps[at + k].tex) {
+                    glDisable(GL_STENCIL_TEST);
                     gl::blendFor(canvas::Layer::OVER);
                     const float none[4] = {0, 0, 0, 0};
                     quad(steps[at + k].tex, 0, 0, 0, 0.f, 1.f, none);
@@ -882,6 +889,13 @@ private:
                 const size_t i = steps[at + k].item;
                 const dpaint::Item& it = c.items[i];
                 const Xform X = it.seen(&view);
+                // o recorte fica no stencil; os traços seguidos com o mesmo (os que o laço cortou de uma vez) fazem-no uma só vez
+                if (!same(cutOf, it)) {
+                    if (it.cuts.empty()) cutter_.clear(); else cutter_.hide(it.cuts, X, w_, h_);
+                    strokes_.newTarget();
+                    cutOf = &it;
+                }
+                if (!it.cuts.empty() && !meshed(it)) cutter_.guard();
                 if (meshed(it)) {
                     const stroke::Spec& S = it.el.spec;
                     gl::Paper paper;
@@ -906,6 +920,7 @@ private:
                     send(ready[k]);
                     ++stats.cpu;
                 }
+                glDisable(GL_STENCIL_TEST);
             }
         }
     }
@@ -1247,6 +1262,7 @@ private:
     gl::Dabs dabs_;
     gl::Slots slots_;
     gl::Marks marks_;
+    gl::Cutter cutter_;
     Hold hold_;
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     std::map<int64_t, std::unique_ptr<Cel>> cels_;

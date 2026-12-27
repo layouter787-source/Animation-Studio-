@@ -104,7 +104,14 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - **O laço nunca reduz a qualidade**: não copia píxeis nem muda pontos. Cada traço (ou tinta do balde, ou imagem) guarda o original
   intacto e um lugar (`pdoc::Stroke::place`: mover, rodar, aumentar, espelhar). Pinta-se sempre do original com vista∘lugar, e a textura vai com o
   traço. Nunca "aplicar" o lugar aos pontos. O teste mexe 120 vezes, volta ao sítio e exige a mesma imagem.
-- `studio_dlasso.hpp`: escolher (metade do traço dentro do risco, ou um toque), mexer, copiar, colar, apagar. Só traços inteiros.
+- **Corta exatamente pelo risco.** Um traço que a linha atravessa parte-se em dois, na primeira vez que se mexe: o mesmo traço inteiro duas
+  vezes, cada um com o seu recorte (`pdoc::Cut`, em `Stroke::cuts`), o contrário um do outro. Nunca partir os pontos nem recortar uma
+  imagem: o recorte calcula-se da forma em cada zoom. `studio_cut.hpp` (contas e CPU), `studio_glcut.hpp` (GPU: marca `kHidden` no stencil
+  antes de pintar; traços seguidos com o mesmo recorte partilham-na). Na GPU, partir sem mexer dá a mesma imagem, amostra a amostra.
+- `studio_dlasso.hpp`: escolher olha para a tinta que se vê (`look`), não para os pontos. Somar e tirar (`Join`) fazem uma zona com vários riscos
+  (`pdoc::Region`). "Inteiros" é o outro modo: leva os traços com metade dentro, sem cortar.
+- Quem lê os pontos de um traço (balde, borracha de traços, toque) tem de usar `cut::pieces`: o que está escondido não conta.
+- Na CPU, num píxel cortado a meio onde há linha por cima de tinta, a mistura não é exata (1 píxel de borda); na GPU é.
 - Borrachas: o que está apagado fica apagado. Um traço com borrachas por cima vai com cópias delas num conjunto (`Stroke::set`), que se
   pinta à parte; por isso passa para cima da última borracha solta.
 - `studio_pick.hpp`: a caixa, as pegas e o que o dedo faz com elas. `studio_marks.hpp` / `studio_glmarks.hpp`: desenham-nas (CPU / GPU).
@@ -143,7 +150,8 @@ passagem única e as miniaturas à parte respondem a isso; no computador o mesmo
 26/50/52/40 (zoom 0,35/0,6/1,2/3). No telemóvel o dono mediu depois, com outro desenho (1 liso, 7 pincel, 1 balde): 52 a 65 fps, pior 26
 a 52 ms, GPU 10 a 20 ms. A causa dos 339 ms não está provada: suspeita-se das miniaturas.
 
-O dono achou o laço incompleto e estranho: só pega em traços inteiros e **tem de separar exatamente pelo risco**. É para refazer.
+O dono achou o laço incompleto e estranho (só pegava em traços inteiros) e pediu que separasse exatamente pelo risco. Foi refeito em
+27/12/2026; falta ele experimentar no telemóvel.
 
 ## Por fazer
 

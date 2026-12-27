@@ -78,7 +78,8 @@ inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int 
         if (s.mode == dpaint::kGapCloser) continue;  // já pintadas acima
         const uint32_t col = erase ? 0u : ((s.color & 0x00FFFFFFu) | 0x01000000u);
         const float rad = erase ? pdoc::widthOf(s) * 0.5f + 0.5f : 0.f;
-        const std::vector<pdoc::Pt> pts = pdoc::pointsOf(s);
+        for (std::vector<pdoc::Pt>& pts : cut::pieces(s)) {
+        for (pdoc::Pt& p : pts) s.place.apply(p.x, p.y, &p.x, &p.y);
         float px = pts[0].x, py = pts[0].y;
         stamp(static_cast<int>(std::floor(px)), static_cast<int>(std::floor(py)), col, rad);
         for (size_t i = 1; i < pts.size(); ++i) {
@@ -90,6 +91,7 @@ inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int 
                 stamp(static_cast<int>(std::floor(px + (qx - px) * u)), static_cast<int>(std::floor(py + (qy - py) * u)), col, rad);
             }
             px = qx; py = qy;
+        }
         }
     }
     enter(0);
@@ -149,9 +151,12 @@ inline std::vector<fillaa::Seg> wallSegments(pstore::Project& P, int64_t drawing
     for (const pdoc::Stroke& s : d->second.strokes) {
         if (s.fillBlob >= 0 || s.imageBlob >= 0 || s.pts.size() < 2) continue;
         if (s.erase && s.mode != dpaint::kGapCloser) continue;
-        xy.clear();
-        for (const pdoc::Pt& p : pdoc::pointsOf(s)) { xy.push_back(p.x); xy.push_back(p.y); }
-        fillaa::addPolyline(segs, xy.data(), s.pts.size(), pdoc::widthOf(s));
+        for (const std::vector<pdoc::Pt>& piece : cut::pieces(s)) {
+            if (piece.size() < 2) continue;
+            xy.clear();
+            for (const pdoc::Pt& p : piece) { float x, y; s.place.apply(p.x, p.y, &x, &y); xy.push_back(x); xy.push_back(y); }
+            fillaa::addPolyline(segs, xy.data(), piece.size(), pdoc::widthOf(s));
+        }
     }
     return segs;
 }

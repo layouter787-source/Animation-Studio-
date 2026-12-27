@@ -191,7 +191,7 @@ static void erasers() {
     // cópia num frame com desenho: não estraga o que lá está, e o buraco vai
     const int64_t other = s.ed->insertFrame(0, 1);
     s.ed->addStroke(other, dot(20, 30, 220, 30));
-    const dlasso::Loose clip = dlasso::loosen(s.P, s.d, p.seen, 1);
+    const dlasso::Loose clip = dlasso::loosen(s.P, s.d, p, 1);
     dlasso::Picked c;
     CHECK(dlasso::paste(*s.ed, s.P, other, clip, Xform{}, &c));
     now = s.shot(other);
@@ -200,7 +200,7 @@ static void erasers() {
     now = s.shot(other);
     CHECK(alpha(now, 50, 90) == 0 && alpha(now, 80, 90) == 0 && alpha(now, 40, 90) == 255 && alpha(now, 50, 30) == 255);
     // apagar o que se escolheu leva as borrachas do conjunto
-    CHECK(dlasso::erase(*s.ed, s.P, other, c.seen));
+    CHECK(dlasso::erase(*s.ed, s.P, other, c));
     CHECK(s.P.doc.drawings[other].strokes.size() == 1);
     CHECK(s.ed->undo());
     // debaixo do dedo
@@ -233,19 +233,18 @@ int main() {
 
     const float lasso[] = {5, 5, 80, 5, 80, 50, 5, 50};
     CHECK(dlasso::inside(lasso, 4, 20, 20) && !dlasso::inside(lasso, 4, 20, 80));
-    const std::vector<size_t> sel = dlasso::select(P, d, lasso, 4);
+    dlasso::Box box;
+    const std::vector<size_t> sel = dlasso::select(P, d, lasso, 4, {}, dlasso::Join::New, /*whole=*/true, &box).seen;
     CHECK(sel.size() == 1 && sel[0] == 0);
-    // um laço que se cruza em oito deixa buraco (par-ímpar)
+    // um risco que se cruza em oito apanha as duas partes
     const float bow[] = {0, 0, 100, 100, 100, 0, 0, 100};
     CHECK(dlasso::inside(bow, 4, 10, 50) && dlasso::inside(bow, 4, 90, 50) && !dlasso::inside(bow, 4, 50, 10));
-    CHECK(dlasso::select(P, d, lasso, 2).empty());  // menos de 3 pontos: nada
+    CHECK(dlasso::select(P, d, lasso, 2).seen.empty());  // menos de 3 pontos: nada
 
-    float b[4] = {};
-    CHECK(dlasso::bounds(P, d, sel, b));
-    CHECK(std::fabs(b[0] - 17.f) < 0.01f && std::fabs(b[2] - 63.f) < 0.01f && std::fabs(b[1] - 17.f) < 0.01f);
+    CHECK(std::fabs(box.x0 - 17.f) < 0.01f && std::fabs(box.x1 - 63.f) < 0.01f && std::fabs(box.y0 - 17.f) < 0.01f);
 
     // mover: um só passo, mantém a posição na ordem, e o original não muda
-    dlasso::Picked pick{sel, {}};
+    dlasso::Picked pick{sel, {}, {}};
     CHECK(dlasso::transform(ed, P, d, &pick, Xform::shift(100.f, 30.f)));
     CHECK(ed.undoCount() == 1 && pick.seen == sel && pick.all == sel);
     CHECK(P.doc.drawings[d].strokes.size() == 3);
@@ -307,7 +306,7 @@ int main() {
     erasers();
 
     // gravar e reabrir: o movimento fica
-    pick = {sel, {}};
+    pick = {sel, {}, {}};
     CHECK(dlasso::transform(ed, P, d, &pick, Xform::shift(0.f, 40.f)));
     CHECK(P.commit().ok);
     P.close();

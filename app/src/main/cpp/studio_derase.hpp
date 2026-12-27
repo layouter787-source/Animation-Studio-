@@ -43,6 +43,15 @@ inline float distSegSeg(float ax, float ay, float bx, float by, float cx, float 
 
 /** O caminho do dedo [xy] (n pontos) toca no traço de tinta [s]? O raio da borracha soma-se a metade da largura do traço. */
 inline bool touchesInk(const pdoc::Stroke& s, const float* xy, size_t n, float radius) {
+    if (!s.cuts.empty()) {  // só conta o que se vê
+        pdoc::Stroke part;
+        part.width = s.width;
+        for (std::vector<pdoc::Pt>& p : cut::pieces(s)) {
+            part.pts = std::move(p);
+            if (touchesInk(part, xy, n, radius)) return true;
+        }
+        return false;
+    }
     const float reach = radius + s.width * 0.5f;
     for (size_t k = 0; k < n; ++k) {
         const float ex = xy[2 * k], ey = xy[2 * k + 1];
@@ -85,6 +94,13 @@ inline std::vector<uint8_t> maskOf(const pimport::FillBlob& f) {
     return mask;
 }
 
+/** A máscara de uma tinta do balde, sem o que os recortes do laço escondem. */
+inline std::vector<uint8_t> shownMask(const pstore::StrokeOut& so) {
+    std::vector<uint8_t> mask = maskOf(so.fill);
+    cut::trimCells(so.s.cuts, so.fill.x, so.fill.y, so.fill.w, so.fill.h, so.fill.unit > 0.f ? so.fill.unit : 1.f, &mask);
+    return mask;
+}
+
 /** Índices (por ordem) dos traços que o caminho do dedo apanha. Traços de apagar, linhas de fecho de falhas e imagens ficam de fora. */
 inline std::vector<size_t> hit(pstore::Project& P, int64_t drawingId, const float* finger, size_t n, float reach, int kinds = kBoth) {
     std::vector<size_t> out;
@@ -103,7 +119,7 @@ inline std::vector<size_t> hit(pstore::Project& P, int64_t drawingId, const floa
             if (!(kinds & kFill)) continue;
             pstore::StrokeOut so;
             if (!P.strokeAt(drawingId, i, &so) || !so.hasFill) continue;
-            const std::vector<uint8_t> mask = maskOf(so.fill);
+            const std::vector<uint8_t> mask = shownMask(so);
             bool touched = false;
             for (size_t k = 0; k < n && !touched; ++k) {
                 const float ax = xy[2 * k], ay = xy[2 * k + 1];

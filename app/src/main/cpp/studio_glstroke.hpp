@@ -151,6 +151,8 @@ public:
     void newTarget() { mark_ = 0; }
     /** A marca que leva o primeiro traço pintado depois de [newTarget]. */
     static constexpr int kFirstMark = 1;
+    /** No stencil: aqui o recorte (studio_glcut.hpp) esconde o que se pinta. */
+    static constexpr int kHidden = 0x80;
     void release() {
         if (prog_) glDeleteProgram(prog_);
         if (grainProg_) glDeleteProgram(grainProg_);
@@ -187,15 +189,18 @@ public:
         glEnable(GL_STENCIL_TEST);
         glStencilMask(0xFF);
         if (!again || mark_ == 0) {
-            if (mark_ == 255) {
+            if (mark_ == kHidden - 1) {
+                glStencilMask(kHidden - 1);  // o recorte, se há, fica
                 glClearStencil(0);
                 glClear(GL_STENCIL_BUFFER_BIT);
+                glStencilMask(0xFF);
                 mark_ = 0;
             }
             ++mark_;
         }
-        // cada traço tem a sua marca: onde já a pôs não volta a pintar (as peças sobrepõem-se sem escurecer)
-        glStencilFunc(GL_NOTEQUAL, mark_, 0xFF);
+        // cada traço tem a sua marca, sempre a subir: onde já a pôs não volta a pintar (as peças sobrepõem-se sem escurecer), nem onde
+        // está escondido por um recorte ([kHidden], maior do que todas)
+        glStencilFunc(GL_GREATER, mark_, 0xFF);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         blendFor(op);
         const float a = alpha / 255.f;

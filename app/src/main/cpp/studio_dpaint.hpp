@@ -14,6 +14,7 @@
 
 #include "studio_brushspec.hpp"
 #include "studio_canvas.hpp"
+#include "studio_cut.hpp"
 #include "studio_dcomp.hpp"
 #include "studio_image.hpp"
 #include "studio_png.hpp"
@@ -35,6 +36,7 @@ struct Item {
     size_t stroke = 0;  // o traço do documento de onde veio
     Xform place;        // onde o laço o pôs (pdoc::Stroke::place)
     uint32_t set = 0;   // o conjunto a que pertence (pdoc::Stroke::set)
+    std::vector<std::shared_ptr<const pdoc::Cut>> cuts;  // os recortes do laço (pdoc::Stroke::cuts)
     uint64_t uid = 0;
 
     /** Como se vê: o lugar do item e depois a vista [X] (nula = a folha). */
@@ -85,6 +87,7 @@ inline bool itemAt(pstore::Project& P, int64_t drawingId, size_t i, bool taperEn
     out->stroke = i;
     out->place = so.s.place;
     out->set = so.s.set;
+    out->cuts = so.s.cuts;
     out->uid = so.s.uid;
     if (so.hasImage) return imageOf(so, out);
     if (so.hasFill) {
@@ -113,13 +116,6 @@ inline image::Affine imageMatrix(const Item& it, const Xform& X) {
     return m;
 }
 
-/** Pinta um item; com [X], diretamente à resolução do ecrã. É o caminho de um só traço (o traço em curso, o balde). */
-inline void paintItem(canvas::Layer& L, const Item& it, const Xform* X = nullptr) {
-    const Xform V = it.seen(X);
-    if (!it.isImage) { render::paint(L, it.el, X || !V.identity() ? &V : nullptr); return; }
-    image::draw(L, it.img.rgba.data(), it.img.w, it.img.h, imageMatrix(it, V));
-}
-
 /**
  * Um item pronto a pintar numa camada de um certo tamanho, faixa a faixa. O que se faz uma vez (contorno do traço, máscara de um
  * pincel com textura, reduções de uma imagem) fica aqui; o que custa por píxel faz-se na faixa, para se repartir pelos núcleos.
@@ -133,6 +129,7 @@ struct Prepared {
     raster::Mask mask;      // pincéis com textura e preenchimentos à resolução da folha
     render::FillView fill;
     image::Ready img;
+    std::vector<cut::Trim> trims;  // os recortes, no ecrã
     int y0 = 0, y1 = 0;     // linhas que toca
 };
 
@@ -164,6 +161,7 @@ inline Prepared prepareItem(const Item& it, int W, int H, const Xform* X) {
         p.mask = render::fillMaskCover(it.el, W, H);
         if (!p.mask.empty()) { p.kind = Prepared::MASK; p.y0 = p.mask.y0; p.y1 = p.mask.y0 + p.mask.h; }
     }
+    if (p.kind != Prepared::NONE) p.trims = cut::trims(it.cuts, p.view, W, H);
     return p;
 }
 
@@ -177,20 +175,38 @@ inline void paintRows(canvas::Layer& L, const Prepared& p, int from, int to) {
         const stroke::Spec& S = it.el.spec;
         if (p.twice)
             for (auto& v : m.cov) v = static_cast<uint8_t>(255 - ((255 - v) * (255 - v) + 127) / 255);
+        cut::apply(p.trims, m.x0, m.y0, m.w, m.h, m.cov.data());
         L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, inkOp(S));
     } else if (p.kind == Prepared::MASK) {
         const int a = std::max(from, p.y0), b = std::min(to, p.y1);
         const uint8_t* cov = p.mask.cov.data() + static_cast<size_t>(a - p.mask.y0) * p.mask.w;
+        std::vector<uint8_t> left;
+        if (!p.trims.empty()) {
+            left.assign(cov, cov + static_cast<size_t>(b - a) * p.mask.w);
+            cut::apply(p.trims, p.mask.x0, a, p.mask.w, b - a, left.data());
+            cov = left.data();
+        }
         if (it.el.kind == render::Element::INK) L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.spec.rgb, it.el.spec.alpha, inkOp(it.el.spec), stroke::dyeOf(it.el.spec, p.mask, static_cast<size_t>(a - p.mask.y0) * p.mask.w));
         else L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.rgb, it.el.alpha, render::fillOp(it.el));
     } else if (p.kind == Prepared::FILL_VIEW) {
-        const raster::Mask m = render::fillViewCover(it.el, p.fill, p.view, from, to);
-        if (!m.empty()) L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), it.el.rgb, it.el.alpha, render::fillOp(it.el));
+        raster::Mask m = render::fillViewCover(it.el, p.fill, p.view, from, to);
+        if (m.empty()) return;
+        cut::apply(p.trims, m.x0, m.y0, m.w, m.h, m.cov.data());
+        L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), it.el.rgb, it.el.alpha, render::fillOp(it.el));
     } else {
         const int a = std::max(from, p.y0), b = std::min(to, p.y1);
-        const std::vector<uint8_t> px = image::rows(p.img, a, b);
+        std::vector<uint8_t> px = image::rows(p.img, a, b);
+        cut::applyAlpha(p.trims, p.img.x0, a, p.img.x1 - p.img.x0, b - a, px.data());
         L.blendPixelsTiles(p.img.x0, a, p.img.x1 - p.img.x0, b - a, px.data(), 1.f, canvas::Layer::OVER);
     }
+}
+
+/** Pinta um item; com [X], diretamente à resolução do ecrã. É o caminho de um só traço (o traço em curso, o balde). */
+inline void paintItem(canvas::Layer& L, const Item& it, const Xform* X = nullptr) {
+    if (!it.cuts.empty()) { paintRows(L, prepareItem(it, L.width(), L.height(), X), 0, L.height()); return; }
+    const Xform V = it.seen(X);
+    if (!it.isImage) { render::paint(L, it.el, X || !V.identity() ? &V : nullptr); return; }
+    image::draw(L, it.img.rgba.data(), it.img.w, it.img.h, imageMatrix(it, V));
 }
 
 /** Uma borracha (ou tinta do balde que apaga). */
@@ -315,7 +331,7 @@ public:
         auto d = P_->doc.drawings.find(id);
         if (d == P_->doc.drawings.end()) { comp_.invalidateDrawing(id); return; }
         for (size_t i = 0; i < d->second.strokes.size(); ++i)
-            if (d->second.strokes[i].fillBlob >= 0 || (i >= first && d->second.strokes[i].set)) { comp_.invalidateDrawing(id); return; }
+            if (d->second.strokes[i].fillBlob >= 0 || (i >= first && (d->second.strokes[i].set || !d->second.strokes[i].cuts.empty()))) { comp_.invalidateDrawing(id); return; }
         comp_.patchDrawing(id, first, [&](canvas::Layer& L) {
             for (size_t i = first; i < first + count; ++i) {
                 Item it;
