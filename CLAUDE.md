@@ -108,11 +108,13 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   vezes, cada um com o seu recorte (`pdoc::Cut`, em `Stroke::cuts`), o contrário um do outro. Nunca partir os pontos nem recortar uma
   imagem: o recorte calcula-se da forma em cada zoom. `studio_cut.hpp` (contas e CPU), `studio_glcut.hpp` (GPU: marca `kHidden` no stencil
   antes de pintar; traços seguidos com o mesmo recorte partilham-na). Na GPU, partir sem mexer dá a mesma imagem, amostra a amostra.
+- **Só se corta onde a pessoa riscou.** Um risco que não fecha não se fecha com uma reta: `closedAround` leva o fecho à volta da tinta de cada
+  traço. As pontas de quem passa do ponto de partida não contam (`withoutTails`).
 - `studio_dlasso.hpp`: escolher olha para a tinta que se vê (`look`), não para os pontos. Somar, tirar (`Join`) e "inteiros" existem no
   motor mas não na interface: o dono mandou tirá-los, com Duplicar, Espelhar, Copiar e Apagar.
-- Interface do laço, pelo modelo do Kotlin antigo (`SelectionPanel.kt`): antes de escolher, Laço / Retângulo / Tudo; depois, só Fixar. Sem
-  elipse. Risco fino, e **uma marca de cada vez**: o fio enquanto se desenha, a caixa depois de largar, nunca os dois. Do modelo faltam
-  Perspetiva, Malha e as pegas a meio dos lados (esticar): pedem um lugar que não seja só mover, rodar e aumentar.
+- Interface do laço, pelo modelo do Kotlin antigo (`SelectionPanel.kt`). Já há: Laço, Retângulo, Copiar, Colar, Selec. tudo, Selec. nada.
+  Sem elipse. O dono pediu também **Perspetiva** e as **pegas a meio dos lados** (esticar e comprimir): por fazer, em vetor. Risco
+  tracejado e fino (não quer fio liso), e **uma marca de cada vez**: o risco enquanto se desenha, a caixa depois de largar.
 - Quem lê os pontos de um traço (balde, borracha de traços, toque) tem de usar `cut::pieces`: o que está escondido não conta.
 - Na CPU, num píxel cortado a meio onde há linha por cima de tinta, a mistura não é exata (1 píxel de borda); na GPU é.
 - Borrachas: o que está apagado fica apagado. Um traço com borrachas por cima vai com cópias delas num conjunto (`Stroke::set`), que se
@@ -140,6 +142,16 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 É sempre o do telemóvel (regra do dono): nunca desenhar um nosso. `studio_keyboard.hpp` cria por JNI, no fio da interface, um campo
 de texto do sistema com um píxel; lê-o e entrega o texto ao `typing::Field` aberto, que a app desenha **em cima**, porque o teclado tapa
 a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanhar o Looper desse fio. Não há teste no computador disto.
+
+## Importação (em curso)
+
+- Feito: `studio_intake.hpp`, as contas (formato, tamanho da folha, velocidade, que imagem do vídeo vai em cada frame, sequências
+  numeradas). Ainda não está ligado à app.
+- Falta, por esta ordem: (1) escolher ficheiros; (2) ler imagens e vídeos (AMediaExtractor/AMediaCodec do NDK); (3) guardar e pintar: hoje
+  uma imagem calcula-se na CPU a cada mudança de vista (`studio_gpu.hpp`), o que não chega para vídeo: tem de ser textura na GPU; (4) os
+  ecrãs: projeto novo a partir do vídeo, ou vídeo numa camada própria do projeto aberto.
+- Escolher ficheiros: uma NativeActivity não recebe a resposta do seletor do Android (`onActivityResult` só existe em Java). Decisão:
+  galeria nossa, a ler o MediaStore por JNI, com a autorização de fotografias e vídeos.
 
 ## Estado em 27/12/2026
 

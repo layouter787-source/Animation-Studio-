@@ -461,12 +461,12 @@ private:
         L.panelTab = Box{P.x + (P.w - dp(32)) * 0.5f, P.y - dp(13), dp(32), dp(14)};
         add(L.panelTab, Btn::PanelTab);
 
-        // como o laço escolhe (risco, retângulo, tudo); com alguma coisa escolhida, só Fixar
+        // como o laço escolhe (risco, retângulo, tudo); com alguma coisa escolhida, copiar e largar; com alguma coisa copiada, colar
         if (S.tool == app::Tool::Lasso && !S.playing()) {
-            const auto there = [&](int i) { return (i == kFix) == S.picked(); };
+            const auto there = [&](int i) { return i == kAll || (i == kPaste ? S.canPaste() : (i == kCopy || i == kNone) == S.picked()); };
             int n = 0;
             for (int i = 0; i < kPickedCount; ++i) n += there(i);
-            const float w = dp(76), h = dp(5) + n * dp(33);
+            const float w = dp(84), h = dp(5) + n * dp(33);
             L.picked = Box{toolsRight ? P.x - dp(6) - w : P.x + P.w + dp(6), P.y + (P.h - h) * 0.5f, w, h};
             add(L.picked, Btn::Blank);
             float y = L.picked.y + dp(4);
@@ -651,7 +651,9 @@ private:
                 if (twice) S.unpick();
                 break;
             case Btn::Picked:
-                if (h.frame == kFix) S.unpick();
+                if (h.frame == kNone) S.unpick();
+                else if (h.frame == kCopy) { if (S.copyPicked()) say("Copiado: muda de frame ou de camada e toca em Colar", t); }
+                else if (h.frame == kPaste) S.paste();
                 else if (h.frame == kAll) { if (!S.pickAll()) say("Não há nada para escolher neste frame", t); }
                 else S.lassoRect = h.frame == kRect;
                 break;
@@ -1488,10 +1490,10 @@ private:
         moveTab(g, L.panelTab, false);
     }
 
-    static constexpr int kFree = 0, kRect = 1, kAll = 2, kFix = 3, kPickedCount = 4;
+    static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kPickedCount = 6;
     void drawPicked(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.picked.w <= 0.f) return;
-        static constexpr const char* kNames[kPickedCount] = {"Laço", "Retângulo", "Tudo", "Fixar"};
+        static constexpr const char* kNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selec. tudo", "Selec. nada"};
         card(g, L.picked, dp(12));
         const float ts = dp(12);
         for (const Zone& z : L.zones) {

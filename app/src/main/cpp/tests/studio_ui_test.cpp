@@ -624,11 +624,15 @@ int main(int argc, char** argv) {
         for (int i = 1; i <= 10; ++i) S.pointer(app::Move, 1, x + 8 * i, y, 1.f, t += 8);
         S.pointer(app::Up, 1, x + 80, y, 1.f, t += 8);
         CHECK(tap(U, S, Btn::Lasso) && S.tool == app::Tool::Lasso && U.boxOf(S, Btn::Picked, -1, 0).w > 0);
-        // sem nada escolhido: a forma e "Tudo"; com alguma coisa escolhida só há Fixar
-        CHECK(U.boxOf(S, Btn::Picked, -1, 3).w == 0);
+        // sem nada escolhido: a forma e escolher tudo; com alguma coisa escolhida: copiar e escolher nada; colar só depois de copiar
+        const auto has = [&](int i) { return U.boxOf(S, Btn::Picked, -1, i).w > 0; };
+        CHECK(has(0) && has(1) && !has(2) && !has(3) && has(4) && !has(5));
         CHECK(!S.lassoRect && tap(U, S, Btn::Picked, -1, 1) && S.lassoRect && tap(U, S, Btn::Picked, -1, 0) && !S.lassoRect);
-        CHECK(tap(U, S, Btn::Picked, -1, 2) && S.pickedCount() == 1);
-        CHECK(U.boxOf(S, Btn::Picked, -1, 0).w == 0 && tap(U, S, Btn::Picked, -1, 3) && !S.picked());
+        CHECK(tap(U, S, Btn::Picked, -1, 4) && S.pickedCount() == 1);
+        CHECK(!has(0) && !has(1) && has(2) && !has(3) && has(4) && has(5));
+        CHECK(tap(U, S, Btn::Picked, -1, 2) && has(3) && tap(U, S, Btn::Picked, -1, 5) && !S.picked());
+        CHECK(has(3) && tap(U, S, Btn::Picked, -1, 3) && S.pickedCount() == 1 && S.undo());
+        S.unpick();
         U.tick(S, t);
         S.pointer(app::Down, 1, x + 40, y, 1.f, t += 500);
         S.pointer(app::Up, 1, x + 40, y, 1.f, t += 8);

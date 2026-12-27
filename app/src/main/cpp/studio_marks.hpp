@@ -24,9 +24,9 @@ inline bool within(float x0, float y0, float dx, float dy, float w, float h, flo
     return a < b;
 }
 
-/** Uma linha partida: por fora escura e por dentro azul, para se ver em qualquer fundo. [dash] = 0: cheia. Só o que cabe em w x h. */
+/** Uma linha partida: por fora escura e por dentro azul (opacas, senão notam-se as juntas), para se ver em qualquer fundo. [dash] = 0: cheia. Só o que cabe em w x h. */
 inline void line(std::vector<Mark>& out, const std::vector<float>& xy, float r, float edge, float dash = 0.f, bool closed = false, float w = 1e9f, float h = 1e9f) {
-    constexpr uint32_t kDark = 0xB0101318u, kLight = 0xFF6E96FFu;
+    constexpr uint32_t kDark = 0xFF2A3140u, kLight = 0xFF6E96FFu;
     const size_t n = xy.size() / 2;
     if (n < 2) return;
     for (int pass = 0; pass < 2; ++pass) {
@@ -46,22 +46,6 @@ inline void line(std::vector<Mark>& out, const std::vector<float>& xy, float r, 
                 at = to;
             }
             walked = std::fmod(walked + len, 2.f * dash);
-        }
-    }
-}
-/** O risco do dedo: um fio branco com um contorno escuro, opacos (senão notam-se as juntas). Se está aberto, a volta que falta fechar vê-se mais apagada. */
-inline void thread(std::vector<Mark>& out, const std::vector<float>& xy, float dp, bool closed, float w, float h) {
-    const size_t n = xy.size() / 2;
-    if (n < 2) return;
-    for (int pass = 0; pass < 2; ++pass) {
-        const float r = (pass == 0 ? 0.85f : 0.4f) * dp;
-        for (size_t i = 0; i < n; ++i) {
-            const size_t j = (i + 1) % n;
-            const bool last = j == 0 && !closed;
-            const float x0 = xy[2 * i], y0 = xy[2 * i + 1], dx = xy[2 * j] - x0, dy = xy[2 * j + 1] - y0;
-            float a, b;
-            if ((dx == 0.f && dy == 0.f) || !within(x0, y0, dx, dy, w, h, &a, &b)) continue;
-            out.push_back({x0, y0, x0 + dx, y0 + dy, r, pass == 0 ? (last ? 0x30101318u : 0xFF3A3F48u) : (last ? 0x70FFFFFFu : 0xFFFFFFFFu)});
         }
     }
 }

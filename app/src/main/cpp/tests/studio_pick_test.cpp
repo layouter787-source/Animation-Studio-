@@ -222,12 +222,43 @@ int main() {
         const std::vector<uint8_t> rest = shown();
         CHECK(!ink(rest, 55, 100) && ink(rest, 80, 100) && !ink(rest, 105, 100) && ink(rest, 160, 100) && !ink(rest, 230, 100));
         CHECK(s.undo() && shown() == before);
+        // só se corta onde se riscou: o risco abre à direita e a linha sai por aí sem o tocar, por isso vem o resto todo dela
+        s.unpick();
+        path(s, {{120, 60}, {80, 60}, {80, 140}, {120, 140}}, t);
+        CHECK(s.pickedCount() == 1 && s.erasePicked());
+        const std::vector<uint8_t> open = shown();
+        CHECK(ink(open, 60, 100) && !ink(open, 100, 100) && !ink(open, 160, 100) && !ink(open, 240, 100));
+        CHECK(s.undo() && shown() == before);
+        // o risco nem lhe toca: leva-a inteira ou deixa-a, mas não a parte
+        s.unpick();
+        path(s, {{45, 60}, {30, 60}, {30, 140}, {45, 140}}, t);
+        CHECK(s.erasePicked() == !ink(shown(), 150, 100));
+        const std::vector<uint8_t> uncut = shown();
+        CHECK(ink(uncut, 60, 100) == ink(uncut, 240, 100));
+        if (uncut != before) CHECK(s.undo());
+        // o risco acaba dentro da tinta sem a atravessar: nem corta nem deixa ranhura; quase a atravessar, corta
+        for (const float to : {98.f, 104.f}) {
+            s.unpick();
+            path(s, {{160, 60}, {80, 60}, {80, 140}, {160, 140}, {160, to}}, t);  // vem de baixo; a linha vai de 95 a 105
+            CHECK(s.erasePicked());
+            const std::vector<uint8_t> left = shown();
+            CHECK(ink(left, 60, 100) && !ink(left, 120, 100) && ink(left, 240, 100) == (to < 100.f));
+            int stray = 0;
+            for (int x = 165; x < 270 && to > 100.f; ++x) for (int y = 90; y < 110; ++y) stray += ink(left, x, y);
+            CHECK(stray == 0 && s.undo() && shown() == before);
+        }
+        // passar do ponto de partida: as pontas que sobram não cortam nada
+        s.unpick();
+        path(s, {{100, 60}, {60, 60}, {60, 140}, {110, 140}, {110, 50}, {200, 50}, {200, 65}}, t);
+        CHECK(s.pickedCount() == 0 || s.erasePicked());
+        CHECK(!ink(shown(), 80, 100) && ink(shown(), 125, 100) && ink(shown(), 200, 100));
+        CHECK(s.undo() && shown() == before);
         // nunca o risco e a caixa ao mesmo tempo: a desenhar só o fio, ao largar só a caixa (4 lados, haste e 5 pegas, cada um com contorno)
         s.unpick();
         s.lassoRect = true;
         s.pointer(app::Down, 1, 120, 140, 1.f, t += 400);
         for (int k = 1; k <= 10; ++k) s.pointer(app::Move, 1, 120 - 10.f * k, 140 - 8.f * k, 1.f, t += 8);
-        CHECK(s.marks().size() == 8);  // o retângulo
+        CHECK(s.marks().size() > 20);  // o retângulo, tracejado
         s.pointer(app::Up, 1, 20, 60, 1.f, t += 8);
         CHECK(s.pickedCount() == 1 && s.marks().size() == 20);
         CHECK(s.erasePicked());

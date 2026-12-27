@@ -552,7 +552,7 @@ public:
         if (strokeActive_ && grab_ == pick::None) {
             std::vector<float> xy = lassoLine();
             for (size_t i = 0; i + 1 < xy.size(); i += 2) view_.apply(xy[i], xy[i + 1], &xy[i], &xy[i + 1]);
-            marks::thread(out, xy, dp, lassoRect, static_cast<float>(vw_), static_cast<float>(vh_));
+            marks::line(out, xy, 0.5f * dp, 0.4f * dp, 5.f * dp, lassoRect, static_cast<float>(vw_), static_cast<float>(vh_));
         } else if (dragging_) {
             pick::Frame f = pick_.frame;
             f.pose = lifted_.move.after(f.pose);
@@ -756,11 +756,13 @@ private:
             ++placed_;
             placedPick(move);
         } else if (roamed_) {
-            const std::vector<float> line = lassoLine();
+            std::vector<float> line = lassoLine();
+            if (lassoRect && line.size() == 8) { line.push_back(line[0]); line.push_back(line[1]); }
+            else line = dlasso::withoutTails(line);
             dlasso::Box box;
             const dlasso::Join join = lassoJoin;
             dlasso::Picked in;
-            if (drawing_ >= 0) in = dlasso::select(*P_, drawing_, line.data(), line.size() / 2, pick_.what, join, lassoWhole, &box);
+            if (drawing_ >= 0) in = dlasso::select(*P_, drawing_, line.data(), line.size() / 2, pick_.what, join, lassoWhole, &box, true);
             missed_ = in.seen.empty();
             take(drawing_, std::move(in), box);
         } else if (drawing_ >= 0 && (grab_ == pick::None || grab_ == pick::Body)) {
