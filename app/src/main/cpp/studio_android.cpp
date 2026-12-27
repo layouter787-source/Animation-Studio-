@@ -69,7 +69,10 @@ struct State {
 // De que lado o utilizador deixou a barra e o painel.
 std::string prefsPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/interface.txt"; }
 
+std::string brushesPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/pinceis.txt"; }
+
 void loadPrefs(android_app* a, State& s) {
+    brushlist::load(brushesPath(a), &s.ui.penLists, &s.ui.rubberLists);
     std::FILE* f = std::fopen(prefsPath(a).c_str(), "r");
     if (!f) return;
     int bottom = 0, right = 0, onion = 1, before = 1, after = 1, frameWidth = 0;
@@ -91,6 +94,7 @@ void loadPrefs(android_app* a, State& s) {
 }
 
 void savePrefs(android_app* a, const State& s) {
+    brushlist::save(brushesPath(a), s.ui.penLists, s.ui.rubberLists);
     std::FILE* f = std::fopen(prefsPath(a).c_str(), "w");
     if (!f) return;
     std::fprintf(f, "%d %d %d %d %d %d\n", s.ui.timelineBottom ? 1 : 0, s.ui.toolsRight ? 1 : 0,

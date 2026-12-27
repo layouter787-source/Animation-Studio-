@@ -18,6 +18,7 @@
 #include "studio_app.hpp"
 #include "studio_font.hpp"
 #include "studio_icon.hpp"
+#include "studio_brushlist.hpp"
 #include "studio_library.hpp"
 
 namespace studio::ui {
@@ -39,6 +40,9 @@ namespace path {
 constexpr const char* kBrush = "M7 14c-1.66 0-3 1.34-3 3 0 1.31-1.16 2-2 2 .92 1.22 2.49 2 4 2 2.21 0 4-1.79 4-4 0-1.66-1.34-3-3-3zm13.71-9.37l-1.34-1.34c-.39-.39-1.02-.39-1.41 0L9 12.25 11.75 15l8.96-8.96c.39-.39.39-1.02 0-1.41z";
 constexpr const char* kUndo = "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z";
 constexpr const char* kRedo = "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z";
+constexpr const char* kSearch = "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z";
+constexpr const char* kClose = "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
+constexpr const char* kBackspace = "M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3 12.59L17.59 17 14 13.41 10.41 17 9 15.59 12.59 12 9 8.41 10.41 7 14 10.59 17.59 7 19 8.41 15.41 12 19 15.59z";
 constexpr const char* kPlay = "M8 5v14l11-7z";
 constexpr const char* kPause = "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
 constexpr const char* kAdd = "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
@@ -239,8 +243,11 @@ private:
 
 enum class Btn : int {
     None, Blank, Menu, More, Layer, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
-    PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow
+    PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
+    LibraryTab, Search, SearchClear, Key, KeepBrush, MyBrush, ForgetBrush
 };
+/** As três vistas da biblioteca. */
+enum class LibraryTab : int { All, Recent, Mine };
 enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library };
 
 struct Hit {
@@ -278,6 +285,9 @@ public:
     /** Faltam amostras de pincéis por desenhar: fazem-se poucas por imagem, para nada parar. */
     bool pending() const { return pending_ && popup_ == Popup::Library; }
     bool expanded() const { return expanded_; }
+    /** Os pincéis usados há pouco e os guardados: vivem num ficheiro à parte ([brushlist::save]). */
+    brushlist::Lists penLists, rubberLists;
+    const std::string& query() const { return query_; }
     /** Onde está um comando (para os testes). */
     Box boxOf(const app::Session& S, Btn b, int layer = -1, int frame = -1) const {
         const Layout L = arrange(S);
@@ -320,6 +330,7 @@ public:
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
         if (action == app::Down) {
+            if (ptr_ >= 0 && down_.b == Btn::Key) release();  // escrever depressa: a tecla seguinte não espera que a anterior largue
             if (ptr_ >= 0) return startPinch(S, id, x, y);
             const Layout L = arrange(S);
             const Hit h = hitAt(L, x, y);
@@ -332,6 +343,7 @@ public:
             dx0_ = lx_ = x; dy0_ = ly_ = y; acc_ = 0.f;
             if (h.b == Btn::Slider) slide(S, L, h, x);
             if (h.b == Btn::Hold) holdBarX_ = L.bar.x;
+            if (h.b == Btn::Key) type(S, h.frame);
             return true;
         }
         if (id != ptr_ && id != ptr2_) return false;
@@ -526,7 +538,7 @@ private:
         add(L.panelTab, Btn::PanelTab);
 
         if (popup_ != Popup::None) {
-            const Box M = popupBox(S, L);
+            const Box M = popupBox(L);
             L.popup = M;
             add(M, Btn::Blank);
             if (popup_ == Popup::Onion) {
@@ -549,7 +561,7 @@ private:
         return L;
     }
 
-    Box popupBox(const app::Session& S, const Layout& L) const {
+    Box popupBox(const Layout& L) const {
         float w = dp(190), h = dp(80);
         if (popup_ == Popup::Colors) { w = dp(192); h = dp(84); }
         if (popup_ == Popup::LayerMenu) h = dp(116);
@@ -559,10 +571,9 @@ private:
         }
         if (popup_ == Popup::Size) h = dp(160);
         if (popup_ == Popup::Library) {
-            // compacto e encostado às ferramentas: o desenho e a linha do tempo continuam à vista
-            const float side = L.panel.w > 0.f ? L.panel.w + dp(12) : dp(6), tall = h_ - insetTop_ - insetBottom_;
-            w = std::min(w_ - side - dp(6), dp(S.tool == app::Tool::Eraser ? 250 : 350)); h = std::min(tall - dp(12), dp(276));
-            return Box{toolsRight ? w_ - side - w : side, timelineBottom ? insetTop_ + dp(6) : h_ - insetBottom_ - dp(6) - h, w, h};
+            const float tall = h_ - insetTop_ - insetBottom_;  // ao centro do ecrã, compacto
+            w = std::min(w_ - dp(12), dp(356)); h = std::min(tall - dp(12), dp(296));
+            return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
         }
         const bool fromBar = popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu;
         float x, y;
@@ -606,7 +617,7 @@ private:
                 showEnd(S);
                 break;
             case Btn::Slider: slide(S, arrange(S), down_, x); break;
-            case Btn::Category: case Btn::BrushItem: case Btn::Blank:
+            case Btn::Category: case Btn::BrushItem: case Btn::MyBrush: case Btn::KeepBrush: case Btn::ForgetBrush: case Btn::Blank:
                 if (popup_ == Popup::Library) scrollLibrary(S, down_.b == Btn::Category, ly_ - y);
                 break;
             case Btn::Expand: {
@@ -679,7 +690,33 @@ private:
                 break;
             case Btn::OpenLibrary: openLibrary(S); break;
             case Btn::Category: category_ = h.frame; listScroll_ = 0.f; break;
-            case Btn::BrushItem: choose(S, h.frame - 1); popup_ = Popup::None; break;
+            case Btn::BrushItem:
+                choose(S, h.frame - 1);
+                lists(S).used(S.tool == app::Tool::Eraser ? S.eraserBrush : S.brush);
+                popup_ = Popup::None;
+                break;
+            case Btn::LibraryTab: tab_ = static_cast<LibraryTab>(h.frame); listScroll_ = 0.f; break;
+            case Btn::Search: keys_ = !keys_; scrollLibrary(S, false, 0.f); scrollLibrary(S, true, 0.f); break;
+            case Btn::SearchClear: query_.clear(); listScroll_ = 0.f; break;
+            case Btn::KeepBrush: {
+                const bool er = S.tool == app::Tool::Eraser;
+                const bool fresh = lists(S).keep({er ? S.eraserBrush : S.brush, er ? S.eraserWidth : S.width, er ? S.eraserOpacity : S.opacity});
+                say(fresh ? "Pincel guardado" : "Este pincel já está guardado", t);
+                break;
+            }
+            case Btn::ForgetBrush: lists(S).remove(static_cast<size_t>(h.frame)); scrollLibrary(S, false, 0.f); break;
+            case Btn::MyBrush: {
+                const std::vector<brushlist::Mine>& mine = lists(S).mine;
+                if (h.frame < 0 || static_cast<size_t>(h.frame) >= mine.size()) break;
+                const brushlist::Mine m = mine[static_cast<size_t>(h.frame)];
+                choose(S, indexOf(m.id));
+                const bool er = S.tool == app::Tool::Eraser;
+                (er ? S.eraserWidth : S.width) = m.width;
+                (er ? S.eraserOpacity : S.opacity) = m.opacity;
+                lists(S).used(m.id);
+                popup_ = Popup::None;
+                break;
+            }
             case Btn::AddFrame: S.addFrame(); break;
             case Btn::Undo: S.undo(); break;
             case Btn::Redo: S.redo(); break;
@@ -734,42 +771,123 @@ private:
     }
 
     // ---------- biblioteca de pincéis ----------
-    struct Shelf { Box cats, list; int cols = 1; float cellW = 0; };
-    static constexpr float kRowDp = 52.f, kCatDp = 32.f;
+    /** Partes do painel: separadores, pesquisa, categorias à esquerda, pincéis à direita e, a escrever, as teclas em baixo. */
+    struct Shelf { Box tabs, search, cats, list, keys; int cols = 1; float cellW = 0; };
+    static constexpr float kRowDp = 52.f, kCatDp = 32.f, kKeyDp = 29.f;
+    /** O que está em cada casa da lista: um pincel da biblioteca (-1 = o de base), um guardado, ou o botão de guardar. */
+    struct Cell {
+        enum Kind { Brush, Mine, Keep } kind;
+        int index;
+    };
+    brushlist::Lists& lists(const app::Session& S) { return S.tool == app::Tool::Eraser ? rubberLists : penLists; }
+    const brushlist::Lists& lists(const app::Session& S) const { return S.tool == app::Tool::Eraser ? rubberLists : penLists; }
+    static int indexOf(const std::string& id) {
+        const library::Brush* b = library::find(id.c_str());
+        return b ? static_cast<int>(b - library::kBrushes) : -1;
+    }
+    /** As categorias só ajudam a folhear: com uma pesquisa, nas outras vistas e na borracha a lista ocupa tudo. */
+    bool categorized(const app::Session& S) const { return tab_ == LibraryTab::All && query_.empty() && !keys_ && S.tool != app::Tool::Eraser; }
+
     Shelf shelf(const app::Session& S, const Box& M) const {
         Shelf s;
-        const float left = S.tool == app::Tool::Eraser ? 0.f : dp(106);  // a borracha só tem a sua lista
-        s.cats = Box{M.x + dp(6), M.y + dp(8), std::max(0.f, left - dp(6)), M.h - dp(16)};
-        s.list = Box{M.x + left + dp(8), M.y + dp(8), M.w - left - dp(16), M.h - dp(16)};
+        const float in = dp(8), left = M.x + in, wide = M.w - 2 * in;
+        s.tabs = Box{left, M.y + in, wide, dp(28)};
+        s.search = Box{left, s.tabs.y + s.tabs.h + dp(6), wide, dp(30)};
+        const float top = s.search.y + s.search.h + dp(6);
+        float bottom = M.y + M.h - in;
+        if (keys_) {
+            s.keys = Box{left, bottom - 4 * dp(kKeyDp), wide, 4 * dp(kKeyDp)};
+            bottom = s.keys.y - dp(4);
+        }
+        const float side = categorized(S) ? dp(106) : 0.f;
+        if (side > 0.f) s.cats = Box{left, top, side - dp(6), bottom - top};
+        s.list = Box{left + side, top, wide - side, bottom - top};
         s.cols = std::max(1, static_cast<int>(s.list.w / dp(108)));
-        s.cellW = s.list.w / static_cast<float>(s.cols);
+        s.cellW = std::floor(std::min(s.list.w / static_cast<float>(s.cols), dp(113)));  // a mesma casa em todas as vistas: as amostras servem
         return s;
     }
-    /** Os pincéis à vista: número na biblioteca, ou -1 para a caneta (ou borracha) de base da app. */
-    std::vector<int> listed(const app::Session& S) const {
+    static const char* titleOf(const app::Session& S, int index) { return index >= 0 ? library::kBrushes[index].name : S.tool == app::Tool::Eraser ? "Borracha" : "Caneta"; }
+    bool found(const app::Session& S, int index) const {
+        const int cat = index >= 0 ? static_cast<int>(library::kBrushes[index].category) : S.tool == app::Tool::Eraser ? static_cast<int>(library::ERASER) : static_cast<int>(library::INK);
+        return brushlist::matches(titleOf(S, index), library::kCategoryNames[cat], query_);
+    }
+    std::vector<Cell> listed(const app::Session& S) const {
         const bool er = S.tool == app::Tool::Eraser;
-        const int cat = er ? static_cast<int>(library::ERASER) : category_;
-        std::vector<int> v;
-        if (er || cat == library::INK) v.push_back(-1);
-        for (int i = 0; i < library::kCount; ++i) if (library::kBrushes[i].category == cat) v.push_back(i);
+        std::vector<Cell> v;
+        if (tab_ == LibraryTab::Recent) {
+            for (const std::string& id : lists(S).recent) if (found(S, indexOf(id))) v.push_back({Cell::Brush, indexOf(id)});
+        } else if (tab_ == LibraryTab::Mine) {
+            if (query_.empty()) v.push_back({Cell::Keep, 0});
+            const std::vector<brushlist::Mine>& mine = lists(S).mine;
+            for (size_t i = 0; i < mine.size(); ++i) if (found(S, indexOf(mine[i].id))) v.push_back({Cell::Mine, static_cast<int>(i)});
+        } else {
+            const bool one = categorized(S);  // só a categoria escolhida
+            if ((!one || category_ == library::INK) && found(S, -1)) v.push_back({Cell::Brush, -1});
+            for (int i = 0; i < library::kCount; ++i) {
+                const int cat = library::kBrushes[i].category;
+                if ((cat == library::ERASER) == er && (!one || cat == category_) && found(S, i)) v.push_back({Cell::Brush, i});
+            }
+        }
         return v;
     }
     static Box inside(const Box& b, const Box& c) {
         const float y0 = std::max(b.y, c.y), y1 = std::min(b.y + b.h, c.y + c.h);
         return Box{b.x, y0, b.w, std::max(0.f, y1 - y0)};
     }
+    Box tabBox(const Shelf& s, int i) const {
+        static constexpr float at[4] = {0.f, 0.27f, 0.58f, 1.f};
+        return Box{s.tabs.x + at[i] * s.tabs.w, s.tabs.y, (at[i + 1] - at[i]) * s.tabs.w, s.tabs.h};
+    }
+    Box clearBox(const Shelf& s) const { return Box{s.search.x + s.search.w - dp(32), s.search.y, dp(32), s.search.h}; }
     Box catBox(const Shelf& s, int i) const { return Box{s.cats.x, s.cats.y + static_cast<float>(i) * dp(kCatDp) - catScroll_, s.cats.w, dp(kCatDp)}; }
     Box brushBox(const Shelf& s, int i) const {
         return Box{s.list.x + static_cast<float>(i % s.cols) * s.cellW + dp(2), s.list.y + static_cast<float>(i / s.cols) * dp(kRowDp) - listScroll_ + dp(2), s.cellW - dp(4), dp(kRowDp - 4)};
     }
+    Box forgetBox(const Box& cell) const { return Box{cell.x + cell.w - dp(24), cell.y, dp(24), dp(24)}; }
+
+    /** O teclado é desenhado pela app: o do sistema, sem Java, falha em muitos telemóveis. A pesquisa não precisa de acentos. */
+    static constexpr const char* kKeys[4] = {"qwertyuiop", "asdfghjkl", "zxcvbnm\b", "1234567890 \n"};
+    template <class Each> void eachKey(const Box& K, Each&& each) const {
+        for (int r = 0; r < 4; ++r) {
+            const std::string row = kKeys[r];
+            const float unit = K.w / (r == 3 ? 14.f : 10.f), y = K.y + static_cast<float>(r) * dp(kKeyDp);
+            float x = K.x + (r == 1 ? unit * 0.5f : r == 2 ? unit : 0.f);
+            for (const char c : row) {
+                const float w = c == '\b' ? unit * 2.f : c == ' ' ? unit * 1.5f : c == '\n' ? unit * 2.5f : unit;
+                each(c, Box{x + dp(1.5f), y + dp(1.5f), w - dp(3), dp(kKeyDp - 3)});
+                x += w;
+            }
+        }
+    }
+    void type(const app::Session& S, int c) {
+        if (c == '\n') { keys_ = false; scrollLibrary(S, false, 0.f); return; }
+        if (c == '\b') { if (!query_.empty()) query_.pop_back(); }
+        else if (query_.size() < 24 && !(c == ' ' && query_.empty())) query_ += static_cast<char>(c);
+        listScroll_ = 0.f;
+    }
+
     template <class Add> void libraryZones(const app::Session& S, const Box& M, Add& add) const {
         const Shelf s = shelf(S, M);
+        for (int i = 0; i < 3; ++i) add(tabBox(s, i), Btn::LibraryTab, -1, i);
+        add(s.search, Btn::Search);
+        if (!query_.empty()) add(clearBox(s), Btn::SearchClear);
         if (s.cats.w > 0) for (int i = 0; i < library::ERASER; ++i) { const Box b = inside(catBox(s, i), s.cats); if (b.h > 0) add(b, Btn::Category, -1, i); }
-        const std::vector<int> v = listed(S);
-        for (size_t i = 0; i < v.size(); ++i) { const Box b = inside(brushBox(s, static_cast<int>(i)), s.list); if (b.h > 0) add(b, Btn::BrushItem, -1, v[i] + 1); }
+        const std::vector<Cell> v = listed(S);
+        for (size_t i = 0; i < v.size(); ++i) {
+            const Box whole = brushBox(s, static_cast<int>(i)), b = inside(whole, s.list);
+            if (b.h <= 0) continue;
+            if (v[i].kind == Cell::Brush) add(b, Btn::BrushItem, -1, v[i].index + 1);
+            else if (v[i].kind == Cell::Keep) add(b, Btn::KeepBrush);
+            else {
+                add(b, Btn::MyBrush, -1, v[i].index);
+                const Box x = inside(forgetBox(whole), s.list);
+                if (x.h > 0) add(x, Btn::ForgetBrush, -1, v[i].index);
+            }
+        }
+        if (keys_) eachKey(s.keys, [&](char c, const Box& b) { add(b, Btn::Key, -1, c); });
     }
     void scrollLibrary(const app::Session& S, bool cats, float dy) {
-        const Shelf s = shelf(S, popupBox(S, arrange(S)));
+        const Shelf s = shelf(S, popupBox(arrange(S)));
         const int rows = (static_cast<int>(listed(S).size()) + s.cols - 1) / s.cols;
         float& at = cats ? catScroll_ : listScroll_;
         const float full = cats ? static_cast<float>(library::ERASER) * dp(kCatDp) : static_cast<float>(rows) * dp(kRowDp);
@@ -778,15 +896,18 @@ private:
     /** Abre na categoria do pincel atual, com ele à vista. */
     void openLibrary(const app::Session& S) {
         popup_ = Popup::Library;
+        tab_ = LibraryTab::All;
+        query_.clear();
+        keys_ = false;
         const bool er = S.tool == app::Tool::Eraser;
-        const library::Brush* b = library::find((er ? S.eraserBrush : S.brush).c_str());
-        if (!er) category_ = b && b->category != library::ERASER ? b->category : library::INK;
+        const int now = indexOf(er ? S.eraserBrush : S.brush);
+        if (!er) category_ = now >= 0 && library::kBrushes[now].category != library::ERASER ? library::kBrushes[now].category : library::INK;
         catScroll_ = listScroll_ = 0.f;
-        const Shelf s = shelf(S, popupBox(S, arrange(S)));
+        const Shelf s = shelf(S, popupBox(arrange(S)));
         scrollLibrary(S, true, static_cast<float>(category_) * dp(kCatDp) - s.cats.h * 0.4f);
-        const std::vector<int> v = listed(S);
+        const std::vector<Cell> v = listed(S);
         for (size_t i = 0; i < v.size(); ++i)
-            if (b && v[i] >= 0 && &library::kBrushes[v[i]] == b) scrollLibrary(S, false, static_cast<float>(static_cast<int>(i) / s.cols) * dp(kRowDp) - s.list.h * 0.4f);
+            if (now >= 0 && v[i].index == now) scrollLibrary(S, false, static_cast<float>(static_cast<int>(i) / s.cols) * dp(kRowDp) - s.list.h * 0.4f);
     }
     static const char* brushName(const app::Session& S) {
         const bool er = S.tool == app::Tool::Eraser;
@@ -839,8 +960,31 @@ private:
     }
     void drawLibrary(Painter& g, const app::Session& S, const Box& M) {
         const Shelf s = shelf(S, M);
+        const bool er = S.tool == app::Tool::Eraser;
         pending_ = false;
         budget_ = 5.f;  // milissegundos por imagem
+        auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
+            g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
+        };
+        // separadores
+        static constexpr const char* kTabs[3] = {"Todos", "Recentes", "Personalizados"};
+        g.rrect(s.tabs, dp(9), theme::kCell);
+        for (int i = 0; i < 3; ++i) {
+            const Box b = tabBox(s, i);
+            const bool on = static_cast<int>(tab_) == i;
+            if (on) g.rrect(b.inset(dp(2)), dp(7), theme::kAccent);
+            middle(kTabs[i], b, dp(12.5f), on ? theme::kDark : theme::kInk);
+        }
+        // pesquisa
+        g.rrect(s.search, dp(9), theme::kDark);
+        g.border(s.search, dp(9), dp(1), keys_ ? theme::kAccent : theme::kOutline);
+        g.icon(path::kSearch, Box{s.search.x + dp(4), s.search.y, dp(26), s.search.h}, dp(17), theme::kInk);
+        const float tx = s.search.x + dp(34), ty = s.search.y + s.search.h * 0.5f + dp(13) * 0.36f;
+        if (query_.empty() && !keys_) g.text(font_, "Pesquisar pincéis", tx, ty, dp(13), 0xFFA9ADB4u);
+        else g.text(font_, query_, tx, ty, dp(13), theme::kWhite);
+        if (keys_) g.rrect(Box{tx + font_.width(query_, dp(13)) + dp(1), s.search.y + dp(7), dp(1.5f), s.search.h - dp(14)}, 0.f, theme::kAccent);
+        if (!query_.empty()) g.icon(path::kClose, clearBox(s), dp(16), theme::kInk);
+
         if (s.cats.w > 0) {
             g.clip(s.cats);
             for (int i = 0; i < library::ERASER; ++i) {
@@ -851,30 +995,61 @@ private:
             }
         }
         g.clip(s.list);
-        const std::string& id = S.tool == app::Tool::Eraser ? S.eraserBrush : S.brush;
-        const std::vector<int> v = listed(S);
+        const std::string& id = er ? S.eraserBrush : S.brush;
+        const float width = er ? S.eraserWidth : S.width, strength = er ? S.eraserOpacity : S.opacity;
+        const std::vector<Cell> v = listed(S);
         for (size_t i = 0; i < v.size(); ++i) {
             const Box b = brushBox(s, static_cast<int>(i));
             if (inside(b, s.list).h <= 0) continue;
-            const bool on = v[i] < 0 ? id.empty() : id == library::kBrushes[v[i]].preset.id;
+            if (v[i].kind == Cell::Keep) {
+                g.rrect(b, dp(8), theme::kDark);
+                g.border(b, dp(8), dp(1), theme::kOutline);
+                g.icon(path::kAdd, Box{b.x, b.y + dp(3), b.w, dp(24)}, dp(18), theme::kInk);
+                middle("Guardar o atual", Box{b.x, b.y + dp(26), b.w, dp(16)}, dp(11), theme::kWhite);
+                continue;
+            }
+            const brushlist::Mine* mine = v[i].kind == Cell::Mine ? &lists(S).mine[static_cast<size_t>(v[i].index)] : nullptr;
+            const int index = mine ? indexOf(mine->id) : v[i].index;
+            const bool on = (index < 0 ? id.empty() : id == library::kBrushes[index].preset.id) && (!mine || (mine->width == width && mine->opacity == strength));
             g.rrect(b, dp(8), on ? theme::kActive : theme::kCell);
             g.border(b, dp(8), on ? dp(2) : dp(1), on ? theme::kAccent : theme::kOutline);
-            const char* name = v[i] >= 0 ? library::kBrushes[v[i]].name : S.tool == app::Tool::Eraser ? "Borracha" : "Caneta";
             const int w = static_cast<int>(b.w - dp(8)), h = static_cast<int>(b.h - dp(20));
-            if (raster::Mask* m = sample(v[i], w, h)) {
+            if (raster::Mask* m = sample(index, w, h)) {
                 const int x = static_cast<int>(b.x + dp(4)), y = static_cast<int>(b.y + dp(18)), x0 = m->x0, y0 = m->y0;
                 m->x0 += x; m->y0 += y;
                 if (m->tone.empty()) g.mask(*m, theme::kInk);
                 else {
                     static constexpr uint8_t white[3] = {theme::kInk >> 16 & 0xFF, theme::kInk >> 8 & 0xFF, theme::kInk & 0xFF}, green[3] = {128, 196, 96};
-                    const library::Brush& b = library::kBrushes[v[i]];
-                    g.mask(*m, tone::Palette(b.preset.tip.dye, b.category == library::NATURE ? green : white));
+                    const library::Brush& brush = library::kBrushes[index];
+                    g.mask(*m, tone::Palette(brush.preset.tip.dye, brush.category == library::NATURE ? green : white));
                 }
                 m->x0 = x0; m->y0 = y0;
             }
-            g.text(font_, ellipsize(name, dp(11), b.w - dp(14)), b.x + dp(8), b.y + dp(14), dp(11), theme::kWhite);
+            g.text(font_, ellipsize(titleOf(S, index), dp(11), b.w - dp(mine ? 34 : 14)), b.x + dp(8), b.y + dp(14), dp(11), theme::kWhite);
+            if (mine) {
+                char note[32];
+                std::snprintf(note, sizeof note, "%.4g · %d%%", static_cast<double>(mine->width), static_cast<int>(std::lround(mine->opacity * 100.f)));
+                const float size = dp(9.5f), wide = font_.width(note, size) + dp(8);
+                g.rrect(Box{b.x + b.w - wide - dp(4), b.y + b.h - dp(16), wide, dp(13)}, dp(5), 0xC01B1E24u);
+                g.text(font_, note, b.x + b.w - wide, b.y + b.h - dp(6.3f), size, theme::kInk);
+                g.icon(path::kClose, forgetBox(b), dp(12), theme::kInk);
+            }
+        }
+        if (v.empty() || (v.size() == 1 && v[0].kind == Cell::Keep)) {
+            const char* why = !query_.empty() ? "Nenhum pincel encontrado" : tab_ == LibraryTab::Recent ? "Os pincéis que escolher aparecem aqui" : "Guarda o pincel com o seu tamanho e opacidade";
+            const float top = v.empty() ? 0.f : dp(kRowDp);
+            middle(why, Box{s.list.x, s.list.y + top, s.list.w, std::min(dp(60), s.list.h - top)}, dp(12), 0xFFA9ADB4u);
         }
         g.unclip();
+        if (keys_)
+            eachKey(s.keys, [&](char c, const Box& b) {
+                const bool done = c == '\n', down = down_.b == Btn::Key && down_.frame == c;
+                g.rrect(b, dp(6), done || down ? theme::kAccent : theme::kCell);
+                const uint32_t ink = done || down ? theme::kDark : theme::kWhite;
+                if (c == '\b') g.icon(path::kBackspace, b, dp(16), ink);
+                else if (c == ' ') g.rrect(Box{b.x + b.w * 0.25f, b.y + b.h * 0.6f, b.w * 0.5f, dp(2)}, dp(1), ink);
+                else middle(done ? "OK" : std::string(1, c), b, dp(13), ink);
+            });
     }
 
     // ---------- pintura ----------
@@ -1183,6 +1358,9 @@ private:
     std::string toast_;
     std::map<int64_t, Thumb> thumbs_;
     int category_ = library::INK;
+    LibraryTab tab_ = LibraryTab::All;
+    std::string query_;
+    bool keys_ = false;  // a escrever na pesquisa
     float catScroll_ = 0.f, listScroll_ = 0.f, budget_ = 0.f;
     std::map<std::string, float> sizes_;  // última espessura de cada pincel
     std::map<int, raster::Mask> samples_;

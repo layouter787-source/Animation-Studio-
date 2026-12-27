@@ -243,6 +243,66 @@ int main(int argc, char** argv) {
         U.restoreBrushes(S, "nao.existe", 9.f, 0.5f, "borracha.macia", 30.f, 1.f);
         CHECK(S.brush.empty() && S.width == 9.f && S.opacity == 0.5f && S.eraserBrush == "borracha.macia" && S.eraserWidth == 30.f && S.tool == app::Tool::Pen);
         U.restoreBrushes(S, "-", 6.f, 1.f, "-", 24.f, 1.f);
+
+        // o painel fica ao centro e cabe no ecrã
+        auto openLib = [&] {
+            const ui::Box p = U.boxOf(S, Btn::Brush);
+            U.touch(S, app::Down, 1, p.x + 30, p.y + 30, t += 600);
+            U.tick(S, t += 500);
+            U.touch(S, app::Up, 1, p.x + 30, p.y + 30, t);
+            CHECK(tap(U, S, Btn::OpenLibrary) && U.popup() == ui::Popup::Library);
+        };
+        auto shoot = [&](int arg) {
+            if (argc <= arg) return;
+            do U.draw(shot.data(), W * 4, S); while (U.pending());
+            std::FILE* f = std::fopen(argv[arg], "wb");
+            std::fprintf(f, "P6 %d %d 255\n", W, H);
+            for (size_t i = 0; i < shot.size(); i += 4) std::fwrite(&shot[i], 1, 3, f);
+            std::fclose(f);
+        };
+        openLib();
+        const ui::Box left = U.boxOf(S, Btn::LibraryTab, -1, 0), right = U.boxOf(S, Btn::LibraryTab, -1, 2);
+        CHECK(std::fabs((left.x + right.x + right.w) * 0.5f - W * 0.5f) < 3.f && left.y > 0);
+
+        // pesquisa: as teclas aparecem, as categorias saem, e ficam só os pincéis com o que se escreveu, sem ligar a acentos
+        CHECK(U.boxOf(S, Btn::Key, -1, 'l').w <= 0 && tap(U, S, Btn::Search) && U.boxOf(S, Btn::Category).w <= 0);
+        for (const char c : std::string("lapisx")) CHECK(tap(U, S, Btn::Key, -1, c));
+        CHECK(U.query() == "lapisx" && U.boxOf(S, Btn::BrushItem).w <= 0);
+        CHECK(tap(U, S, Btn::Key, -1, '\b') && U.query() == "lapis" && U.boxOf(S, Btn::BrushItem, -1, pick + 1).w > 0);
+        shoot(5);
+        {  // duas teclas quase ao mesmo tempo, com dedos diferentes
+            const ui::Box a = U.boxOf(S, Btn::Key, -1, ' '), b = U.boxOf(S, Btn::Key, -1, '6');
+            U.touch(S, app::Down, 1, a.x + 5, a.y + 5, t += 300);
+            U.touch(S, app::Down, 2, b.x + 5, b.y + 5, t += 20);
+            U.touch(S, app::Up, 1, a.x + 5, a.y + 5, t += 20);
+            U.touch(S, app::Up, 2, b.x + 5, b.y + 5, t += 20);
+            CHECK(U.query() == "lapis 6" && !U.holding() && U.popup() == ui::Popup::Library);
+        }
+        CHECK(tap(U, S, Btn::SearchClear) && U.query().empty());
+        CHECK(tap(U, S, Btn::Key, -1, '\n') && U.boxOf(S, Btn::Key, -1, 'l').w <= 0 && U.boxOf(S, Btn::Category).w > 0);
+
+        // recentes: o último escolhido vem primeiro
+        U.penLists = {};
+        CHECK(tap(U, S, Btn::BrushItem, -1, 0) && !U.popoverOpen());
+        openLib();
+        CHECK(tap(U, S, Btn::Category, -1, library::PENCIL) && tap(U, S, Btn::BrushItem, -1, pick + 1));
+        openLib();
+        CHECK(tap(U, S, Btn::LibraryTab, -1, 1));
+        const ui::Box first = U.boxOf(S, Btn::BrushItem, -1, pick + 1), second = U.boxOf(S, Btn::BrushItem, -1, 0);
+        CHECK(first.w > 0 && second.w > 0 && second.x > first.x && second.y == first.y && U.penLists.recent.size() == 2);
+
+        // personalizados: guardar o atual, voltar a ele, tirá-lo
+        S.width = 17.5f; S.opacity = 0.4f;
+        CHECK(tap(U, S, Btn::LibraryTab, -1, 2) && tap(U, S, Btn::KeepBrush) && tap(U, S, Btn::KeepBrush) && U.penLists.mine.size() == 1);
+        shoot(6);
+        U.restoreBrushes(S, "-", 6.f, 1.f, "-", 24.f, 1.f);
+        const ui::Box own = U.boxOf(S, Btn::MyBrush, -1, 0);
+        CHECK(tapAt(U, S, own.x + 20, own.y + own.h - 20) && !U.popoverOpen());
+        CHECK(S.brush == library::kBrushes[pick].preset.id && S.width == 17.5f && S.opacity == 0.4f);
+        openLib();
+        CHECK(tap(U, S, Btn::LibraryTab, -1, 2) && tap(U, S, Btn::ForgetBrush, -1, 0) && U.penLists.mine.empty() && U.popup() == ui::Popup::Library);
+        CHECK(tapAt(U, S, 5, H - 5) && !U.popoverOpen());  // tocar fora fecha
+        U.restoreBrushes(S, "-", 6.f, 1.f, "-", 24.f, 1.f);
     }
 
     // pegas: a barra vai para baixo e o painel para a direita, e voltam

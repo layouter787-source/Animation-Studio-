@@ -45,6 +45,10 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   mudança de vista.
 - `studio_gldabs.hpp`: pincéis de toques (lápis, tintas, luz, nuvem, fogo). A cobertura acumula-se num canal de uma página e
   depois recebe papel, cor e tom. As contas são as de `studio_dabs.hpp`: mudar uma obriga a mudar a outra.
+- Traço em curso (`liveDabs` e `liveShapes` em `studio_gpu.hpp`): os toques que já não mudam ficam acumulados na página `kKept` e em
+  cada imagem só se pinta a ponta; nas formas (erva, folhas) refaz-se só o retângulo onde caiu uma nova. O teste da GPU percorre a
+  biblioteca toda e exige zero píxeis de diferença para o traço pintado de uma vez. Um toque já dado não pode depender do
+  comprimento do traço, senão recomeça tudo. No alvo com várias amostras não limitar com o scissor: usar o modo 3 de `quad`.
 - A caneta atual é `caneta-b` (escolhida pelo dono). Traços antigos mantêm o aspeto.
 
 ## Pincéis
@@ -62,7 +66,10 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   verdadeiros; a cor muda, o desenho não: `tone::STONE`) e os fios da névoa (`tip::SILK`).
 - Nuvem: aerógrafo (densidade) com a beira comida por ruído, como pastel (`dabs::detail::fleece`). O dono não quer bolinhas nem
   desenhos de nuvem ou de fogo: quer a física (luz, sombra, calor). As imagens que ele manda são para estudar, nunca para copiar.
-- Biblioteca na app: tocar no pincel já escolhido abre o tamanho; o botão com o nome abre a biblioteca.
+- Biblioteca na app: tocar no pincel já escolhido abre o tamanho; o botão com o nome abre a biblioteca, ao centro, com Todos,
+  Recentes, Personalizados e pesquisa. O dono achou grande o painel maior do que este: não aumentar.
+- `studio_brushlist.hpp`: pesquisa sem acentos, usados há pouco e guardados (pincel com tamanho e opacidade), gravados em
+  `pinceis.txt`. O teclado da pesquisa é desenhado pela app: o do sistema, sem Java, não é de fiar.
 - Teste da GPU no computador (não está no Gradle porque precisa de EGL), a partir de `app/src/main/cpp`:
   `g++ -std=c++17 -O1 -pthread -I. -Itests tests/studio_gpu_test.cpp -lEGL -lGLESv2 -o /tmp/g && EGL_PLATFORM=surfaceless /tmp/g`
 
@@ -71,10 +78,10 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 O dono mediu na versão f382e75 16 fps e 120 ms de GPU com 11 traços, e viu um fio branco pontilhado dentro de um traço
 grosso muito ampliado. As versões seguintes reescrevem a forma como o traço vai para a GPU, passam os pincéis com textura para a
 GPU e trazem a biblioteca nova. Verificado só no computador, com OpenGL por programa. **Falta o dono testar no Redmi A5** e mandar
-o aviso do medidor. Um traço de toques em curso ainda recalcula todos os toques a cada imagem: é o próximo ponto a acelerar.
+o aviso do medidor.
 
 ## Por fazer
 
-Toques do traço em curso só os novos; medir abertura, muitas camadas, reprodução, importar e exportar; laço; câmara;
+Medir abertura, muitas camadas, reprodução, importar e exportar; laço; câmara;
 exportar vídeo; ossos; duplicar camada; roda de cores; opções e ordem das camadas; arrastar frames; lista de projetos;
 menu principal; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
