@@ -726,6 +726,7 @@ int main(int argc, char** argv) {
         const int at = S.frame();
         tap(U, S, Btn::PhotoDone);
         shot("a_importar");
+        for (int i = 0; i < 40; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); if (U.popup() == ui::Popup::Photos) { U.tick(S, t += 16); CHECK(S.frame() == at); } if (i == 1) break; }
         CHECK(U.touch(S, app::Down, 1, 800, 700, t) && U.popup() == ui::Popup::Photos);  // a meio, a folha não se toca
         U.touch(S, app::Up, 1, 800, 700, t + 20);
         finish();

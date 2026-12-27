@@ -36,6 +36,8 @@ struct Item {
     png::Image img;
     image::Affine m;
     int64_t blob = -1;  // a imagem no ficheiro do projeto
+    bool waiting = false;  // a imagem ainda não se abriu: [img] só tem o tamanho que ela diz ter
+    std::shared_ptr<const std::vector<uint8_t>> packed;  // o ficheiro dela, para quem a abrir depois
     size_t stroke = 0;  // o traço do documento de onde veio
     Xform place;        // onde o laço o pôs (pdoc::Stroke::place)
     uint32_t set = 0;   // o conjunto a que pertence (pdoc::Stroke::set)
@@ -46,18 +48,31 @@ struct Item {
     Xform seen(const Xform* X) const { return X ? place.identity() ? *X : X->after(place) : place; }
 };
 
-/** Quem já tem a imagem [blob] pronta diz o tamanho dela, e não se descodifica. */
-using Known = std::function<bool(int64_t blob, int* w, int* h)>;
+/**
+ * Como se abre uma imagem ([it->blob], [file]): quem já a tem põe em it->img o tamanho, com ou sem píxeis; quem a abre depois marca
+ * it->waiting. false = não se consegue. Sem isto abre-se logo.
+ */
+using Known = std::function<bool(const std::vector<uint8_t>& file, Item* it)>;
+/** Quem só quer saber que é uma imagem. */
+inline bool sizeOnly(const std::vector<uint8_t>&, Item* it) { return it->waiting = true; }
+
+/** A imagem do item passa a ter w x h píxeis: ocupa o mesmo lugar na folha. */
+inline void resizeImage(Item* it, int w, int h) {
+    const float kx = static_cast<float>(it->img.w) / std::max(1, w), ky = static_cast<float>(it->img.h) / std::max(1, h);
+    it->m.a *= kx; it->m.b *= kx; it->m.c *= ky; it->m.d *= ky;
+    it->img.w = w; it->img.h = h;
+}
 
 inline bool imageOf(const pstore::StrokeOut& so, Item* it, const Known& known = {}) {
     it->blob = so.s.imageBlob;
-    if (!(known && known(it->blob, &it->img.w, &it->img.h)) && !photo::open(so.image.png.data(), so.image.png.size(), &it->img)) return false;
+    if (known ? !known(so.image.png, it) : !photo::open(so.image.png.data(), so.image.png.size(), &it->img)) return false;
     it->isImage = true;
     it->m.a = so.image.m[0]; it->m.b = so.image.m[1]; it->m.c = so.image.m[2];
     it->m.d = so.image.m[3]; it->m.tx = so.image.m[4]; it->m.ty = so.image.m[5];
     // uma fotografia enorme abre-se mais pequena: o lugar na folha é o mesmo
-    const float kx = static_cast<float>(so.image.w) / std::max(1, it->img.w), ky = static_cast<float>(so.image.h) / std::max(1, it->img.h);
-    if (so.image.w > 0 && so.image.h > 0) { it->m.a *= kx; it->m.b *= kx; it->m.c *= ky; it->m.d *= ky; }
+    const int w = it->waiting ? so.image.w : it->img.w, h = it->waiting ? so.image.h : it->img.h;
+    if (so.image.w > 0 && so.image.h > 0) { it->img.w = so.image.w; it->img.h = so.image.h; }
+    resizeImage(it, w, h);
     return true;
 }
 

@@ -3,6 +3,15 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "studio_png.hpp"
@@ -68,5 +77,118 @@ inline bool open(const uint8_t* data, size_t n, png::Image* img) {
     straighten(img, turned(data, n));
     return true;
 }
+
+/** Um JPEG não tem transparência. */
+inline bool opaque(const std::vector<uint8_t>& file) { return file.size() > 2 && file[0] == 0xFF && file[1] == 0xD8; }
+
+/** A mesma imagem com o lado maior perto de [side] (nunca maior do que era). */
+inline png::Image reduced(const png::Image& in, int side) {
+    const int k = std::max(1, std::min(std::max(in.w, in.h) / std::max(1, side), std::min(in.w, in.h)));
+    if (k == 1) return in;
+    png::Image out;
+    out.w = in.w / k; out.h = in.h / k;
+    out.rgba.resize(static_cast<size_t>(out.w) * out.h * 4);
+    for (int y = 0; y < out.h; ++y)
+        for (int x = 0; x < out.w; ++x) {
+            int64_t c[3] = {0, 0, 0}, a = 0;
+            for (int j = 0; j < k; ++j) for (int i = 0; i < k; ++i) {
+                const uint8_t* q = &in.rgba[(static_cast<size_t>(y * k + j) * in.w + x * k + i) * 4];
+                for (int n = 0; n < 3; ++n) c[n] += q[n] * q[3];
+                a += q[3];
+            }
+            uint8_t* o = &out.rgba[(static_cast<size_t>(y) * out.w + x) * 4];
+            for (int n = 0; n < 3; ++n) o[n] = a ? static_cast<uint8_t>(c[n] / a) : 0;
+            o[3] = static_cast<uint8_t>(a / (k * k));
+        }
+    return out;
+}
+
+/**
+ * Abre as imagens de um projeto noutro fio: uma fotografia leva tempo a abrir, e o ecrã não pode esperar por ela. Pede-se com [ask], e
+ * quando está pronta leva-se com [take]. Guarda no máximo [kReady] à espera de quem as leve; uma que se perca volta a pedir-se.
+ */
+class Opener {
+public:
+    static constexpr size_t kReady = 4;
+    using Key = std::pair<uint64_t, int64_t>;  // o projeto e a imagem nele
+    ~Opener() {
+        { std::lock_guard<std::mutex> g(m_); quit_ = true; }
+        wake_.notify_all();
+        if (worker_.joinable()) worker_.join();
+    }
+    /** Está pedida, ou pronta? */
+    bool has(Key k) {
+        std::lock_guard<std::mutex> g(m_);
+        return find(k) != ready_.end() || files_.count(k) || busy_ == k;
+    }
+    void ask(Key k, const std::vector<uint8_t>& file) {
+        std::lock_guard<std::mutex> g(m_);
+        if (find(k) != ready_.end() || files_.count(k) || busy_ == k) return;
+        files_[k] = file;
+        line_.push_back(k);
+        if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
+        wake_.notify_all();
+    }
+    /** Alguém já a abriu (ao importar). */
+    void put(Key k, png::Image&& img) {
+        std::lock_guard<std::mutex> g(m_);
+        if (find(k) == ready_.end()) keep(k, std::move(img));
+    }
+    /** Leva-a, se está pronta. Uma que não se consegue abrir vem com 1 x 1, transparente. */
+    bool take(Key k, png::Image* img) {
+        std::lock_guard<std::mutex> g(m_);
+        const auto it = find(k);
+        if (it == ready_.end()) return false;
+        *img = std::move(it->second);
+        ready_.erase(it);
+        return true;
+    }
+    /** Espera por ela, mas pouco. */
+    bool wait(Key k, int ms) {
+        std::unique_lock<std::mutex> g(m_);
+        return done_.wait_for(g, std::chrono::milliseconds(ms), [&] { return find(k) != ready_.end(); });
+    }
+    bool working() const { std::lock_guard<std::mutex> g(m_); return !files_.empty() || busy_.second >= 0; }
+    /** Quantas já ficaram prontas: se mudou, há alguma nova. */
+    uint64_t arrivals() const { std::lock_guard<std::mutex> g(m_); return arrivals_; }
+
+private:
+    using Ready = std::deque<std::pair<Key, png::Image>>;
+    Ready::iterator find(Key k) { return std::find_if(ready_.begin(), ready_.end(), [&](const auto& r) { return r.first == k; }); }
+    void keep(Key k, png::Image&& img) {
+        ready_.emplace_back(k, std::move(img));
+        while (ready_.size() > kReady) ready_.pop_front();
+        ++arrivals_;
+        done_.notify_all();
+    }
+    void work() {
+        std::unique_lock<std::mutex> g(m_);
+        for (;;) {
+            wake_.wait(g, [&] { return quit_ || !line_.empty(); });
+            if (quit_) return;
+            busy_ = line_.back();  // a última pedida é a que se está a ver
+            line_.pop_back();
+            const std::vector<uint8_t> file = std::move(files_[busy_]);
+            files_.erase(busy_);
+            g.unlock();
+            png::Image img;
+            if (!open(file.data(), file.size(), &img)) { img.w = img.h = 1; img.rgba.assign(4, 0); }
+            g.lock();
+            keep(busy_, std::move(img));
+            busy_ = {0, -1};
+        }
+    }
+
+    mutable std::mutex m_;
+    std::condition_variable wake_, done_;
+    std::map<Key, std::vector<uint8_t>> files_;
+    std::vector<Key> line_;
+    Ready ready_;
+    Key busy_{0, -1};
+    uint64_t arrivals_ = 0;
+    bool quit_ = false;
+    std::thread worker_;
+};
+inline Opener& opener() { static Opener o; return o; }
 
 }  // namespace studio::photo

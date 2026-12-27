@@ -170,7 +170,12 @@ namespace detail {
 inline bool inkOf(pstore::Project& P, int64_t drawing, size_t i, const Xform& X, canvas::Layer& L) {
     auto& v = P.doc.drawings[drawing].strokes;
     std::vector<dpaint::Item> items(1);
-    if (!dpaint::itemAt(P, drawing, i, true, &items[0])) return false;
+    // uma fotografia é opaca: para saber onde há tinta basta o retângulo dela, sem a abrir
+    if (!dpaint::itemAt(P, drawing, i, true, &items[0], [](const std::vector<uint8_t>& file, dpaint::Item* it) {
+        if (photo::opaque(file)) return it->waiting = true;
+        return photo::open(file.data(), file.size(), &it->img);
+    })) return false;
+    if (items[0].waiting) { dpaint::resizeImage(&items[0], 1, 1); items[0].img.rgba.assign(4, 255); items[0].waiting = false; }
     if (items[0].isImage) {}
     else if (items[0].el.kind == render::Element::INK) items[0].el.spec.mode = stroke::NORMAL;  // "só onde há tinta" não tem aqui a tinta dos outros
     else items[0].el.mode = 0;

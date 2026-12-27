@@ -254,6 +254,7 @@ public:
         if (!S.gpu()) marks::paint(dst, stride, w_, h_, S.marks());  // com a GPU é ela que as pinta
         const Layout L = arrange(S);
         Painter g(dst, stride, w_, h_, &masks_);
+        if (loader_.active()) { drawPopup(g, S, L); return; }  // a importar: só o progresso
         drawExpandTab(g, L);
         drawBar(g, S, L);
         drawPanel(g, S, L);
@@ -539,7 +540,12 @@ private:
             w = std::min(w_ - dp(12), dp(356)); h = dp(50);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(6)), w, h};
         }
-        if (popup_ == Popup::Library || popup_ == Popup::Photos) {
+        if (popup_ == Popup::Photos) {  // pequeno, ao centro
+            const float tall = h_ - insetTop_ - insetBottom_;
+            w = loader_.active() ? dp(190) : std::min(w_ - dp(12), dp(244)); h = loader_.active() ? dp(98) : std::min(tall - dp(12), dp(184));
+            return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
+        }
+        if (popup_ == Popup::Library) {
             const float tall = h_ - insetTop_ - insetBottom_;  // ao centro do ecrã, compacto
             w = std::min(w_ - dp(12), dp(356)); h = std::min(tall - dp(12), dp(296));
             if (keys_) return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(4)), w, h_ - insetTop_ - typing::covered(keyboard_, static_cast<float>(h_)) - dp(8)};
@@ -886,15 +892,15 @@ private:
     // ---------- imagens do telemóvel ----------
 
     static constexpr int kPhotoCols = 5;
-    Box photoArea(const Box& M) const { return Box{M.x + dp(8), M.y + dp(48), M.w - dp(16), M.h - dp(56)}; }
+    Box photoArea(const Box& M) const { return Box{M.x + dp(8), M.y + dp(40), M.w - dp(16), M.h - dp(48)}; }
     Box photoBox(const Box& M, int i) const {
         const Box a = photoArea(M);
         const float side = a.w / kPhotoCols;
         return Box{a.x + static_cast<float>(i % kPhotoCols) * side + dp(2), a.y + static_cast<float>(i / kPhotoCols) * side - photoScroll_ + dp(2), side - dp(4), side - dp(4)};
     }
-    Box photoAsk(const Box& M) const { return Box{M.x + (M.w - dp(150)) * 0.5f, M.y + M.h * 0.56f, dp(150), dp(40)}; }
-    Box photoDone(const Box& M) const { return Box{M.x + M.w - dp(8 + 104), M.y + dp(8), dp(104), dp(34)}; }
-    Box photoAll(const Box& M) const { return Box{M.x + M.w - dp(8 + 104 + 6 + 124), M.y + dp(8), dp(124), dp(34)}; }
+    Box photoAsk(const Box& M) const { return Box{M.x + (M.w - dp(104)) * 0.5f, loader_.active() ? M.y + dp(58) : M.y + M.h * 0.62f, dp(104), dp(30)}; }
+    Box photoDone(const Box& M) const { return Box{M.x + M.w - dp(8 + 90), M.y + dp(7), dp(90), dp(28)}; }
+    Box photoAll(const Box& M) const { return Box{M.x + M.w - dp(8 + 90 + 6 + 122), M.y + dp(7), dp(122), dp(28)}; }
     bool offersSequence() const { return !sequence_.empty() && chosen_.size() == 1; }
 
     template <class Add> void photoZones(const Box& M, Add& add) const {
@@ -941,7 +947,7 @@ private:
         if (!allowed_ && photos->allowed()) { allowed_ = true; photos->refresh(); redraw = true; }  // acabou de autorizar
         media::Loaded one;
         if (loader_.active() && loader_.take(&one)) {  // uma por imagem do ecrã, para nada parar
-            if (!one.ok || !S.addImage(one.file, one.w, one.h, one.hold)) ++unread_;
+            if (!one.ok || !S.addImage(one.file, one.w, one.h, one.hold, &one.img)) ++unread_;
             redraw = true;
         }
         if (loader_.finished()) {
@@ -964,10 +970,10 @@ private:
         auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
         };
-        g.text(font_, "Imagens", M.x + dp(16), M.y + dp(30), dp(15), theme::kInk);
+        if (!offersSequence() && !loader_.active()) g.text(font_, "Imagens", M.x + dp(14), M.y + dp(27), dp(14), theme::kInk);
         if (loader_.active()) {
-            const Box bar{M.x + dp(40), M.y + M.h * 0.46f, M.w - dp(80), dp(6)};
-            middle("A importar " + std::to_string(std::min(loader_.taken() + 1, loader_.total())) + " de " + std::to_string(loader_.total()), Box{M.x, M.y + M.h * 0.28f, M.w, dp(30)}, dp(14), theme::kInk);
+            const Box bar{M.x + dp(20), M.y + dp(40), M.w - dp(40), dp(6)};
+            middle("A importar " + std::to_string(std::min(loader_.taken() + 1, loader_.total())) + " de " + std::to_string(loader_.total()), Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(13.5f), theme::kInk);
             g.rrect(bar, dp(3), theme::kDark);
             g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(loader_.taken()) / static_cast<float>(loader_.total())), bar.h}, dp(3), theme::kBlue);
             g.rrect(photoAsk(M), dp(10), theme::kCell);

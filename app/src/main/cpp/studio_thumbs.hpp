@@ -150,7 +150,10 @@ private:
             if (!it && had != r.items.end()) it = had->second;
             if (!it) {
                 auto fresh = std::make_shared<dpaint::Item>();
-                if (!dpaint::itemAt(*S.project(), id, i, true, fresh.get())) { now.erase(s.uid); continue; }
+                if (!dpaint::itemAt(*S.project(), id, i, true, fresh.get(), [](const std::vector<uint8_t>& file, dpaint::Item* it) {
+                    it->packed = std::make_shared<const std::vector<uint8_t>>(file);  // abre-a o trabalhador
+                    return it->waiting = true;
+                })) { now.erase(s.uid); continue; }
                 it = std::move(fresh);
             }
             job->items.push_back({it, s.place, s.set});
@@ -183,8 +186,23 @@ private:
         }
     }
 
-    static dpaint::Item itemOf(const Entry& e) {
+    static constexpr int kSmall = 320;        // o lado das imagens reduzidas, o bastante para uma miniatura
+    static constexpr size_t kSmalls = 60;
+    dpaint::Item itemOf(const Entry& e) {
         dpaint::Item it = *e.item;
+        if (it.waiting && it.packed) {
+            auto s = small_.find(it.blob);
+            if (s == small_.end()) {
+                if (small_.size() >= kSmalls) small_.clear();
+                png::Image img;
+                if (photo::open(it.packed->data(), it.packed->size(), &img)) img = photo::reduced(img, kSmall);
+                else { img.w = img.h = 1; img.rgba.assign(4, 0); }
+                s = small_.emplace(it.blob, std::move(img)).first;
+            }
+            dpaint::resizeImage(&it, s->second.w, s->second.h);
+            it.img.rgba = s->second.rgba;
+            it.waiting = false;
+        }
         it.place = e.place;
         it.set = e.set;
         return it;
@@ -192,6 +210,7 @@ private:
     static bool simple(const Entry& e) { return !e.set && (e.item->isImage || !render::isFill(e.item->el)); }
 
     Thumb paint(const Job& job) {
+        if (job.serial != smallSerial_) { small_.clear(); smallSerial_ = job.serial; }
         // só cresceu por cima do que já está pintado?
         bool grows = layer_ && lastId_ == job.id && lastSerial_ == job.serial && lastView_ == job.view && layer_->width() == job.w &&
                      layer_->height() == job.h && last_.size() <= job.items.size() && std::equal(last_.begin(), last_.end(), job.items.begin());
@@ -240,7 +259,8 @@ private:
     std::unique_ptr<canvas::Layer> layer_;
     std::vector<Entry> last_;
     int64_t lastId_ = -1;
-    uint64_t lastSerial_ = 0;
+    uint64_t lastSerial_ = 0, smallSerial_ = 0;
+    std::map<int64_t, png::Image> small_;  // as imagens do projeto, reduzidas
     Xform lastView_;
 };
 

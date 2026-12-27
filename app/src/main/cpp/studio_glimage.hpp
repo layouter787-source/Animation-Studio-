@@ -55,7 +55,9 @@ public:
     std::shared_ptr<const Picture> add(int64_t blob, const png::Image& img) {
         auto p = std::make_shared<Picture>();
         p->w = img.w; p->h = img.h;
-        std::vector<uint8_t> px(img.rgba.size());  // premultiplicada: nem as reduções nem a borda puxam a cor do que é transparente
+        bool clear = false;
+        for (size_t i = 3; i < img.rgba.size() && !clear; i += 4) clear = img.rgba[i] != 255;
+        std::vector<uint8_t> px(clear ? img.rgba.size() : 0);  // premultiplicada: nem as reduções nem a borda puxam a cor do que é transparente
         for (size_t i = 0; i + 3 < px.size(); i += 4) {
             const int a = img.rgba[i + 3];
             for (int k = 0; k < 3; ++k) px[i + k] = a == 255 ? img.rgba[i + k] : static_cast<uint8_t>((img.rgba[i + k] * a + 127) / 255);
@@ -67,7 +69,7 @@ public:
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, p->tex);
         glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, img.w, img.h);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.w, img.h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.w, img.h, GL_RGBA, GL_UNSIGNED_BYTE, clear ? px.data() : img.rgba.data());
         glGenerateMipmap(GL_TEXTURE_2D);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);

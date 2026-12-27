@@ -32,7 +32,7 @@ inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int 
     } else {  // só a tinta (sem preenchimentos nem imagens): o que é parede para quem arrasta
         for (size_t i = 0; i < d->second.strokes.size(); ++i) {
             dpaint::Item it;
-            if (dpaint::itemAt(P, drawingId, i, true, &it) && !it.isImage && !render::isFill(it.el) && !render::isErase(it.el)) dpaint::paintItem(L, it);
+            if (dpaint::itemAt(P, drawingId, i, true, &it, dpaint::sizeOnly) && !it.isImage && !render::isFill(it.el) && !render::isErase(it.el)) dpaint::paintItem(L, it);
         }
     }
     // linhas de fecho: tinta opaca, só para o balde

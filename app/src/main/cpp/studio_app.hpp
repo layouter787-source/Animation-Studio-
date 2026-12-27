@@ -539,10 +539,12 @@ public:
         images_ = 0;
         return true;
     }
-    /** [hold]: quantos frames dura. */
-    bool addImage(const std::vector<uint8_t>& file, int w, int h, int hold) {
+    /** [hold]: quantos frames dura; [opened]: a imagem, se já está aberta (assim não se abre outra vez). */
+    bool addImage(const std::vector<uint8_t>& file, int w, int h, int hold, png::Image* opened = nullptr) {
         if (!idle() || file.empty() || w < 1 || h < 1) return false;
-        if (images_ > 0) { frame_ = holdEnd(); if (!addFrame()) return false; }
+        // o ecrã fica no frame onde se começou: não anda atrás das imagens que entram
+        const struct Stay { int& at; int home; ~Stay() { at = home; } } stay{frame_, frame_};
+        if (images_ > 0) { frame_ = last_; if (!addFrame()) return false; }
         const int64_t d = currentDrawing();
         if (d < 0) return false;
         const intake::Spot at = intake::spotFor(w, h, W_, H_);
@@ -551,15 +553,17 @@ public:
         in.png = file.data(); in.pngLen = file.size(); in.img = img;
         pdoc::Stroke s;
         P_->makeStroke(in, &s);
-        if (s.imageBlob < 0 || !ed_->addStroke(d, std::move(s))) return false;
+        const int64_t blob = s.imageBlob;
+        if (blob < 0 || !ed_->addStroke(d, std::move(s))) return false;
+        if (gpu_ && opened && images_ < 3 && !opened->rgba.empty()) photo::opener().put({projectSerial_, blob}, std::move(*opened));
         for (int k = 1; k < hold; ++k) holdStep(1);
-        if (images_++ == 0) first_ = frame_;
+        last_ = holdEnd();
+        ++images_;
         touched();
         return true;
     }
     void endImages() {
         ed_->endGroup();
-        if (images_ > 0) setFrame(first_);
         if (images_ != 1) return;
         tool = Tool::Lasso;
         lassoJoin = dlasso::Join::New;
@@ -1381,7 +1385,7 @@ private:
     std::map<uint64_t, Pick> picks_;   // o que estava escolhido em cada ponto do histórico
     Lifted lifted_;
     dlasso::Loose clip_;               // o que se copiou
-    int images_ = 0, first_ = 0;       // as que já entraram nesta importação, e o frame da primeira
+    int images_ = 0, last_ = 0;        // as que já entraram nesta importação, e o último frame que ocupam
     pick::Frame clipFrame_;
     int64_t clipFrom_ = -1;
     pick::Grab grab_ = pick::None;

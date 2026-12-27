@@ -486,6 +486,7 @@ int main(int argc, char** argv) {
         for (app::Session* s : {&g, &c}) { open(*s, s == &g); CHECK(s->placeImage(file, 640, 400) && s->pickedCount() == 1); s->unpick(); s->tool = app::Tool::Pen; }
         auto same = [&](const char* what) {
             g.render(); c.render();
+            for (int i = 0; i < 400 && (R.wants() || photo::opener().working()); ++i) { out.shot(R, g); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
             const Diff e = compare(out.shot(R, g), c.screen());
             if (e.mean > 4 || e.far > 0.03) std::printf("imagem, %s: média %.1f, longe %.3f\n", what, e.mean, e.far);
             CHECK(e.mean <= 6 && e.far <= 0.06);
@@ -515,6 +516,29 @@ int main(int argc, char** argv) {
             CHECK(p.split() && dlasso::transform(*s->editor(), *s->project(), d, &p, Xform::shift(30.f, 25.f)));
         }
         same("cortada");
+        // abre-se noutro fio, à frente de quem lá chega: outro projeto, com uma imagem diferente em cada um de quatro frames
+        const uint64_t before = photo::opener().arrivals();
+        app::Session m;
+        open(m, true);
+        CHECK(m.beginImages());
+        for (int k = 0; k < 4; ++k) { file[11 + 200 * 4] = static_cast<uint8_t>(k); CHECK(m.addImage(file, 640, 400, 1)); }
+        m.endImages();
+        const int first = m.frame();
+        m.render();
+        out.shot(R, m);
+        for (int i = 0; i < 400 && (R.wants() || photo::opener().working()); ++i) { if (R.wants()) out.shot(R, m); else std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+        CHECK(!R.wants() && !photo::opener().working());
+        const uint64_t opened = photo::opener().arrivals();
+        CHECK(opened - before == 3);  // a que se vê e as duas seguintes
+        m.unpick();
+        m.setFrame(first + 1); m.render(); out.shot(R, m);
+        CHECK(R.stats.images == 1 && photo::opener().arrivals() <= opened + 1);
+        // uma que não se abre não rebenta nem fica a pedir para sempre
+        const std::vector<uint8_t> bad = {9, 9, 9, 9};
+        m.setFrame(first); m.tool = app::Tool::Pen;
+        CHECK(m.placeImage(bad, 100, 50));
+        for (int i = 0; i < 400; ++i) { m.render(); out.shot(R, m); if (!R.wants() && !photo::opener().working()) break; std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        CHECK(!R.wants());
     }
 
     // ---- os atalhos (quadradinhos, uma só passagem) dão a mesma imagem que o caminho comprido, de perto, de longe e rodado ----

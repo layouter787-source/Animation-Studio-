@@ -40,7 +40,7 @@ public:
 };
 
 /** Uma imagem pronta a pôr na folha. [hold]: quantos frames dura. */
-struct Loaded { std::vector<uint8_t> file; int w = 0, h = 0, hold = 1; bool ok = false; };
+struct Loaded { std::vector<uint8_t> file; png::Image img; int w = 0, h = 0, hold = 1; bool ok = false; };
 
 /** Lê o que se escolheu, por ordem. Tem no máximo [kAhead] prontas à espera: uma sequência grande não enche a memória. */
 class Loader {
@@ -60,6 +60,7 @@ public:
                 png::Image img;
                 l.ok = !quit_ && from.read(w.id, &l.file) && photo::open(l.file.data(), l.file.size(), &img);
                 l.w = img.w; l.h = img.h;
+                l.img = std::move(img);
                 if (!l.ok) std::vector<uint8_t>().swap(l.file);
                 std::unique_lock<std::mutex> g(m_);
                 room_.wait(g, [&] { return quit_ || ready_.size() < kAhead; });

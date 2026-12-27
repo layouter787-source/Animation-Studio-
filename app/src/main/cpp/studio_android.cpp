@@ -210,7 +210,7 @@ void presentGpu(android_app* a, State& s, int w, int h) {
     if (!s.egl.attached()) return;
     const canvas::Rect changed = s.session.render();
     const bool state = s.session.frame() != s.shownFrame || s.session.playing() != s.shownPlaying;
-    if (!s.redraw && !state && changed.empty()) return;
+    if (!s.redraw && !state && changed.empty() && !s.gpu->wants()) return;
     const double started = preciseMs();
     const size_t bytes = static_cast<size_t>(w) * h * 4;
     const bool edited = !s.session.strokeActive() && s.session.revision() != s.uiRevision;
@@ -456,7 +456,8 @@ void android_main(android_app* a) {
         // acordado só quando há algo a acontecer (poupa bateria)
         const bool busy = s.fingers > 0 || s.session.playing();
         const bool drawing = s.session.isOpen();
-        int timeout = s.redraw ? 0 : busy ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
+        const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working());
+        int timeout = s.redraw ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
                       s.desk->typing() ? 30 : s.desk->waiting() || (drawing && s.ui.busy()) ? 60 : 500;
         int events = 0;
         android_poll_source* source = nullptr;

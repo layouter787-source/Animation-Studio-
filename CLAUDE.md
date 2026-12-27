@@ -161,8 +161,11 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
 - `studio_java.hpp`: as chamadas ao Android sem exceções a meio, em qualquer fio.
 - Uma NativeActivity não recebe a resposta do seletor do Android (`onActivityResult` só existe em Java): por isso a galeria é nossa.
 - `studio_intake.hpp`: as contas (formato, tamanho da folha, velocidade, que imagem do vídeo vai em cada frame, sequências).
-- Falta: abrir as imagens antes de serem precisas (hoje, a primeira vez que um frame se vê, a imagem abre-se no fio principal); vídeo
-  (AMediaExtractor/AMediaCodec), numa camada própria que lê o ficheiro guardado na pasta do projeto; projeto novo a partir do vídeo.
+- As imagens abrem-se noutro fio (`photo::Opener`): a GPU prepara as dos frames à volta (`Renderer::ahead`), volta a desenhar quando
+  chegam (`wants`), e as miniaturas usam uma reduzida. Nunca abrir uma imagem no fio principal (`dpaint::Known`). Ainda o faz: o balde
+  num desenho com imagem, o laço num PNG, e a capa ao sair.
+- O painel é pequeno por pedido do dono; durante a importação só se vê o cartão do progresso e a folha não muda de frame.
+- Falta: vídeo (AMediaExtractor/AMediaCodec), numa camada própria que lê o ficheiro guardado na pasta do projeto; projeto novo a partir do vídeo.
 
 ## Estado em 27/12/2026
 

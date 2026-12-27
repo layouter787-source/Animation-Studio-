@@ -178,6 +178,8 @@ public:
             liveSerial_ = ~uint64_t{0};
         }
         ++tick_;
+        arrivals_ = photo::opener().arrivals();
+        waiting_ = more_ = false;
 
         // 1. o que se vê, de baixo para cima (como na composição da CPU)
         const pdoc::Doc& doc = project_->doc;
@@ -207,6 +209,7 @@ public:
         }
 
         if (!S.lifted() && hold_.drawing >= 0) dropHold();
+        if (!live && !S.lifted() && !S.navigating()) ahead(S);
 
         // 3. juntar no ecrã
         glBindFramebuffer(GL_FRAMEBUFFER, out);
@@ -271,6 +274,9 @@ public:
         if (ui_) glDeleteTextures(1, &ui_);
         quad_ = fill_ = flat_ = empty_ = msFbo_ = plainFbo_ = ui_ = 0;
     }
+
+    /** Vale a pena voltar a desenhar, mesmo sem nada ter mudado: abriu-se uma imagem que faltava, ou há mais para preparar. */
+    bool wants() const { return more_ || (waiting_ && photo::opener().arrivals() != arrivals_); }
 
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
     /** Só para os testes: false pinta tudo pelo caminho comprido (sem quadradinhos, em dois grupos). A imagem tem de ser a mesma. */
@@ -339,6 +345,7 @@ private:
         uint32_t rewrite = 0;
         uint64_t placed = 0;  // [app::Session::placedSerial] com que os lugares foram lidos
         bool loaded = false, anyFill = false;
+        bool waiting = false;  // tem imagens ainda por abrir
         bool plain = true;    // toda a tinta é normal: nem borrachas nem tinta presa à que já lá está
         Xform painted;
         bool valid = false;  // a textura está certa para [painted]
@@ -423,7 +430,60 @@ private:
         if (!c.cells.empty()) c.cellBuf.upload(c.cells);
     }
 
-    Cel& cel(app::Session& S, int64_t id) {
+    /** Traz as imagens que entretanto se abriram; se alguma se perdeu, o desenho volta a ler-se. */
+    void arrive(Cel& c, int ms) {
+        if (!c.waiting) return;
+        c.waiting = false;
+        for (dpaint::Item& it : c.items) {
+            if (!it.waiting) continue;
+            const photo::Opener::Key key{projectSerial_, it.blob};
+            png::Image img;
+            const size_t i = static_cast<size_t>(&it - c.items.data());
+            if (c.grids.size() < c.items.size()) c.grids.resize(c.items.size());
+            const std::shared_ptr<const gl::Picture> had = images_.find(it.blob);
+            if (!had && ms > 0) photo::opener().wait(key, ms);
+            if (had) {
+                dpaint::resizeImage(&it, had->w, had->h);
+                c.grids[i].picture = had;
+                c.gridBytes += had->bytes();
+            } else if (photo::opener().take(key, &img)) {
+                dpaint::resizeImage(&it, img.w, img.h);
+                it.img = std::move(img);
+                if (pictured(it)) picture(c, i);
+            } else {
+                if (!photo::opener().has(key)) c.loaded = false;
+                c.waiting = true;
+                continue;
+            }
+            it.waiting = false;
+            c.valid = false;
+        }
+    }
+    /** Prepara os desenhos com imagens dos frames à volta (um de cada vez), para já estarem prontos quando lá se chegar. */
+    void ahead(app::Session& S) {
+        const pdoc::Doc& doc = project_->doc;
+        for (const int step : {1, 2, -1}) {
+            int64_t f = S.frame() + step;
+            if (S.playing() && f >= S.length()) f -= S.length();
+            if (f < 0 || f >= S.length()) continue;
+            for (const pdoc::Layer& l : doc.layers) {
+                const int64_t id = l.visible && l.opacity > 0 ? l.drawingAt(f) : -1;
+                const auto d = doc.drawings.find(id);
+                if (id < 0 || d == doc.drawings.end() || std::none_of(d->second.strokes.begin(), d->second.strokes.end(), [](const pdoc::Stroke& s) { return s.imageBlob >= 0; })) continue;
+                const auto had = cels_.find(id);
+                if (had != cels_.end() && had->second->loaded && !had->second->waiting) { had->second->used = tick_; continue; }
+                if (had != cels_.end() && had->second->loaded && photo::opener().arrivals() == ahead_) { waiting_ = true; continue; }
+                if (bytes_ > kBudget / 2) return;  // só com espaço: senão tirava o que está à vista
+                ahead_ = photo::opener().arrivals();
+                Cel& c = cel(S, id, true);
+                if (c.waiting) waiting_ = true;
+                more_ = true;
+                return;
+            }
+        }
+    }
+
+    Cel& cel(app::Session& S, int64_t id, bool early = false) {
         std::unique_ptr<Cel>& slot = cels_[id];
         if (!slot) slot = std::make_unique<Cel>();
         Cel& c = *slot;
@@ -431,6 +491,7 @@ private:
         pstore::Project& P = *project_;
         const auto d = P.doc.drawings.find(id);
         const size_t n = d == P.doc.drawings.end() ? 0 : d->second.strokes.size();
+        arrive(c, early ? 0 : S.playing() ? 120 : 25);
         const uint32_t rewrite = S.rewriteCount(id);
         const bool reload = !c.loaded || c.rewrite != rewrite || n < c.strokes;
         size_t fresh = c.items.size();  // primeiro item novo
@@ -442,7 +503,7 @@ private:
             old.items.swap(c.items);
             old.mesh.swap(c.mesh);
             old.grids.swap(c.grids);
-            for (size_t i = 0; i < old.items.size(); ++i) if (old.items[i].uid) known[old.items[i].uid] = i;
+            for (size_t i = 0; i < old.items.size(); ++i) if (old.items[i].uid && !old.items[i].waiting) known[old.items[i].uid] = i;
             c.gridBytes = 0;
             c.strokes = 0;
             c.anyFill = false;
@@ -471,10 +532,11 @@ private:
                 it.stroke = i;
                 it.set = s.set;
                 it.place = s.place;
-            } else if (!dpaint::itemAt(P, id, i, true, &it, [&](int64_t blob, int* w, int* h) {
-                grid.picture = images_.find(blob);  // já cá está: nem se descodifica
-                if (!grid.picture) return false;
-                *w = grid.picture->w; *h = grid.picture->h;
+            } else if (!dpaint::itemAt(P, id, i, true, &it, [&](const std::vector<uint8_t>& file, dpaint::Item* one) {
+                const photo::Opener::Key key{projectSerial_, one->blob};
+                grid.picture = images_.find(one->blob);  // já cá está: nem se abre
+                if (grid.picture) { one->img.w = grid.picture->w; one->img.h = grid.picture->h; }
+                else if (!photo::opener().take(key, &one->img)) { photo::opener().ask(key, file); one->waiting = c.waiting = true; }
                 return true;
             })) continue;
             if (!it.isImage && render::isFill(it.el)) c.anyFill = true;
@@ -487,6 +549,8 @@ private:
             c.grids.push_back(grid);
         }
         if (reload) dropGrids(old);
+        if (more && !early) arrive(c, S.playing() ? 120 : 25);
+        if (c.waiting) waiting_ = true;
         c.strokes = n;
         c.rewrite = rewrite;
         c.loaded = true;
@@ -519,6 +583,7 @@ private:
             stats.built += static_cast<int>(todo.size());
         }
 
+        if (early) { c.valid = false; return c; }  // pinta-se quando se vir
         if (c.items.empty()) {  // desenho vazio: nem gasta uma textura
             if (c.tex || !c.generation) c.generation = ++generation_;  // já vazio, nada mudou
             if (c.tex) glDeleteTextures(1, &c.tex);
@@ -943,9 +1008,14 @@ private:
     }
 
     /** Uma imagem que cabe numa textura desta GPU. */
-    bool pictured(const dpaint::Item& it) const { return it.isImage && it.img.w <= maxTexture_ && it.img.h <= maxTexture_; }
+    bool pictured(const dpaint::Item& it) const { return it.isImage && (it.waiting || (it.img.w <= maxTexture_ && it.img.h <= maxTexture_)); }
 
     void imageItem(Cel& c, size_t i, const Xform& X) {
+        if (c.items[i].waiting) return;
+        images_.draw(picture(c, i), c.items[i].m, X, w_, h_, empty_);
+    }
+    /** A imagem do item [i] na placa; envia-a se ainda lá não está. */
+    const gl::Picture& picture(Cel& c, size_t i) {
         dpaint::Item& it = c.items[i];
         if (c.grids.size() < c.items.size()) c.grids.resize(c.items.size());
         std::shared_ptr<const gl::Picture>& p = c.grids[i].picture;
@@ -955,7 +1025,7 @@ private:
             c.gridBytes += p->bytes();
             std::vector<uint8_t>().swap(it.img.rgba);  // os píxeis já estão na GPU
         }
-        images_.draw(*p, it.m, X, w_, h_, empty_);
+        return *p;
     }
 
     void fillItem(Cel& c, size_t i, const Xform& view) {
@@ -1203,9 +1273,11 @@ private:
     }
     /** Acima do orçamento saem os desenhos usados há mais tempo (nunca os do ecrã atual). */
     void trim() {
+        bytes_ = 0;
         const size_t each = static_cast<size_t>(w_) * h_ * 4;
         size_t bytes = 0;
         for (const auto& kv : cels_) bytes += (kv.second->tex ? each : 0) + kv.second->gridBytes;
+        bytes_ = bytes;
         while (bytes > kBudget) {
             auto victim = cels_.end();
             for (auto it = cels_.begin(); it != cels_.end(); ++it)
@@ -1311,6 +1383,9 @@ private:
     };
     Tip tip_;
     pstore::Project* project_ = nullptr;
+    size_t bytes_ = 0;                       // o que os desenhos guardados ocupavam na última imagem
+    uint64_t arrivals_ = 0, ahead_ = ~uint64_t{0};  // [photo::Opener::arrivals] da última vez
+    bool waiting_ = false, more_ = false;
     uint64_t projectSerial_ = 0, tick_ = 0, generation_ = 0, liveSerial_ = ~uint64_t{0}, liveBase_ = 0;
 };
 

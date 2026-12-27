@@ -80,6 +80,30 @@ int main() {
     l.start(disk, want);
     l.stop();  // a meio
     CHECK(!l.active());
+    // reduzir não mistura a cor do que é transparente
+    png::Image big;
+    big.w = 400; big.h = 200;
+    big.rgba.assign(400 * 200 * 4, 0);
+    for (size_t i = 0; i < 400 * 200; i += 2) { big.rgba[i * 4] = 200; big.rgba[i * 4 + 3] = 255; }
+    const png::Image less = photo::reduced(big, 100);
+    CHECK(less.w == 100 && less.h == 50 && less.rgba[0] == 200 && less.rgba[1] == 0 && less.rgba[3] == 127);
+
+    // abrir noutro fio: a última pedida, uma só vez, e a que não se abre vem vazia
+    photo::others() = [](const uint8_t* d, size_t, png::Image* m) { if (d[0] == 99) return false; m->w = d[0]; m->h = 1; m->rgba.resize(static_cast<size_t>(d[0]) * 4); return true; };
+    {
+        photo::Opener o;
+        for (int i = 1; i <= 3; ++i) o.ask({7, i}, {static_cast<uint8_t>(i)});
+        o.ask({7, 2}, {2});
+        o.ask({7, 50}, {99});
+        png::Image m;
+        for (int i = 1; i <= 3; ++i) { CHECK(o.has({7, i}) && o.wait({7, i}, 2000) && o.take({7, i}, &m) && m.w == i); CHECK(!o.take({7, i}, &m)); }
+        CHECK(o.wait({7, 50}, 2000) && o.take({7, 50}, &m) && m.w == 1 && m.rgba[3] == 0);
+        CHECK(!o.has({8, 1}) && o.arrivals() == 4 && !o.wait({8, 1}, 5));
+        for (int i = 0; i < 20; ++i) o.put({7, 100 + i}, png::Image{});  // não enche a memória
+        CHECK(!o.has({7, 100}) && o.has({7, 119}));
+        for (int i = 1; i <= 30; ++i) o.ask({9, i}, {static_cast<uint8_t>(i)});
+    }  // e fecha a meio do trabalho
+
     std::printf(fails ? "%d falhas\n" : "studio_photo_test OK\n", fails);
     return fails ? 1 : 0;
 }
