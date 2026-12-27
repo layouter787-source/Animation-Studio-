@@ -137,11 +137,11 @@ struct FillView {
     bool empty() const { return x1 <= x0 || y1 <= y0; }
 };
 
-inline FillView prepareFillView(const Element& e, const Xform& X, int W, int H) {
+/** A caixa no ecrã e a amostragem de um preenchimento, sem a grelha (a GPU tem a grelha numa textura sua). */
+inline FillView fillViewBox(const Element& e, const Xform& X, int W, int H) {
     FillView v;
     const FillMask& f = e.fill;
     if (f.w <= 0 || f.h <= 0 || f.unit <= 0.f) return v;
-    const size_t total = static_cast<size_t>(f.w) * f.h;
     float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
     for (int i = 0; i < 4; ++i) {
         float x, y;
@@ -153,18 +153,30 @@ inline FillView prepareFillView(const Element& e, const Xform& X, int W, int H) 
     v.x1 = std::min(W, static_cast<int>(std::ceil(maxX)) + 1);
     v.y1 = std::min(H, static_cast<int>(std::ceil(maxY)) + 1);
     if (v.empty()) return v;
-    v.mask.assign(total, 0);
-    size_t pos = 0;
-    bool on = false;
-    for (int r : f.runs) {
-        const size_t end = std::min(total, pos + static_cast<size_t>(std::max(0, r)));
-        if (on) std::fill(v.mask.begin() + pos, v.mask.begin() + end, uint8_t{1});
-        pos = end;
-        on = !on;
-    }
     const float cellPx = f.unit * X.scale;  // tamanho de uma célula no ecrã
     v.n = cellPx >= 1.f ? 1 : std::min(4, static_cast<int>(std::ceil(1.f / cellPx)));
     v.sharp = std::max(1.f, cellPx * v.n);
+    return v;
+}
+
+/** A grelha de um preenchimento, célula a célula, com [on] nas pintadas. */
+inline std::vector<uint8_t> fillGrid(const FillMask& f, uint8_t on) {
+    const size_t total = static_cast<size_t>(f.w) * f.h;
+    std::vector<uint8_t> grid(total, 0);
+    size_t pos = 0;
+    bool inside = false;
+    for (int r : f.runs) {
+        const size_t end = std::min(total, pos + static_cast<size_t>(std::max(0, r)));
+        if (inside) std::fill(grid.begin() + pos, grid.begin() + end, on);
+        pos = end;
+        inside = !inside;
+    }
+    return grid;
+}
+
+inline FillView prepareFillView(const Element& e, const Xform& X, int W, int H) {
+    FillView v = fillViewBox(e, X, W, H);
+    if (!v.empty()) v.mask = fillGrid(e.fill, 1);
     return v;
 }
 

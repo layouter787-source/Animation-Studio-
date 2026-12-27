@@ -2,7 +2,8 @@
 // por píxel, e fica guardado até a vista ou o desenho mudarem; o ecrã junta essas texturas pela ordem das camadas (com opacidade
 // e onion skin), recorta à folha e põe a interface por cima.
 //  - Traços lisos: só vértices e matriz (o zoom não recalcula o contorno).
-//  - Pincéis com textura, baldes e imagens: a cobertura calcula-se como na CPU e vai para a GPU numa textura.
+//  - Baldes: a grelha do preenchimento vai uma vez para a GPU e cada píxel faz lá a mesma conta da CPU.
+//  - Pincéis com textura e imagens: a cobertura calcula-se como na CPU e vai para a GPU numa textura.
 //  - Traço em curso: a textura do desenho mais o traço, exatamente como ao levantar o dedo.
 // Não depende do Android nem do EGL: recebe um contexto já ativo (testa-se no computador).
 #pragma once
@@ -24,6 +25,11 @@ namespace studio::gpu {
 struct Msaa {
     void (*texture2D)(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level, GLsizei samples) = nullptr;
     void (*renderbufferStorage)(GLenum target, GLsizei samples, GLenum format, GLsizei w, GLsizei h) = nullptr;
+};
+
+/** O que se pintou na última imagem (para o medidor). */
+struct Stats {
+    int flat = 0, textured = 0, fills = 0;  // traços lisos, itens calculados na CPU, baldes
 };
 
 class Renderer {
@@ -60,7 +66,30 @@ public:
             "  else if (color.a > 0.0) { float a = t.a * opacity; c = vec4(color.rgb * a, a); }\n"  // onion: uma só cor
             "  else c = t * opacity; }";
         quad_ = gl::link(vs, fs);
-        if (!quad_ || !strokes_.init()) return false;
+        // a mesma conta de render::fillViewCover, um píxel de cada vez
+        const char* fill =
+            "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\n"
+            "uniform sampler2D grid; uniform vec4 view, cell, color; uniform int n;\n"
+            "out vec4 c;\n"
+            "float at(ivec2 p, ivec2 sz){ return (p.x < 0 || p.y < 0 || p.x >= sz.x || p.y >= sz.y) ? 0.0 : texelFetch(grid, p, 0).r; }\n"
+            "void main(){\n"
+            "  ivec2 sz = textureSize(grid, 0); vec2 px = floor(gl_FragCoord.xy); float sum = 0.0;\n"
+            "  for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {\n"
+            "    vec2 d = px + (vec2(i, j) + 0.5) / float(n) - view.xy;\n"
+            "    vec2 g = vec2(view.z*d.x + view.w*d.y, -view.w*d.x + view.z*d.y) * cell.x - cell.yz - 0.5;\n"
+            "    if (g.x <= -1.0 || g.y <= -1.0 || g.x >= float(sz.x) || g.y >= float(sz.y)) continue;\n"
+            "    ivec2 b = ivec2(floor(g)); vec2 t = g - vec2(b);\n"
+            "    float v = mix(mix(at(b, sz), at(b + ivec2(1, 0), sz), t.x), mix(at(b + ivec2(0, 1), sz), at(b + ivec2(1, 1), sz), t.x), t.y);\n"
+            "    sum += clamp((v - 0.5) * cell.w + 0.5, 0.0, 1.0);\n"
+            "  }\n"
+            "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
+        fill_ = gl::link(vs, fill);
+        if (!quad_ || !fill_ || !strokes_.init()) return false;
+        fView_ = glGetUniformLocation(fill_, "view");
+        fCell_ = glGetUniformLocation(fill_, "cell");
+        fColor_ = glGetUniformLocation(fill_, "color");
+        fN_ = glGetUniformLocation(fill_, "n");
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture_);
         uMode_ = glGetUniformLocation(quad_, "mode");
         uOrigin_ = glGetUniformLocation(quad_, "origin");
         uFlip_ = glGetUniformLocation(quad_, "flipH");
@@ -101,6 +130,7 @@ public:
         const int w = S.viewportW(), h = S.viewportH();
         if (w < 1 || h < 1) return;
         resize(w, h);
+        stats = Stats{};
         if (project_ != S.project()) { releaseCels(); project_ = S.project(); }
         ++tick_;
 
@@ -175,16 +205,18 @@ public:
         releaseCels();
         strokes_.release();
         if (quad_) glDeleteProgram(quad_);
+        if (fill_) glDeleteProgram(fill_);
         if (empty_) glDeleteVertexArrays(1, &empty_);
         if (msFbo_) glDeleteFramebuffers(1, &msFbo_);
         if (plainFbo_) glDeleteFramebuffers(1, &plainFbo_);
         releaseTargets();
         if (ui_) glDeleteTextures(1, &ui_);
-        quad_ = empty_ = msFbo_ = plainFbo_ = ui_ = 0;
+        quad_ = fill_ = empty_ = msFbo_ = plainFbo_ = ui_ = 0;
     }
 
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
     int fullPaints = 0, appendPaints = 0;
+    Stats stats;
 
 private:
     static constexpr size_t kBudget = size_t{120} << 20;  // texturas de desenhos guardadas
@@ -194,6 +226,8 @@ private:
         GLuint tex = 0;
         std::vector<dpaint::Item> items;
         std::vector<gl::Stroke> mesh;  // um por item (vazio nos que não são traço liso)
+        std::vector<GLuint> grids;     // um por item: a grelha de cada balde (0 = ainda não enviada)
+        size_t gridBytes = 0;
         gl::Mesh geo;
         gl::Buffers buf;
         float bucket = 0.f;
@@ -208,17 +242,20 @@ private:
     static bool flat(const dpaint::Item& it) {
         return !it.isImage && it.el.kind == render::Element::INK && stroke::isFlat(it.el.spec);
     }
-    /** O patamar de zoom: potência de 2 que não fica abaixo da escala (a malha nunca é mais grosseira do que o ecrã pede). */
+    /** O patamar da malha: potência de 2 que não fica abaixo da escala (nunca é mais grosseira do que o ecrã pede). Começa em 4,
+     *  por isso até 400% o zoom não refaz malha nenhuma; só sobe. */
     static float bucketFor(float scale) {
-        return std::pow(2.f, std::ceil(std::log2(std::max(0.25f, std::min(64.f, scale))) - 1e-4f));
+        return std::max(4.f, std::pow(2.f, std::ceil(std::log2(std::max(0.25f, std::min(64.f, scale))) - 1e-4f)));
     }
-    static void tessellate(const dpaint::Item& it, float bucket, gl::Mesh& geo, gl::Stroke* out) {
-        *out = gl::Stroke{};
-        if (!flat(it) || it.el.pts.empty()) return;
+    static std::vector<float> outline(const dpaint::Item& it, float bucket) {
+        if (!flat(it) || it.el.pts.empty()) return {};
         const stroke::Spec& S = it.el.spec;
         const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
-        const std::vector<float> polys = stroke::detail::inkPolys(it.el.pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, bucket);
-        *out = gl::append(geo, polys, 0.12f / bucket);
+        return stroke::detail::inkPolys(it.el.pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, bucket, S.pen);
+    }
+    static void tessellate(const dpaint::Item& it, float bucket, gl::Mesh& geo, gl::Stroke* out) {
+        const std::vector<float> polys = outline(it, bucket);
+        *out = polys.empty() ? gl::Stroke{} : gl::append(geo, polys, 0.12f / bucket);
     }
 
     Cel& cel(app::Session& S, int64_t id) {
@@ -230,10 +267,11 @@ private:
         const auto d = P.doc.drawings.find(id);
         const size_t n = d == P.doc.drawings.end() ? 0 : d->second.strokes.size();
         const uint32_t rewrite = S.rewriteCount(id);
-        const float bucket = bucketFor(S.view().scale);
+        const float bucket = std::max(c.bucket, bucketFor(S.view().scale));
         const bool reload = !c.loaded || c.rewrite != rewrite || n < c.strokes;
         size_t fresh = c.items.size();  // primeiro item novo
         if (reload) {
+            dropGrids(c);
             c.items.clear();
             c.strokes = 0;
             c.anyFill = false;
@@ -258,7 +296,11 @@ private:
         if (c.mesh.size() < c.items.size()) {
             const size_t from = c.mesh.size();
             c.mesh.resize(c.items.size());
-            for (size_t i = from; i < c.items.size(); ++i) tessellate(c.items[i], bucket, c.geo, &c.mesh[i]);
+            // os contornos calculam-se em paralelo; só a junção à malha é em fila
+            std::vector<std::vector<float>> polys(c.items.size() - from);
+            pool::parallelFor(polys.size(), [&](size_t i) { polys[i] = outline(c.items[from + i], bucket); });
+            for (size_t i = from; i < c.items.size(); ++i)
+                if (!polys[i - from].empty()) c.mesh[i] = gl::append(c.geo, polys[i - from], 0.12f / bucket);
             if (!c.geo.idx.empty()) c.buf.upload(c.geo);
         }
 
@@ -301,7 +343,7 @@ private:
         liveCel_.geo.verts.clear();
         liveCel_.geo.idx.clear();
         liveCel_.mesh.assign(1, gl::Stroke{});
-        tessellate(it, bucketFor(S.view().scale), liveCel_.geo, &liveCel_.mesh[0]);
+        tessellate(it, base.bucket, liveCel_.geo, &liveCel_.mesh[0]);  // o mesmo patamar de quando ficar no desenho
         if (!liveCel_.geo.idx.empty()) liveCel_.buf.upload(liveCel_.geo);
         beginTarget(live_, false, base.tex);
         items(liveCel_, S.view(), 0, 1, All);
@@ -312,7 +354,7 @@ private:
     enum Group { All, Ink, Fills };
 
     /** Pinta os itens [from, to) do grupo na textura [target]; [load]: por cima do que lá está; [over]: textura a pôr por cima no fim. */
-    void paint(const Cel& c, GLuint target, bool load, const Xform& X, size_t from, size_t to, Group group, GLuint over = 0) {
+    void paint(Cel& c, GLuint target, bool load, const Xform& X, size_t from, size_t to, Group group, GLuint over = 0) {
         beginTarget(target, load, 0);
         items(c, X, from, to, group);
         if (over) {
@@ -323,7 +365,7 @@ private:
         endTarget(target);
     }
 
-    void items(const Cel& c, const Xform& X, size_t from, size_t to, Group group) {
+    void items(Cel& c, const Xform& X, size_t from, size_t to, Group group) {
         std::vector<size_t> pick;
         for (size_t i = from; i < to; ++i) {
             const dpaint::Item& it = c.items[i];
@@ -332,14 +374,14 @@ private:
             if (group == Ink && fill) continue;
             pick.push_back(i);
         }
-        // o que não é traço liso calcula-se na CPU (em paralelo) e envia-se como textura, pela ordem
+        // pincéis com textura e imagens calculam-se na CPU (em paralelo) e enviam-se como textura, pela ordem
         constexpr size_t kBatch = 32;
         for (size_t at = 0; at < pick.size(); at += kBatch) {
             const size_t n = std::min(kBatch, pick.size() - at);
             std::vector<Pixels> ready(n);
             pool::parallelFor(n, [&](size_t k) {
                 const dpaint::Item& it = c.items[pick[at + k]];
-                if (!flat(it)) ready[k] = rasterize(it, X);
+                if (!flat(it) && !gridFill(it)) ready[k] = rasterize(it, X);
             });
             for (size_t k = 0; k < n; ++k) {
                 const size_t i = pick[at + k];
@@ -347,11 +389,61 @@ private:
                 if (flat(it)) {
                     const stroke::Spec& S = it.el.spec;
                     strokes_.draw(c.buf, c.mesh[i], X, w_, h_, S.rgb, S.alpha, dpaint::inkOp(S));
+                    ++stats.flat;
+                } else if (gridFill(it)) {
+                    fillItem(c, i, X);
+                    ++stats.fills;
                 } else {
                     upload(ready[k]);
+                    ++stats.textured;
                 }
             }
         }
+    }
+
+    /** Um balde cuja grelha cabe numa textura desta GPU (senão vai pela CPU). */
+    bool gridFill(const dpaint::Item& it) const {
+        return !it.isImage && render::isFill(it.el) && it.el.fill.w <= maxTexture_ && it.el.fill.h <= maxTexture_;
+    }
+
+    void fillItem(Cel& c, size_t i, const Xform& X) {
+        const render::Element& e = c.items[i].el;
+        const render::FillView v = render::fillViewBox(e, X, w_, h_);
+        if (v.empty() || e.alpha <= 0.f) return;
+        if (c.grids.size() < c.items.size()) c.grids.resize(c.items.size(), 0);
+        glActiveTexture(GL_TEXTURE0);
+        if (!c.grids[i]) {  // uma vez por balde: o zoom já não volta a tocar na grelha
+            const std::vector<uint8_t> grid = render::fillGrid(e.fill, 255);
+            glGenTextures(1, &c.grids[i]);
+            glBindTexture(GL_TEXTURE_2D, c.grids[i]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, e.fill.w, e.fill.h, 0, GL_RED, GL_UNSIGNED_BYTE, grid.data());
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            c.gridBytes += grid.size();
+        }
+        glBindTexture(GL_TEXTURE_2D, c.grids[i]);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0);
+        gl::blendFor(render::fillOp(e));
+        glUseProgram(fill_);
+        glBindVertexArray(empty_);
+        glUniform4f(fView_, X.ox, X.oy, std::cos(X.angle), std::sin(X.angle));
+        glUniform4f(fCell_, 1.f / (X.scale * e.fill.unit), static_cast<float>(e.fill.x), static_cast<float>(e.fill.y), v.sharp);
+        const float a = e.alpha / 255.f;
+        glUniform4f(fColor_, e.rgb[0] * a, e.rgb[1] * a, e.rgb[2] * a, e.alpha);
+        glUniform1i(fN_, v.n);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glDisable(GL_SCISSOR_TEST);
+    }
+
+    static void dropGrids(Cel& c) {
+        for (GLuint& t : c.grids)
+            if (t) glDeleteTextures(1, &t);
+        c.grids.clear();
+        c.gridBytes = 0;
     }
 
     struct Pixels {
@@ -495,6 +587,7 @@ private:
     }
 
     void drop(Cel& c) {
+        dropGrids(c);
         if (c.tex) glDeleteTextures(1, &c.tex);
         c.buf.release();
         c.tex = 0;
@@ -507,14 +600,14 @@ private:
     /** Acima do orçamento saem os desenhos usados há mais tempo (nunca os do ecrã atual). */
     void trim() {
         const size_t each = static_cast<size_t>(w_) * h_ * 4;
-        size_t textures = 0;
-        for (const auto& kv : cels_) textures += kv.second->tex ? 1 : 0;
-        while (textures * each > kBudget) {
+        size_t bytes = 0;
+        for (const auto& kv : cels_) bytes += (kv.second->tex ? each : 0) + kv.second->gridBytes;
+        while (bytes > kBudget) {
             auto victim = cels_.end();
             for (auto it = cels_.begin(); it != cels_.end(); ++it)
                 if (it->second->used != tick_ && (victim == cels_.end() || it->second->used < victim->second->used)) victim = it;
             if (victim == cels_.end()) return;
-            textures -= victim->second->tex ? 1 : 0;
+            bytes -= (victim->second->tex ? each : 0) + victim->second->gridBytes;
             drop(*victim->second);
             cels_.erase(victim);
         }
@@ -551,7 +644,8 @@ private:
 
     Msaa ext_;
     int samples_ = 0, w_ = 0, h_ = 0, uiW_ = 0, uiH_ = 0;
-    GLuint quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0;
+    GLuint fill_ = 0, quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0;
+    GLint fView_ = -1, fCell_ = -1, fColor_ = -1, fN_ = -1, maxTexture_ = 0;
     GLint uMode_ = -1, uOrigin_ = -1, uFlip_ = -1, uOpacity_ = -1, uColor_ = -1, uView_ = -1, uSheet_ = -1;
     gl::Strokes strokes_;
     std::map<int64_t, std::unique_ptr<Cel>> cels_;
