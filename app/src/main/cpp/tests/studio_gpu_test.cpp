@@ -108,6 +108,7 @@ int main() {
         {"pencil_hb", 5.f, 1.f, 8, 0.05},  {"pencil_6b", 30.f, 1.f, 6, 0.03}, {"airbrush", 60.f, 0.f, 4, 0.01}, {"oil", 50.f, 1.f, 6, 0.03},
         {"crayon", 40.f, 1.f, 8, 0.05},    {"pastel", 40.f, 0.5f, 6, 0.03},   {"charcoal", 30.f, 1.f, 5, 0.03}, {"caneta-b", 20.f, 0.4f, 5, 0.03},
         {"natureza.pinho", 90.f, 1.f, 6, 0.05}, {"natureza.grama", 70.f, 1.f, 6, 0.05}, {"natureza.seca", 120.f, 1.f, 6, 0.05}, {"luz.fogo", 90.f, 0.f, 6, 0.03}, {"luz.fogo-anime", 90.f, 0.f, 8, 0.05},
+        {"ceu.lua-real", 150, 1.f, 6, 1.f}, {"ceu.nevoa-fios", 120, 1.f, 6, 0.03f},
         {"p_foliage", 60.f, 1.f, 3, 0.01},
     };
     for (const Case& k : cases) {

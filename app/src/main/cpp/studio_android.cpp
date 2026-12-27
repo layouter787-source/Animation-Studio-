@@ -368,7 +368,7 @@ void onCommand(android_app* a, int32_t cmd) {
 void android_main(android_app* a) {
     State s;
     // os papéis dos pincéis fazem-se à parte, enquanto a app abre: o primeiro traço de lápis já não espera por eles
-    std::thread papers([] { for (int k = 0; k < grain::kKinds; ++k) grain::texture(k); });
+    std::thread papers([] { for (int k = 0; k < grain::kKinds; ++k) grain::texture(k); face::hairs(); face::moon(); });
     a->userData = &s;
     a->onAppCmd = onCommand;
     a->onInputEvent = onInput;

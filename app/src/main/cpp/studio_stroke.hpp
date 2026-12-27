@@ -26,6 +26,7 @@
 #include "studio_ink.hpp"
 #include "studio_raster.hpp"
 #include "studio_shapes.hpp"
+#include "studio_face.hpp"
 #include "studio_stamps_raster.hpp"
 #include "studio_tip.hpp"
 #include "studio_xform.hpp"
@@ -249,6 +250,8 @@ inline DabRecipe dabRecipe(const Spec& S, const std::vector<brush::P2>& xy, floa
         r.hardness = S.hardness;
         r.tip = {std::min(1.f, std::max(0.02f, S.tip.round)), S.tip.square, true};
         if (S.tip.bristle > 0.f) { r.kind = 2; r.bristle = S.tip.bristle; r.variant = S.variant; r.flow = tip::bristleFlow(S.tip); }
+        if (S.tip.path == tip::MOON) { r.kind = 3; r.hardness = 1.f; }
+        if (S.tip.path == tip::SILK) r.kind = 4;
     }
     return r;
 }
@@ -342,6 +345,7 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
                         std::copy_n(inv, 6, finish.inv);
                     }
                 }
+                if (r.kind >= 3) finish.skin = r.kind == 3 ? &face::moon() : &face::hairs();
                 finish.fall = tip::kFall / std::max(0.01f, width);
                 if (X) { finish.up[0] = std::sin(X->angle); finish.up[1] = -std::cos(X->angle); }
                 if (S.tip.wet > 0.f) { finish.wet = S.tip.wet; finish.cloud = grain::texture(4).data(); }

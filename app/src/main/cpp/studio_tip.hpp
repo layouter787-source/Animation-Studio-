@@ -25,7 +25,7 @@ enum Mode : int {
 };
 
 /** Caminhos de luz tirados do traço. */
-enum Path : int { LINE = 0, BOLT = 1, FORKED = 2, ARC = 3, GLINT = 4, BILLOW = 5, FLAMES = 6 };
+enum Path : int { LINE = 0, BOLT = 1, FORKED = 2, ARC = 3, GLINT = 4, BILLOW = 5, FLAMES = 6, MOON = 7, SILK = 8 };
 
 struct Tip {
     int mode = NONE;
@@ -186,7 +186,7 @@ inline float chord(const Tip& T, float size, float phi) {
 
 /** Os toques do traço [points] com a espessura [width]. */
 /** Os caminhos com física própria: calculam-se na folha, onde se sabe para que lado é cima. */
-inline bool physical(const Tip& T) { return T.path == BILLOW || T.path == FLAMES; }
+inline bool physical(const Tip& T) { return T.path >= BILLOW; }
 
 /** BILLOW: quanto a luz cai de cima para baixo, por espessura do traço. É contínua: dois toques sobrepostos concordam. */
 constexpr float kFall = 0.25f;
@@ -267,6 +267,38 @@ inline void flames(std::vector<float>* out, const Walk& L, float w, const Tip& T
         }
     }
 }
+/** Lua: uma por sítio, sempre direita na folha. */
+inline void moons(std::vector<float>* out, const Walk& L, float w, const Tip& T) {
+    const float step = w * std::max(0.5f, T.spacing), total = L.total();
+    for (int i = 0; static_cast<float>(i) * step <= total && i < 400; ++i) {
+        brush::P2 q; float dir = 0.f;
+        L.at(static_cast<float>(i) * step, &q, &dir);
+        brush::put(*out, q.x, q.y, w, 0.f, 1.f);
+    }
+}
+
+/**
+ * Névoa em fios: uma folha fina de fumo, cortada por uma linha que a mão arrasta. Cada toque é essa linha, com os fios marcados; ela
+ * roda e respira devagar com o ar. Onde a folha fica de lado para quem vê, os fios juntam-se e brilham: é a mesma quantidade de fumo
+ * em menos espaço. Nasce do nada e desfaz-se no fim.
+ */
+inline void silk(std::vector<float>* out, const Walk& L, float w, const Tip& T, uint32_t seed) {
+    const float total = L.total(), thin = 0.5f * w * std::max(0.02f, T.round), step = std::max({0.2f, thin * 0.4f, 2.f * total / static_cast<float>(brush::kMaxStamps - 4)});
+    const float one = 1.f - std::pow(1.f - std::min(0.99f, std::max(0.f, T.density)), step / std::max(0.01f, thin));
+    const float base = -T.angle * brush::kPi / 180.f, ax = std::cos(base), ay = std::sin(base);
+    for (int i = 0; static_cast<float>(i) * step <= total + 1e-3f; ++i) {
+        const float s = static_cast<float>(i) * step, at = s / w;
+        brush::P2 q; float dir = 0.f;
+        L.at(s, &q, &dir);
+        const float ends = total < 0.3f * w ? 0.6f : brush::smooth(std::min(s, total - s) / std::max(1e-3f, T.fade * total));
+        for (uint32_t k = 0; k < 2; ++k) {  // duas folhas, cada uma com o seu ar: os fios cruzam-se
+            const uint32_t own = seed + k * 101u;
+            const float turn = (along(own + 3u, at * 0.5f) - 0.5f) * 2.f * T.scatter, breath = 0.6f + 0.4f * along(own + 8u, at * 0.6f);
+            const float sway = (along(own + 13u, at * 0.7f) - 0.5f) * 0.45f * w * ends;
+            brush::put(*out, q.x + ax * sway, q.y + ay * sway, w * breath * (0.35f + 0.65f * ends) * (k ? 0.8f : 1.f), base + turn + (k ? brush::kPi * 0.5f : -brush::kPi * 0.5f), one * ends * (k ? 0.7f : 1.f));
+        }
+    }
+}
 }  // namespace detail
 
 inline std::vector<float> dabs(const std::vector<brush::P2>& points, float width, const Tip& T, int32_t seed) {
@@ -278,6 +310,8 @@ inline std::vector<float> dabs(const std::vector<brush::P2>& points, float width
         const detail::Walk L(p, std::max(0.5f, width * 0.05f));
         if (L.p.size() < 2) return out;
         if (T.path == BILLOW) detail::billow(&out, L, width, T, static_cast<uint32_t>(seed));
+        else if (T.path == MOON) detail::moons(&out, L, width, T);
+        else if (T.path == SILK) detail::silk(&out, L, width, T, static_cast<uint32_t>(seed));
         else detail::flames(&out, L, width, T, static_cast<uint32_t>(seed));
         return out;
     }

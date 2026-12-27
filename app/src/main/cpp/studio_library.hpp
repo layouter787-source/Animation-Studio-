@@ -140,6 +140,24 @@ constexpr Brush cloud(const char* id, const char* name, float size, float densit
     b.preset.tip.spacing = 0.09f;
     return b;
 }
+/** A Lua verdadeira: a cor muda, o desenho não. */
+constexpr Brush moon(const char* id, const char* name, float size) {
+    Brush b = dabs(SKY, id, name, size, 1.f, 0.997f);
+    b.preset.tip.path = tip::MOON;
+    b.preset.tip.dye = tone::STONE;
+    b.preset.tip.spacing = 1.5f;
+    return b;
+}
+/** Folha de fumo em fios: [angle] graus da folha, [twist] quanto ela roda pelo caminho (radianos). */
+constexpr Brush silk(const char* id, const char* name, float size, float density, float angle, float twist) {
+    Brush b = dabs(SKY, id, name, size, 1.f, density);
+    b.preset.tip.path = tip::SILK;
+    b.preset.tip.round = 0.02f;
+    b.preset.tip.angle = angle;
+    b.preset.tip.scatter = twist;
+    b.preset.tip.fade = 0.4f;
+    return b;
+}
 /** Fogo: [tall] altura das línguas, [wisp] turbulência miúda, [sparks] fagulhas, [round] < 1 = fios compridos. */
 constexpr Brush fire(const char* id, const char* name, float size, int dye, float tall, float wisp, float sparks, float round, float density) {
     Brush b = dabs(LIGHT, id, name, size, 0.f, density);
@@ -429,17 +447,16 @@ inline constexpr Brush kBrushes[] = {
     make::cloud("ceu.nuvem-pintada", "Nuvem de verão", 150.f, 0.36f, 0.95f, 0.3f, 0.08f, 5),
     make::cloud("ceu.farrapos", "Farrapos de nuvem", 90.f, 0.17f, 1.f, 0.6f, 0.04f, 3, 1.2f),
     make::cloud("ceu.fumaca", "Fumaça", 150.f, 0.12f, 0.75f, 1.2f, 0.2f, 4),
-    make::line(SKY, "ceu.nuvem-mao", "Nuvem à mão", 40.f, shapes::CLOUD_EDGE),
+    make::silk("ceu.nevoa-fios", "Névoa em fios", 220.f, 0.86f, 30.f, 0.8f),
+    make::silk("ceu.fio-fumo", "Fio de fumaça", 90.f, 0.88f, 20.f, 1.3f),
+    make::silk("ceu.veu", "Véu", 300.f, 0.6f, 40.f, 0.6f),
+    make::moon("ceu.lua-real", "Lua cheia", 260.f),
     make::leaned(make::stamp(SKY, "ceu.chuva", "Chuva", 46.f, shapes::RAIN, 0.3f, 4.f, 0.5f, 3.f, 2), 8.f),
     make::stamp(SKY, "ceu.neve", "Flocos de neve", 26.f, shapes::SNOWFLAKE, 1.f, 3.f, 0.6f, 60.f),
     make::spray(SKY, "ceu.nevasca", "Nevasca", 130.f, 5, 0.045f, 1.1f, 0.18f, 0.7f, 0.3f),
     make::line(SKY, "ceu.raio", "Raio", 50.f, shapes::BOLT),
     make::stamp(SKY, "ceu.estrelas", "Campo de estrelas", 16.f, shapes::SPARK4, 0.9f, 7.f, 0.85f, 0.f),
     make::stamp(SKY, "ceu.brilho", "Cintilar", 44.f, shapes::SPARK8, 1.f, 1.f, 0.6f, 0.f),
-    make::stamp(SKY, "ceu.sol", "Sol", 90.f, shapes::SUN, 1.5f, 0.f, 0.f, 18.f),
-    make::stamp(SKY, "ceu.sol-mao", "Sol à mão", 90.f, shapes::SUN_LINE, 1.5f, 0.f, 0.f, 50.f),
-    make::stamp(SKY, "ceu.lua", "Lua", 80.f, shapes::MOON, 1.5f, 0.f, 0.f, 20.f),
-    make::stamp(SKY, "ceu.lua-cheia", "Lua cheia", 80.f, shapes::MOON_FULL, 1.4f, 0.f, 0.f, 40.f),
     make::stamp(SKY, "ceu.gotas", "Gotas", 26.f, shapes::DROP, 1.f, 2.f, 0.5f, 10.f),
     make::stamp(SKY, "ceu.bolhas", "Bolhas", 50.f, shapes::BUBBLE, 0.7f, 1.f, 0.6f, 0.f),
     make::spray(SKY, "ceu.fagulhas", "Fagulhas", 80.f, 3, 0.05f, 1.2f, 0.25f, 0.8f, 0.4f),

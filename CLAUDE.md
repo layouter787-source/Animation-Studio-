@@ -52,11 +52,14 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - `studio_library.hpp`: a biblioteca (nome, categoria, receita). Um pincel novo é uma linha com um `make::`. Os ids gravam-se nos
   projetos: depois de publicados não mudam. Na app só aparece o nome do pincel, nunca de onde veio. Nada de imagens: tudo é
   calculado.
-- `studio_tip.hpp`: como a ponta anda no traço e os caminhos com física: raio (`FORKED`), nuvem (`BILLOW`), fogo (`FLAMES`).
+- `studio_tip.hpp`: como a ponta anda no traço e os caminhos com física: raio (`FORKED`), nuvem (`BILLOW`), fogo (`FLAMES`), lua (`MOON`),
+  névoa em fios (`SILK`).
 - `studio_shapes.hpp`: formas em polígonos convexos. Cada forma desenha-se uma vez (`mould`) e depois só se pousa.
 - `studio_tone.hpp`: a cor dentro do traço. `VOLUME`: sombra e luz a partir da cor escolhida (raiz escura, ponta clara). `FIRE` e
   `CEL`: a cor sai da densidade do gás. As peças com sombra vão para a GPU da frente para trás e a marca do stencil deixa ficar a
   primeira; as mesmas contas estão nos shaders.
+- `studio_face.hpp`: o que uma ponta traz desenhado, calculado ao abrir a app num fio à parte: a Lua (mares e crateras nos sítios
+  verdadeiros; a cor muda, o desenho não: `tone::STONE`) e os fios da névoa (`tip::SILK`).
 - Nuvem: aerógrafo (densidade) com a beira comida por ruído, como pastel (`dabs::detail::fleece`). O dono não quer bolinhas nem
   desenhos de nuvem ou de fogo: quer a física (luz, sombra, calor). As imagens que ele manda são para estudar, nunca para copiar.
 - Biblioteca na app: tocar no pincel já escolhido abre o tamanho; o botão com o nome abre a biblioteca.

@@ -13,7 +13,10 @@
 
 namespace studio::tone {
 
-enum Dye : int { FLAT = 0, LAMP = 1, VOLUME = 2, FIRE = 3, CEL = 4 };
+enum Dye : int { FLAT = 0, LAMP = 1, VOLUME = 2, FIRE = 3, CEL = 4, STONE = 5 };
+
+/** O tom vem de cada peça ou toque (e não da densidade): guarda-se ao lado da cobertura. */
+inline bool perPiece(int dye) { return dye == VOLUME || dye == STONE; }
 
 constexpr float kBase = 2.f / 3.f;  // o tom da cor escolhida, em VOLUME
 /** De tom (-2 sombra funda .. 0 cor .. 1 luz) para 0..1. */
@@ -40,6 +43,10 @@ inline void burn(const float ink[3], float c, float out[3]) {
     }
     for (int i = 0; i < 3; ++i) out[i] /= top;
 }
+/** Pedra: o tom é só quão claro é o sítio, entre a cor escurecida e a cor clareada. Seja qual for a cor, o desenho é o mesmo. */
+inline void stone(const float in[3], float v, float out[3]) {
+    for (int i = 0; i < 3; ++i) { const float lo = in[i] * 0.4f, hi = in[i] + (1.f - in[i]) * 0.6f; out[i] = lo + (hi - lo) * v; }
+}
 constexpr float kCel[3] = {0.34f, 0.62f, 0.9f}, kCelSoft = 0.02f;  // onde muda de cor
 inline float celLevel(float c) { return 0.12f + 0.38f * smooth((c - kCel[0]) / kCelSoft) + 0.42f * smooth((c - kCel[1]) / kCelSoft) + 0.07f * smooth((c - kCel[2]) / kCelSoft); }
 /** A opacidade do gás com densidade [c]. */
@@ -62,6 +69,7 @@ struct Palette {
             if (dye == LAMP) for (float& x : o) x += (1.f - x) * white(v);
             else if (dye == VOLUME) volume(in, v, o);
             else if (dye == FIRE) burn(in, v, o);
+            else if (dye == STONE) stone(in, v, o);
             else if (dye == CEL) burn(in, celLevel(v), o);
             for (int i = 0; i < 3; ++i) rgb[k][i] = static_cast<uint8_t>(std::lround(std::min(1.f, std::max(0.f, o[i])) * 255.f));
         }

@@ -559,8 +559,10 @@ private:
         }
         if (popup_ == Popup::Size) h = dp(160);
         if (popup_ == Popup::Library) {
-            w = std::min(w_ - dp(16), dp(620)); h = std::min(h_ - insetTop_ - insetBottom_ - dp(16), dp(460));
-            return Box{(w_ - w) * 0.5f, insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f, w, h};
+            // todo o espaço ao lado das ferramentas, que ficam à vista (tocar fora fecha); num tablet cresce até cinco colunas
+            const float side = L.panel.w > 0.f ? L.panel.w + dp(12) : 0.f, room = w_ - side - dp(12);
+            w = std::min(room, dp(920)); h = std::min(h_ - insetTop_ - insetBottom_ - dp(12), dp(660));
+            return Box{(toolsRight ? 0.f : side) + dp(6) + (room - w) * 0.5f, insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f, w, h};
         }
         const bool fromBar = popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu;
         float x, y;
@@ -739,7 +741,7 @@ private:
         const float left = S.tool == app::Tool::Eraser ? 0.f : dp(122);  // a borracha só tem a sua lista
         s.cats = Box{M.x + dp(6), M.y + dp(8), std::max(0.f, left - dp(6)), M.h - dp(16)};
         s.list = Box{M.x + left + dp(8), M.y + dp(8), M.w - left - dp(16), M.h - dp(16)};
-        s.cols = std::max(1, static_cast<int>(s.list.w / dp(150)));
+        s.cols = std::max(1, static_cast<int>(s.list.w / dp(140)));
         s.cellW = s.list.w / static_cast<float>(s.cols);
         return s;
     }
@@ -767,7 +769,7 @@ private:
         for (size_t i = 0; i < v.size(); ++i) { const Box b = inside(brushBox(s, static_cast<int>(i)), s.list); if (b.h > 0) add(b, Btn::BrushItem, -1, v[i] + 1); }
     }
     void scrollLibrary(const app::Session& S, bool cats, float dy) {
-        const Shelf s = shelf(S, popupBox(Layout{}));
+        const Shelf s = shelf(S, popupBox(arrange(S)));
         const int rows = (static_cast<int>(listed(S).size()) + s.cols - 1) / s.cols;
         float& at = cats ? catScroll_ : listScroll_;
         const float full = cats ? static_cast<float>(library::ERASER) * dp(kCatDp) : static_cast<float>(rows) * dp(kRowDp);
@@ -780,7 +782,7 @@ private:
         const library::Brush* b = library::find((er ? S.eraserBrush : S.brush).c_str());
         if (!er) category_ = b && b->category != library::ERASER ? b->category : library::INK;
         catScroll_ = listScroll_ = 0.f;
-        const Shelf s = shelf(S, popupBox(Layout{}));
+        const Shelf s = shelf(S, popupBox(arrange(S)));
         scrollLibrary(S, true, static_cast<float>(category_) * dp(kCatDp) - s.cats.h * 0.4f);
         const std::vector<int> v = listed(S);
         for (size_t i = 0; i < v.size(); ++i)

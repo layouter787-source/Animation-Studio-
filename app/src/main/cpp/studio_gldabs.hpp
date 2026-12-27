@@ -152,7 +152,27 @@ public:
         if (!tooth_[kind]) tooth_[kind] = make(dabs::detail::tooth(grain::texture(kind).data(), stroke::gritOf(kind)));
         return tooth_[kind];
     }
+    /** O desenho de uma ponta: a Lua ou, com [hairs], os fios do fumo. */
+    GLuint skin(bool hairs) {
+        GLuint& t = skin_[hairs];
+        if (t) return t;
+        const dabs::Skin& s = hairs ? face::hairs() : face::moon();
+        glGenTextures(1, &t);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        for (int l = 0; l < static_cast<int>(s.levels.size()); ++l)
+            glTexImage2D(GL_TEXTURE_2D, l, GL_R8, s.wide(l), s.high(l), 0, GL_RED, GL_UNSIGNED_BYTE, s.levels[static_cast<size_t>(l)].data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(s.levels.size()) - 1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        for (GLenum p : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glTexParameteri(GL_TEXTURE_2D, p, GL_CLAMP_TO_EDGE);
+        glActiveTexture(GL_TEXTURE0);
+        return t;
+    }
     void release() {
+        for (GLuint& t : skin_) if (t) { glDeleteTextures(1, &t); t = 0; }
         for (GLuint* t : {raw_, tooth_})
             for (int i = 0; i < grain::kKinds; ++i)
                 if (t[i]) { glDeleteTextures(1, &t[i]); t[i] = 0; }
@@ -175,6 +195,7 @@ private:
         glActiveTexture(GL_TEXTURE0);
         return t;
     }
+    GLuint skin_[2] = {};
     GLuint raw_[grain::kKinds] = {}, tooth_[grain::kKinds] = {};
 };
 
@@ -193,21 +214,21 @@ public:
         const char* vs =
             "#version 300 es\nprecision highp float;\n"
             "layout(location=0) in vec3 dab; layout(location=1) in vec2 turn;\n"
-            "uniform vec4 m; uniform vec2 o, size, tip; uniform float scale, angle; uniform int solid;\n"
+            "uniform vec4 m; uniform vec2 o, size, tip; uniform float scale, angle; uniform int solid, kind;\n"
             "out vec2 at; flat out float r, alpha, light;\n"
             "void main(){\n"
             "  r = dab.z * 0.5 * scale; alpha = clamp(turn.y, 0.0, 1.0);\n"
             "  vec2 k = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;\n"
-            "  at = k * (vec2(max(0.25, r * tip.x), r) + 0.5);\n"
-            "  float a = solid == 1 ? 0.0 : turn.x + angle, c = cos(a), s = sin(a); light = turn.x;\n"
+            "  at = k * (vec2(max(kind == 4 ? 1.0 : 0.25, r * tip.x), r) + 0.5);\n"
+            "  float a = solid == 1 && kind != 3 ? 0.0 : turn.x + angle, c = cos(a), s = sin(a); light = turn.x;\n"
             "  vec2 q = vec2(m.x*dab.x + m.z*dab.y, m.y*dab.x + m.w*dab.y) + o + vec2(c*at.x - s*at.y, s*at.x + c*at.y);\n"
             "  if (r < 0.05) q = vec2(-10.0) * size;\n"
             "  gl_Position = vec4(q / size * 2.0 - 1.0, 0.0, 1.0); }";
         const char* fs =
             "#version 300 es\nprecision highp float;\n"
             "in vec2 at; flat in float r, alpha, light;\n"
-            "uniform highp int solid; uniform vec3 up;\n"
-            "uniform sampler2D strands; uniform vec4 channel; uniform float hard, flow, bristle, row; uniform int kind; uniform vec2 tip; uniform float exact;\n"
+            "uniform highp int solid, kind; uniform vec3 up; uniform sampler2D skin;\n"
+            "uniform sampler2D strands; uniform vec4 channel; uniform float hard, flow, bristle, row; uniform vec2 tip; uniform float exact;\n"
             "out vec4 c;\n"
             "float soft(float x){ x = clamp(x, 0.0, 1.0); return x*x*(3.0 - 2.0*x); }\n"
             "void main(){\n"
@@ -216,7 +237,10 @@ public:
             "  if (tip.y > 0.0) { vec2 q = abs(at); u = max(q.x / rx, q.y / r); inside = min(rx - q.x, r - q.y); }\n"
             "  else { vec2 q = vec2(at.x * r / rx, at.y); float d = length(q); u = d / r;\n"
             "    inside = (r - d) / max(1e-4, d > 1e-4 ? length(vec2(q.x * r / rx, q.y)) / d : 1.0); }\n"
-            "  if (kind != 0) {\n"
+            "  if (kind == 4) {\n"  // a tira de fios: mais fina do que um píxel, alarga e enfraquece na mesma medida
+            "    float thin = r * tip.x, slab = max(1.0, thin);\n"
+            "    if (abs(at.y) < r) a = flow * alpha * (thin / slab) * soft(1.0 - abs(at.x) / slab) * textureLod(skin, vec2(at.y / (2.0*r) + 0.5, 0.5), log2(1024.0 / max(0.5, 2.0*r))).r;\n"
+            "  } else if (kind == 1 || kind == 2) {\n"
             "    float v = clamp(at.y / (2.0*r) * 64.0 + 31.5, 0.0, 62.999);\n"
             "    float s = texture(strands, vec2((v + 0.5) / 64.0, row)).r;\n"
             "    if (kind == 2) s = soft((s - 0.62*bristle - 0.75*(1.0 - alpha) + 0.14) / 0.28); else s = 1.0 - bristle * (1.0 - s);\n"
@@ -226,7 +250,7 @@ public:
             "    a = flow * alpha * mask * clamp(inside + 0.5, 0.0, 1.0);\n"
             "  }\n"
             // com sombra: o toque da frente tapa o tom dos de trás (mistura com o alfa; a máscara de cor protege os outros canais)
-            "  if (solid == 1) c = vec4(channel.rgb*a + vec3(0.0, channel.rg)*a*clamp(light + dot(at, up.xy)*up.z, 0.0, 1.0), a);\n"
+            "  if (solid == 1) c = vec4(channel.rgb*a + vec3(0.0, channel.rg)*a*(kind == 3 ? textureLod(skin, at / (2.0*r) + 0.5, log2(1024.0 / max(0.5, 2.0*r))).r : clamp(light + dot(at, up.xy)*up.z, 0.0, 1.0)), a);\n"
             "  else c = channel * a; }";
         // a cobertura acumulada, cortada pelos dentes do papel (dabs::detail::deposit), com a cor do traço
         const char* full =
@@ -276,6 +300,7 @@ public:
             "  if (dye >= 2) {\n"
             "    vec3 q = color.rgb / color.a;\n"
             "    if (dye == 2) q = volume(q, clamp(dot(got.gb, channel.rg) / full + lit, 0.0, 1.0));\n"
+            "    else if (dye == 5) q = mix(q*0.4, 0.6 + 0.4*q, clamp(dot(got.gb, channel.rg) / full, 0.0, 1.0));\n"
             "    else { q = burn(q, dye == 4 ? celLevel(a) : a); a = veil(dye, a); }\n"
             "    c = vec4(q * color.a, color.a) * a; return; }\n"
             "  float white = 0.0;\n"
@@ -292,7 +317,11 @@ public:
         auto I = [&](const char* n) { return glGetUniformLocation(ink_, n); };
         dM_ = D("m"); dO_ = D("o"); dSize_ = D("size"); dScale_ = D("scale"); dAngle_ = D("angle"); dChannel_ = D("channel");
         dHard_ = D("hard"); dFlow_ = D("flow"); dBristle_ = D("bristle"); dRow_ = D("row"); dKind_ = D("kind"); dTip_ = D("tip"); dExact_ = D("exact");
-        dSolid_ = D("solid"); dUp_ = D("up"); iDye_ = I("dye"); iWool_ = I("wool");
+        dSolid_ = D("solid"); dUp_ = D("up");
+        glUseProgram(dab_);
+        glUniform1i(D("strands"), 0);
+        glUniform1i(D("skin"), 1);
+         iDye_ = I("dye"); iWool_ = I("wool");
         iChannel_ = I("channel"); iColor_ = I("color"); iInv_ = I("inv"); iO_ = I("o"); iGrain_ = I("grain"); iN_ = I("n"); iFine_ = I("fine"); iWet_ = I("wet"); iRubbed_ = I("rubbed"); iGlow_ = I("glow");
         glUseProgram(ink_);
         glUniform1i(I("page"), 0);
@@ -387,6 +416,11 @@ public:
         glUniform1f(dExact_, s.tip.exact ? 1.f : 0.f);
         glUniform1i(dSolid_, at.pair ? 1 : 0);
         glUniform3f(dUp_, std::sin(X.angle), -std::cos(X.angle), tip::kFall / std::max(0.01f, width * X.scale));
+        if (s.kind >= 3) {
+            const GLuint t = papers.skin(s.kind == 4);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, t);
+        }
         if (at.pair) {
             glColorMask(at.channel == 0, GL_TRUE, at.channel == 1, GL_FALSE);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

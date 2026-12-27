@@ -446,7 +446,7 @@ private:
             const gl::DabStroke& d = c.mesh[pick[end]].dabs;
             const gl::Box box = gl::screenBox(d, X, w_, h_);
             if (box.empty()) continue;  // não é de toques, ou está fora do ecrã
-            if (!slots_.place(box, &slots[end], stroke::dyeKind(c.items[pick[end]].el.spec) == tone::VOLUME)) break;
+            if (!slots_.place(box, &slots[end], tone::perPiece(stroke::dyeKind(c.items[pick[end]].el.spec)))) break;
             on[slots[end].page].push_back(end);
         }
         for (int p = 0; p < gl::Slots::kPages; ++p) {

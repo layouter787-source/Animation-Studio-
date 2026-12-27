@@ -182,7 +182,7 @@ inline void tipAt(const TipShape& T, float x, float y, float r, float* u, float*
 
 /** Luz: halo que cresce para dentro e miolo aceso, de beira nítida. [glow] maior = miolo mais largo. */
 inline float lamp(float c, float glow) {
-    const float e = 1.f - 0.45f * glow, halo = 0.75f * c * (0.3f + 0.7f * c), core = brush::smooth((c - e) / (0.35f * (1.f - e) + 0.02f));
+    const float e = 1.f - 0.45f * glow, halo = 0.75f * c * (0.3f + 0.7f * c), core = smooth((c - e) / (0.35f * (1.f - e) + 0.02f));
     return halo + (1.f - halo) * core;
 }
 
@@ -200,6 +200,50 @@ inline float wool(const float* mist, float x, float y, int sizes = 4) {
 /** A beira de uma nuvem: a lã come a densidade [c]; o que sobra passa de vazio a cheio em [edge]. */
 inline float fleece(float c, float h, float amount, float edge) { return smooth((c * (1.f + 0.35f * amount) - amount * (1.f - h) * (1.f - 0.6f * c)) / edge); }
 
+}  // namespace detail
+
+/** O desenho que uma ponta traz (studio_face.hpp), com as suas versões reduzidas: metade, um quarto... */
+constexpr int kSide = 1024;
+
+struct Skin {
+    int w = 0, h = 0;
+    std::vector<std::vector<uint8_t>> levels;
+    int wide(int l) const { return std::max(1, w >> l); }
+    int high(int l) const { return std::max(1, h >> l); }
+
+    void reduce() {
+        while (wide(static_cast<int>(levels.size()) - 1) > 1 || high(static_cast<int>(levels.size()) - 1) > 1) {
+            const int l = static_cast<int>(levels.size()) - 1, W = wide(l), H = high(l), w2 = wide(l + 1), h2 = high(l + 1);
+            const std::vector<uint8_t>& a = levels.back();
+            std::vector<uint8_t> b(static_cast<size_t>(w2) * h2);
+            for (int y = 0; y < h2; ++y)
+                for (int x = 0; x < w2; ++x) {
+                    const int x0 = std::min(W - 1, 2 * x), x1 = std::min(W - 1, 2 * x + 1), y0 = std::min(H - 1, 2 * y), y1 = std::min(H - 1, 2 * y + 1);
+                    b[static_cast<size_t>(y) * w2 + x] = static_cast<uint8_t>((a[static_cast<size_t>(y0) * W + x0] + a[static_cast<size_t>(y0) * W + x1] + a[static_cast<size_t>(y1) * W + x0] + a[static_cast<size_t>(y1) * W + x1] + 2) / 4);
+                }
+            levels.push_back(std::move(b));
+        }
+    }
+    float flat(int l, float u, float v) const {
+        const int W = wide(l), H = high(l);
+        const float x = u * static_cast<float>(W) - 0.5f, y = v * static_cast<float>(H) - 0.5f, fx = std::floor(x), fy = std::floor(y), tx = x - fx, ty = y - fy;
+        auto px = [&](int i, int j) { return static_cast<float>(levels[static_cast<size_t>(l)][static_cast<size_t>(std::min(H - 1, std::max(0, j))) * W + std::min(W - 1, std::max(0, i))]) / 255.f; };
+        const int i = static_cast<int>(fx), j = static_cast<int>(fy);
+        return (px(i, j) * (1.f - tx) + px(i + 1, j) * tx) * (1.f - ty) + (px(i, j + 1) * (1.f - tx) + px(i + 1, j + 1) * tx) * ty;
+    }
+    /** (u, v) em 0..1; [lod]: 0 = inteira, 1 = metade... */
+    float at(float u, float v, float lod) const {
+        const int top = static_cast<int>(levels.size()) - 1;
+        lod = std::min(static_cast<float>(top), std::max(0.f, lod));
+        const int l = std::min(top, static_cast<int>(lod));
+        const float t = lod - static_cast<float>(l), a = flat(l, u, v);
+        return t > 0.f && l < top ? a + (flat(l + 1, u, v) - a) * t : a;
+    }
+};
+/** A versão a usar num toque de raio [r] píxeis. */
+inline float lodOf(float r) { return std::log2(static_cast<float>(kSide) / std::max(0.5f, 2.f * r)); }
+
+namespace detail {
 /** Como a cobertura acumulada passa a tinta: molhada (com a textura larga [cloud]) ou não. */
 struct Finish {
     float wet = 0.f;
@@ -213,6 +257,7 @@ struct Finish {
     float wide = 1.f;                // nuvem: a espessura do traço na folha
     float inv[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};  // nuvem: da imagem para a folha
     float fall = 0.f;                // VOLUME: quanto a luz cresce por píxel para cima
+    const Skin* skin = nullptr;      // o desenho da ponta (toques 3 e 4)
     float up[2] = {0.f, -1.f};       // VOLUME: para onde está a luz, na imagem
 };
 inline constexpr float kCloudScale = 0.45f;  // as manchas da água são maiores do que o grão
@@ -222,14 +267,15 @@ inline constexpr float kCloudScale = 0.45f;  // as manchas da água são maiores
 /**
  * Desenha os toques em [out] (ARGB, branco com a opacidade acumulada: 0x00FFFFFF .. 0xFFFFFFFF), w*h valores. Com [Finish::dye] de
  * tom, o byte de baixo leva o tom.
- * [kind]: 0 = toque liso com dureza [hardness]; 1 = cerdas ([bristle] = contraste, [variant] = disposição); 2 = cerdas com falhas.
+ * [kind]: 0 = toque liso com dureza [hardness]; 1 = cerdas ([bristle] = contraste, [variant] = disposição); 2 = cerdas com falhas;
+ * 3 = disco com o desenho [Finish::skin] dentro (o tom); 4 = tira fina com fios, que são o desenho ao comprido.
  * [grain] > 0 aplica a textura [tex] (256x256, valores 0..1) fixa na folha: só os picos do papel recebem tinta.
  */
 inline void render(const float* d, int n, const Plan& P, int kind, float hardness, float flow, float bristle, int variant, float grain,
                    const float* tex, uint32_t* out, detail::TipShape tip = {}, detail::Finish finish = {}) {
     const int W = P.w, H = P.h;
     finish.fall /= P.res;
-    const bool solid = finish.dye == tone::VOLUME;
+    const bool solid = tone::perPiece(finish.dye);
     std::vector<float> acc(static_cast<size_t>(W) * H, 0.f), shade(solid ? acc.size() : 0, 0.f);
     const float hd = std::min(1.f, std::max(0.f, std::round(hardness * 20.f) / 20.f));
     const float g = std::min(1.f, std::max(0.f, std::round(grain * 20.f) / 20.f));
@@ -237,7 +283,7 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
     if (g > 0.f && tex != nullptr) tt = detail::tooth(tex, finish.grit);
     const bool useTooth = !tt.empty();
     std::vector<float> strand;
-    if (kind != 0) strand = detail::strands(variant, kind == 2 ? 1.f : std::round(bristle * 20.f) / 20.f);
+    if (kind == 1 || kind == 2) strand = detail::strands(variant, kind == 2 ? 1.f : std::round(bristle * 20.f) / 20.f);
     for (int i = 0; i < n; ++i) {
         const float x = d[i * kStride], y = d[i * kStride + 1], size = d[i * kStride + 2], rot = d[i * kStride + 3];
         const float alpha = std::min(1.f, std::max(0.f, d[i * kStride + 4]));
@@ -247,20 +293,32 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
         const float reach = tip.square ? r * std::sqrt(1.f + tip.round * tip.round) : r;
         const int xa = std::max(0, static_cast<int>(std::floor(cx - reach - 1.f))), xb = std::min(W - 1, static_cast<int>(std::ceil(cx + reach + 1.f)));
         const int ya = std::max(0, static_cast<int>(std::floor(cy - reach - 1.f))), yb = std::min(H - 1, static_cast<int>(std::ceil(cy + reach + 1.f)));
-        const float cs = solid ? 1.f : std::cos(rot), sn = solid ? 0.f : std::sin(rot);
+        const bool still = solid && kind != 3;
+        const float cs = still ? 1.f : std::cos(rot), sn = still ? 0.f : std::sin(rot);
+        const float lod = kind >= 3 && finish.skin ? lodOf(r) : 0.f, thin = r * tip.round, slab = std::max(1.f, thin);
         for (int py = ya; py <= yb; ++py) {
             float* row = &acc[static_cast<size_t>(py) * W];
             const float dy = py + 0.5f - cy;
-            for (int px = xa; px <= xb; ++px) {
+            int xs = xa, xe = xb;
+            if (kind == 4 && std::fabs(cs) > 0.02f) {  // a tira é fina: só o pedaço da linha que ela atravessa
+                const float mid = cx - dy * sn / cs, half = slab / std::fabs(cs) + 1.f;
+                xs = std::max(xa, static_cast<int>(std::max(-1e6f, mid - half))); xe = std::min(xb, static_cast<int>(std::min(1e6f, mid + half)));
+            }
+            for (int px = xs; px <= xe; ++px) {
                 const float dx = px + 0.5f - cx;
                 if (dx * dx + dy * dy >= (r + 0.5f) * (r + 0.5f) * (tip.square ? 2.f : 1.f)) continue;
                 const float lx = dx * cs + dy * sn, ly = -dx * sn + dy * cs;  // nos eixos do toque: ao longo e através do traço
+                if (kind == 4) {  // mais fina do que um píxel: alarga e enfraquece na mesma medida
+                    const float a = flow * alpha * (thin / slab) * detail::smooth(1.f - std::fabs(lx) / slab) * (std::fabs(ly) < r && finish.skin ? finish.skin->at(ly / (2.f * r) + 0.5f, 0.5f, lod) : 0.f);
+                    row[px] += (1.f - row[px]) * a;
+                    continue;
+                }
                 float u, inside;
                 detail::tipAt(tip, lx, ly, r, &u, &inside);
                 if (inside <= -0.5f) continue;
                 const float edge = std::min(1.f, std::max(0.f, inside + 0.5f));  // borda sem serrilhado
                 float a;
-                if (kind != 0) {
+                if (kind == 1 || kind == 2) {
                     float v = ly / (2.f * r) * 64.f + 31.5f;
                     v = std::min(62.999f, std::max(0.f, v));
                     const int v0 = static_cast<int>(v);
@@ -279,7 +337,8 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
                 row[px] += (1.f - row[px]) * a;
                 if (solid) {  // o toque da frente tapa a sombra dos de trás
                     float& q = shade[static_cast<size_t>(py) * W + px];
-                    q += a * (std::min(1.f, std::max(0.f, rot + (dx * finish.up[0] + dy * finish.up[1]) * finish.fall)) - q);
+                    if (kind == 3) q += a * ((finish.skin ? finish.skin->at(lx / (2.f * r) + 0.5f, ly / (2.f * r) + 0.5f, lod) : 1.f) - q);
+                    else q += a * (std::min(1.f, std::max(0.f, rot + (dx * finish.up[0] + dy * finish.up[1]) * finish.fall)) - q);
                 }
             }
         }
