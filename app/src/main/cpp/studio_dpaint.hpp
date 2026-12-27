@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -33,6 +34,7 @@ struct Item {
     render::Element el;
     png::Image img;
     image::Affine m;
+    int64_t blob = -1;  // a imagem no ficheiro do projeto
     size_t stroke = 0;  // o traço do documento de onde veio
     Xform place;        // onde o laço o pôs (pdoc::Stroke::place)
     uint32_t set = 0;   // o conjunto a que pertence (pdoc::Stroke::set)
@@ -43,11 +45,18 @@ struct Item {
     Xform seen(const Xform* X) const { return X ? place.identity() ? *X : X->after(place) : place; }
 };
 
-inline bool imageOf(const pstore::StrokeOut& so, Item* it) {
-    if (!png::decode(so.image.png.data(), so.image.png.size(), &it->img)) return false;
+/** Quem já tem a imagem [blob] pronta diz o tamanho dela, e não se descodifica. */
+using Known = std::function<bool(int64_t blob, int* w, int* h)>;
+
+inline bool imageOf(const pstore::StrokeOut& so, Item* it, const Known& known = {}) {
+    it->blob = so.s.imageBlob;
+    if (!(known && known(it->blob, &it->img.w, &it->img.h)) && !png::open(so.image.png.data(), so.image.png.size(), &it->img)) return false;
     it->isImage = true;
     it->m.a = so.image.m[0]; it->m.b = so.image.m[1]; it->m.c = so.image.m[2];
     it->m.d = so.image.m[3]; it->m.tx = so.image.m[4]; it->m.ty = so.image.m[5];
+    // uma fotografia enorme abre-se mais pequena: o lugar na folha é o mesmo
+    const float kx = static_cast<float>(so.image.w) / std::max(1, it->img.w), ky = static_cast<float>(so.image.h) / std::max(1, it->img.h);
+    if (so.image.w > 0 && so.image.h > 0) { it->m.a *= kx; it->m.b *= kx; it->m.c *= ky; it->m.d *= ky; }
     return true;
 }
 
@@ -80,7 +89,7 @@ inline bool inkItem(const pdoc::Stroke& s, bool taperEnds, Item* out, bool live 
 }
 
 /** Lê o traço [i] do desenho e converte-o. false se o traço não é desenhável (pincel antigo, imagem ilegível). */
-inline bool itemAt(pstore::Project& P, int64_t drawingId, size_t i, bool taperEnds, Item* out) {
+inline bool itemAt(pstore::Project& P, int64_t drawingId, size_t i, bool taperEnds, Item* out, const Known& known = {}) {
     pstore::StrokeOut so;
     if (!P.strokeAt(drawingId, i, &so)) return false;
     if (so.s.mode == kGapCloser) return false;  // fecho de falhas: só existe para o balde, nunca se vê
@@ -89,7 +98,7 @@ inline bool itemAt(pstore::Project& P, int64_t drawingId, size_t i, bool taperEn
     out->set = so.s.set;
     out->cuts = so.s.cuts;
     out->uid = so.s.uid;
-    if (so.hasImage) return imageOf(so, out);
+    if (so.hasImage) return imageOf(so, out, known);
     if (so.hasFill) {
         render::Element& e = out->el;
         e = render::Element{};

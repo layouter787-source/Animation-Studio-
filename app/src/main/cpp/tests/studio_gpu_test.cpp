@@ -1,6 +1,7 @@
 // Desenho na GPU comparado com a CPU, com OpenGL ES 3 por programa (Mesa, sem ecrã). Não está na lista do CI (testNativeCpp) porque
 // precisa das bibliotecas: apt-get install libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri. A partir de app/src/main/cpp:
 //   g++ -std=c++17 -O1 -Wall -Wextra -pthread -I. -Itests tests/studio_gpu_test.cpp -lEGL -lGLESv2 -o /tmp/t && EGL_PLATFORM=surfaceless /tmp/t
+#include <cstring>
 #include <fstream>
 #include <EGL/egl.h>
 
@@ -461,6 +462,59 @@ int main(int argc, char** argv) {
         // só na borda dos traços de malha pode haver diferença: a malha é 8 vezes mais fina em vez de 5
         if (e.worst > 40 || e.far > 0.005) std::printf("aumentar %-18s média %.2f, pior %d, longe %.4f\n", brush, e.mean, e.worst, e.far);
         CHECK(e.mean < 1.0 && e.far <= 0.005);
+    }
+
+    // ---- imagens: a GPU mostra-as como a CPU, em qualquer vista, e envia cada uma uma só vez ----
+    png::others() = [](const uint8_t* d, size_t n, png::Image* o) {  // um formato de brincar: "CRU", largura, altura, píxeis
+        if (n < 11 || std::memcmp(d, "CRU", 3)) return false;
+        int32_t wh[2];
+        std::memcpy(wh, d + 3, 8);
+        o->w = wh[0]; o->h = wh[1];
+        o->rgba.assign(d + 11, d + n);
+        return true;
+    };
+    {
+        const int32_t wh[2] = {640, 400};
+        std::vector<uint8_t> file(11 + 640 * 400 * 4);
+        std::memcpy(file.data(), "CRU", 3); std::memcpy(&file[3], wh, 8);
+        for (int y = 0; y < 400; ++y) for (int x = 0; x < 640; ++x) {
+            uint8_t* o = &file[11 + (static_cast<size_t>(y) * 640 + x) * 4];
+            const bool ring = std::hypot(x - 320.f, y - 200.f) < 90.f, line = x % 40 < 3 || y % 40 < 3;
+            o[0] = line ? 20 : static_cast<uint8_t>(x * 200 / 640); o[1] = static_cast<uint8_t>(y * 200 / 400); o[2] = 120; o[3] = ring ? 0 : 255;
+        }
+        app::Session g, c;
+        for (app::Session* s : {&g, &c}) { open(*s, s == &g); CHECK(s->placeImage(file, 640, 400) && s->pickedCount() == 1); s->unpick(); s->tool = app::Tool::Pen; }
+        auto same = [&](const char* what) {
+            g.render(); c.render();
+            const Diff e = compare(out.shot(R, g), c.screen());
+            if (e.mean > 4 || e.far > 0.03) std::printf("imagem, %s: média %.1f, longe %.3f\n", what, e.mean, e.far);
+            CHECK(e.mean <= 6 && e.far <= 0.06);
+            CHECK(R.stats.cpu == 0);
+            if (argc > 1) { static int n = 0; std::ofstream f(std::string(argv[1]) + "/img" + std::to_string(n++) + ".ppm", std::ios::binary); f << "P6 " << 2 * W << " " << H << " 255\n"; const Image a = out.shot(R, g), b = c.screen(); for (int y = 0; y < H; ++y) for (const Image* i : {&a, &b}) for (int x = 0; x < W; ++x) f.write(reinterpret_cast<const char*>(&(*i)[(static_cast<size_t>(y) * W + x) * 4]), 3); }
+        };
+        same("inteira");
+        for (const float z : {0.35f, 0.7f, 1.7f, 6.f}) {
+            Xform v; v.scale = z; v.ox = 40 - 60 * z; v.oy = 30 - 40 * z; v.angle = z > 1.f ? 0.4f : 0.f;
+            for (app::Session* s : {&g, &c}) s->setView(v);
+            same("com zoom");
+        }
+        for (app::Session* s : {&g, &c}) s->setView(Xform{});
+        const float from[8] = {0, 0, W, 0, W, H, 0, H}, to[8] = {40, 20, W - 30, 60, W - 60, H - 40, 20, H - 90};
+        for (app::Session* s : {&g, &c}) {
+            const int64_t d = s->project()->doc.layers[static_cast<size_t>(s->layer())].drawingAt(0);
+            const float all[8] = {-999, -999, 999, -999, 999, 999, -999, 999};
+            dlasso::Picked p = dlasso::select(*s->project(), d, all, 4);
+            CHECK(p.seen.size() == 1 && dlasso::transform(*s->editor(), *s->project(), d, &p, Xform::corners(from, to)));
+        }
+        same("em perspetiva");
+        // cortada em dois e copiada para outro frame: a mesma textura
+        const std::vector<float> a = {120.3f, 0.f, 240.7f, -10.f, 231.1f, 400.f, 110.f, 400.f};
+        for (app::Session* s : {&g, &c}) {
+            const int64_t d = s->project()->doc.layers[static_cast<size_t>(s->layer())].drawingAt(0);
+            dlasso::Picked p = dlasso::select(*s->project(), d, a.data(), 4);
+            CHECK(p.split() && dlasso::transform(*s->editor(), *s->project(), d, &p, Xform::shift(30.f, 25.f)));
+        }
+        same("cortada");
     }
 
     // ---- os atalhos (quadradinhos, uma só passagem) dão a mesma imagem que o caminho comprido, de perto, de longe e rodado ----

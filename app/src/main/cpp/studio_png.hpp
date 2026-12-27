@@ -241,4 +241,14 @@ inline bool decode(const uint8_t* data, size_t n, Image* img) {
     return true;
 }
 
+/** Quem abre os outros formatos (JPEG, WebP, HEIC): o do sistema, que a app põe aqui ao arrancar. Pode ser chamado de vários fios. */
+using Other = bool (*)(const uint8_t* data, size_t n, Image* img);
+inline Other& others() { static Other f = nullptr; return f; }
+
+/** Abre uma imagem guardada, em que formato for. Guarda-se sempre o ficheiro original, sem o voltar a comprimir. */
+inline bool open(const uint8_t* data, size_t n, Image* img) {
+    if (decode(data, n, img)) return true;
+    return others() && others()(data, n, img) && img->w > 0 && img->h > 0 && img->rgba.size() == static_cast<size_t>(img->w) * img->h * 4;
+}
+
 }  // namespace studio::png

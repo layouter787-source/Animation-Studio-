@@ -22,6 +22,7 @@
 #include "studio_glblocks.hpp"
 #include "studio_gldabs.hpp"
 #include "studio_glcut.hpp"
+#include "studio_glimage.hpp"
 #include "studio_glmarks.hpp"
 #include "studio_glstroke.hpp"
 #include "studio_pool.hpp"
@@ -36,7 +37,7 @@ struct Msaa {
 
 /** O que se pintou na última imagem (para o medidor). */
 struct Stats {
-    int flat = 0, textured = 0, fills = 0, cpu = 0;  // traços lisos, pincéis com textura, baldes, itens calculados na CPU
+    int flat = 0, textured = 0, fills = 0, images = 0, cpu = 0;  // traços lisos, pincéis com textura, baldes, itens calculados na CPU
     int rounds = 0;                                  // vezes que se abriu o alvo com várias amostras
     int dabs = 0;    // toques pintados do traço em curso
     int built = 0;   // itens cuja geometria se calculou
@@ -98,7 +99,7 @@ public:
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(gl::kBlockVs, fill.c_str());
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
-        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init()) return false;
+        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init()) return false;
         quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_); fillBend_.find(fill_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
@@ -256,6 +257,7 @@ public:
         strokes_.release();
         marks_.release();
         cutter_.release();
+        images_.release();
         dabs_.papers.release();
         dabs_.release();
         if (quad_) glDeleteProgram(quad_);
@@ -305,12 +307,14 @@ private:
         float detail = 1.f;
     };
 
-    /** Um balde na GPU: a sua grelha e os quadradinhos cheios e de borda (studio_blocks.hpp). */
+    /** Um balde na GPU: a sua grelha e os quadradinhos cheios e de borda (studio_blocks.hpp). Ou uma imagem (studio_glimage.hpp). */
     struct Grid {
         GLuint tex = 0, map = 0;
         int group = 8;
         gl::BlockBuffer full, edge;
+        std::shared_ptr<const gl::Picture> picture;
         void release() {
+            picture.reset();
             if (tex) glDeleteTextures(1, &tex);
             if (map) glDeleteTextures(1, &map);
             full.release(); edge.release();
@@ -467,9 +471,15 @@ private:
                 it.stroke = i;
                 it.set = s.set;
                 it.place = s.place;
-            } else if (!dpaint::itemAt(P, id, i, true, &it)) continue;
+            } else if (!dpaint::itemAt(P, id, i, true, &it, [&](int64_t blob, int* w, int* h) {
+                grid.picture = images_.find(blob);  // já cá está: nem se descodifica
+                if (!grid.picture) return false;
+                *w = grid.picture->w; *h = grid.picture->h;
+                return true;
+            })) continue;
             if (!it.isImage && render::isFill(it.el)) c.anyFill = true;
             else if (opOf(it) != canvas::Layer::OVER) c.plain = false;
+            if (grid.picture) c.gridBytes += grid.picture->bytes();
             if (grid.tex) c.gridBytes += static_cast<size_t>(it.el.fill.w) * it.el.fill.h;
             if (!ready || detailOf(it) > shape.detail) todo.push_back(c.items.size());
             c.items.push_back(std::move(it));
@@ -875,7 +885,7 @@ private:
             pool::parallelFor(n, [&](size_t k) {
                 if (steps[at + k].tex) return;
                 const dpaint::Item& it = c.items[steps[at + k].item];
-                if (!meshed(it) && !dabbed(it) && !gridFill(it)) ready[k] = rasterize(it, view);
+                if (!meshed(it) && !dabbed(it) && !gridFill(it) && !pictured(it)) ready[k] = rasterize(it, view);
             });
             for (size_t k = 0; k < n; ++k) {
                 if (steps[at + k].tex) {
@@ -915,6 +925,9 @@ private:
                 } else if (gridFill(it)) {
                     fillItem(c, i, view);
                     ++stats.fills;
+                } else if (pictured(it)) {
+                    imageItem(c, i, X);
+                    ++stats.images;
                 } else {
                     send(ready[k]);
                     ++stats.cpu;
@@ -927,6 +940,22 @@ private:
     /** Um balde cuja grelha cabe numa textura desta GPU (senão vai pela CPU). */
     bool gridFill(const dpaint::Item& it) const {
         return !it.isImage && render::isFill(it.el) && it.el.fill.w <= maxTexture_ && it.el.fill.h <= maxTexture_;
+    }
+
+    /** Uma imagem que cabe numa textura desta GPU. */
+    bool pictured(const dpaint::Item& it) const { return it.isImage && it.img.w <= maxTexture_ && it.img.h <= maxTexture_; }
+
+    void imageItem(Cel& c, size_t i, const Xform& X) {
+        dpaint::Item& it = c.items[i];
+        if (c.grids.size() < c.items.size()) c.grids.resize(c.items.size());
+        std::shared_ptr<const gl::Picture>& p = c.grids[i].picture;
+        if (!p) {
+            p = images_.find(it.blob);
+            if (!p) p = images_.add(it.blob, it.img);
+            c.gridBytes += p->bytes();
+            std::vector<uint8_t>().swap(it.img.rgba);  // os píxeis já estão na GPU
+        }
+        images_.draw(*p, it.m, X, w_, h_, empty_);
     }
 
     void fillItem(Cel& c, size_t i, const Xform& view) {
@@ -1265,6 +1294,7 @@ private:
     gl::Slots slots_;
     gl::Marks marks_;
     gl::Cutter cutter_;
+    gl::Images images_;
     Hold hold_;
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     std::map<int64_t, std::unique_ptr<Cel>> cels_;

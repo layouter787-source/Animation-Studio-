@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "studio_intake.hpp"
 #include "studio_dedit.hpp"
 #include "studio_derase.hpp"
 #include "studio_dlasso.hpp"
@@ -523,6 +524,35 @@ public:
         clipFrame_ = pick_.frame;
         clipFrom_ = pick_.drawing;
         return !clip_.empty();
+    }
+    /**
+     * Põe uma imagem ([w] x [h], o ficheiro tal como é) no frame atual, inteira e ao centro, já escolhida com o laço para se ajustar.
+     * [fill]: tapa a folha toda.
+     */
+    bool placeImage(const std::vector<uint8_t>& file, int w, int h, bool fill = false) {
+        if (!idle() || hidden() || file.empty() || w < 1 || h < 1) return false;
+        ed_->beginGroup();
+        const int64_t d = currentDrawing();
+        bool ok = d >= 0;
+        if (ok) {
+            const intake::Spot at = intake::spotFor(w, h, W_, H_, fill);
+            const float img[8] = {static_cast<float>(w), static_cast<float>(h), at.scale, 0.f, 0.f, at.scale, at.x, at.y};
+            pstore::StrokeIn in;
+            in.png = file.data(); in.pngLen = file.size(); in.img = img;
+            pdoc::Stroke s;
+            P_->makeStroke(in, &s);
+            ok = s.imageBlob >= 0 && ed_->addStroke(d, std::move(s));
+        }
+        ed_->endGroup();
+        if (!ok) return false;
+        touched();
+        tool = Tool::Lasso;
+        lassoJoin = dlasso::Join::New;
+        const auto& v = P_->doc.drawings.at(d).strokes;
+        dlasso::Picked what;
+        dlasso::tap(&what, v.size() - 1, true);
+        take(d, what, dlasso::seenBox(*P_, d, what));
+        return true;
     }
     /** Cola no mesmo sítio (noutro frame ou noutra camada) ou ao lado (no desenho de onde se copiou). */
     bool paste() {
