@@ -192,6 +192,40 @@ inline void lineStroke(std::vector<float>& out, const std::vector<brush::P2>& s,
 
 }  // namespace detail
 
+/** true se o traço é feito de toques redondos ou de cerdas. */
+inline bool isDabs(const Spec& S) { return S.kind == DABS_SOFT || S.kind == DABS_BRISTLE || S.kind == DABS_PEN; }
+
+/** Os toques de um traço e como cada um se pinta (a mesma receita para a CPU e para a GPU). */
+struct DabRecipe {
+    std::vector<float> dabs;  // dabs::kStride valores por toque
+    int kind = 0;             // 0 toque redondo, 1 cerdas
+    float hardness = 1.f, flow = 1.f, bristle = 0.f;
+    int variant = 0;
+};
+inline DabRecipe dabRecipe(const Spec& S, const std::vector<brush::P2>& xy, float width) {
+    DabRecipe r;
+    if (S.kind == DABS_SOFT) {
+        r.dabs = brush::dabs(xy, width, S.dabTaper, S.spacing);
+        r.hardness = S.hardness; r.flow = S.flow;
+    } else if (S.kind == DABS_BRISTLE) {
+        r.dabs = brush::dabs(xy, width, 0.f, 0.06f);
+        r.kind = 1; r.hardness = 0.5f; r.flow = 0.7f; r.bristle = S.bristle; r.variant = S.variant;
+    } else if (S.kind == DABS_PEN) {
+        r.dabs = brush::penDabs(xy, width, S.penSpacing, S.penFade, 0.25f, S.penJitter, S.seed);
+        r.hardness = S.hardness; r.flow = S.flow;
+    }
+    return r;
+}
+
+/** As passagens de um traço de borda suave: espessura e opacidade de cada uma, da mais larga para o miolo. */
+struct SoftStack { float width[4], alpha[4]; };
+inline SoftStack softStack(const Spec& S) {
+    const float w = S.erase ? S.width + S.eraserBleed : S.width;
+    const float h = std::min(1.f, std::max(0.f, S.hardness));
+    const float core = w * (0.4f + 0.6f * h), span = w - core;
+    return {{w, core + span * 0.66f, core + span * 0.33f, core}, {0.14f, 0.2f, 0.3f, 1.f}};
+}
+
 /** Cobertura final do traço (já com grão e antes da opacidade de grupo), recortada a W x H.
  *  Sem [X] em píxeis da folha; com [X] diretamente em píxeis do ecrã (contornos calculados na folha e transformados). */
 inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, const Xform* X = nullptr) {
@@ -220,29 +254,15 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
             break;
         }
         case SOFT_STACK: {
-            const float w = S.erase ? S.width + S.eraserBleed : S.width;
-            const float h = std::min(1.f, std::max(0.f, S.hardness));
-            const float core = w * (0.4f + 0.6f * h), span = w - core;
-            const float widths[4] = {w, core + span * 0.66f, core + span * 0.33f, core};
-            const float alphas[4] = {0.14f, 0.2f, 0.3f, 1.f};
-            for (int i = 0; i < 4; ++i) over(cov, outlineAt(widths[i]), alphas[i]);
+            const SoftStack k = softStack(S);
+            for (int i = 0; i < 4; ++i) over(cov, outlineAt(k.width[i]), k.alpha[i]);
             break;
         }
-        case DABS_SOFT: {
-            const std::vector<float> d = brush::dabs(xy, width, S.dabTaper, S.spacing);
-            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H, width);
-            grainInside = true;
-            break;
-        }
-        case DABS_BRISTLE: {
-            const std::vector<float> d = brush::dabs(xy, width, 0.f, 0.06f);
-            cov = fromDabs(d, 1, 0.5f, 0.7f, S.bristle, S.variant, S.grain, tex, W, H, width);
-            grainInside = true;
-            break;
-        }
+        case DABS_SOFT:
+        case DABS_BRISTLE:
         case DABS_PEN: {
-            const std::vector<float> d = brush::penDabs(xy, width, S.penSpacing, S.penFade, 0.25f, S.penJitter, S.seed);
-            cov = fromDabs(d, 0, S.hardness, S.flow, 0.f, 0, S.grain, tex, W, H, width);
+            const DabRecipe r = dabRecipe(S, xy, width);
+            cov = fromDabs(r.dabs, r.kind, r.hardness, r.flow, r.bristle, r.variant, S.grain, tex, W, H, width);
             grainInside = true;
             break;
         }

@@ -3,7 +3,8 @@
 // e onion skin), recorta à folha e põe a interface por cima.
 //  - Traços lisos: só vértices e matriz (o zoom não recalcula nada); cada amostra pinta-se uma só vez.
 //  - Baldes: a grelha do preenchimento vai uma vez para a GPU e cada píxel faz lá a mesma conta da CPU.
-//  - Pincéis com textura e imagens: a cobertura calcula-se como na CPU e vai para a GPU numa textura.
+//  - Pincéis com textura (lápis, óleo, aerógrafo, carvão): os toques e o papel pintam-se na GPU (studio_gldabs.hpp).
+//  - Carimbos procedurais, borracha de cerdas e imagens: calculam-se como na CPU e vão para a GPU numa textura.
 //  - Traço em curso: a textura do desenho mais o traço, exatamente como ao levantar o dedo.
 // Não depende do Android nem do EGL: recebe um contexto já ativo (testa-se no computador).
 #pragma once
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "studio_app.hpp"
+#include "studio_gldabs.hpp"
 #include "studio_glstroke.hpp"
 #include "studio_pool.hpp"
 
@@ -29,7 +31,8 @@ struct Msaa {
 
 /** O que se pintou na última imagem (para o medidor). */
 struct Stats {
-    int flat = 0, textured = 0, fills = 0;  // traços lisos, itens calculados na CPU, baldes
+    int flat = 0, textured = 0, fills = 0, cpu = 0;  // traços lisos, pincéis com textura, baldes, itens calculados na CPU
+    int rounds = 0;                                  // vezes que se abriu o alvo com várias amostras
 };
 
 class Renderer {
@@ -84,7 +87,7 @@ public:
             "  }\n"
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(vs, fill);
-        if (!quad_ || !fill_ || !strokes_.init()) return false;
+        if (!quad_ || !fill_ || !strokes_.init() || !dabs_.init()) return false;
         fView_ = glGetUniformLocation(fill_, "view");
         fCell_ = glGetUniformLocation(fill_, "cell");
         fColor_ = glGetUniformLocation(fill_, "color");
@@ -132,7 +135,12 @@ public:
         if (w < 1 || h < 1) return;
         resize(w, h);
         stats = Stats{};
-        if (project_ != S.project()) { releaseCels(); project_ = S.project(); }
+        project_ = S.project();
+        if (projectSerial_ != S.projectSerial()) {  // outro projeto: nada do que está guardado serve
+            releaseCels();
+            projectSerial_ = S.projectSerial();
+            liveSerial_ = ~uint64_t{0};
+        }
         ++tick_;
 
         // 1. o que se vê, de baixo para cima (como na composição da CPU)
@@ -206,6 +214,8 @@ public:
     void release() {
         releaseCels();
         strokes_.release();
+        dabs_.papers.release();
+        dabs_.release();
         if (quad_) glDeleteProgram(quad_);
         if (fill_) glDeleteProgram(fill_);
         if (empty_) glDeleteVertexArrays(1, &empty_);
@@ -223,15 +233,32 @@ public:
 private:
     static constexpr size_t kBudget = size_t{120} << 20;  // texturas de desenhos guardadas
 
-    /** Os itens de um desenho (lidos uma vez) e a malha dos traços lisos. */
+    /** O que um item manda para a GPU: as peças da malha (uma; quatro na borda suave) ou os toques. */
+    struct Shape {
+        gl::Stroke part[4];
+        float strength[4] = {1.f, 1.f, 1.f, 1.f};
+        int parts = 0;
+        gl::DabStroke dabs;
+    };
+    /** O mesmo antes de se juntar à malha do desenho (calcula-se em paralelo). */
+    struct Raw {
+        studio::ink::Spine spine[4];
+        float strength[4] = {1.f, 1.f, 1.f, 1.f};
+        int parts = 0;
+        stroke::DabRecipe dabs;
+    };
+
+    /** Os itens de um desenho (lidos uma vez) e a sua geometria. */
     struct Cel {
         GLuint tex = 0;
         std::vector<dpaint::Item> items;
-        std::vector<gl::Stroke> mesh;  // um por item (vazio nos que não são traço liso)
+        std::vector<Shape> mesh;       // um por item (vazio nos que não vão por geometria)
         std::vector<GLuint> grids;     // um por item: a grelha de cada balde (0 = ainda não enviada)
         size_t gridBytes = 0;
         gl::Mesh geo;
         gl::Buffers buf;
+        std::vector<float> dabs;       // os toques de todos os itens
+        gl::DabBuffer dabBuf;
         size_t strokes = 0;  // traços do documento já lidos
         uint32_t rewrite = 0;
         bool loaded = false, anyFill = false;
@@ -240,24 +267,48 @@ private:
         uint64_t used = 0, generation = 0;
     };
 
-    static bool flat(const dpaint::Item& it) {
-        return !it.isImage && it.el.kind == render::Element::INK && stroke::isFlat(it.el.spec);
+    static bool ink(const dpaint::Item& it) { return !it.isImage && it.el.kind == render::Element::INK; }
+    /** Tinta de contorno (lisa, com grão ou de borda suave): vai pela malha. */
+    static bool meshed(const dpaint::Item& it) {
+        return ink(it) && (it.el.spec.kind == stroke::SOLID || it.el.spec.kind == stroke::SOFT_STACK);
     }
+    static bool dabbed(const dpaint::Item& it) { return ink(it) && stroke::isDabs(it.el.spec); }
     /**
      * A malha é uma só para todos os zooms: o zoom muda apenas a matriz e nunca refaz contornos. Amostrada como para 800 %,
      * no zoom máximo (4000 %) a borda afasta-se menos de um píxel da borda exata.
      */
     static constexpr float kMeshScale = 8.f;
-    static ink::Spine spine(const dpaint::Item& it) {
-        if (!flat(it) || it.el.pts.empty()) return {};
+    static Raw prepare(const dpaint::Item& it) {
+        Raw out;
+        if (dabbed(it)) { out.dabs = gl::sheetDabs(it.el.spec, it.el.pts); return out; }
+        if (!meshed(it) || it.el.pts.empty()) return out;
         const stroke::Spec& S = it.el.spec;
         const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
-        std::vector<ink::Sample> in;
-        const ink::Params P = stroke::detail::inkParams(it.el.pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT,
-                                                        kMeshScale, S.pen, in);
-        return ink::spine(in, P);
+        auto add = [&](float width, float strength) {
+            std::vector<studio::ink::Sample> in;
+            const studio::ink::Params P = stroke::detail::inkParams(it.el.pts, width, S.taper, endT, kMeshScale, S.pen, in);
+            out.spine[out.parts] = studio::ink::spine(in, P);
+            out.strength[out.parts++] = strength;
+        };
+        if (S.kind == stroke::SOLID) { add(S.erase ? S.width + S.eraserBleed : S.width, 1.f); return out; }
+        // borda suave: do miolo para fora, cada peça já com a opacidade que as passagens da CPU somam até ela
+        const stroke::SoftStack k = stroke::softStack(S);
+        float sum[4], a = 0.f;
+        for (int i = 0; i < 4; ++i) sum[i] = a += (1.f - a) * k.alpha[i];
+        for (int i = 3; i >= 0; --i) add(k.width[i], sum[i]);
+        return out;
     }
-    static gl::Stroke tessellate(const ink::Spine& sp, gl::Mesh& geo) { return gl::append(geo, sp, 0.12f / kMeshScale); }
+    static Shape join(const Raw& r, Cel& c) {
+        Shape s;
+        s.parts = r.parts;
+        for (int i = 0; i < r.parts; ++i) { s.part[i] = gl::append(c.geo, r.spine[i], 0.12f / kMeshScale); s.strength[i] = r.strength[i]; }
+        if (!r.dabs.dabs.empty()) s.dabs = gl::append(c.dabs, r.dabs);
+        return s;
+    }
+    static void upload(Cel& c) {
+        if (!c.geo.idx.empty()) c.buf.upload(c.geo);
+        if (!c.dabs.empty()) c.dabBuf.upload(c.dabs);
+    }
 
     Cel& cel(app::Session& S, int64_t id) {
         std::unique_ptr<Cel>& slot = cels_[id];
@@ -291,15 +342,15 @@ private:
         c.anyFill = c.anyFill || newFill;
 
         // a malha: toda de novo se o desenho foi relido, senão só os itens novos
-        if (reload) { c.geo.verts.clear(); c.geo.idx.clear(); c.mesh.clear(); }
+        if (reload) { c.geo.verts.clear(); c.geo.idx.clear(); c.dabs.clear(); c.mesh.clear(); }
         if (c.mesh.size() < c.items.size()) {
             const size_t from = c.mesh.size();
             c.mesh.resize(c.items.size());
-            // as linhas centrais calculam-se em paralelo; só a junção à malha é em fila
-            std::vector<ink::Spine> spines(c.items.size() - from);
-            pool::parallelFor(spines.size(), [&](size_t i) { spines[i] = spine(c.items[from + i]); });
-            for (size_t i = from; i < c.items.size(); ++i) c.mesh[i] = tessellate(spines[i - from], c.geo);
-            if (!c.geo.idx.empty()) c.buf.upload(c.geo);
+            // as linhas centrais e os toques calculam-se em paralelo; só a junção é em fila
+            std::vector<Raw> raw(c.items.size() - from);
+            pool::parallelFor(raw.size(), [&](size_t i) { raw[i] = prepare(c.items[from + i]); });
+            for (size_t i = from; i < c.items.size(); ++i) c.mesh[i] = join(raw[i - from], c);
+            upload(c);
         }
 
         if (c.items.empty()) {  // desenho vazio: nem gasta uma textura
@@ -340,29 +391,21 @@ private:
         liveCel_.items.assign(1, it);
         liveCel_.geo.verts.clear();
         liveCel_.geo.idx.clear();
-        liveCel_.mesh.assign(1, tessellate(spine(it), liveCel_.geo));  // a mesma malha de quando ficar no desenho
-        if (!liveCel_.geo.idx.empty()) liveCel_.buf.upload(liveCel_.geo);
-        beginTarget(live_, false, base.tex);
-        items(liveCel_, S.view(), 0, 1, All);
-        endTarget(live_);
+        liveCel_.dabs.clear();
+        liveCel_.mesh.assign(1, join(prepare(it), liveCel_));  // a mesma geometria de quando ficar no desenho
+        upload(liveCel_);
+        paint(liveCel_, live_, false, S.view(), 0, 1, All, 0, base.tex);
         return live_;
     }
 
     enum Group { All, Ink, Fills };
 
-    /** Pinta os itens [from, to) do grupo na textura [target]; [load]: por cima do que lá está; [over]: textura a pôr por cima no fim. */
-    void paint(Cel& c, GLuint target, bool load, const Xform& X, size_t from, size_t to, Group group, GLuint over = 0) {
-        beginTarget(target, load, 0);
-        items(c, X, from, to, group);
-        if (over) {
-            gl::blendFor(canvas::Layer::OVER);
-            const float none[4] = {0, 0, 0, 0};
-            quad(over, 0, 0, 0, 0.f, 1.f, none);
-        }
-        endTarget(target);
-    }
-
-    void items(Cel& c, const Xform& X, size_t from, size_t to, Group group) {
+    /**
+     * Pinta os itens [from, to) do grupo na textura [target]. [load]: por cima do que lá está; [base]: começa com esta textura;
+     * [over]: textura a pôr por cima no fim. Primeiro acumulam-se os toques nas páginas, depois pinta-se tudo pela ordem; se as
+     * páginas não chegam para todos, continua-se noutra volta.
+     */
+    void paint(Cel& c, GLuint target, bool load, const Xform& X, size_t from, size_t to, Group group, GLuint over = 0, GLuint base = 0) {
         std::vector<size_t> pick;
         for (size_t i = from; i < to; ++i) {
             const dpaint::Item& it = c.items[i];
@@ -371,28 +414,78 @@ private:
             if (group == Ink && fill) continue;
             pick.push_back(i);
         }
-        // pincéis com textura e imagens calculam-se na CPU (em paralelo) e enviam-se como textura, pela ordem
+        std::vector<gl::Slot> slots(pick.size());
+        size_t at = 0;
+        do {
+            const size_t end = pages(c, X, pick, at, slots);
+            beginTarget(target, load || at > 0, at > 0 ? 0 : base);
+            ++stats.rounds;
+            items(c, X, pick, at, end, slots);
+            if (over && end == pick.size()) {
+                gl::blendFor(canvas::Layer::OVER);
+                const float none[4] = {0, 0, 0, 0};
+                quad(over, 0, 0, 0, 0.f, 1.f, none);
+            }
+            endTarget(target);
+            at = end;
+        } while (at < pick.size());
+    }
+
+    /** Acumula nas páginas os toques dos itens a partir de [at]; devolve até onde couberam. */
+    size_t pages(const Cel& c, const Xform& X, const std::vector<size_t>& pick, size_t at, std::vector<gl::Slot>& slots) {
+        slots_.clear();
+        std::vector<size_t> on[gl::Slots::kPages];
+        size_t end = at;
+        for (; end < pick.size(); ++end) {
+            const gl::DabStroke& d = c.mesh[pick[end]].dabs;
+            const gl::Box box = gl::screenBox(d, X, w_, h_);
+            if (box.empty()) continue;  // não é de toques, ou está fora do ecrã
+            if (!slots_.place(box, &slots[end])) break;
+            on[slots[end].page].push_back(end);
+        }
+        for (int p = 0; p < gl::Slots::kPages; ++p) {
+            if (on[p].empty() || !dabs_.beginPage(p)) continue;
+            for (size_t k : on[p]) dabs_.cover(c.dabBuf, c.mesh[pick[k]].dabs, slots[k], X);
+        }
+        return end;
+    }
+
+    void items(Cel& c, const Xform& X, const std::vector<size_t>& pick, size_t from, size_t to, const std::vector<gl::Slot>& slots) {
+        // carimbos, borracha de cerdas e imagens calculam-se na CPU (em paralelo) e enviam-se como textura, pela ordem
         constexpr size_t kBatch = 32;
-        for (size_t at = 0; at < pick.size(); at += kBatch) {
-            const size_t n = std::min(kBatch, pick.size() - at);
+        for (size_t at = from; at < to; at += kBatch) {
+            const size_t n = std::min(kBatch, to - at);
             std::vector<Pixels> ready(n);
             pool::parallelFor(n, [&](size_t k) {
                 const dpaint::Item& it = c.items[pick[at + k]];
-                if (!flat(it) && !gridFill(it)) ready[k] = rasterize(it, X);
+                if (!meshed(it) && !dabbed(it) && !gridFill(it)) ready[k] = rasterize(it, X);
             });
             for (size_t k = 0; k < n; ++k) {
                 const size_t i = pick[at + k];
                 const dpaint::Item& it = c.items[i];
-                if (flat(it)) {
+                if (meshed(it)) {
                     const stroke::Spec& S = it.el.spec;
-                    strokes_.draw(c.buf, c.mesh[i], X, w_, h_, S.rgb, S.alpha, dpaint::inkOp(S));
-                    ++stats.flat;
+                    gl::Paper paper;
+                    paper.grain = gl::grainOf(S);
+                    if (paper.grain > 0.f) {
+                        paper.tex = dabs_.papers.raw(S.grainKind);
+                        paper.samples = gl::grainSamples(X.scale);
+                        paper.fine[0] = gl::grainDetail(X.scale, 1.5f, 5.f);
+                        paper.fine[1] = gl::grainDetail(X.scale, 6.f, 20.f);
+                    }
+                    const Shape& m = c.mesh[i];
+                    for (int j = 0; j < m.parts; ++j)
+                        strokes_.draw(c.buf, m.part[j], X, w_, h_, S.rgb, S.alpha * m.strength[j], dpaint::inkOp(S), paper, j > 0);
+                    ++(paper.tex || m.parts > 1 ? stats.textured : stats.flat);
+                } else if (dabbed(it)) {
+                    dabs_.ink(slots[at + k], it.el.spec, X, dpaint::inkOp(it.el.spec));
+                    ++stats.textured;
                 } else if (gridFill(it)) {
                     fillItem(c, i, X);
                     ++stats.fills;
                 } else {
-                    upload(ready[k]);
-                    ++stats.textured;
+                    send(ready[k]);
+                    ++stats.cpu;
                 }
             }
         }
@@ -479,7 +572,7 @@ private:
         return out;
     }
 
-    void upload(const Pixels& p) {
+    void send(const Pixels& p) {
         if (p.w <= 0 || p.h <= 0 || p.data.empty()) return;
         GLuint t = 0;
         glGenTextures(1, &t);
@@ -555,6 +648,7 @@ private:
     }
 
     void releaseTargets() {
+        dabs_.releasePages();
         if (stencil_) glDeleteRenderbuffers(1, &stencil_);
         if (color_) glDeleteRenderbuffers(1, &color_);
         if (live_) glDeleteTextures(1, &live_);
@@ -569,6 +663,7 @@ private:
         releaseCels();
         releaseTargets();
         w_ = w; h_ = h;
+        dabs_.resize(w, h);
         glBindFramebuffer(GL_FRAMEBUFFER, msFbo_);
         glGenRenderbuffers(1, &stencil_);
         glBindRenderbuffer(GL_RENDERBUFFER, stencil_);
@@ -588,12 +683,14 @@ private:
         dropGrids(c);
         if (c.tex) glDeleteTextures(1, &c.tex);
         c.buf.release();
+        c.dabBuf.release();
         c.tex = 0;
     }
     void releaseCels() {
         for (auto& kv : cels_) drop(*kv.second);
         cels_.clear();
         liveCel_.buf.release();
+        liveCel_.dabBuf.release();
     }
     /** Acima do orçamento saem os desenhos usados há mais tempo (nunca os do ecrã atual). */
     void trim() {
@@ -637,10 +734,41 @@ private:
         b.release();
         glDeleteTextures(1, &tex);
         auto a = [&](int x, int y) { return static_cast<int>(px[static_cast<size_t>(y * 64 + x) * 4 + 3]); };
-        const bool ok = a(32, 32) == 255 && a(16, 16) == 255 && a(48, 48) == 255 && a(2, 2) == 0 && a(48, 16) == 0 &&
+        bool ok = a(32, 32) == 255 && a(16, 16) == 255 && a(48, 48) == 255 && a(2, 2) == 0 && a(48, 16) == 0 &&
                         a(8, 16) > 60 && a(8, 16) < 196;
+        ok = ok && dabTest();
         releaseTargets();
         return ok && !failed();
+    }
+
+    /** Dois toques de meia força no mesmo sítio: a página tem de os acumular (0,5 + 0,5 * 0,5) e só no canal deles. */
+    bool dabTest() {
+        stroke::DabRecipe r;
+        r.dabs = {32.f, 32.f, 32.f, 0.f, 1.f, 32.f, 32.f, 32.f, 0.f, 1.f};
+        r.flow = 0.5f;
+        std::vector<float> all;
+        const gl::DabStroke s = gl::append(all, r);
+        gl::DabBuffer b;
+        b.upload(all);
+        gl::Slot at;
+        at.page = 0; at.channel = 1; at.box = {0, 0, 64, 64};
+        uint8_t px[4] = {0, 0, 0, 0};
+        const bool ok = dabs_.beginPage(0);
+        if (ok) {
+            dabs_.cover(b, s, at, Xform{});
+            const GLuint tex = makeTexture(64, 64);
+            stroke::Spec S;
+            S.kind = stroke::DABS_SOFT;
+            beginTarget(tex, false, 0);
+            dabs_.ink(at, S, Xform{}, canvas::Layer::OVER);
+            endTarget(tex);
+            glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+            glReadPixels(32, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            glDeleteTextures(1, &tex);
+        }
+        b.release();
+        return ok && std::abs(px[3] - 191) <= 3;
     }
 
     Msaa ext_;
@@ -649,10 +777,12 @@ private:
     GLint fView_ = -1, fCell_ = -1, fColor_ = -1, fN_ = -1, maxTexture_ = 0;
     GLint uMode_ = -1, uOrigin_ = -1, uFlip_ = -1, uOpacity_ = -1, uColor_ = -1, uView_ = -1, uSheet_ = -1, uRot_ = -1;
     gl::Strokes strokes_;
+    gl::Dabs dabs_;
+    gl::Slots slots_;
     std::map<int64_t, std::unique_ptr<Cel>> cels_;
     Cel liveCel_;
     pstore::Project* project_ = nullptr;
-    uint64_t tick_ = 0, generation_ = 0, liveSerial_ = ~uint64_t{0}, liveBase_ = 0;
+    uint64_t projectSerial_ = 0, tick_ = 0, generation_ = 0, liveSerial_ = ~uint64_t{0}, liveBase_ = 0;
 };
 
 }  // namespace studio::gpu

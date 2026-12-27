@@ -1,0 +1,378 @@
+// Pincéis com textura na GPU: lápis, óleo, aerógrafo, aguarela (toques redondos ou de cerdas), com o grão do papel.
+//
+// Um traço destes são centenas de toques que se acumulam. Cada toque é um quadrado que a GPU pinta numa página de cobertura do
+// tamanho do ecrã (a' = a + (1 - a) * toque, a conta de studio_dabs.hpp); no fim a cobertura passa uma só vez pelos dentes do
+// papel e entra no desenho com a cor do traço.
+//  - Os toques calculam-se uma vez, nas unidades da folha: o zoom muda só a matriz, nunca o sítio nem o número de toques.
+//  - O papel está preso à folha. A altura do papel interpola-se antes do corte, por isso ampliar mostra grão nítido, não quadrados.
+//    Ao aproximar juntam-se fibras mais finas às mesmas manchas (como num papel visto de perto); a 100 % é o papel da CPU.
+//  - Uma página guarda três traços (um por canal, 10 bits) e traços que não se tocam no ecrã partilham o canal.
+// As páginas pintam-se antes do alvo com várias amostras: a GPU do telemóvel não o larga a meio para voltar a ele.
+#pragma once
+#include <GLES3/gl3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+#include "studio_dabs.hpp"
+#include "studio_glstroke.hpp"
+#include "studio_grain.hpp"
+#include "studio_stroke.hpp"
+
+namespace studio::gl {
+
+/** Um traço de toques pronto a desenhar: os seus toques na lista e a caixa que ocupa, na folha. */
+struct DabStroke {
+    int first = 0, count = 0;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    int kind = 0, variant = 0;
+    float hardness = 1.f, flow = 1.f, bristle = 0.f;
+};
+
+/** Os toques de um traço, nas unidades da folha. */
+inline stroke::DabRecipe sheetDabs(const stroke::Spec& S, const std::vector<stroke::Pt>& pts) {
+    if (!stroke::isDabs(S)) return {};
+    std::vector<brush::P2> xy(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
+    return stroke::dabRecipe(S, xy, S.width);
+}
+
+/** Junta os toques à lista [all] (dabs::kStride valores por toque). */
+inline DabStroke append(std::vector<float>& all, const stroke::DabRecipe& r) {
+    DabStroke s;
+    s.first = static_cast<int>(all.size() / dabs::kStride);
+    s.kind = r.kind;
+    s.variant = r.variant;
+    s.hardness = std::min(1.f, std::max(0.f, std::round(r.hardness * 20.f) / 20.f));  // os mesmos degraus da CPU
+    s.bristle = std::min(1.f, std::max(0.f, std::round(r.bristle * 20.f) / 20.f));
+    s.flow = r.flow;
+    s.x0 = s.y0 = 1e30f;
+    s.x1 = s.y1 = -1e30f;
+    for (size_t i = 0; i + dabs::kStride <= r.dabs.size(); i += dabs::kStride) {
+        const float* d = &r.dabs[i];
+        if (!std::isfinite(d[0]) || !std::isfinite(d[1]) || !std::isfinite(d[2]) || d[2] <= 0.f) continue;
+        all.insert(all.end(), d, d + dabs::kStride);
+        const float h = d[2] * 0.5f;
+        s.x0 = std::min(s.x0, d[0] - h); s.x1 = std::max(s.x1, d[0] + h);
+        s.y0 = std::min(s.y0, d[1] - h); s.y1 = std::max(s.y1, d[1] + h);
+        ++s.count;
+    }
+    return s;
+}
+
+/** Os toques de um desenho na memória da GPU. */
+struct DabBuffer {
+    GLuint vao = 0, vbo = 0;
+    void upload(const std::vector<float>& all) {
+        if (!vao) { glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); }
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(all.size() * sizeof(float)), all.data(), GL_STATIC_DRAW);
+    }
+    void release() {
+        if (!vao) return;
+        glDeleteVertexArrays(1, &vao);
+        glDeleteBuffers(1, &vbo);
+        vao = vbo = 0;
+    }
+};
+
+/** Retângulo do ecrã, em píxeis: [x0, x1) x [y0, y1). */
+struct Box {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool empty() const { return x1 <= x0 || y1 <= y0; }
+    bool touches(const Box& o) const { return x0 < o.x1 && o.x0 < x1 && y0 < o.y1 && o.y0 < y1; }
+};
+
+inline Box screenBox(const DabStroke& s, const Xform& X, int w, int h) {
+    if (s.count <= 0) return {};
+    float lx = 1e30f, ly = 1e30f, hx = -1e30f, hy = -1e30f;
+    for (int i = 0; i < 4; ++i) {
+        float x, y;
+        X.apply(i & 1 ? s.x1 : s.x0, i & 2 ? s.y1 : s.y0, &x, &y);
+        lx = std::min(lx, x); hx = std::max(hx, x);
+        ly = std::min(ly, y); hy = std::max(hy, y);
+    }
+    // limita antes de passar a inteiros: com muito zoom os valores são enormes
+    const float W = static_cast<float>(w), H = static_cast<float>(h);
+    auto in = [](float v, float hi) { return static_cast<int>(std::min(hi, std::max(0.f, v))); };
+    return {in(std::floor(lx) - 1.f, W), in(std::floor(ly) - 1.f, H), in(std::ceil(hx) + 1.f, W), in(std::ceil(hy) + 1.f, H)};
+}
+
+/** Lugar de um traço nas páginas de cobertura. */
+struct Slot {
+    int page = -1, channel = 0;
+    Box box;
+};
+
+/** Reparte os traços pelos canais das páginas (só contas, sem GL). */
+class Slots {
+public:
+    static constexpr int kPages = 4, kChannels = 3;
+    void clear() {
+        for (auto& u : used_) u.clear();
+    }
+    /** false = não há canal livre: pinta-se o que já está e recomeça-se. */
+    bool place(const Box& b, Slot* out) {
+        for (int i = 0; i < kPages * kChannels; ++i) {
+            bool ok = true;
+            for (const Box& o : used_[i]) if (o.touches(b)) { ok = false; break; }
+            if (!ok) continue;
+            used_[i].push_back(b);
+            *out = {i / kChannels, i % kChannels, b};
+            return true;
+        }
+        return false;
+    }
+
+private:
+    std::vector<Box> used_[kPages * kChannels];
+};
+
+/** As texturas do papel: a altura crua e os "dentes" equalizados, uma vez por tipo de grão. */
+class Papers {
+public:
+    GLuint raw(int kind) {
+        kind = clampKind(kind);
+        if (!raw_[kind]) raw_[kind] = make(grain::texture(kind));
+        return raw_[kind];
+    }
+    GLuint tooth(int kind) {
+        kind = clampKind(kind);
+        if (!tooth_[kind]) tooth_[kind] = make(dabs::detail::tooth(grain::texture(kind).data()));
+        return tooth_[kind];
+    }
+    void release() {
+        for (GLuint* t : {raw_, tooth_})
+            for (int i = 0; i < grain::kKinds; ++i)
+                if (t[i]) { glDeleteTextures(1, &t[i]); t[i] = 0; }
+    }
+
+private:
+    static int clampKind(int k) { return std::min(grain::kKinds - 1, std::max(0, k)); }
+    static GLuint make(const std::vector<float>& v) {
+        std::vector<uint8_t> px(v.size());
+        for (size_t i = 0; i < v.size(); ++i) px[i] = static_cast<uint8_t>(std::lround(std::min(1.f, std::max(0.f, v[i])) * 255.f));
+        GLuint t = 0;
+        glGenTextures(1, &t);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, grain::kSize, grain::kSize, 0, GL_RED, GL_UNSIGNED_BYTE, px.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        for (GLenum p : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, p, GL_LINEAR);
+        for (GLenum p : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glTexParameteri(GL_TEXTURE_2D, p, GL_REPEAT);
+        glActiveTexture(GL_TEXTURE0);
+        return t;
+    }
+    GLuint raw_[grain::kKinds] = {}, tooth_[grain::kKinds] = {};
+};
+
+/** Força do grão, nos degraus da CPU. */
+inline float grainOf(const stroke::Spec& S) { return std::round(std::min(1.f, std::max(0.f, S.grain)) * 20.f) / 20.f; }
+/** Ao afastar, um píxel cobre vários pontos do papel: amostra-se n x n para o grão não cintilar. */
+inline int grainSamples(float scale) { return scale >= 0.999f ? 1 : std::min(4, static_cast<int>(std::ceil(1.f / std::max(scale, 0.01f)))); }
+
+/** Quanto pesa uma camada de fibras finas: nada até [from] de zoom, tudo a partir de [full]. */
+inline float grainDetail(float scale, float from, float full) { return 0.55f * dabs::detail::smooth((scale - from) / (full - from)); }
+
+class Dabs {
+public:
+    bool init() {
+        // um toque: quadrado virado com o toque, meio píxel maior do que ele
+        const char* vs =
+            "#version 300 es\nprecision highp float;\n"
+            "layout(location=0) in vec3 dab; layout(location=1) in vec2 turn;\n"
+            "uniform vec4 m; uniform vec2 o, size; uniform float scale, angle;\n"
+            "out vec2 at; flat out float r, alpha;\n"
+            "void main(){\n"
+            "  r = dab.z * 0.5 * scale; alpha = clamp(turn.y, 0.0, 1.0);\n"
+            "  vec2 k = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;\n"
+            "  at = k * (r + 0.5);\n"
+            "  float a = turn.x + angle, c = cos(a), s = sin(a);\n"
+            "  vec2 q = vec2(m.x*dab.x + m.z*dab.y, m.y*dab.x + m.w*dab.y) + o + vec2(c*at.x - s*at.y, s*at.x + c*at.y);\n"
+            "  if (r < 0.05) q = vec2(-10.0) * size;\n"
+            "  gl_Position = vec4(q / size * 2.0 - 1.0, 0.0, 1.0); }";
+        const char* fs =
+            "#version 300 es\nprecision highp float;\n"
+            "in vec2 at; flat in float r, alpha;\n"
+            "uniform sampler2D strands; uniform vec4 channel; uniform float hard, flow, bristle, row; uniform int kind;\n"
+            "out vec4 c;\n"
+            "float soft(float x){ x = clamp(x, 0.0, 1.0); return x*x*(3.0 - 2.0*x); }\n"
+            "void main(){\n"
+            "  float d = length(at), u = d / r, a = 0.0;\n"
+            "  if (kind == 1) {\n"
+            "    float v = clamp(at.y / (2.0*r) * 64.0 + 31.5, 0.0, 62.999);\n"
+            "    float s = texture(strands, vec2((v + 0.5) / 64.0, row)).r;\n"
+            "    if (u < 1.0) a = flow * soft((1.0 - u) / 0.3) * (1.0 - bristle * (1.0 - s));\n"
+            "  } else {\n"
+            "    float mask = u >= 1.0 ? 0.0 : u <= hard ? 1.0 : soft((1.0 - u) / (1.0 - hard));\n"
+            "    a = flow * alpha * mask * clamp(r - d + 0.5, 0.0, 1.0);\n"
+            "  }\n"
+            "  c = channel * a; }";
+        // a cobertura acumulada, cortada pelos dentes do papel (dabs::detail::deposit), com a cor do traço
+        const char* full =
+            "#version 300 es\nvoid main(){ vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+            "  gl_Position = vec4(p*2.0-1.0, 0.0, 1.0); }";
+        const char* ink =
+            "#version 300 es\nprecision highp float; precision highp int;\n"
+            "uniform highp sampler2D page; uniform sampler2D tooth; uniform vec4 channel, color, inv; uniform vec2 o; uniform vec2 fine; uniform float grain; uniform int n;\n"
+            "out vec4 c;\n"
+            "float soft(float x){ x = clamp(x, 0.0, 1.0); return x*x*(3.0 - 2.0*x); }\n"
+            "void main(){\n"
+            "  float a = dot(texelFetch(page, ivec2(gl_FragCoord.xy), 0), channel);\n"
+            "  if (a <= 0.0) discard;\n"
+            "  if (grain > 0.0) {\n"
+            "    float sum = 0.0, cut = grain * (0.2 + 0.8*(1.0 - a));\n"
+            "    for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {\n"
+            "      vec2 d = floor(gl_FragCoord.xy) + (vec2(i, j) + 0.5) / float(n) - o;\n"
+            "      vec2 s = vec2(inv.x*d.x + inv.z*d.y, inv.y*d.x + inv.w*d.y);\n"
+            "      float t = 1.0 - texture(tooth, s / 256.0).r;\n"
+            "      if (fine.x > 0.0) t += fine.x * (0.5 - texture(tooth, s * 4.37 / 256.0 + 0.31).r);\n"
+            "      if (fine.y > 0.0) t += fine.y * (0.5 - texture(tooth, s * 17.3 / 256.0 + 0.67).r);\n"
+            "      sum += min(1.0, (0.35 + 0.65*a) * soft((0.8*a + t - 0.45 - 0.55*cut) / 0.45));\n"
+            "    }\n"
+            "    a = sum / float(n * n);\n"
+            "  }\n"
+            "  c = color * a; }";
+        dab_ = link(vs, fs);
+        ink_ = link(full, ink);
+        if (!dab_ || !ink_) return false;
+        auto D = [&](const char* n) { return glGetUniformLocation(dab_, n); };
+        auto I = [&](const char* n) { return glGetUniformLocation(ink_, n); };
+        dM_ = D("m"); dO_ = D("o"); dSize_ = D("size"); dScale_ = D("scale"); dAngle_ = D("angle"); dChannel_ = D("channel");
+        dHard_ = D("hard"); dFlow_ = D("flow"); dBristle_ = D("bristle"); dRow_ = D("row"); dKind_ = D("kind");
+        iChannel_ = I("channel"); iColor_ = I("color"); iInv_ = I("inv"); iO_ = I("o"); iGrain_ = I("grain"); iN_ = I("n"); iFine_ = I("fine");
+        glUseProgram(ink_);
+        glUniform1i(I("page"), 0);
+        glUniform1i(I("tooth"), 1);
+        glGenVertexArrays(1, &empty_);
+        glGenFramebuffers(1, &fbo_);
+        // as seis disposições de cerdas, uma por linha
+        std::vector<uint8_t> px;
+        for (int v = 0; v < kVariants; ++v)
+            for (float s : dabs::detail::strands(v, 1.f)) px.push_back(static_cast<uint8_t>(std::lround(std::min(1.f, std::max(0.f, s)) * 255.f)));
+        glGenTextures(1, &strands_);
+        glBindTexture(GL_TEXTURE_2D, strands_);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 64, kVariants, 0, GL_RED, GL_UNSIGNED_BYTE, px.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        for (GLenum p : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, p, GL_LINEAR);
+        for (GLenum p : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glTexParameteri(GL_TEXTURE_2D, p, GL_CLAMP_TO_EDGE);
+        return true;
+    }
+
+    /** O ecrã mudou de tamanho (as páginas criam-se quando fizerem falta). */
+    void resize(int w, int h) {
+        releasePages();
+        w_ = w; h_ = h;
+    }
+    void releasePages() {
+        for (GLuint& t : pages_) if (t) { glDeleteTextures(1, &t); t = 0; }
+    }
+    void release() {
+        releasePages();
+        if (dab_) glDeleteProgram(dab_);
+        if (ink_) glDeleteProgram(ink_);
+        if (empty_) glDeleteVertexArrays(1, &empty_);
+        if (fbo_) glDeleteFramebuffers(1, &fbo_);
+        if (strands_) glDeleteTextures(1, &strands_);
+        dab_ = ink_ = empty_ = fbo_ = strands_ = 0;
+    }
+
+    /** Começa a pintar a página [i], vazia. false = esta GPU não aceita o formato. */
+    bool beginPage(int i) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+        const bool fresh = !pages_[i];
+        if (fresh) {
+            glGenTextures(1, &pages_[i]);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, pages_[i]);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGB10_A2, w_, h_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        }
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pages_[i], 0);
+        if (fresh && glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+        glViewport(0, 0, w_, h_);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0.f, 0.f, 0.f, 0.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);  // a' = a + (1 - a) * toque, canal a canal
+        return true;
+    }
+
+    /** Acumula os toques de um traço no seu canal da página atual. */
+    void cover(const DabBuffer& b, const DabStroke& s, const Slot& at, const Xform& X) {
+        const float c = std::cos(X.angle) * X.scale, n = std::sin(X.angle) * X.scale;
+        glUseProgram(dab_);
+        glBindVertexArray(b.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, b.vbo);
+        const GLsizei stride = dabs::kStride * sizeof(float);
+        const size_t from = static_cast<size_t>(s.first) * stride;
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(from));
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(from + 3 * sizeof(float)));
+        for (GLuint a : {0u, 1u}) { glEnableVertexAttribArray(a); glVertexAttribDivisor(a, 1); }
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, strands_);
+        glUniform4f(dM_, c, n, -n, c);
+        glUniform2f(dO_, X.ox, X.oy);
+        glUniform2f(dSize_, static_cast<float>(w_), static_cast<float>(h_));
+        glUniform1f(dScale_, X.scale);
+        glUniform1f(dAngle_, X.angle);
+        glUniform4f(dChannel_, at.channel == 0, at.channel == 1, at.channel == 2, 0.f);
+        glUniform1f(dHard_, s.hardness);
+        glUniform1f(dFlow_, s.flow);
+        glUniform1f(dBristle_, s.bristle);
+        glUniform1f(dRow_, (static_cast<float>(s.variant % kVariants) + 0.5f) / kVariants);
+        glUniform1i(dKind_, s.kind);
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, s.count);
+        glBindVertexArray(0);
+    }
+
+    /** Põe no alvo atual a cobertura já acumulada, com o papel e a cor do traço. */
+    void ink(const Slot& at, const stroke::Spec& S, const Xform& X, canvas::Layer::Op op) {
+        if (at.page < 0 || S.alpha <= 0.f) return;
+        const float g = grainOf(S), c = std::cos(X.angle) / X.scale, n = std::sin(X.angle) / X.scale, a = S.alpha / 255.f;
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(at.box.x0, at.box.y0, at.box.x1 - at.box.x0, at.box.y1 - at.box.y0);
+        blendFor(op);
+        if (g > 0.f) {
+            const GLuint t = papers.tooth(S.grainKind);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, t);
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, pages_[at.page]);
+        glUseProgram(ink_);
+        glBindVertexArray(empty_);
+        glUniform4f(iChannel_, at.channel == 0, at.channel == 1, at.channel == 2, 0.f);
+        glUniform4f(iColor_, S.rgb[0] * a, S.rgb[1] * a, S.rgb[2] * a, S.alpha);
+        glUniform4f(iInv_, c, -n, n, c);
+        glUniform2f(iO_, X.ox, X.oy);
+        glUniform1f(iGrain_, g);
+        glUniform1i(iN_, grainSamples(X.scale));
+        glUniform2f(iFine_, grainDetail(X.scale, 1.5f, 5.f), grainDetail(X.scale, 6.f, 20.f));
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glDisable(GL_SCISSOR_TEST);
+    }
+
+    Papers papers;
+
+private:
+    static constexpr int kVariants = 6;
+    GLuint dab_ = 0, ink_ = 0, empty_ = 0, fbo_ = 0, strands_ = 0, pages_[Slots::kPages] = {};
+    int w_ = 0, h_ = 0;
+    GLint dM_ = -1, dO_ = -1, dSize_ = -1, dScale_ = -1, dAngle_ = -1, dChannel_ = -1, dHard_ = -1, dFlow_ = -1, dBristle_ = -1, dRow_ = -1,
+          dKind_ = -1;
+    GLint iChannel_ = -1, iColor_ = -1, iInv_ = -1, iO_ = -1, iGrain_ = -1, iN_ = -1, iFine_ = -1;
+};
+
+}  // namespace studio::gl

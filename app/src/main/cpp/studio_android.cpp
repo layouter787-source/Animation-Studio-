@@ -248,7 +248,8 @@ void reportZoom(State& s) {
     if (s.gpu) {
         const gpu::Stats& n = s.gpu->stats;
         what = "GPU " + std::to_string(s.gpu->samples()) + "x · " + std::to_string(n.flat) + " lisos, " +
-               std::to_string(n.textured) + " pincel, " + std::to_string(n.fills) + " balde";
+               std::to_string(n.textured) + " pincel, " + std::to_string(n.fills) + " balde" +
+               (n.cpu ? ", " + std::to_string(n.cpu) + " na CPU" : "");
     }
     const std::string line = s.meter.finish(what);
     s.meterFrames = 0;

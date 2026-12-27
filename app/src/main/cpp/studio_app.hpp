@@ -122,6 +122,8 @@ public:
     int sheetH() const { return H_; }
     int fps() const { return fps_; }
     pstore::Project* project() { return P_.get(); }
+    /** Um número por projeto aberto: o endereço de [project] pode repetir-se depois de fechar um e abrir outro. */
+    uint64_t projectSerial() const { return projectSerial_; }
     dedit::Editor* editor() { return ed_.get(); }
 
     // ---------- vista ----------
@@ -402,6 +404,8 @@ private:
     void touched() { dirty_ = true; ++revision_; }
 
     void start(int w, int h, int fps) {
+        static uint64_t opened = 0;
+        projectSerial_ = ++opened;
         W_ = w; H_ = h; fps_ = std::max(1, fps);
         rend_ = std::make_unique<dpaint::DocRenderer>(P_.get(), W_, H_);
         wire();
@@ -793,7 +797,7 @@ private:
 
     bool gpu_ = false, liveOn_ = false;
     dpaint::Item live_;
-    uint64_t liveSerial_ = 0, revision_ = 0, paintedRevision_ = 0, paintedOnion_ = 0;
+    uint64_t projectSerial_ = 0, liveSerial_ = 0, revision_ = 0, paintedRevision_ = 0, paintedOnion_ = 0;
     int paintedFrame_ = -1;
     std::map<int64_t, uint32_t> rewrites_;
 

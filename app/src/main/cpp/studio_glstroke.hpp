@@ -75,6 +75,14 @@ struct Buffers {
     }
 };
 
+/** O papel de um traço com grão: textura (0 = traço liso), força e amostras por píxel (n x n). */
+struct Paper {
+    GLuint tex = 0;
+    float grain = 0.f;
+    int samples = 1;
+    float fine[2] = {0.f, 0.f};  // fibras finas que aparecem ao aproximar
+};
+
 class Strokes {
 public:
     bool init() {
@@ -89,43 +97,86 @@ public:
         o_ = glGetUniformLocation(prog_, "o");
         size_ = glGetUniformLocation(prog_, "size");
         color_ = glGetUniformLocation(prog_, "color");
+        // o mesmo traço com o grão do papel, preso à folha (a cobertura vezes 1 - g * papel, como na CPU)
+        const char* gvs =
+            "#version 300 es\nprecision highp float;\nlayout(location=0) in vec2 p; uniform vec4 m; uniform vec2 o, size; out vec2 at;\n"
+            "void main(){ at = p; vec2 q = vec2(m.x*p.x + m.z*p.y, m.y*p.x + m.w*p.y) + o;\n"
+            "  gl_Position = vec4(q.x/size.x*2.0-1.0, q.y/size.y*2.0-1.0, 0.0, 1.0); }";
+        const char* gfs =
+            "#version 300 es\nprecision highp float; precision highp int;\n"
+            "in vec2 at; uniform sampler2D paper; uniform vec4 color, inv; uniform vec2 fine; uniform float grain; uniform int n; out vec4 c;\n"
+            "void main(){ float sum = 0.0;\n"
+            "  for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {\n"
+            "    vec2 d = (vec2(i, j) + 0.5) / float(n) - 0.5;\n"
+            "    vec2 s = (at + vec2(inv.x*d.x + inv.z*d.y, inv.y*d.x + inv.w*d.y)) / 256.0;\n"
+            "    float t = texture(paper, s).r;\n"
+            "    if (fine.x > 0.0) t += fine.x * (texture(paper, s*4.37 + 0.31).r - 0.5);\n"
+            "    if (fine.y > 0.0) t += fine.y * (texture(paper, s*17.3 + 0.67).r - 0.5);\n"
+            "    sum += clamp(t, 0.0, 1.0);\n"
+            "  }\n"
+            "  c = color * (1.0 - grain * sum / float(n * n)); }";
+        grainProg_ = link(gvs, gfs);
+        if (!grainProg_) return false;
+        gm_ = glGetUniformLocation(grainProg_, "m");
+        go_ = glGetUniformLocation(grainProg_, "o");
+        gSize_ = glGetUniformLocation(grainProg_, "size");
+        gColor_ = glGetUniformLocation(grainProg_, "color");
+        gInv_ = glGetUniformLocation(grainProg_, "inv");
+        gGrain_ = glGetUniformLocation(grainProg_, "grain");
+        gN_ = glGetUniformLocation(grainProg_, "n");
+        gFine_ = glGetUniformLocation(grainProg_, "fine");
         return true;
     }
     /** O stencil do alvo acabou de ser posto a zero. */
     void newTarget() { mark_ = 0; }
     void release() {
         if (prog_) glDeleteProgram(prog_);
-        prog_ = 0;
+        if (grainProg_) glDeleteProgram(grainProg_);
+        prog_ = grainProg_ = 0;
     }
     /**
      * Pinta um traço no alvo atual (com viewport [w] x [h]); a primeira linha do alvo é a de cima do ecrã.
-     * [rgb] 0..255 e [alpha] 0..1, como na CPU.
+     * [rgb] 0..255 e [alpha] 0..1, como na CPU. [paper]: textura do grão, se o traço o tem. [again]: outra peça do mesmo traço
+     * (não pinta por cima do que as anteriores já pintaram).
      */
-    void draw(const Buffers& b, const Stroke& k, const Xform& X, int w, int h, const uint8_t rgb[3], float alpha, canvas::Layer::Op op) {
+    void draw(const Buffers& b, const Stroke& k, const Xform& X, int w, int h, const uint8_t rgb[3], float alpha, canvas::Layer::Op op,
+              const Paper& paper = Paper{}, bool again = false) {
         if (k.count <= 0 || alpha <= 0.f || offScreen(k, X, w, h)) return;
         const float c = std::cos(X.angle) * X.scale, s = std::sin(X.angle) * X.scale;
-        glUseProgram(prog_);
+        const bool rough = paper.tex != 0;
+        glUseProgram(rough ? grainProg_ : prog_);
         glBindVertexArray(b.vao);
-        glUniform4f(m_, c, s, -s, c);
-        glUniform2f(o_, X.ox, X.oy);
-        glUniform2f(size_, static_cast<float>(w), static_cast<float>(h));
+        glUniform4f(rough ? gm_ : m_, c, s, -s, c);
+        glUniform2f(rough ? go_ : o_, X.ox, X.oy);
+        glUniform2f(rough ? gSize_ : size_, static_cast<float>(w), static_cast<float>(h));
+        if (rough) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, paper.tex);
+            const float k = 1.f / (X.scale * X.scale);
+            glUniform4f(gInv_, c * k, -s * k, s * k, c * k);
+            glUniform1f(gGrain_, paper.grain);
+            glUniform1i(gN_, paper.samples);
+            glUniform2f(gFine_, paper.fine[0], paper.fine[1]);
+        }
         glDisable(GL_CULL_FACE);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
         glEnable(GL_STENCIL_TEST);
         glStencilMask(0xFF);
-        if (mark_ == 255) {
-            glClearStencil(0);
-            glClear(GL_STENCIL_BUFFER_BIT);
-            mark_ = 0;
+        if (!again || mark_ == 0) {
+            if (mark_ == 255) {
+                glClearStencil(0);
+                glClear(GL_STENCIL_BUFFER_BIT);
+                mark_ = 0;
+            }
+            ++mark_;
         }
-        ++mark_;
         // cada traço tem a sua marca: onde já a pôs não volta a pintar (as peças sobrepõem-se sem escurecer)
         glStencilFunc(GL_NOTEQUAL, mark_, 0xFF);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         blendFor(op);
         const float a = alpha / 255.f;
-        glUniform4f(color_, rgb[0] * a, rgb[1] * a, rgb[2] * a, alpha);
+        glUniform4f(rough ? gColor_ : color_, rgb[0] * a, rgb[1] * a, rgb[2] * a, alpha);
         glDrawElements(GL_TRIANGLES, k.count, GL_UNSIGNED_INT, reinterpret_cast<const void*>(static_cast<size_t>(k.first) * sizeof(uint32_t)));
         glDisable(GL_STENCIL_TEST);
         glBindVertexArray(0);
@@ -142,9 +193,10 @@ private:
         }
         return hx < 0.f || hy < 0.f || lx > static_cast<float>(w) || ly > static_cast<float>(h);
     }
-    GLuint prog_ = 0;
+    GLuint prog_ = 0, grainProg_ = 0;
     int mark_ = 0;  // a marca do último traço pintado no alvo atual
     GLint m_ = -1, o_ = -1, size_ = -1, color_ = -1;
+    GLint gm_ = -1, go_ = -1, gSize_ = -1, gColor_ = -1, gInv_ = -1, gGrain_ = -1, gN_ = -1, gFine_ = -1;
 };
 
 }  // namespace studio::gl

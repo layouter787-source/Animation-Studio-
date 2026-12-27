@@ -1,0 +1,183 @@
+// Desenho na GPU comparado com a CPU, com OpenGL ES 3 por programa (Mesa, sem ecrã). Não está na lista do CI (testNativeCpp) porque
+// precisa das bibliotecas: apt-get install libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri. A partir de app/src/main/cpp:
+//   g++ -std=c++17 -O1 -Wall -Wextra -pthread -I. -Itests tests/studio_gpu_test.cpp -lEGL -lGLESv2 -o /tmp/t && EGL_PLATFORM=surfaceless /tmp/t
+#include <EGL/egl.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <unistd.h>
+
+#include "studio_gpu.hpp"
+using namespace studio;
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+
+using Image = std::vector<uint8_t>;
+
+struct Target {
+    GLuint fbo = 0, tex = 0;
+    int w, h;
+    Target(int W, int H) : w(W), h(H) {
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    }
+    Image shot(gpu::Renderer& r, app::Session& s) {
+        r.draw(s, fbo, false);
+        Image px(static_cast<size_t>(w) * h * 4);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        return px;
+    }
+};
+
+struct Diff { double mean = 0; int worst = 0; double far = 0; };
+/** Diferença nos píxeis onde há tinta numa das duas; [far]: fração deles que se afasta mais de 24 níveis. */
+static Diff compare(const Image& a, const Image& b) {
+    Diff d;
+    size_t n = 0, far = 0;
+    for (size_t i = 0; i < a.size(); i += 4) {
+        if (a[i] > 250 && b[i] > 250) continue;
+        const int k = std::abs(a[i] - b[i]);
+        d.mean += k; d.worst = std::max(d.worst, k); far += k > 24; ++n;
+    }
+    if (n) { d.mean /= n; d.far = static_cast<double>(far) / n; }
+    return d;
+}
+
+/** Média de blocos de 6 x 6: o tom, sem o grão fino. */
+static Image tone(const Image& a, int w, int h) {
+    Image o(a.size(), 255);
+    for (int y = 0; y + 6 <= h; y += 6)
+        for (int x = 0; x + 6 <= w; x += 6) {
+            int sum = 0;
+            for (int k = 0; k < 36; ++k) sum += a[(static_cast<size_t>(y + k / 6) * w + x + k % 6) * 4];
+            for (int k = 0; k < 36; ++k) o[(static_cast<size_t>(y + k / 6) * w + x + k % 6) * 4] = static_cast<uint8_t>(sum / 36);
+        }
+    return o;
+}
+
+static void swipe(app::Session& s, float x0, float y0, float x1, float y1, int64_t& t, bool lift = true) {
+    s.pointer(app::Down, 1, x0, y0, 0.7f, t);
+    for (int i = 1; i <= 24; ++i) {
+        t += 8;
+        s.pointer(app::Move, 1, x0 + (x1 - x0) * i / 24, y0 + (y1 - y0) * i / 24 + 14.f * std::sin(i * 0.5f), 0.7f, t);
+    }
+    if (lift) { t += 8; s.pointer(app::Up, 1, x1, y1 + 14.f * std::sin(12.f), 0.7f, t); }
+}
+
+int main() {
+    EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    EGLint n = 0;
+    EGLConfig cfg{};
+    const EGLint want[] = {EGL_RENDERABLE_TYPE, 0x0040, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE};
+    const EGLint es3[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    if (!eglInitialize(dpy, nullptr, nullptr) || !eglChooseConfig(dpy, want, &cfg, 1, &n) || n < 1) { std::printf("sem EGL\n"); return 2; }
+    const EGLContext ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, es3);
+    if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) { std::printf("sem contexto\n"); return 2; }
+
+    constexpr int W = 480, H = 320;
+    gpu::Renderer R;
+    const bool ready = R.init(gpu::Msaa{});
+    CHECK(ready);
+    if (!ready) return 1;
+    std::printf("%s, %dx\n", reinterpret_cast<const char*>(glGetString(GL_RENDERER)), R.samples());
+    Target out(W, H);
+
+    int file = 0;
+    auto open = [&](app::Session& s, bool gpu) {
+        const std::string path = "/tmp/studio_gpu_" + std::to_string(::getpid()) + "_" + std::to_string(file++) + ".anp";
+        CHECK(s.create(path, W, H, 12));
+        s.setGpu(gpu);
+        s.setViewport(W, H);
+        s.setView(Xform{});
+        s.onion = false;
+        s.tool = app::Tool::Pen;
+        ::unlink(path.c_str());
+    };
+
+    // ---- um traço de cada motor: a GPU dá o mesmo que a CPU à escala da folha, e o traço em curso é o que fica ----
+    struct Case { const char* brush; float width, hardness; double mean, far; };
+    const Case cases[] = {
+        {"pencil_hb", 5.f, 1.f, 8, 0.05},  {"pencil_6b", 30.f, 1.f, 6, 0.03}, {"airbrush", 60.f, 0.f, 4, 0.01}, {"oil", 50.f, 1.f, 6, 0.03},
+        {"crayon", 40.f, 1.f, 8, 0.05},    {"pastel", 40.f, 0.5f, 6, 0.03},   {"charcoal", 30.f, 1.f, 5, 0.03}, {"caneta-b", 20.f, 0.4f, 5, 0.03},
+        {"p_foliage", 60.f, 1.f, 3, 0.01},
+    };
+    for (const Case& k : cases) {
+        app::Session g, c;
+        Image shots[2];
+        for (app::Session* s : {&g, &c}) {
+            open(*s, s == &g);
+            s->brush = k.brush; s->width = k.width; s->hardness = k.hardness; s->color = 0xFF000000u;
+            int64_t t = 1000;
+            swipe(*s, 70, 120, 400, 200, t);
+            s->render();
+        }
+        shots[0] = out.shot(R, g);
+        shots[1] = c.screen();
+        // um lápis fino a CPU calcula-o a 1,25x e reduz (sai desfocado): aí compara-se o tom, não cada grão
+        const bool fine = k.width < 24.f && std::string(k.brush).rfind("pencil", 0) == 0;
+        const Diff d = fine ? compare(tone(shots[0], W, H), tone(shots[1], W, H)) : compare(shots[0], shots[1]);
+        std::printf("%-10s média %.1f  pior %d  longe %.1f%%  (pincel %d, liso %d, CPU %d)\n", k.brush, d.mean, d.worst, d.far * 100, R.stats.textured, R.stats.flat, R.stats.cpu);
+        CHECK(d.mean < k.mean && d.far < k.far);
+        CHECK((R.stats.cpu > 0) == (std::string(k.brush) == "p_foliage"));
+
+        // andar com a vista: a mesma imagem, deslocada (o papel vai com a folha)
+        g.setView(Xform{1.f, 0.f, 13.f, -9.f});
+        g.render();
+        const Image moved = out.shot(R, g);
+        int worst = 0;
+        for (int y = 40; y < H - 40; ++y)
+            for (int x = 40; x < W - 40; ++x)
+                worst = std::max(worst, std::abs(shots[0][(static_cast<size_t>(y) * W + x) * 4] - moved[(static_cast<size_t>(y - 9) * W + x + 13) * 4]));
+        if (R.stats.cpu == 0) CHECK(worst <= 2);
+        if (worst > 2) std::printf("   andar com a vista: pior %d\n", worst);
+    }
+    {  // ao vivo = largado, com zoom e rotação (pincel sem ponta final)
+        for (const char* brush : {"airbrush", "oil"}) {
+            app::Session s;
+            open(s, true);
+            s.setView(Xform{2.3f, 0.4f, -60.f, -120.f});
+            s.brush = brush; s.width = 24.f; s.stabilizer = 0.f; s.smoothing = 0.f; s.taper = 0.f;
+            int64_t t = 1000;
+            swipe(s, 90, 100, 380, 210, t, false);
+            s.pointer(app::Move, 1, 380, 210 + 14.f * std::sin(12.f), 0.7f, t += 8);
+            s.render();
+            const Image live = out.shot(R, s);
+            s.pointer(app::Up, 1, 380, 210 + 14.f * std::sin(12.f), 0.7f, t += 8);
+            s.render();
+            const Diff d = compare(live, out.shot(R, s));
+            std::printf("ao vivo/largado %-9s média %.2f  pior %d\n", brush, d.mean, d.worst);
+            CHECK(d.worst <= 2);
+        }
+    }
+    {  // vinte traços uns por cima dos outros (mais do que os canais), com opacidade, tinta lisa e borracha pelo meio
+        app::Session g, c;
+        for (app::Session* s : {&g, &c}) {
+            open(*s, s == &g);
+            int64_t t = 1000;
+            for (int i = 0; i < 20; ++i) {
+                const char* names[4] = {"oil", "airbrush", "caneta-b", "pencil_6b"};
+                s->tool = i % 7 == 6 ? app::Tool::Eraser : app::Tool::Pen;
+                s->brush = names[i % 4]; s->width = 34.f; s->eraserWidth = 26.f; s->hardness = i % 4 == 2 ? 1.f : 0.5f;
+                s->color = (i % 3 == 0 ? 0xC0000000u : 0xFF000000u) | (static_cast<uint32_t>(i * 37 % 256) << 16) | (static_cast<uint32_t>(i * 91 % 256) << 8);
+                swipe(*s, 60.f + i * 3, 60.f + i * 9, 420.f - i * 4, 250.f - i * 8, t);
+                t += 500;
+            }
+            s->render();
+        }
+        const Diff d = compare(out.shot(R, g), c.screen());
+        std::printf("vinte traços: média %.1f  pior %d  longe %.1f%%  voltas %d\n", d.mean, d.worst, d.far * 100, R.stats.rounds);
+        CHECK(d.mean < 8 && d.far < 0.06);
+        CHECK(R.stats.rounds > 1);
+    }
+    CHECK(!gpu::Renderer::failed());
+    R.release();
+    std::printf(fails ? "%d falhas\n" : "studio_gpu_test OK\n", fails);
+    return fails ? 1 : 0;
+}
