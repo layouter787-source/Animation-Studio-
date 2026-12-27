@@ -5,6 +5,7 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include "../studio_meter.hpp"
 #include "../studio_ui.hpp"
 
 using namespace studio;
@@ -246,6 +247,46 @@ int main(int argc, char** argv) {
             wrong += over[i] > al + 1 || over[i + 1] > al + 1 || over[i + 2] > al + 1;
         }
         CHECK(clear > static_cast<size_t>(W) * H / 2 && solid > 1000 && wrong == 0);
+    }
+    // um zoom em que o primeiro dedo caiu num botão: o botão larga-se sem atuar e os dois dedos mexem a vista
+    {
+        const ui::Box b = U.boxOf(S, Btn::Frame, 1, 0);
+        const int frame = S.frame(), length = S.length();
+        const float scale = S.view().scale;
+        int id = 0;
+        float x = 0, y = 0;
+        t += 2000;
+        CHECK(U.touch(S, app::Down, 1, b.x + b.w / 2, b.y + b.h / 2, t));
+        CHECK(!U.touch(S, app::Down, 2, W * 0.5f, H * 0.4f, t + 40));
+        CHECK(U.yieldToCanvas(S, W * 0.5f, H * 0.4f, t + 40, &id, &x, &y));
+        CHECK(id == 1 && std::fabs(x - (b.x + b.w / 2)) < 0.5f && !U.holding());
+        S.beginNavigation(id, x, y, 2, W * 0.5f, H * 0.4f, t + 40);
+        CHECK(S.navigating());
+        S.pointer(app::Move, 2, W * 0.5f + 90, H * 0.4f - 90, 0.5f, t + 80);
+        CHECK(S.view().scale != scale);
+        S.pointer(app::Up, 2, W * 0.5f + 90, H * 0.4f - 90, 0.f, t + 90);
+        S.pointer(app::Up, 1, x, y, 0.f, t + 100);
+        CHECK(!S.navigating() && S.frame() == frame && S.length() == length);  // nem escolheu, nem desfez
+        // tarde demais já não é um zoom
+        t += 2000;
+        CHECK(U.touch(S, app::Down, 1, b.x + b.w / 2, b.y + b.h / 2, t));
+        CHECK(!U.yieldToCanvas(S, W * 0.5f, H * 0.4f, t + 900, &id, &x, &y) && U.holding());
+        U.touch(S, app::Cancel, 1, 0, 0, t + 910);
+    }
+
+    // o medidor do zoom
+    {
+        meter::Zoom m;
+        CHECK(!m.active() && m.finish("x").empty());
+        for (int i = 0; i < 30; ++i) {
+            m.touch(2, 1000 + i * 16);
+            const double at = 1000.0 + i * 20 + (i == 29 ? 30 : 0);  // um quadro atrasado
+            m.frame(at, at + (i == 29 ? 45 : 8), 3.0, i % 8 == 7 ? 4.0 : -1.0);
+        }
+        const std::string line = m.finish("GPU 16x");
+        CHECK(line.find("Zoom ") == 0 && line.find("pior 45 ms") != std::string::npos);
+        CHECK(line.find("CPU 3 ") != std::string::npos && line.find("GPU 4 ms") != std::string::npos && line.find("GPU 16x") != std::string::npos);
+        CHECK(!m.active());
     }
     std::remove(file.c_str());
     std::printf(fails ? "%d falhas\n" : "studio_ui_test OK\n", fails);
