@@ -48,8 +48,9 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   tem de dar a mesma imagem que o caminho comprido (`Renderer::shortcuts = false`): o teste da GPU compara-os em vários zooms.
 - Miniaturas dos frames (`studio_thumbs.hpp`): pintam-se noutro fio; a interface mostra a anterior até a nova estar pronta. Nada que
   cresça com o número de traços pode correr no fio principal depois de um traço.
-- O balde pinta-se na GPU (`studio_gpu.hpp`). Só carimbos antigos, borracha de cerdas e imagens se calculam na CPU a cada
+- O balde pinta-se na GPU (`studio_gpu.hpp`). Só carimbos antigos e borracha de cerdas se calculam na CPU a cada
   mudança de vista.
+- Imagens (`studio_glimage.hpp`): enviam-se uma vez para a placa e o zoom, a rotação e a perspetiva são só a matriz.
 - `studio_gldabs.hpp`: pincéis de toques (lápis, tintas, luz, nuvem, fogo). A cobertura acumula-se num canal de uma página e
   depois recebe papel, cor e tom. As contas são as de `studio_dabs.hpp`: mudar uma obriga a mudar a outra.
 - Traço em curso (`liveDabs` e `liveShapes` em `studio_gpu.hpp`): os toques que já não mudam ficam acumulados na página `kKept` e em
@@ -150,13 +151,18 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
 
 ## Importação (em curso)
 
-- Feito: `studio_intake.hpp`, as contas (formato, tamanho da folha, velocidade, que imagem do vídeo vai em cada frame, sequências
-  numeradas). Ainda não está ligado à app.
-- Falta, por esta ordem: (1) escolher ficheiros; (2) ler imagens e vídeos (AMediaExtractor/AMediaCodec do NDK); (3) guardar e pintar: hoje
-  uma imagem calcula-se na CPU a cada mudança de vista (`studio_gpu.hpp`), o que não chega para vídeo: tem de ser textura na GPU; (4) os
-  ecrãs: projeto novo a partir do vídeo, ou vídeo numa camada própria do projeto aberto.
-- Escolher ficheiros: uma NativeActivity não recebe a resposta do seletor do Android (`onActivityResult` só existe em Java). Decisão:
-  galeria nossa, a ler o MediaStore por JNI, com a autorização de fotografias e vídeos.
+- O botão da imagem abre a galeria (`studio_ui.hpp`, `Popup::Photos`). Uma imagem entra no frame atual já agarrada pelo laço; várias entram
+  uma por frame, pela ordem dos números, num só passo de desfazer (`Session::beginImages`, `addImage`, `endImages`). Escolher uma que
+  pertence a uma sequência numerada oferece a sequência inteira; um número que falta segura a anterior.
+- `studio_media.hpp`: o que a interface vê (`Source`) e o fio que lê (`Loader`, no máximo 3 imagens à espera). `studio_gallery.hpp`: a parte
+  Android, por JNI (lista do MediaStore, amostras, ficheiros, autorização). Só esta não tem teste no computador.
+- `studio_photo.hpp`: abrir uma imagem, já direita (EXIF). Os formatos que não são PNG abre-os o telemóvel. Guarda-se sempre o ficheiro
+  original, nunca se volta a comprimir.
+- `studio_java.hpp`: as chamadas ao Android sem exceções a meio, em qualquer fio.
+- Uma NativeActivity não recebe a resposta do seletor do Android (`onActivityResult` só existe em Java): por isso a galeria é nossa.
+- `studio_intake.hpp`: as contas (formato, tamanho da folha, velocidade, que imagem do vídeo vai em cada frame, sequências).
+- Falta: abrir as imagens antes de serem precisas (hoje, a primeira vez que um frame se vê, a imagem abre-se no fio principal); vídeo
+  (AMediaExtractor/AMediaCodec), numa camada própria que lê o ficheiro guardado na pasta do projeto; projeto novo a partir do vídeo.
 
 ## Estado em 27/12/2026
 

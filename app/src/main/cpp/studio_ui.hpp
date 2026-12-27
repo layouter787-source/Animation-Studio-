@@ -21,6 +21,7 @@
 #include "studio_brushlist.hpp"
 #include "studio_colors.hpp"
 #include "studio_library.hpp"
+#include "studio_media.hpp"
 #include "studio_thumbs.hpp"
 
 namespace studio::ui {
@@ -28,6 +29,7 @@ namespace studio::ui {
 enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
+    Photo, PhotoAll, PhotoDone, PhotoAsk, PhotoStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked
 };
@@ -35,7 +37,7 @@ enum class Btn : int {
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
 enum class ColorTab : int { Wheel, Hsb, Rgb, Palettes };
-enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename };
+enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos };
 
 struct Hit {
     Btn b = Btn::None;
@@ -67,13 +69,14 @@ public:
     bool popoverOpen() const { return popup_ != Popup::None; }
     bool holding() const { return ptr_ >= 0; }
     /** Há algo que muda com o tempo (um aviso para apagar). */
-    bool busy() const { return !toast_.empty(); }
+    bool busy() const { return !toast_.empty() || popup_ == Popup::Photos; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
     const font::Font& letters() const { return font_; }
     /** Abriu-se outro projeto: nada do que estava a meio passa para ele. */
     void enter(app::Session& S) {
         release();
+        loader_.stop();
         popup_ = Popup::None;
         keys_ = leaving_ = false;
         scroll_ = 0;
@@ -87,12 +90,15 @@ public:
     /** O botão de voltar do telemóvel: fecha o que estiver aberto. false = não havia nada. */
     bool back(app::Session& S) {
         if (keys_) { keys_ = false; return true; }
+        if (loader_.active()) { finishImport(S); popup_ = Popup::None; return true; }
         if (popup_ != Popup::None) { release(); popup_ = Popup::None; return true; }
         if (S.picked()) { S.unpick(); return true; }
         return false;
     }
+    /** A app vai fechar: o que já entrou fica. */
+    void stopImport(app::Session& S) { finishImport(S); }
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
-    bool waiting() const { return thumbs_.working() || thumbs_.ready(); }
+    bool waiting() const { return loader_.active() || thumbs_.working() || thumbs_.ready(); }
     /** Espera por elas (para os testes). */
     void finishThumbs() { thumbs_.wait(); }
     /** Está uma camada levantada, à espera de lugar. */
@@ -100,6 +106,8 @@ public:
     bool expanded() const { return expanded_; }
     /** Os pincéis usados há pouco e os guardados: vivem num ficheiro à parte ([brushlist::save]). */
     brushlist::Lists penLists, rubberLists;
+    /** De onde vêm as imagens do telemóvel (nulo: não há). */
+    media::Source* photos = nullptr;
     const std::string& query() const { return find_.text; }
     /** O campo onde se está a escrever, ou nulo: enquanto houver um, o teclado do telemóvel está aberto. */
     typing::Field* typing() { return popup_ == Popup::Rename ? &name_ : popup_ == Popup::Library && keys_ ? &find_ : nullptr; }
@@ -149,6 +157,7 @@ public:
             popup_ = Popup::Size;
             redraw = true;
         }
+        if (popup_ == Popup::Photos) redraw = tickPhotos(S, tMs) || redraw;
         if (pending()) redraw = true;
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
         return redraw;
@@ -177,6 +186,7 @@ public:
             if (ptr_ >= 0) return startPinch(S, id, x, y);
             const Layout L = arrange(S);
             const Hit h = hitAt(L, x, y);
+            if (loader_.active() && h.b != Btn::PhotoStop) { ptr_ = id; down_ = Hit{Btn::Swallow}; downT_ = tMs; dragging_ = false; return true; }  // a folha é da importação
             if (popup_ != Popup::None && !L.popup.has(x, y)) {  // tocar fora fecha, sem desenhar
                 if (popup_ == Popup::Rename) applyName(S);
                 popup_ = Popup::None;
@@ -263,6 +273,11 @@ public:
     }
 
 private:
+    media::Loader loader_;
+    std::vector<media::Loader::Want> chosen_, sequence_;  // o que se escolheu, por ordem; e a sequência a que a primeira pertence
+    float photoScroll_ = 0.f;
+    bool allowed_ = false;
+    int unread_ = 0;
     struct Zone { Box box; Hit hit; };
     struct Layout {
         Box bar, names, strip, panel, barTab, panelTab, expand, popup, picked;
@@ -499,6 +514,8 @@ private:
                 colorZones(M, add);
             else if (popup_ == Popup::Library)
                 libraryZones(S, M, add);
+            else if (popup_ == Popup::Photos)
+                photoZones(M, add);
             else {
                 add(Box{M.x + dp(8), M.y + dp(8), M.w - dp(16), dp(34)}, Btn::OpenLibrary);
                 add(Box{M.x + dp(8), M.y + dp(68), M.w - dp(16), dp(32)}, Btn::Slider, 0);
@@ -522,7 +539,7 @@ private:
             w = std::min(w_ - dp(12), dp(356)); h = dp(50);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(6)), w, h};
         }
-        if (popup_ == Popup::Library) {
+        if (popup_ == Popup::Library || popup_ == Popup::Photos) {
             const float tall = h_ - insetTop_ - insetBottom_;  // ao centro do ecrã, compacto
             w = std::min(w_ - dp(12), dp(356)); h = std::min(tall - dp(12), dp(296));
             if (keys_) return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(4)), w, h_ - insetTop_ - typing::covered(keyboard_, static_cast<float>(h_)) - dp(8)};
@@ -576,8 +593,9 @@ private:
                 break;
             case Btn::Slider: slide(S, arrange(S), down_, x); break;
             case Btn::Wheel: pick(S, arrange(S), x, y); break;
-            case Btn::Category: case Btn::BrushItem: case Btn::MyBrush: case Btn::KeepBrush: case Btn::ForgetBrush: case Btn::Blank:
+            case Btn::Category: case Btn::BrushItem: case Btn::MyBrush: case Btn::KeepBrush: case Btn::ForgetBrush: case Btn::Blank: case Btn::Photo:
                 if (popup_ == Popup::Library) scrollLibrary(S, down_.b == Btn::Category, ly_ - y);
+                if (popup_ == Popup::Photos) scrollPhotos(S, ly_ - y);
                 if (popup_ == Popup::Colors) scrollPalettes(ly_ - y);
                 break;
             case Btn::Item: case Btn::MyColor: case Btn::KeepColor:
@@ -645,7 +663,15 @@ private:
             case Btn::Menu: leaving_ = true; break;
             case Btn::Camera: say("Câmara: ainda por fazer", t); break;
             case Btn::Studio: say("Modo Studio: ainda por fazer", t); break;
-            case Btn::Reference: say("Referência: ainda por fazer", t); break;
+            case Btn::Reference: openPhotos(S, t); break;
+            case Btn::PhotoAsk: if (photos) photos->ask(); break;
+            case Btn::PhotoStop: finishImport(S); popup_ = Popup::None; break;
+            case Btn::Photo: tapPhoto(h.frame); break;
+            case Btn::PhotoAll: chosen_ = sequence_; break;
+            case Btn::PhotoDone:
+                if (S.beginImages()) loader_.start(*photos, chosen_);
+                else say("Escolhe uma camada que se veja", t);
+                break;
             case Btn::Lasso:
                 S.tool = app::Tool::Lasso;
                 if (twice) S.unpick();
@@ -856,6 +882,136 @@ private:
 
     Box nameField(const Box& M) const { return Box{M.x + dp(8), M.y + dp(8), M.w - dp(8 + 6 + 56 + 8), dp(34)}; }
     Box nameDone(const Box& M) const { return Box{M.x + M.w - dp(8 + 56), M.y + dp(8), dp(56), dp(34)}; }
+
+    // ---------- imagens do telemóvel ----------
+
+    static constexpr int kPhotoCols = 5;
+    Box photoArea(const Box& M) const { return Box{M.x + dp(8), M.y + dp(48), M.w - dp(16), M.h - dp(56)}; }
+    Box photoBox(const Box& M, int i) const {
+        const Box a = photoArea(M);
+        const float side = a.w / kPhotoCols;
+        return Box{a.x + static_cast<float>(i % kPhotoCols) * side + dp(2), a.y + static_cast<float>(i / kPhotoCols) * side - photoScroll_ + dp(2), side - dp(4), side - dp(4)};
+    }
+    Box photoAsk(const Box& M) const { return Box{M.x + (M.w - dp(150)) * 0.5f, M.y + M.h * 0.56f, dp(150), dp(40)}; }
+    Box photoDone(const Box& M) const { return Box{M.x + M.w - dp(8 + 104), M.y + dp(8), dp(104), dp(34)}; }
+    Box photoAll(const Box& M) const { return Box{M.x + M.w - dp(8 + 104 + 6 + 124), M.y + dp(8), dp(124), dp(34)}; }
+    bool offersSequence() const { return !sequence_.empty() && chosen_.size() == 1; }
+
+    template <class Add> void photoZones(const Box& M, Add& add) const {
+        if (loader_.active()) { add(photoAsk(M), Btn::PhotoStop); return; }  // está a importar: só se pode parar
+        if (!photos || !photos->allowed()) { add(photoAsk(M), Btn::PhotoAsk); return; }
+        const media::List all = photos->list();
+        const Box a = photoArea(M);
+        add(a, Btn::Blank);
+        for (int i = 0; all && i < static_cast<int>(all->size()); ++i) {
+            const Box b = inside(photoBox(M, i), a);
+            if (b.y > a.y + a.h) break;
+            if (b.h > 0) add(b, Btn::Photo, -1, i);
+        }
+        if (!chosen_.empty()) add(photoDone(M), Btn::PhotoDone);
+        if (offersSequence()) add(photoAll(M), Btn::PhotoAll);
+    }
+    void openPhotos(app::Session& S, int64_t t) {
+        if (!photos) { say("Só no telemóvel", t); return; }
+        S.unpick();
+        popup_ = Popup::Photos;
+        photoScroll_ = 0.f;
+        chosen_.clear();
+        sequence_.clear();
+        allowed_ = photos->allowed();
+        if (allowed_) photos->refresh(); else photos->ask();
+    }
+    void tapPhoto(int i) {
+        const media::List all = photos->list();
+        if (!all || i < 0 || i >= static_cast<int>(all->size())) return;
+        const int64_t id = (*all)[static_cast<size_t>(i)].id;
+        const auto at = std::find_if(chosen_.begin(), chosen_.end(), [&](const media::Loader::Want& w) { return w.id == id; });
+        if (at != chosen_.end()) chosen_.erase(at); else chosen_.push_back({id, 1});
+        sequence_ = chosen_.size() == 1 ? media::sequenceOf(*all, chosen_[0].id) : std::vector<media::Loader::Want>{};
+    }
+    void scrollPhotos(const app::Session& S, float dy) {
+        const Box M = popupBox(arrange(S)), a = photoArea(M);
+        const media::List all = photos ? photos->list() : nullptr;
+        const int rows = all ? (static_cast<int>(all->size()) + kPhotoCols - 1) / kPhotoCols : 0;
+        photoScroll_ = std::max(0.f, std::min(photoScroll_ + dy, std::max(0.f, static_cast<float>(rows) * a.w / kPhotoCols - a.h)));
+    }
+    bool tickPhotos(app::Session& S, int64_t t) {
+        if (!photos) return false;
+        bool redraw = photos->news();
+        if (!allowed_ && photos->allowed()) { allowed_ = true; photos->refresh(); redraw = true; }  // acabou de autorizar
+        media::Loaded one;
+        if (loader_.active() && loader_.take(&one)) {  // uma por imagem do ecrã, para nada parar
+            if (!one.ok || !S.addImage(one.file, one.w, one.h, one.hold)) ++unread_;
+            redraw = true;
+        }
+        if (loader_.finished()) {
+            if (unread_ > 0) say(unread_ == 1 ? "Não se conseguiu abrir uma das imagens" : "Não se conseguiram abrir algumas imagens", t);
+            finishImport(S);
+            popup_ = Popup::None;
+            redraw = true;
+        }
+        return redraw;
+    }
+    void finishImport(app::Session& S) {
+        if (!loader_.active()) return;
+        loader_.stop();
+        S.endImages();
+        unread_ = 0;
+        chosen_.clear();
+        sequence_.clear();
+    }
+    void drawPhotos(Painter& g, const Box& M) {
+        auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
+            g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
+        };
+        g.text(font_, "Imagens", M.x + dp(16), M.y + dp(30), dp(15), theme::kInk);
+        if (loader_.active()) {
+            const Box bar{M.x + dp(40), M.y + M.h * 0.46f, M.w - dp(80), dp(6)};
+            middle("A importar " + std::to_string(std::min(loader_.taken() + 1, loader_.total())) + " de " + std::to_string(loader_.total()), Box{M.x, M.y + M.h * 0.28f, M.w, dp(30)}, dp(14), theme::kInk);
+            g.rrect(bar, dp(3), theme::kDark);
+            g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(loader_.taken()) / static_cast<float>(loader_.total())), bar.h}, dp(3), theme::kBlue);
+            g.rrect(photoAsk(M), dp(10), theme::kCell);
+            middle("Parar", photoAsk(M), dp(14), theme::kInk);
+            return;
+        }
+        if (!photos || !photos->allowed()) {
+            middle("Para importar, a app precisa de ver", Box{M.x, M.y + M.h * 0.30f, M.w, dp(22)}, dp(13.5f), theme::kInk);
+            middle("as imagens do telemóvel.", Box{M.x, M.y + M.h * 0.30f + dp(22), M.w, dp(22)}, dp(13.5f), theme::kInk);
+            g.rrect(photoAsk(M), dp(10), theme::kBlue);
+            middle("Autorizar", photoAsk(M), dp(14), theme::kWhite);
+            return;
+        }
+        const media::List all = photos->list();
+        const Box a = photoArea(M);
+        if (!all || all->empty()) { middle(all ? "Não há imagens" : "A procurar imagens", a, dp(13.5f), theme::kInk); return; }
+        if (!chosen_.empty()) {
+            const Box b = photoDone(M);
+            g.rrect(b, dp(10), theme::kBlue);
+            middle(chosen_.size() == 1 ? "Importar" : "Importar " + std::to_string(chosen_.size()), b, dp(13.5f), theme::kWhite);
+        }
+        if (offersSequence()) {
+            const Box b = photoAll(M);
+            g.rrect(b, dp(10), theme::kCell);
+            middle("Sequência de " + std::to_string(sequence_.size()), b, dp(12.5f), theme::kInk);
+        }
+        g.clip(a);
+        for (int i = 0; i < static_cast<int>(all->size()); ++i) {
+            const Box b = photoBox(M, i);
+            if (b.y > a.y + a.h) break;
+            if (inside(b, a).h <= 0) continue;
+            const int64_t id = (*all)[static_cast<size_t>(i)].id;
+            const std::shared_ptr<const media::Thumb> t = photos->thumb(id);
+            if (t && t->w > 0) g.cover(t->rgba, t->w, t->h, b, dp(6)); else g.rrect(b, dp(6), theme::kCell);
+            const auto at = std::find_if(chosen_.begin(), chosen_.end(), [&](const media::Loader::Want& w) { return w.id == id; });
+            if (at == chosen_.end()) continue;
+            g.border(b, dp(6), dp(3), theme::kBlue);
+            const std::string n = std::to_string(at - chosen_.begin() + 1);  // a ordem em que entram
+            const Box dot{b.x + b.w - dp(8) - std::max(dp(20), font_.width(n, dp(11)) + dp(10)) + dp(4), b.y + dp(4), std::max(dp(20), font_.width(n, dp(11)) + dp(10)), dp(20)};
+            g.rrect(dot, dp(10), theme::kBlue);
+            middle(n, dot, dp(11), theme::kWhite);
+        }
+        g.clip(Box{0, 0, static_cast<float>(w_), static_cast<float>(h_)});
+    }
 
     template <class Add> void libraryZones(const app::Session& S, const Box& M, Add& add) const {
         const Shelf s = shelf(S, M);
@@ -1514,6 +1670,7 @@ private:
         const Box& M = L.popup;
         card(g, M, dp(14));
         if (popup_ == Popup::Library) { drawLibrary(g, S, M); return; }
+        if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
         if (popup_ == Popup::Rename) { drawRename(g, M); return; }
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         const float ts = dp(13);

@@ -525,34 +525,48 @@ public:
         clipFrom_ = pick_.drawing;
         return !clip_.empty();
     }
-    /**
-     * Põe uma imagem ([w] x [h], o ficheiro tal como é) no frame atual, inteira e ao centro, já escolhida com o laço para se ajustar.
-     * [fill]: tapa a folha toda.
-     */
-    bool placeImage(const std::vector<uint8_t>& file, int w, int h, bool fill = false) {
-        if (!idle() || hidden() || file.empty() || w < 1 || h < 1) return false;
+    /** Põe uma imagem ([w] x [h], o ficheiro tal como é) no frame atual, inteira e ao centro, já escolhida com o laço para se ajustar. */
+    bool placeImage(const std::vector<uint8_t>& file, int w, int h) {
+        if (!beginImages()) return false;
+        const bool ok = addImage(file, w, h, 1);
+        endImages();
+        return ok;
+    }
+    /** Várias imagens, uma por frame a partir do atual: tudo junto é um só passo de desfazer. */
+    bool beginImages() {
+        if (!idle() || hidden()) return false;
         ed_->beginGroup();
+        images_ = 0;
+        return true;
+    }
+    /** [hold]: quantos frames dura. */
+    bool addImage(const std::vector<uint8_t>& file, int w, int h, int hold) {
+        if (!idle() || file.empty() || w < 1 || h < 1) return false;
+        if (images_ > 0) { frame_ = holdEnd(); if (!addFrame()) return false; }
         const int64_t d = currentDrawing();
-        bool ok = d >= 0;
-        if (ok) {
-            const intake::Spot at = intake::spotFor(w, h, W_, H_, fill);
-            const float img[8] = {static_cast<float>(w), static_cast<float>(h), at.scale, 0.f, 0.f, at.scale, at.x, at.y};
-            pstore::StrokeIn in;
-            in.png = file.data(); in.pngLen = file.size(); in.img = img;
-            pdoc::Stroke s;
-            P_->makeStroke(in, &s);
-            ok = s.imageBlob >= 0 && ed_->addStroke(d, std::move(s));
-        }
-        ed_->endGroup();
-        if (!ok) return false;
+        if (d < 0) return false;
+        const intake::Spot at = intake::spotFor(w, h, W_, H_);
+        const float img[8] = {static_cast<float>(w), static_cast<float>(h), at.scale, 0.f, 0.f, at.scale, at.x, at.y};
+        pstore::StrokeIn in;
+        in.png = file.data(); in.pngLen = file.size(); in.img = img;
+        pdoc::Stroke s;
+        P_->makeStroke(in, &s);
+        if (s.imageBlob < 0 || !ed_->addStroke(d, std::move(s))) return false;
+        for (int k = 1; k < hold; ++k) holdStep(1);
+        if (images_++ == 0) first_ = frame_;
         touched();
+        return true;
+    }
+    void endImages() {
+        ed_->endGroup();
+        if (images_ > 0) setFrame(first_);
+        if (images_ != 1) return;
         tool = Tool::Lasso;
         lassoJoin = dlasso::Join::New;
-        const auto& v = P_->doc.drawings.at(d).strokes;
+        const int64_t d = drawingHere();
         dlasso::Picked what;
-        dlasso::tap(&what, v.size() - 1, true);
+        dlasso::tap(&what, P_->doc.drawings.at(d).strokes.size() - 1, true);
         take(d, what, dlasso::seenBox(*P_, d, what));
-        return true;
     }
     /** Cola no mesmo sítio (noutro frame ou noutra camada) ou ao lado (no desenho de onde se copiou). */
     bool paste() {
@@ -1367,6 +1381,7 @@ private:
     std::map<uint64_t, Pick> picks_;   // o que estava escolhido em cada ponto do histórico
     Lifted lifted_;
     dlasso::Loose clip_;               // o que se copiou
+    int images_ = 0, first_ = 0;       // as que já entraram nesta importação, e o frame da primeira
     pick::Frame clipFrame_;
     int64_t clipFrom_ = -1;
     pick::Grab grab_ = pick::None;

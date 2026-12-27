@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Importar imagens: a app mostra as do telemóvel. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- A aplicação é 100% C++: não há código Java nem Kotlin (hasCode="false"). -->
     <application
         android:allowBackup="true"

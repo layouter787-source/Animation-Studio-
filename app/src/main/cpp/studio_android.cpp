@@ -21,6 +21,7 @@
 
 #include "studio_app.hpp"
 #include "studio_desk.hpp"
+#include "studio_gallery.hpp"
 #include "studio_keyboard.hpp"
 #include "studio_egl.hpp"
 #include "studio_gpu.hpp"
@@ -51,6 +52,7 @@ struct State {
     app::Session session;
     ui::Ui ui;
     std::unique_ptr<desk::Desk> desk;  // os projetos: a lista, abrir, guardar
+    gallery::Gallery gallery;     // as imagens do telemóvel
     keyboard::Keyboard keyboard;  // o do telemóvel
     float keysHeight = 0;
     bool redraw = true;
@@ -443,6 +445,8 @@ void android_main(android_app* a) {
     loadPrefs(a, s);
     s.desk = std::make_unique<desk::Desk>(a->activity->internalDataPath, s.session, s.ui);
     s.keyboard.start(a->activity, a->looper);
+    s.gallery.start(a->activity);
+    s.ui.photos = &s.gallery;
     const std::string mode = startGpu(a, s);
     __android_log_print(ANDROID_LOG_INFO, "animstudio", "%s", mode.c_str());
     s.ui.announce("Versão C++ " STUDIO_BUILD " · " + mode, nowMs(), 15000);
@@ -471,6 +475,9 @@ void android_main(android_app* a) {
         else s.redraw = false;
     }
     papers.join();
+    s.ui.stopImport(s.session);
+    s.ui.photos = nullptr;
+    s.gallery.stop();
     s.keyboard.stop();
     s.desk->pause(nowMs());
     s.session.close();

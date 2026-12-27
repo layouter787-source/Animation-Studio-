@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cmath>
 #include <string>
+#include <thread>
 #include <vector>
 #include "../studio_meter.hpp"
 #include "../studio_ui.hpp"
@@ -13,6 +14,35 @@ using ui::Btn;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 #include "font_cases.hpp"
+
+/** Um telemóvel a fingir: 40 imagens soltas e uma sequência de 5, em que falta o número 3. */
+struct Phone : media::Source {
+    bool ok = false, asked = false;
+    std::shared_ptr<std::vector<media::Entry>> all = std::make_shared<std::vector<media::Entry>>();
+    std::shared_ptr<media::Thumb> look = std::make_shared<media::Thumb>();
+    std::vector<uint8_t> file;
+    int64_t broken = -1;
+    Phone() {
+        for (int i = 0; i < 40; ++i) all->push_back({100 + i, "foto" + std::string(1, static_cast<char>('a' + i % 26)) + (i > 25 ? "x" : "") + ".jpg", "camara"});
+        for (const int n : {6, 5, 4, 2, 1}) all->insert(all->begin() + 2, {n, "cena_00" + std::to_string(n) + ".png", "cenas"});
+        look->w = 40; look->h = 30; look->rgba.assign(40 * 30 * 4, 180);
+        for (int i = 0; i < 40 * 30; ++i) look->rgba[static_cast<size_t>(i) * 4] = static_cast<uint8_t>(i % 40 * 6);
+        file = {'C', 'R', 'U'};
+        photo::others() = [](const uint8_t* d, size_t n, png::Image* img) {
+            if (n != 3 || d[0] != 'C') return false;
+            img->w = 64; img->h = 48;
+            img->rgba.assign(64 * 48 * 4, 255);
+            return true;
+        };
+    }
+    bool allowed() override { return ok; }
+    void ask() override { asked = true; }
+    void refresh() override {}
+    media::List list() override { return ok ? all : nullptr; }
+    std::shared_ptr<const media::Thumb> thumb(int64_t) override { return look; }
+    bool news() override { return false; }
+    bool read(int64_t id, std::vector<uint8_t>* f) override { if (id == broken) return false; *f = file; return true; }
+};
 
 static int64_t t = 1000;
 static bool tapAt(ui::Ui& U, app::Session& S, float x, float y) {
@@ -646,6 +676,84 @@ int main(int argc, char** argv) {
         U.toolsRight = false;
         S.tool = app::Tool::Pen;
         CHECK(U.boxOf(S, Btn::Picked).w == 0);
+    }
+
+    // importar imagens
+    {
+        Phone phone;
+        U.photos = &phone;
+        CHECK(tap(U, S, Btn::Reference) && U.popup() == ui::Popup::Photos && phone.asked);
+        CHECK(U.boxOf(S, Btn::Photo).w == 0 && tap(U, S, Btn::PhotoAsk));  // sem autorização só há o pedido
+        phone.ok = true;
+        U.tick(S, t);
+        const auto shot = [&](const char* name) {
+            std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 90);
+            U.draw(px.data(), W * 4, S);
+            if (argc <= 9) return;
+            FILE* f = std::fopen((std::string(argv[9]) + "/" + name + ".ppm").c_str(), "wb");
+            if (!f) return;
+            std::fprintf(f, "P6 %d %d 255\n", W, H);
+            for (int i = 0; i < W * H; ++i) std::fwrite(&px[static_cast<size_t>(i) * 4], 1, 3, f);
+            std::fclose(f);
+        };
+        const auto finish = [&] { for (int i = 0; i < 2000 && U.popup() == ui::Popup::Photos; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); U.tick(S, t += 16); } };
+        // deslizar a lista não escolhe nada, e o que fica fora dela não se toca
+        const ui::Box first = U.boxOf(S, Btn::Photo, -1, 0);
+        drag(U, S, first.x + 30, first.y + 150, first.x + 30, first.y + 20);
+        CHECK(U.boxOf(S, Btn::Photo, -1, 0).h < first.h && U.boxOf(S, Btn::PhotoDone).w == 0);
+        drag(U, S, first.x + 30, first.y + 20, first.x + 30, first.y + 300);
+        CHECK(U.boxOf(S, Btn::Photo, -1, 0) .h == first.h);
+        // uma imagem: entra no frame atual, já agarrada pelo laço
+        const int frames = S.length();
+        const auto here = [&] { const int64_t d = S.project()->doc.layers[static_cast<size_t>(S.layer())].drawingAt(S.frame()); return d < 0 ? size_t{0} : S.project()->doc.drawings.at(d).strokes.size(); };
+        const size_t before = here();
+        CHECK(tap(U, S, Btn::Photo, -1, 0) && tap(U, S, Btn::PhotoDone));
+        finish();
+        CHECK(U.popup() == ui::Popup::None && S.length() == frames && S.picked() && S.tool == app::Tool::Lasso);
+        CHECK(here() == before + 1);
+        S.unpick();
+        CHECK(S.undo() && here() == before);
+        S.unpick();
+        // a sequência inteira a partir de uma delas: o número que falta segura a anterior, e desfaz-se de uma vez
+        while (S.addLayer() && S.layerCount() < 3) {}
+        const size_t l = static_cast<size_t>(S.layer());
+        const std::vector<int64_t> was = S.project()->doc.layers[l].frames;
+        tap(U, S, Btn::Reference);
+        CHECK(tap(U, S, Btn::Photo, -1, 4) && U.boxOf(S, Btn::PhotoAll).w > 0);
+        shot("escolher");
+        CHECK(tap(U, S, Btn::PhotoAll) && U.boxOf(S, Btn::PhotoAll).w == 0);
+        shot("sequencia");
+        const int at = S.frame();
+        tap(U, S, Btn::PhotoDone);
+        shot("a_importar");
+        CHECK(U.touch(S, app::Down, 1, 800, 700, t) && U.popup() == ui::Popup::Photos);  // a meio, a folha não se toca
+        U.touch(S, app::Up, 1, 800, 700, t + 20);
+        finish();
+        const std::vector<int64_t> f = S.project()->doc.layers[l].frames;
+        CHECK(S.frame() == at && f.size() >= static_cast<size_t>(at) + 6);
+        if (f.size() >= static_cast<size_t>(at) + 6) {
+            const int64_t* d = &f[static_cast<size_t>(at)];
+            CHECK(d[0] != d[1] && d[1] == d[2] && d[2] != d[3] && d[3] != d[4] && d[4] != d[5]);
+            for (const int i : {0, 1, 3, 4, 5}) CHECK(S.project()->doc.drawings.at(d[i]).strokes.size() == 1);
+        }
+        CHECK(S.undo() && S.project()->doc.layers[l].frames == was);
+        // uma que não se abre: entram as outras; e voltar atrás a meio pára
+        phone.broken = 101;
+        tap(U, S, Btn::Reference);
+        for (const int i : {0, 1, 7}) CHECK(tap(U, S, Btn::Photo, -1, i));
+        tap(U, S, Btn::PhotoDone);
+        finish();
+        int with = 0;
+        for (const int64_t d : S.project()->doc.layers[l].frames) if (d >= 0 && !S.project()->doc.drawings.at(d).strokes.empty()) ++with;
+        CHECK(with == 2);
+        CHECK(S.undo() && S.project()->doc.layers[l].frames == was);
+        tap(U, S, Btn::Reference);
+        for (int i = 0; i < 10; ++i) tap(U, S, Btn::Photo, -1, i);
+        tap(U, S, Btn::PhotoDone);
+        CHECK(U.back(S) && U.popup() == ui::Popup::None && S.isOpen());
+        CHECK(!U.back(S));
+        U.photos = nullptr;
+        S.tool = app::Tool::Pen;
     }
 
     // o medidor do zoom

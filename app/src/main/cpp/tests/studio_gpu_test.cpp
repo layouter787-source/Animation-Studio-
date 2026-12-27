@@ -465,7 +465,7 @@ int main(int argc, char** argv) {
     }
 
     // ---- imagens: a GPU mostra-as como a CPU, em qualquer vista, e envia cada uma uma só vez ----
-    png::others() = [](const uint8_t* d, size_t n, png::Image* o) {  // um formato de brincar: "CRU", largura, altura, píxeis
+    photo::others() = [](const uint8_t* d, size_t n, png::Image* o) {  // um formato de brincar: "CRU", largura, altura, píxeis
         if (n < 11 || std::memcmp(d, "CRU", 3)) return false;
         int32_t wh[2];
         std::memcpy(wh, d + 3, 8);

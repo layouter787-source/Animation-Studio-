@@ -18,6 +18,7 @@
 #include "studio_cut.hpp"
 #include "studio_dcomp.hpp"
 #include "studio_image.hpp"
+#include "studio_photo.hpp"
 #include "studio_png.hpp"
 #include "studio_pool.hpp"
 #include "studio_pstore.hpp"
@@ -50,7 +51,7 @@ using Known = std::function<bool(int64_t blob, int* w, int* h)>;
 
 inline bool imageOf(const pstore::StrokeOut& so, Item* it, const Known& known = {}) {
     it->blob = so.s.imageBlob;
-    if (!(known && known(it->blob, &it->img.w, &it->img.h)) && !png::open(so.image.png.data(), so.image.png.size(), &it->img)) return false;
+    if (!(known && known(it->blob, &it->img.w, &it->img.h)) && !photo::open(so.image.png.data(), so.image.png.size(), &it->img)) return false;
     it->isImage = true;
     it->m.a = so.image.m[0]; it->m.b = so.image.m[1]; it->m.c = so.image.m[2];
     it->m.d = so.image.m[3]; it->m.tx = so.image.m[4]; it->m.ty = so.image.m[5];

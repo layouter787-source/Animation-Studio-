@@ -12,6 +12,7 @@
 #include <mutex>
 #include <string>
 
+#include "studio_java.hpp"
 #include "studio_typing.hpp"
 
 namespace studio::keyboard {
@@ -19,10 +20,10 @@ namespace studio::keyboard {
 class Keyboard {
 public:
     /** No fio da interface, ao arrancar (studio_onCreate). */
-    static void atStart() { mainLooper() = ALooper_forThread(); }
+    static void atStart() { java::mainLooper() = ALooper_forThread(); }
 
     void start(ANativeActivity* activity, ALooper* app) {
-        ALooper* looper = mainLooper();
+        ALooper* looper = java::mainLooper();
         if (!looper) return;
         activity_ = activity;
         app_ = app;
@@ -34,7 +35,7 @@ public:
     /** Ao sair. O fio da interface está parado à espera desta: já não nos chama. */
     void stop() {
         if (fd_ < 0) return;
-        ALooper_removeFd(mainLooper(), fd_);
+        ALooper_removeFd(java::mainLooper(), fd_);
         std::lock_guard<std::mutex> g(m_);
         close(fd_);
         fd_ = -1;
@@ -89,7 +90,6 @@ public:
     }
 
 private:
-    static ALooper*& mainLooper() { static ALooper* l = nullptr; return l; }
     void ring() { const uint64_t one = 1; (void)!write(fd_, &one, sizeof one); }
     static int called(int fd, int, void* data) {
         uint64_t n;
@@ -100,43 +100,12 @@ private:
 
     // ---------- fio da interface ----------
 
-    /** Chamadas ao Java sem deixar exceções a meio: depois de uma, as seguintes não fazem nada. */
-    struct Java {
-        JNIEnv* e;
-        bool ok = true;
-        bool good() { if (e->ExceptionCheck()) { e->ExceptionClear(); ok = false; } return ok; }
-        jclass cls(const char* name) { if (!ok) return nullptr; jclass c = e->FindClass(name); return good() ? c : nullptr; }
-        jmethodID id(jobject o, const char* name, const char* sig) {
-            if (!ok || !o) { ok = false; return nullptr; }
-            jclass c = e->GetObjectClass(o);
-            jmethodID m = e->GetMethodID(c, name, sig);
-            e->DeleteLocalRef(c);
-            return good() ? m : nullptr;
-        }
-        template <class... A> void run(jobject o, const char* name, const char* sig, A... a) { if (jmethodID m = id(o, name, sig)) { e->CallVoidMethod(o, m, a...); good(); } }
-        template <class... A> jobject get(jobject o, const char* name, const char* sig, A... a) {
-            jmethodID m = id(o, name, sig);
-            if (!m) return nullptr;
-            jobject r = e->CallObjectMethod(o, m, a...);
-            return good() ? r : nullptr;
-        }
-        template <class... A> int num(jobject o, const char* name, const char* sig, A... a) { jmethodID m = id(o, name, sig); if (!m) return 0; const jint r = e->CallIntMethod(o, m, a...); return good() ? r : 0; }
-        template <class... A> bool yes(jobject o, const char* name, const char* sig, A... a) { jmethodID m = id(o, name, sig); if (!m) return false; const jboolean r = e->CallBooleanMethod(o, m, a...); return good() && r; }
-        template <class... A> jobject make(jclass c, const char* sig, A... a) {
-            if (!ok || !c) { ok = false; return nullptr; }
-            jmethodID m = e->GetMethodID(c, "<init>", sig);
-            if (!good()) return nullptr;
-            jobject o = e->NewObject(c, m, a...);
-            return good() ? o : nullptr;
-        }
-    };
-
     void serve() {
         std::lock_guard<std::mutex> g(m_);
         if (fd_ < 0) return;
         JNIEnv* env = activity_->env;  // o deste fio
         if (env->PushLocalFrame(48) != 0) { env->ExceptionClear(); return; }
-        Java j{env};
+        java::Java j{env};
         jobject input = j.get(activity_->clazz, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", env->NewStringUTF("input_method"));
         if (served_ != order_) {
             served_ = order_;
@@ -148,7 +117,7 @@ private:
         env->PopLocalFrame(nullptr);
     }
 
-    void open(Java& j, jobject input) {
+    void open(java::Java& j, jobject input) {
         JNIEnv* env = j.e;
         const int type = ask_.digits ? 0x2 : 0x1 | 0x4000 | 0x20000;  // números; ou texto, maiúscula no início das frases, com tecla de mudar de linha
         if (!view_) {
@@ -179,7 +148,7 @@ private:
         shown_ = j.yes(input, "showSoftInput", "(Landroid/view/View;I)Z", view_, jint(0));
     }
 
-    void shut(Java& j, jobject input) {
+    void shut(java::Java& j, jobject input) {
         height_ = 0;
         if (!view_) return;
         j.yes(input, "hideSoftInputFromWindow", "(Landroid/os/IBinder;I)Z", j.get(view_, "getWindowToken", "()Landroid/os/IBinder;"), jint(0));
@@ -189,7 +158,7 @@ private:
         view_ = nullptr;
     }
 
-    void look(Java& j, jobject input) {
+    void look(java::Java& j, jobject input) {
         JNIEnv* env = j.e;
         // logo depois de criado o campo ainda não está ligado ao teclado: insiste-se um segundo
         if (!shown_ && tries_++ < 30) shown_ = j.yes(input, "showSoftInput", "(Landroid/view/View;I)Z", view_, jint(0));

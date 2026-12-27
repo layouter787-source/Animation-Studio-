@@ -200,6 +200,22 @@ public:
             for (int i = std::max(0, cx0_ - x); i < std::min(w, cx1_ - x); ++i)
                 blend(p_ + static_cast<size_t>(y + j) * stride_ + static_cast<size_t>(x + i) * 4, argb[static_cast<size_t>(j) * w + i], 255);
     }
+    /** Uma imagem que enche a caixa [b] sem se deformar: corta-se o que sobra. */
+    void cover(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
+        const int w = std::max(1, static_cast<int>(std::lround(b.w))), h = std::max(1, static_cast<int>(std::lround(b.h)));
+        const float k = std::min(static_cast<float>(iw) / w, static_cast<float>(ih) / h), ox = (iw - w * k) * 0.5f, oy = (ih - h * k) * 0.5f;
+        std::vector<uint8_t> out(static_cast<size_t>(w) * h * 4);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {  // média do pedaço que cabe em cada píxel
+                const int x0 = std::min(iw - 1, static_cast<int>(ox + x * k)), x1 = std::max(x0 + 1, std::min(iw, static_cast<int>(ox + (x + 1) * k)));
+                const int y0 = std::min(ih - 1, static_cast<int>(oy + y * k)), y1 = std::max(y0 + 1, std::min(ih, static_cast<int>(oy + (y + 1) * k)));
+                int sum[3] = {0, 0, 0};
+                for (int j = y0; j < y1; ++j) for (int i = x0; i < x1; ++i) for (int c = 0; c < 3; ++c) sum[c] += rgba[(static_cast<size_t>(j) * iw + i) * 4 + c];
+                const int n = (x1 - x0) * (y1 - y0);
+                for (int c = 0; c < 3; ++c) out[(static_cast<size_t>(y) * w + x) * 4 + c] = static_cast<uint8_t>(sum[c] / n);
+            }
+        image(out, w, h, b, r);
+    }
     /** Imagem RGBA opaca com cantos redondos. */
     void image(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
         std::vector<float> p;
