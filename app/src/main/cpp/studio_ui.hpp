@@ -252,7 +252,7 @@ enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
     LibraryTab, Search, SearchClear, Key, KeepBrush, MyBrush, ForgetBrush,
-    ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor
+    ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
@@ -312,6 +312,7 @@ public:
     /** Devolve true se há algo novo a desenhar (toque longo, aviso que expira). */
     bool tick(app::Session& S, int64_t tMs) {
         bool redraw = false;
+        S.dp = density;
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, tMs - tickT_)));
         tickT_ = tMs;
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Layer || down_.b == Btn::LayerGrip)) {
@@ -321,6 +322,7 @@ public:
         }
         if (lifted_ >= 0) redraw = carry(S, dt) || redraw;
         else if (settling_) settle(dt);
+        if (S.takeMissed()) { say("O laço não apanhou nada", tMs); redraw = true; }
         if (S.takeRefused()) { say("A camada está escondida", tMs); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Brush || down_.b == Btn::Eraser)) {
             longDone_ = true;
@@ -421,11 +423,13 @@ public:
     void draw(uint8_t* dst, int stride, app::Session& S) {
         if (w_ < 1 || !S.isOpen()) return;
         follow(S);
+        if (!S.gpu()) marks::paint(dst, stride, w_, h_, S.marks());  // com a GPU é ela que as pinta
         const Layout L = arrange(S);
         Painter g(dst, stride, w_, h_, &masks_);
         drawExpandTab(g, L);
         drawBar(g, S, L);
         drawPanel(g, S, L);
+        drawPicked(g, L);
         if (dragging_ && down_.b == Btn::Hold) drawHoldBubble(g, S, L);
         if (popup_ != Popup::None) drawPopup(g, S, L);
         if (dragging_ && down_.b == Btn::Swatch) {
@@ -443,7 +447,7 @@ public:
 private:
     struct Zone { Box box; Hit hit; };
     struct Layout {
-        Box bar, names, strip, panel, barTab, panelTab, expand, popup;
+        Box bar, names, strip, panel, barTab, panelTab, expand, popup, picked;
         std::vector<Zone> zones;  // por ordem de desenho: a última ganha o toque
         std::vector<float> y;     // onde começa a linha de cada camada (de baixo para cima)
         int rows = 2, frames = 1;
@@ -640,6 +644,21 @@ private:
         L.panelTab = Box{P.x + (P.w - dp(32)) * 0.5f, P.y - dp(13), dp(32), dp(14)};
         add(L.panelTab, Btn::PanelTab);
 
+        // o que se pode fazer com o que o laço apanhou: ao lado do painel, só enquanto há alguma coisa para fazer
+        if (S.tool == app::Tool::Lasso && !S.playing() && (S.picked() || S.canPaste())) {
+            const bool some = S.picked();
+            const int n = some ? kPickedCount - (S.canPaste() ? 0 : 1) : 1;
+            const float w = dp(76), h = dp(5) + n * dp(33);
+            L.picked = Box{toolsRight ? P.x - dp(6) - w : P.x + P.w + dp(6), P.y + (P.h - h) * 0.5f, w, h};
+            add(L.picked, Btn::Blank);
+            float y = L.picked.y + dp(4);
+            for (int i = 0; i < kPickedCount; ++i) {
+                if (i == kPaste ? !S.canPaste() : !some) continue;
+                add(Box{L.picked.x + dp(4), y, w - dp(8), dp(30)}, Btn::Picked, -1, i);
+                y += dp(33);
+            }
+        }
+
         if (popup_ != Popup::None) {
             const Box M = popupBox(L);
             L.popup = M;
@@ -807,7 +826,17 @@ private:
             case Btn::Camera: say("Câmara: ainda por fazer", t); break;
             case Btn::Studio: say("Modo Studio: ainda por fazer", t); break;
             case Btn::Reference: say("Referência: ainda por fazer", t); break;
-            case Btn::Lasso: say("Laço: ainda por fazer", t); break;
+            case Btn::Lasso:
+                S.tool = app::Tool::Lasso;
+                if (twice) S.unpick();
+                break;
+            case Btn::Picked:
+                if (h.frame == 0) S.duplicatePicked();
+                else if (h.frame == 1) S.mirrorPicked();
+                else if (h.frame == 2) { if (S.copyPicked()) say("Copiado: muda de frame e toca em Colar", t); }
+                else if (h.frame == kPaste) S.paste();
+                else S.erasePicked();
+                break;
             case Btn::Fit: fit(S); break;
             case Btn::More: popup_ = Popup::LayerMenu; break;
             case Btn::Expand: expanded_ = !expanded_; seenLayer_ = -1; break;
@@ -1700,7 +1729,7 @@ private:
         }
         {  // laço: oval tracejada, nó e ponta
             const Box b = zone(L, Btn::Lasso);
-            const uint32_t col = cellBg(g, b, Btn::Lasso);
+            const uint32_t col = cellBg(g, b, Btn::Lasso, S.tool == app::Tool::Lasso);
             const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f;
             const float ox = x + s * 0.5f, oy = y + s * 0.375f, rx = s * 0.42f, ry = s * 0.275f;
             float walked = 0.f, px = ox + rx, py = oy;
@@ -1726,6 +1755,23 @@ private:
             g.polys({3.f, x + s * back, y + s * 0.15f, x + s * tip, y + s * 0.5f, x + s * back, y + s * 0.85f}, col);
         }
         moveTab(g, L.panelTab, false);
+    }
+
+    static constexpr int kPickedCount = 5, kPaste = 3;
+    void drawPicked(Painter& g, const Layout& L) const {
+        if (L.picked.w <= 0.f) return;
+        static constexpr const char* kNames[kPickedCount] = {"Duplicar", "Espelhar", "Copiar", "Colar", "Apagar"};
+        card(g, L.picked, dp(12));
+        const float ts = dp(12);
+        for (const Zone& z : L.zones) {
+            if (z.hit.b != Btn::Picked) continue;
+            const Box& b = z.box;
+            g.rrect(b, dp(8), theme::kCell);
+            g.border(b, dp(8), dp(1), theme::kOutline);
+            if (down_ == z.hit && !dragging_) g.rrect(b, dp(8), 0x28FFFFFFu);
+            const char* name = kNames[z.hit.frame];
+            g.text(font_, name, b.x + (b.w - font_.width(name, ts)) * 0.5f, b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
+        }
     }
 
     void drawPopup(Painter& g, app::Session& S, const Layout& L) {

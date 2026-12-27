@@ -32,7 +32,7 @@ inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int 
     } else {  // só a tinta (sem preenchimentos nem imagens): o que é parede para quem arrasta
         for (size_t i = 0; i < d->second.strokes.size(); ++i) {
             dpaint::Item it;
-            if (dpaint::itemAt(P, drawingId, i, true, &it) && !it.isImage && !render::isFill(it.el) && !render::isErase(it.el)) render::paint(L, it.el);
+            if (dpaint::itemAt(P, drawingId, i, true, &it) && !it.isImage && !render::isFill(it.el) && !render::isErase(it.el)) dpaint::paintItem(L, it);
         }
     }
     // linhas de fecho: tinta opaca, só para o balde
@@ -42,7 +42,7 @@ inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int 
         c.mode = 0; c.erase = false; c.brush.clear(); c.color = 0xFF000000u; c.hardness = 1.f; c.taper = 0.f;
         c.fillBlob = c.imageBlob = -1;
         dpaint::Item it;
-        if (dpaint::inkItem(c, false, &it)) render::paint(L, it.el);
+        if (dpaint::inkItem(c, false, &it)) dpaint::paintItem(L, it);
     }
     // Paredes da geometria: o eixo de cada traço de tinta marca os píxeis que atravessa (mesmo que a tinta renderizada ali tenha opacidade 0:
     // pontas afiladas, linhas de espessura 0,3, extremidades). Assim nenhuma linha, por mais fina que seja, deixa vãos. Uma borracha
@@ -59,16 +59,30 @@ inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int 
                 axis[static_cast<size_t>(yy) * W + xx] = argb;
             }
     };
+    // as paredes de um conjunto (o que o laço levou) fazem-se à parte: as borrachas dele não abrem as outras
+    std::vector<uint32_t> rest;
+    uint32_t set = 0;
+    auto enter = [&](uint32_t next) {
+        if (next == set) return;
+        if (set) {
+            for (size_t i = 0; i < axis.size(); ++i) if (axis[i]) rest[i] = axis[i];
+            axis.swap(rest);
+        }
+        if (next) rest.assign(axis.size(), 0u), axis.swap(rest);
+        set = next;
+    };
     for (const pdoc::Stroke& s : d->second.strokes) {
         if (s.fillBlob >= 0 || s.imageBlob >= 0 || s.pts.empty()) continue;
+        enter(s.set);
         const bool erase = s.erase && s.mode != dpaint::kGapCloser;
         if (s.mode == dpaint::kGapCloser) continue;  // já pintadas acima
         const uint32_t col = erase ? 0u : ((s.color & 0x00FFFFFFu) | 0x01000000u);
-        const float rad = erase ? s.width * 0.5f + 0.5f : 0.f;
-        float px = s.pts[0].x, py = s.pts[0].y;
+        const float rad = erase ? pdoc::widthOf(s) * 0.5f + 0.5f : 0.f;
+        const std::vector<pdoc::Pt> pts = pdoc::pointsOf(s);
+        float px = pts[0].x, py = pts[0].y;
         stamp(static_cast<int>(std::floor(px)), static_cast<int>(std::floor(py)), col, rad);
-        for (size_t i = 1; i < s.pts.size(); ++i) {
-            const float qx = s.pts[i].x, qy = s.pts[i].y;
+        for (size_t i = 1; i < pts.size(); ++i) {
+            const float qx = pts[i].x, qy = pts[i].y;
             const float len = std::hypot(qx - px, qy - py);
             const int steps = std::max(1, static_cast<int>(std::ceil(len / 0.4f)));
             for (int t = 1; t <= steps; ++t) {
@@ -78,6 +92,7 @@ inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int 
             px = qx; py = qy;
         }
     }
+    enter(0);
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x) {
             uint8_t p[4];
@@ -135,8 +150,8 @@ inline std::vector<fillaa::Seg> wallSegments(pstore::Project& P, int64_t drawing
         if (s.fillBlob >= 0 || s.imageBlob >= 0 || s.pts.size() < 2) continue;
         if (s.erase && s.mode != dpaint::kGapCloser) continue;
         xy.clear();
-        for (const pdoc::Pt& p : s.pts) { xy.push_back(p.x); xy.push_back(p.y); }
-        fillaa::addPolyline(segs, xy.data(), s.pts.size(), s.width);
+        for (const pdoc::Pt& p : pdoc::pointsOf(s)) { xy.push_back(p.x); xy.push_back(p.y); }
+        fillaa::addPolyline(segs, xy.data(), s.pts.size(), pdoc::widthOf(s));
     }
     return segs;
 }

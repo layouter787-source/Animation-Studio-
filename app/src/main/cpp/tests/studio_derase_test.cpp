@@ -3,6 +3,7 @@
 #include <string>
 #include <unistd.h>
 #include "studio_derase.hpp"
+#include "studio_dfill.hpp"
 using namespace studio;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)

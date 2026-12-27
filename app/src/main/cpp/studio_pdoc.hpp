@@ -12,6 +12,8 @@
 // põe lápides nos que desapareceram; um desenho que o editor sabe que não mexeu nem é recodificado (markDrawing).
 #pragma once
 #include <algorithm>
+#include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -20,6 +22,7 @@
 #include <vector>
 
 #include "studio_pfile.hpp"
+#include "studio_xform.hpp"
 
 namespace studio::pdoc {
 
@@ -40,7 +43,26 @@ struct Stroke {
     // a textura não mudar. Gravada num bloco opcional no fim do registo do desenho (ficheiros antigos não o têm).
     bool hasSeed = false;
     int32_t seed = 0;
+    // Onde está agora o que se mexeu com o laço (traço, tinta do balde ou imagem). O original nunca se altera: move-se, roda-se e
+    // aumenta-se as vezes que se quiser sem perder nada. Também num bloco opcional.
+    Xform place;
+    // Um conjunto: traços seguidos com o mesmo número (0 = nenhum) pintam-se à parte e só depois se juntam ao desenho, e as borrachas
+    // do conjunto só apagam nele. É assim que o que estava apagado num traço continua apagado, e só nele, depois de o laço o levar.
+    uint32_t set = 0;
+    uint64_t uid = 0;  // só em memória: o mesmo número é o mesmo traço (pontos, cor e pincel), esteja onde estiver
 };
+inline uint64_t freshUid() {
+    static std::atomic<uint64_t> last{0};
+    return ++last;
+}
+
+/** Os pontos do traço onde ele está agora. */
+inline std::vector<Pt> pointsOf(const Stroke& s) {
+    std::vector<Pt> p = s.pts;
+    if (!s.place.identity()) for (Pt& q : p) s.place.apply(q.x, q.y, &q.x, &q.y);
+    return p;
+}
+inline float widthOf(const Stroke& s) { return s.width * s.place.scale; }
 
 struct Drawing {
     int64_t id = 0;
@@ -204,7 +226,9 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     return in.ok();
 }
 
-constexpr uint32_t kSeedMagic = 0x53454544u;  // "SEED"
+constexpr uint32_t kSeedMagic = 0x53454544u;   // "SEED"
+constexpr uint32_t kPlaceMagic = 0x504C4143u;  // "PLAC"
+constexpr uint32_t kSetMagic = 0x53455453u;    // "SETS"
 
 inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
     Out o;
@@ -230,6 +254,29 @@ inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
         for (size_t i = 0; i < d.strokes.size(); ++i)
             if (d.strokes[i].hasSeed) { o.u32(static_cast<uint32_t>(i)); o.i32(d.strokes[i].seed); }
     }
+    // Outro: o lugar do que se mexeu com o laço.
+    uint32_t moved = 0;
+    for (const Stroke& s : d.strokes) if (!s.place.identity()) ++moved;
+    if (moved > 0) {
+        o.u32(kPlaceMagic);
+        o.u32(moved);
+        for (size_t i = 0; i < d.strokes.size(); ++i) {
+            const Xform& p = d.strokes[i].place;
+            if (p.identity()) continue;
+            o.u32(static_cast<uint32_t>(i));
+            o.f32(p.scale); o.f32(p.angle); o.f32(p.ox); o.f32(p.oy);
+            o.u8(p.flip ? 1 : 0);
+        }
+    }
+    // E os conjuntos.
+    uint32_t grouped = 0;
+    for (const Stroke& s : d.strokes) if (s.set) ++grouped;
+    if (grouped > 0) {
+        o.u32(kSetMagic);
+        o.u32(grouped);
+        for (size_t i = 0; i < d.strokes.size(); ++i)
+            if (d.strokes[i].set) { o.u32(static_cast<uint32_t>(i)); o.u32(d.strokes[i].set); }
+    }
     return o.b;
 }
 inline bool decodeDrawing(const std::vector<uint8_t>& v, Drawing* d) {
@@ -251,15 +298,32 @@ inline bool decodeDrawing(const std::vector<uint8_t>& v, Drawing* d) {
         for (uint32_t k = 0; k < np && in.ok(); ++k) { Pt p; p.x = in.f32(); p.y = in.f32(); p.p = in.f32(); p.t = in.f32(); s.pts.push_back(p); }
         d->strokes.push_back(std::move(s));
     }
-    if (in.ok() && in.left() >= 8) {
-        if (in.u32() == kSeedMagic) {
+    while (in.ok() && in.left() >= 8) {
+        const uint32_t block = in.u32();
+        if (block == kSeedMagic) {
             const uint32_t nseed = in.count(8);
             for (uint32_t i = 0; i < nseed && in.ok(); ++i) {
                 const uint32_t idx = in.u32();
                 const int32_t seed = in.i32();
                 if (in.ok() && idx < d->strokes.size()) { d->strokes[idx].hasSeed = true; d->strokes[idx].seed = seed; }
             }
-        }
+        } else if (block == kPlaceMagic) {
+            const uint32_t moved = in.count(21);
+            for (uint32_t i = 0; i < moved && in.ok(); ++i) {
+                const uint32_t idx = in.u32();
+                Xform p;
+                p.scale = in.f32(); p.angle = in.f32(); p.ox = in.f32(); p.oy = in.f32();
+                p.flip = in.u8() != 0;
+                const bool sane = std::isfinite(p.scale) && std::isfinite(p.angle) && std::isfinite(p.ox) && std::isfinite(p.oy) && p.scale > 0.f;
+                if (in.ok() && sane && idx < d->strokes.size()) d->strokes[idx].place = p;
+            }
+        } else if (block == kSetMagic) {
+            const uint32_t grouped = in.count(8);
+            for (uint32_t i = 0; i < grouped && in.ok(); ++i) {
+                const uint32_t idx = in.u32(), set = in.u32();
+                if (in.ok() && idx < d->strokes.size()) d->strokes[idx].set = set;
+            }
+        } else break;  // de uma versão mais nova
     }
     return in.ok();
 }

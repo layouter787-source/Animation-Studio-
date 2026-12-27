@@ -12,7 +12,9 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <iterator>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +34,8 @@ public:
     std::function<void(int64_t, size_t, size_t)> onStrokesAppended;
     /** Traços tirados do fim de um desenho (id, novo tamanho): a composição pode voltar atrás só no que o último acrescento pintou. */
     std::function<void(int64_t, size_t)> onStrokesTruncated;
+    /** Traços que mudaram só de lugar (id): nada do que já se leu ou calculou deles se perde. */
+    std::function<void(int64_t)> onStrokesPlaced;
 
     // ---------- histórico ----------
 
@@ -39,7 +43,9 @@ public:
     bool canRedo() const { return !redo_.empty(); }
     size_t undoCount() const { return undo_.size(); }
     size_t redoCount() const { return redo_.size(); }
-    void clearHistory() { undo_.clear(); redo_.clear(); group_.clear(); depth_ = 0; }
+    void clearHistory() { undo_.clear(); redo_.clear(); group_ = {}; depth_ = 0; floor_ = ++lastStep_; }
+    /** Identifica o ponto do histórico em que se está: volta a ser o mesmo quando se desfaz ou refaz até ele. */
+    uint64_t state() const { return undo_.empty() ? floor_ : undo_.back().id; }
 
     /** Tudo o que se fizer até ao [endGroup] correspondente é um só passo de desfazer (pode aninhar). */
     void beginGroup() { ++depth_; }
@@ -47,12 +53,34 @@ public:
         if (depth_ == 0) return;
         if (--depth_ == 0) flushGroup();
     }
+    /** Deita fora o grupo em curso: tudo volta ao que era e o histórico não chega a saber. */
+    void cancelGroup() {
+        depth_ = 0;
+        for (size_t i = group_.changes.size(); i-- > 0;) apply(group_.changes[i], /*forward=*/false);
+        group_ = {};
+    }
+
+    /** Junta a [used] os blobs (tinta do balde, imagens) de que o histórico ainda precisa para desfazer e refazer. */
+    void blobs(std::set<uint64_t>& used) const {
+        auto add = [&](const pdoc::Stroke& s) {
+            if (s.fillBlob >= 0) used.insert(static_cast<uint64_t>(s.fillBlob));
+            if (s.imageBlob >= 0) used.insert(static_cast<uint64_t>(s.imageBlob));
+        };
+        for (const auto* steps : {&undo_, &redo_})
+            for (const Step& step : *steps)
+                for (const Change& c : step.changes) {
+                    for (const auto& it : c.items) add(it.second);
+                    for (const auto* list : {&c.drawingsBefore, &c.drawingsAfter})
+                        for (const auto& kv : *list)
+                            if (kv.second) for (const pdoc::Stroke& s : kv.second->strokes) add(s);
+                }
+    }
 
     bool undo() {
         if (undo_.empty()) return false;
         Step s = std::move(undo_.back());
         undo_.pop_back();
-        for (size_t i = s.size(); i-- > 0;) apply(s[i], /*forward=*/false);
+        for (size_t i = s.changes.size(); i-- > 0;) apply(s.changes[i], /*forward=*/false);
         redo_.push_back(std::move(s));
         return true;
     }
@@ -60,7 +88,7 @@ public:
         if (redo_.empty()) return false;
         Step s = std::move(redo_.back());
         redo_.pop_back();
-        for (size_t i = 0; i < s.size(); ++i) apply(s[i], /*forward=*/true);
+        for (size_t i = 0; i < s.changes.size(); ++i) apply(s.changes[i], /*forward=*/true);
         undo_.push_back(std::move(s));
         return true;
     }
@@ -69,15 +97,24 @@ public:
 
     /** Acrescenta um traço no fim do desenho. false se o desenho não existe. */
     bool addStroke(int64_t drawingId, pdoc::Stroke s) {
+        std::vector<pdoc::Stroke> one;
+        one.push_back(std::move(s));
+        return addStrokes(drawingId, std::move(one));
+    }
+    /** Acrescenta vários, pela ordem, num só passo. */
+    bool addStrokes(int64_t drawingId, std::vector<pdoc::Stroke> all) {
         auto d = P_->doc.drawings.find(drawingId);
-        if (d == P_->doc.drawings.end()) return false;
+        if (d == P_->doc.drawings.end() || all.empty()) return false;
         Change c;
         c.kind = Change::StrokeDelta;
         c.drawing = drawingId;
         c.added = true;
-        c.items.emplace_back(d->second.strokes.size(), s);
-        d->second.strokes.push_back(std::move(s));
-        touchAppended(drawingId, d->second.strokes.size() - 1, 1);
+        const size_t first = d->second.strokes.size();
+        for (pdoc::Stroke& s : all) {
+            c.items.emplace_back(d->second.strokes.size(), s);
+            d->second.strokes.push_back(std::move(s));
+        }
+        touchAppended(drawingId, first, all.size());
         record(std::move(c));
         return true;
     }
@@ -103,21 +140,38 @@ public:
         return true;
     }
 
-    /** Troca traços no sítio (mesma posição, por isso a ordem de pintura não muda): mover, rodar ou escalar uma seleção. */
-    bool replaceStrokes(int64_t drawingId, std::vector<std::pair<size_t, pdoc::Stroke>> repl) {
+    /** Move, roda, aumenta ou espelha traços ([move], por cima do lugar onde já estavam), sem tocar no original de nenhum. */
+    bool placeStrokes(int64_t drawingId, const std::vector<size_t>& indices, const Xform& move) {
         auto d = P_->doc.drawings.find(drawingId);
-        if (d == P_->doc.drawings.end()) return false;
+        if (d == P_->doc.drawings.end() || move.identity()) return false;
         auto& v = d->second.strokes;
         Change c;
-        c.kind = Change::Replace;
+        c.kind = Change::Place;
         c.drawing = drawingId;
-        for (auto& r : repl) {
-            if (r.first >= v.size()) continue;
-            c.items.emplace_back(r.first, v[r.first]);
-            c.items2.emplace_back(r.first, r.second);
-            v[r.first] = std::move(r.second);
+        for (const size_t i : indices) {
+            if (i >= v.size()) continue;
+            const Xform was = v[i].place;
+            v[i].place = move.after(was);
+            c.places.push_back({i, was, v[i].place});
         }
-        if (c.items.empty()) return false;
+        if (c.places.empty()) return false;
+        touchPlaced(drawingId);
+        record(std::move(c));
+        return true;
+    }
+
+    /** Põe [all] a partir da posição [at], sem mudar a ordem dos outros. */
+    bool insertStrokes(int64_t drawingId, size_t at, std::vector<pdoc::Stroke> all) {
+        auto d = P_->doc.drawings.find(drawingId);
+        if (d == P_->doc.drawings.end() || all.empty()) return false;
+        auto& v = d->second.strokes;
+        if (at >= v.size()) return addStrokes(drawingId, std::move(all));
+        Change c;
+        c.kind = Change::StrokeDelta;
+        c.drawing = drawingId;
+        c.added = true;
+        for (size_t k = 0; k < all.size(); ++k) c.items.emplace_back(at + k, all[k]);
+        v.insert(v.begin() + static_cast<std::ptrdiff_t>(at), std::make_move_iterator(all.begin()), std::make_move_iterator(all.end()));
         touch(drawingId);
         record(std::move(c));
         return true;
@@ -326,18 +380,22 @@ private:
         std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawings;  // só os desenhos que a operação vai tocar
     };
     struct Change {
-        enum Kind { StrokeDelta, Structure, Replace } kind = StrokeDelta;
+        enum Kind { StrokeDelta, Structure, Place } kind = StrokeDelta;
         // traços
         int64_t drawing = -1;
         bool added = true;
         std::vector<std::pair<size_t, pdoc::Stroke>> items;
-        std::vector<std::pair<size_t, pdoc::Stroke>> items2;  // Replace: os traços novos (items guarda os antigos)
+        struct Moved { size_t stroke; Xform before, after; };
+        std::vector<Moved> places;  // Place
         // estrutura
         std::vector<pdoc::Layer> layersBefore, layersAfter;
         int32_t sceneBefore = 0, sceneAfter = 0;
         std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawingsBefore, drawingsAfter;  // nulo = não existia
     };
-    using Step = std::vector<Change>;
+    struct Step {
+        std::vector<Change> changes;
+        uint64_t id = 0;
+    };
 
     /** Foto das camadas (pequenas) antes de uma operação de estrutura. Os desenhos não se copiam: só passam para aqui os apagados. */
     Snap snap() {
@@ -388,21 +446,28 @@ private:
         else if (onDrawingChanged) onDrawingChanged(id);
     }
 
+    void touchPlaced(int64_t id) {
+        P_->touchDrawing(id);
+        if (onStrokesPlaced) onStrokesPlaced(id);
+        else if (onDrawingChanged) onDrawingChanged(id);
+    }
+
     void touch(int64_t id) {
         P_->touchDrawing(id);
         if (onDrawingChanged) onDrawingChanged(id);
     }
 
     void record(Change c) {
-        group_.push_back(std::move(c));
+        group_.changes.push_back(std::move(c));
         if (depth_ == 0) flushGroup();
     }
     void flushGroup() {
-        if (group_.empty()) return;
+        if (group_.changes.empty()) return;
+        group_.id = ++lastStep_;
         undo_.push_back(std::move(group_));
-        group_.clear();
+        group_ = {};
         redo_.clear();
-        while (undo_.size() > maxSteps_) undo_.erase(undo_.begin());
+        while (undo_.size() > maxSteps_) { floor_ = undo_.front().id; undo_.erase(undo_.begin()); }
     }
 
     void setDrawing(int64_t id, const std::unique_ptr<pdoc::Drawing>& d) {
@@ -431,12 +496,12 @@ private:
             touch(c.drawing);
             return;
         }
-        if (c.kind == Change::Replace) {
+        if (c.kind == Change::Place) {
             auto d = P_->doc.drawings.find(c.drawing);
             if (d == P_->doc.drawings.end()) return;
-            const auto& src = forward ? c.items2 : c.items;
-            for (const auto& it : src) if (it.first < d->second.strokes.size()) d->second.strokes[it.first] = it.second;
-            touch(c.drawing);
+            for (const auto& m : c.places)
+                if (m.stroke < d->second.strokes.size()) d->second.strokes[m.stroke].place = forward ? m.after : m.before;
+            touchPlaced(c.drawing);
             return;
         }
         P_->doc.layers = forward ? c.layersAfter : c.layersBefore;
@@ -453,6 +518,7 @@ private:
     size_t maxSteps_;
     std::vector<Step> undo_, redo_;
     Step group_;
+    uint64_t lastStep_ = 0, floor_ = 0;  // [floor_]: o ponto antes do passo mais antigo
     int depth_ = 0;
 };
 

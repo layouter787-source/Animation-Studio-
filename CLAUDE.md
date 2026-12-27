@@ -92,6 +92,19 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - O dedo fica preso à parte onde começou (anel ou quadrado). O cinzento e o preto não esquecem a matiz (`hsv_`).
 - As usadas há pouco só mudam quando o painel fecha (`endPick`), para não encherem enquanto se arrasta.
 
+## Laço
+
+- **O laço nunca reduz a qualidade**: não copia píxeis nem muda pontos. Cada traço (ou tinta do balde, ou imagem) guarda o original
+  intacto e um lugar (`pdoc::Stroke::place`: mover, rodar, aumentar, espelhar). Pinta-se sempre do original com vista∘lugar, e a textura vai com o
+  traço. Nunca "aplicar" o lugar aos pontos. O teste mexe 120 vezes, volta ao sítio e exige a mesma imagem.
+- `studio_dlasso.hpp`: escolher (metade do traço dentro do risco, ou um toque), mexer, copiar, colar, apagar. Só traços inteiros.
+- Borrachas: o que está apagado fica apagado. Um traço com borrachas por cima vai com cópias delas num conjunto (`Stroke::set`), que se
+  pinta à parte; por isso passa para cima da última borracha solta.
+- `studio_pick.hpp`: a caixa, as pegas e o que o dedo faz com elas. `studio_marks.hpp` / `studio_glmarks.hpp`: desenham-nas (CPU / GPU).
+- Enquanto o dedo mexe, o documento não muda (`Session::lifted`); a GPU pinta uma vez o que está quieto (`Renderer::Hold`) e, em cada
+  imagem, só o que se mexe. Ao largar não se repinta nada. Tudo o que se faz num gesto é um passo de desfazer, e a caixa volta com ele.
+- A GPU reaproveita a geometria dos traços pelo `uid`: desfazer não recalcula nada.
+
 ## Estado em 27/12/2026
 
 O dono mediu na versão f382e75 16 fps e 120 ms de GPU com 11 traços, e viu um fio branco pontilhado dentro de um traço
@@ -101,6 +114,6 @@ o aviso do medidor.
 
 ## Por fazer
 
-Medir abertura, muitas camadas, reprodução, importar e exportar; laço; câmara;
+Medir abertura, muitas camadas, reprodução, importar e exportar; câmara;
 exportar vídeo; ossos; arrastar frames; lista de projetos;
 menu principal; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

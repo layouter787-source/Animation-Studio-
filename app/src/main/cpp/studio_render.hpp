@@ -188,7 +188,9 @@ inline raster::Mask fillViewCover(const Element& e, const FillView& v, const Xfo
     if (v.empty() || y1 <= y0) return out;
     const int bw = v.x1 - x0, bh = y1 - y0, n = v.n;
     out.cov.assign(static_cast<size_t>(bw) * bh, 0);
-    const float c = std::cos(X.angle), s = std::sin(X.angle), inv = 1.f / (X.scale * f.unit);
+    float m[4];
+    X.inverseLinear(m);
+    for (float& e : m) e /= f.unit;
     auto cell = [&](int x, int y) -> float { return (x < 0 || y < 0 || x >= f.w || y >= f.h) ? 0.f : static_cast<float>(v.mask[static_cast<size_t>(y) * f.w + x]); };
     bool any = false;
     for (int y = 0; y < bh; ++y)
@@ -197,7 +199,7 @@ inline raster::Mask fillViewCover(const Element& e, const FillView& v, const Xfo
             for (int j = 0; j < n; ++j)
                 for (int i = 0; i < n; ++i) {
                     const float dx = x0 + x + (i + 0.5f) / n - X.ox, dy = y0 + y + (j + 0.5f) / n - X.oy;
-                    const float gx = (c * dx + s * dy) * inv - f.x - 0.5f, gy = (-s * dx + c * dy) * inv - f.y - 0.5f;
+                    const float gx = m[0] * dx + m[2] * dy - f.x - 0.5f, gy = m[1] * dx + m[3] * dy - f.y - 0.5f;
                     if (gx <= -1.f || gy <= -1.f || gx >= f.w || gy >= f.h) continue;
                     const int ix = static_cast<int>(std::floor(gx)), iy = static_cast<int>(std::floor(gy));
                     const float tx = gx - ix, ty = gy - iy;

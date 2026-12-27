@@ -234,13 +234,13 @@ public:
         const char* vs =
             "#version 300 es\nprecision highp float;\n"
             "layout(location=0) in vec3 dab; layout(location=1) in vec2 turn;\n"
-            "uniform vec4 m; uniform vec2 o, size, tip; uniform float scale, angle; uniform int solid, kind;\n"
+            "uniform vec4 m; uniform vec2 o, size, tip; uniform float scale, angle, side; uniform int solid, kind;\n"
             "out vec2 at; flat out float r, alpha, light;\n"
             "void main(){\n"
             "  r = dab.z * 0.5 * scale; alpha = clamp(turn.y, 0.0, 1.0);\n"
             "  vec2 k = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;\n"
             "  at = k * (vec2(max(kind == 4 ? 1.0 : 0.25, r * tip.x), r) + 0.5);\n"
-            "  float a = solid == 1 && kind != 3 ? 0.0 : turn.x + angle, c = cos(a), s = sin(a); light = turn.x;\n"
+            "  float a = solid == 1 && kind != 3 ? 0.0 : turn.x*side + angle, c = cos(a), s = sin(a); light = turn.x;\n"
             "  vec2 q = vec2(m.x*dab.x + m.z*dab.y, m.y*dab.x + m.w*dab.y) + o + vec2(c*at.x - s*at.y, s*at.x + c*at.y);\n"
             "  if (r < 0.05) q = vec2(-10.0) * size;\n"
             "  gl_Position = vec4(q / size * 2.0 - 1.0, 0.0, 1.0); }";
@@ -248,7 +248,7 @@ public:
             "#version 300 es\nprecision highp float;\n"
             "in vec2 at; flat in float r, alpha, light;\n"
             "uniform highp int solid, kind; uniform vec3 up; uniform sampler2D skin;\n"
-            "uniform sampler2D strands; uniform vec4 channel; uniform float hard, flow, bristle, row; uniform vec2 tip; uniform float exact;\n"
+            "uniform sampler2D strands; uniform vec4 channel; uniform float hard, flow, bristle, row; uniform vec2 tip; uniform float exact, side;\n"
             "out vec4 c;\n"
             "float soft(float x){ x = clamp(x, 0.0, 1.0); return x*x*(3.0 - 2.0*x); }\n"
             "void main(){\n"
@@ -270,7 +270,7 @@ public:
             "    a = flow * alpha * mask * clamp(inside + 0.5, 0.0, 1.0);\n"
             "  }\n"
             // com sombra: o toque da frente tapa o tom dos de trás (mistura com o alfa; a máscara de cor protege os outros canais)
-            "  if (solid == 1) c = vec4(channel.rgb*a + vec3(0.0, channel.rg)*a*(kind == 3 ? textureLod(skin, at / (2.0*r) + 0.5, log2(1024.0 / max(0.5, 2.0*r))).r : clamp(light + dot(at, up.xy)*up.z, 0.0, 1.0)), a);\n"
+            "  if (solid == 1) c = vec4(channel.rgb*a + vec3(0.0, channel.rg)*a*(kind == 3 ? textureLod(skin, vec2(at.x*side, at.y) / (2.0*r) + 0.5, log2(1024.0 / max(0.5, 2.0*r))).r : clamp(light + dot(at, up.xy)*up.z, 0.0, 1.0)), a);\n"
             "  else c = channel * a; }";
         // a cobertura acumulada, cortada pelos dentes do papel (dabs::detail::deposit), com a cor do traço
         const char* full =
@@ -335,7 +335,7 @@ public:
         if (!dab_ || !ink_) return false;
         auto D = [&](const char* n) { return glGetUniformLocation(dab_, n); };
         auto I = [&](const char* n) { return glGetUniformLocation(ink_, n); };
-        dM_ = D("m"); dO_ = D("o"); dSize_ = D("size"); dScale_ = D("scale"); dAngle_ = D("angle"); dChannel_ = D("channel");
+        dM_ = D("m"); dO_ = D("o"); dSize_ = D("size"); dScale_ = D("scale"); dAngle_ = D("angle"); dSide_ = D("side"); dChannel_ = D("channel");
         dHard_ = D("hard"); dFlow_ = D("flow"); dBristle_ = D("bristle"); dRow_ = D("row"); dKind_ = D("kind"); dTip_ = D("tip"); dExact_ = D("exact");
         dSolid_ = D("solid"); dUp_ = D("up");
         glUseProgram(dab_);
@@ -424,7 +424,8 @@ public:
 
     /** Acumula os toques de um traço no seu canal da página atual. */
     void cover(const DabBuffer& b, const DabStroke& s, const Slot& at, const Xform& X, float width = 1.f) {
-        const float c = std::cos(X.angle) * X.scale, n = std::sin(X.angle) * X.scale;
+        float m[4];
+        X.linear(m);
         glUseProgram(dab_);
         glBindVertexArray(b.vao);
         glBindBuffer(GL_ARRAY_BUFFER, b.vbo);
@@ -435,11 +436,12 @@ public:
         for (GLuint a : {0u, 1u}) { glEnableVertexAttribArray(a); glVertexAttribDivisor(a, 1); }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, strands_);
-        glUniform4f(dM_, c, n, -n, c);
+        glUniform4f(dM_, m[0], m[1], m[2], m[3]);
         glUniform2f(dO_, X.ox, X.oy);
         glUniform2f(dSize_, static_cast<float>(w_), static_cast<float>(h_));
         glUniform1f(dScale_, X.scale);
         glUniform1f(dAngle_, X.angle);
+        glUniform1f(dSide_, X.flip ? -1.f : 1.f);  // espelhado: o toque roda ao contrário e o seu desenho vira-se
         glUniform4f(dChannel_, at.channel == 0, at.channel == 1, at.channel == 2, 0.f);
         glUniform1f(dHard_, s.hardness);
         glUniform1f(dFlow_, s.flow);
@@ -470,7 +472,9 @@ public:
     /** Põe no alvo atual a cobertura já acumulada, com o papel e a cor do traço. */
     void ink(const Slot& at, const stroke::Spec& S, const Xform& X, canvas::Layer::Op op) {
         if (at.page < 0 || S.alpha <= 0.f) return;
-        const float g = grainOf(S), c = std::cos(X.angle) / X.scale, n = std::sin(X.angle) / X.scale, a = S.alpha / 255.f;
+        const float g = grainOf(S), a = S.alpha / 255.f;
+        float m[4];
+        X.inverseLinear(m);
         glEnable(GL_SCISSOR_TEST);
         glScissor(at.box.x0, at.box.y0, at.box.x1 - at.box.x0, at.box.y1 - at.box.y0);
         blendFor(op);
@@ -492,7 +496,7 @@ public:
         glBindVertexArray(empty_);
         glUniform4f(iChannel_, at.channel == 0, at.channel == 1, at.channel == 2, 0.f);
         glUniform4f(iColor_, S.rgb[0] * a, S.rgb[1] * a, S.rgb[2] * a, S.alpha);
-        glUniform4f(iInv_, c, -n, n, c);
+        glUniform4f(iInv_, m[0], m[1], m[2], m[3]);
         glUniform2f(iO_, X.ox, X.oy);
         glUniform1f(iGrain_, g);
         glUniform1f(iWet_, wet);
@@ -516,7 +520,7 @@ private:
     static constexpr int kVariants = 6;
     GLuint dab_ = 0, ink_ = 0, empty_ = 0, fbo_ = 0, strands_ = 0, pages_[Slots::kPages + 2] = {}, copyFbo_ = 0;
     int w_ = 0, h_ = 0;
-    GLint dM_ = -1, dO_ = -1, dSize_ = -1, dScale_ = -1, dAngle_ = -1, dChannel_ = -1, dHard_ = -1, dFlow_ = -1, dBristle_ = -1, dRow_ = -1,
+    GLint dM_ = -1, dO_ = -1, dSize_ = -1, dScale_ = -1, dAngle_ = -1, dSide_ = -1, dChannel_ = -1, dHard_ = -1, dFlow_ = -1, dBristle_ = -1, dRow_ = -1,
           dKind_ = -1, dTip_ = -1, dExact_ = -1, dSolid_ = -1, dUp_ = -1, iDye_ = -1, iWool_ = -1;
     GLint iChannel_ = -1, iColor_ = -1, iInv_ = -1, iO_ = -1, iGrain_ = -1, iN_ = -1, iFine_ = -1, iWet_ = -1, iRubbed_ = -1, iGlow_ = -1;
 };

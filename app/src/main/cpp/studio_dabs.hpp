@@ -255,9 +255,10 @@ struct Finish {
     float relief = 0.f;              // VOLUME: quanto a lã faz sombra; [rot] de cada toque é a luz que recebe (0..1)
     float fleece = 0.f, edge = 0.4f; // nuvem: [fleece], com a névoa em [cloud]
     float wide = 1.f;                // nuvem: a espessura do traço na folha
-    float inv[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};  // nuvem: da imagem para a folha
+    float inv[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};  // da imagem para a folha
     float fall = 0.f;                // VOLUME: quanto a luz cresce por píxel para cima
     const Skin* skin = nullptr;      // o desenho da ponta (toques 3 e 4)
+    bool mirrored = false;           // o desenho da ponta vê-se ao espelho
     float up[2] = {0.f, -1.f};       // VOLUME: para onde está a luz, na imagem
 };
 inline constexpr float kCloudScale = 0.45f;  // as manchas da água são maiores do que o grão
@@ -337,7 +338,7 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
                 row[px] += (1.f - row[px]) * a;
                 if (solid) {  // o toque da frente tapa a sombra dos de trás
                     float& q = shade[static_cast<size_t>(py) * W + px];
-                    if (kind == 3) q += a * ((finish.skin ? finish.skin->at(lx / (2.f * r) + 0.5f, ly / (2.f * r) + 0.5f, lod) : 1.f) - q);
+                    if (kind == 3) q += a * ((finish.skin ? finish.skin->at((finish.mirrored ? -lx : lx) / (2.f * r) + 0.5f, ly / (2.f * r) + 0.5f, lod) : 1.f) - q);
                     else q += a * (std::min(1.f, std::max(0.f, rot + (dx * finish.up[0] + dy * finish.up[1]) * finish.fall)) - q);
                 }
             }
@@ -348,9 +349,10 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
             const float full = acc[static_cast<size_t>(py) * W + px];
             float a = full;
             if (a > 0.f && (useTooth || finish.wet > 0.f)) {  // o papel corta a cobertura acumulada (uma vez), não cada toque: sem halo liso nas bordas
-                const float sx = P.x0 + (px + 0.5f) / P.res, sy = P.y0 + (py + 0.5f) / P.res;
-                const long tx = static_cast<long>(std::floor(sx)), ty = static_cast<long>(std::floor(sy));
-                const float t = useTooth ? 1.f - tt[(((ty % 256) + 256) % 256) * 256 + (((tx % 256) + 256) % 256)] : 1.f;
+                // o papel vai com a folha (ou com o traço que o laço mexeu), não com o ecrã
+                const float ix = P.x0 + (px + 0.5f) / P.res - finish.inv[4], iy = P.y0 + (py + 0.5f) / P.res - finish.inv[5];
+                const float sx = finish.inv[0] * ix + finish.inv[2] * iy, sy = finish.inv[1] * ix + finish.inv[3] * iy;
+                const float t = useTooth ? 1.f - detail::sample(tt.data(), sx, sy) : 1.f;
                 if (finish.wet > 0.f)
                     a = detail::wetEdge(a, finish.wet, finish.cloud ? detail::sample(finish.cloud, sx * detail::kCloudScale, sy * detail::kCloudScale) : 0.5f, g, t);
                 else a = finish.rubbed ? detail::rub(a, g, t) : detail::deposit(a, g, t);

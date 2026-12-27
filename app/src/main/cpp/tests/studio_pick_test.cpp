@@ -1,0 +1,190 @@
+// O laço de ponta a ponta na sessão (CPU): a caixa e as pegas, os gestos, os botões, o balde e as borrachas, guardar e reabrir.
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <unistd.h>
+
+#include "studio_app.hpp"
+using namespace studio;
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+
+static bool near(float a, float b, float e = 0.01f) { return std::fabs(a - b) < e; }
+
+static void geometry() {
+    pick::Frame f{100, 50, 300, 150, {}};
+    Xform view; view.scale = 2.f; view.ox = 10.f; view.oy = 20.f; view.angle = 0.3f;
+    const pick::OnScreen o = pick::onScreen(f, view, 2.f);
+    for (int i = 0; i < 4; ++i) CHECK(pick::hit(f, view, 2.f, o.p[2 * i], o.p[2 * i + 1]) == i);
+    CHECK(pick::hit(f, view, 2.f, o.p[8], o.p[9]) == pick::Turn);
+    float mx, my;
+    view.apply(200, 100, &mx, &my);
+    CHECK(pick::hit(f, view, 2.f, mx, my) == pick::Body);
+    CHECK(pick::hit(f, view, 2.f, mx + 2000, my) == pick::None);
+    // puxar um canto: o do outro lado não sai do sítio, e o puxado acompanha o dedo na diagonal
+    for (const bool flip : {false, true}) {
+        f.pose = Xform::around(200, 100, 1.5f, 0.7f, flip);
+        const float c[4][2] = {{100, 50}, {300, 50}, {300, 150}, {100, 150}};
+        for (int g = 0; g < 4; ++g) {
+            float ax, ay, bx, by, x, y;
+            f.pose.apply(c[g][0], c[g][1], &ax, &ay);
+            f.pose.apply(c[(g + 2) % 4][0], c[(g + 2) % 4][1], &bx, &by);
+            const Xform m = pick::moveFor(f, static_cast<pick::Grab>(g), ax, ay, bx + (ax - bx) * 1.8f, by + (ay - by) * 1.8f);
+            m.apply(bx, by, &x, &y);
+            CHECK(near(x, bx) && near(y, by) && near(m.scale, 1.8f, 1e-3f) && !m.flip);
+            CHECK(pick::moveFor(f, static_cast<pick::Grab>(g), ax, ay, bx - (ax - bx), by - (ay - by)).scale > 0.f);  // passar para o outro lado não vira a caixa
+        }
+        // rodar: à volta do centro, e encaixa ao pé dos ângulos retos
+        const Xform t = pick::moveFor(f, pick::Turn, 200, 0, 200 + 100 * std::sin(0.5f), 100 - 100 * std::cos(0.5f));
+        float x, y;
+        t.apply(200, 100, &x, &y);
+        CHECK(near(x, 200) && near(y, 100) && near(t.angle, 0.5f, 1e-3f) && near(t.scale, 1.f, 1e-6f));
+        const float back = -0.7f + 0.03f;
+        const Xform s = pick::moveFor(f, pick::Turn, 200, 0, 200 + 100 * std::sin(back), 100 - 100 * std::cos(back));
+        CHECK(near(s.after(f.pose).angle, 0.f, 1e-4f));
+    }
+    // um ponto continua a poder agarrar-se
+    const pick::Frame dot{10, 10, 12, 12, {}};
+    const pick::OnScreen d = pick::onScreen(dot, Xform{}, 2.f);
+    CHECK(d.p[2] - d.p[0] >= 2 * pick::kLeast * 2.f - 0.01f);
+    // o tracejado cobre metade do caminho, seja qual for o tamanho dos pedaços
+    for (const int n : {2, 7, 300}) {
+        std::vector<float> xy;
+        for (int i = 0; i < n; ++i) { xy.push_back(400.f * i / (n - 1)); xy.push_back(5.f); }
+        std::vector<marks::Mark> m;
+        marks::line(m, xy, 1.f, 1.f, 10.f);
+        float on = 0.f;
+        for (const marks::Mark& k : m) if (k.argb == 0xFF6E96FFu) on += k.x1 - k.x0;
+        CHECK(near(on, 200.f, 1.5f));
+    }
+}
+
+static void path(app::Session& s, const std::vector<std::pair<float, float>>& p, int64_t& t) {
+    s.pointer(app::Down, 1, p[0].first, p[0].second, 0.7f, t += 400);
+    for (size_t i = 1; i < p.size(); ++i)
+        for (int k = 1; k <= 12; ++k)
+            s.pointer(app::Move, 1, p[i - 1].first + (p[i].first - p[i - 1].first) * k / 12, p[i - 1].second + (p[i].second - p[i - 1].second) * k / 12, 0.7f, t += 8);
+    s.pointer(app::Up, 1, p.back().first, p.back().second, 0.7f, t += 8);
+}
+
+int main() {
+    geometry();
+    const std::string file = "/tmp/studio_pick_" + std::to_string(::getpid()) + ".anp";
+    constexpr int W = 400, H = 300;
+    std::vector<uint8_t> kept;
+    {
+        app::Session s;
+        CHECK(s.create(file, W, H, 12));
+        s.setViewport(W, H);
+        s.setView(Xform{});
+        s.onion = false;
+        s.dp = 1.f;
+        s.stabilizer = 0.f;
+        s.snapShapes = false;
+        int64_t t = 1000;
+        auto shown = [&]() { const app::Tool was = s.tool; s.tool = app::Tool::Pen; s.setView(s.view()); s.render(); s.tool = was; return s.screen(); };
+        const Xform home = s.view();
+        // uma caixa desenhada e pintada com o balde, e uma borracha por cima dela
+        s.width = 5.f;
+        path(s, {{60, 60}, {160, 60}, {160, 140}, {60, 140}, {60, 60}}, t);
+        s.color = 0xFF20A040u;
+        CHECK(s.bucketAt(110, 100));
+        s.tool = app::Tool::Eraser;
+        s.eraserWidth = 12.f;
+        path(s, {{50, 100}, {110, 100}}, t);
+        const std::vector<uint8_t> before = shown();
+        // no vazio não apanha nada e avisa
+        s.tool = app::Tool::Lasso;
+        path(s, {{250, 200}, {300, 200}, {300, 250}, {250, 205}}, t);
+        CHECK(s.takeMissed() && !s.takeMissed() && !s.picked());
+        CHECK(shown() == before);
+        // um toque apanha a linha; no vazio larga
+        path(s, {{110, 60}}, t);
+        CHECK(s.pickedCount() == 1);
+        path(s, {{300, 250}}, t);
+        CHECK(!s.picked());
+        // à volta: a linha e a tinta (a borracha vai com elas)
+        auto around = [&]() { path(s, {{40, 40}, {180, 40}, {180, 160}, {40, 160}, {40, 42}}, t); };
+        around();
+        CHECK(s.pickedCount() == 2);
+        CHECK(shown() == before);
+        CHECK(!s.marks().empty());
+        // mudar de ferramenta ou de frame esconde a caixa; o laço não cria frames
+        s.tool = app::Tool::Pen;
+        CHECK(!s.picked() && s.marks().empty());
+        s.tool = app::Tool::Lasso;
+        CHECK(s.picked());
+        // arrastar 100 píxeis inteiros: a mesma imagem, 100 píxeis ao lado (buraco da borracha incluído)
+        const size_t steps = s.project()->doc.drawings.size();
+        s.pointer(app::Down, 1, 120, 80, 1.f, t += 400);
+        s.pointer(app::Move, 1, 125, 80, 1.f, t += 8);
+        for (int k = 1; k <= 10; ++k) { s.pointer(app::Move, 1, 125.f + 10 * k, 80.f + 5 * k, 1.f, t += 8); s.render(); }
+        CHECK(s.lifted() != nullptr);
+        const std::vector<uint8_t> live = shown();
+        s.pointer(app::Up, 1, 225, 130, 1.f, t += 8);
+        const std::vector<uint8_t> slid = shown();
+        CHECK(live == slid);
+        CHECK(steps == s.project()->doc.drawings.size());
+        int worst = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const uint8_t* a = &slid[(static_cast<size_t>(y) * W + x) * 4];
+                const uint8_t none[3] = {255, 255, 255};
+                const uint8_t* b = x >= 100 && y >= 50 ? &before[(static_cast<size_t>(y - 50) * W + x - 100) * 4] : none;
+                for (int k = 0; k < 3; ++k) worst = std::max(worst, std::abs(a[k] - b[k]));
+            }
+        std::printf("arrastado: pior %d\n", worst);
+        CHECK(worst <= 3);
+        // um só passo de desfazer; a caixa volta com ele
+        CHECK(s.undo() && shown() == before && s.pickedCount() == 2);
+        CHECK(s.redo() && shown() == slid && s.pickedCount() == 2);
+        // aumentar por um canto e rodar pela pega, e desfazer
+        const std::vector<marks::Mark> m = s.marks();
+        const marks::Mark corner = m[m.size() - 5], knob = m[m.size() - 1];  // o canto de baixo à direita e a pega
+        path(s, {{corner.x0, corner.y0}, {corner.x0 + 40, corner.y0 + 32}}, t);
+        CHECK(shown() != slid);
+        CHECK(s.undo() && shown() == slid);
+        path(s, {{knob.x0, knob.y0}, {knob.x0 + 90, knob.y0 + 60}}, t);
+        CHECK(shown() != slid);
+        CHECK(s.undo() && shown() == slid);
+        // um dedo a mais a meio (zoom) cancela; trocar de ferramenta a meio não estraga nada
+        s.pointer(app::Down, 1, 220, 130, 1.f, t += 400);
+        s.pointer(app::Move, 1, 260, 150, 1.f, t += 8);
+        s.tool = app::Tool::Pen;
+        s.pointer(app::Move, 1, 280, 160, 1.f, t += 8);
+        s.pointer(app::Cancel, 1, 0, 0, 1.f, t += 8);
+        CHECK(!s.lifted() && shown() == slid);
+        s.tool = app::Tool::Lasso;
+        // apagar e desfazer: volta tudo, tinta incluída
+        CHECK(s.erasePicked());
+        CHECK(!s.picked());
+        CHECK(s.undo() && shown() == slid && s.pickedCount() == 2);
+        // copiar, novo frame, colar: igual e no mesmo sítio
+        CHECK(s.copyPicked());
+        CHECK(s.addFrame() && !s.picked() && s.paste() && s.pickedCount() == 2);
+        CHECK(shown() == slid);
+        s.setFrame(0);
+        CHECK(s.paste());  // no mesmo desenho: ao lado, e escolhida a cópia
+        CHECK(shown() != slid && s.pickedCount() == 2);
+        CHECK(s.mirrorPicked());
+        s.setView(home);
+        kept = shown();
+        CHECK(s.save());
+        s.close();
+    }
+    {   // reabre-se e está igual
+        app::Session s;
+        CHECK(s.open(file));
+        s.setViewport(W, H);
+        s.setView(Xform{});
+        s.onion = false;
+        s.setFrame(0);
+        s.render();
+        CHECK(s.screen() == kept);
+        s.tool = app::Tool::Lasso;
+        CHECK(!s.picked() && !s.canPaste());
+    }
+    ::unlink(file.c_str());
+    if (!fails) std::printf("studio_pick_test OK\n");
+    return fails ? 1 : 0;
+}

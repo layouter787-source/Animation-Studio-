@@ -19,6 +19,8 @@
 
 #include "studio_dedit.hpp"
 #include "studio_derase.hpp"
+#include "studio_dlasso.hpp"
+#include "studio_pick.hpp"
 #include "studio_snap.hpp"
 #include "studio_dfill.hpp"
 #include "studio_dpaint.hpp"
@@ -30,8 +32,15 @@
 
 namespace studio::app {
 
-enum class Tool : int { Pen = 0, Eraser = 1, Bucket = 2, EraseStroke = 3 };
+enum class Tool : int { Pen = 0, Eraser = 1, Bucket = 2, EraseStroke = 3, Lasso = 4 };
 enum PointerAction : int { Down = 0, Move = 1, Up = 2, Cancel = 3 };
+
+/** O que o laço tem na mão enquanto o dedo o mexe: esses traços veem-se mudados por [move]; o documento só muda ao largar. */
+struct Lifted {
+    int64_t drawing = -1;
+    std::vector<size_t> strokes;
+    Xform move;
+};
 
 /** screen = offset + scale * R(angle) * sheet */
 using ViewState = Xform;
@@ -57,6 +66,7 @@ public:
     bool rotationEnabled = true;
     uint8_t outside[3] = {39, 42, 47};  // cor fora da folha
     float minScale = 0.05f, maxScale = 40.f;
+    float dp = 2.f;           // píxeis por dp: o tamanho das pegas do laço e a folga do dedo
 
     // ---------- projeto ----------
     bool create(const std::string& path, int w, int h, int fps) {
@@ -392,7 +402,7 @@ public:
             painted_ = view_;
             vrend_->viewChanged();
             livePatched_ = false;
-            liveDirty_ = strokeActive_ && (tool == Tool::Pen || tool == Tool::Eraser);
+            liveDirty_ = strokeActive_ && (used_ == Tool::Pen || used_ == Tool::Eraser);
             screenInvalid_ = true;
         }
         const bool ghosts = onion && !playing_;
@@ -425,7 +435,7 @@ public:
         vrend_.reset();
         livePatched_ = false;
         liveOn_ = false;
-        liveDirty_ = strokeActive_ && (tool == Tool::Pen || tool == Tool::Eraser);
+        liveDirty_ = strokeActive_ && (used_ == Tool::Pen || used_ == Tool::Eraser);
         screenInvalid_ = true;
         if (gpu_) { screen_.clear(); screen_.shrink_to_fit(); }
         else if (vw_ > 0) { screen_.assign(static_cast<size_t>(vw_) * vh_ * 4, 255); makeViewRenderer(); }
@@ -444,6 +454,86 @@ public:
     uint64_t liveSerial() const { return liveSerial_; }
     /** Muda quando começa outro traço. */
     uint64_t liveStroke() const { return liveStroke_; }
+
+    // ---------- laço ----------
+    /** O que o laço tem na mão (nulo se nada). */
+    const Lifted* lifted() const { return dragging_ ? &lifted_ : nullptr; }
+    /** Sobe sempre que o lugar de algum traço muda, no documento ou na mão do laço. */
+    uint64_t placedSerial() const { return placed_; }
+    /** Há traços escolhidos no desenho que está à vista? */
+    bool picked() const {
+        return P_ && tool == Tool::Lasso && !playing_ && pick_.drawing >= 0 && !hidden() && pick_.drawing == drawingHere() && pick_.version == drawingVersion(pick_.drawing);
+    }
+    size_t pickedCount() const { return picked() ? pick_.what.seen.size() : 0; }
+    bool canPaste() const { return P_ && !clip_.empty() && !hidden(); }
+    void unpick() { if (!P_ || strokeActive_) return; pick_ = {}; remember(); screenInvalid_ = true; }
+    /** O laço não apanhou nada. Lê-se uma vez. */
+    bool takeMissed() { const bool m = missed_; missed_ = false; return m; }
+
+    /** Uma cópia ao lado, que fica escolhida. */
+    bool duplicatePicked() {
+        if (!idle() || !picked()) return false;
+        const dlasso::Loose copy = dlasso::loosen(*P_, pick_.drawing, pick_.what.seen, 1);
+        const Xform by = aside();
+        if (!dlasso::paste(*ed_, *P_, pick_.drawing, copy, by, &pick_.what)) return false;
+        return placedPick(by);
+    }
+    /** Espelha da esquerda para a direita, sem sair do sítio. */
+    bool mirrorPicked() {
+        if (!idle() || !picked()) return false;
+        const pick::Frame& f = pick_.frame;
+        float x, y;
+        f.pose.apply((f.x0 + f.x1) * 0.5f, (f.y0 + f.y1) * 0.5f, &x, &y);
+        const Xform by = Xform::around(x, y, 1.f, 0.f, true);
+        if (!dlasso::transform(*ed_, *P_, pick_.drawing, &pick_.what, by)) return false;
+        return placedPick(by);
+    }
+    bool copyPicked() {
+        if (!idle() || !picked()) return false;
+        clip_ = dlasso::loosen(*P_, pick_.drawing, pick_.what.seen, 1);
+        clipFrame_ = pick_.frame;
+        clipFrom_ = pick_.drawing;
+        return !clip_.empty();
+    }
+    /** Cola no mesmo sítio (noutro frame ou noutra camada) ou ao lado (no desenho de onde se copiou). */
+    bool paste() {
+        if (!idle() || !canPaste()) return false;
+        ed_->beginGroup();
+        const int64_t d = currentDrawing();
+        const Xform by = d == clipFrom_ ? aside() : Xform{};
+        dlasso::Picked what;
+        const bool ok = d >= 0 && dlasso::paste(*ed_, *P_, d, clip_, by, &what);
+        ed_->endGroup();
+        if (!ok) return false;
+        pick_.drawing = d;
+        pick_.what = std::move(what);
+        pick_.frame = clipFrame_;
+        return placedPick(by);
+    }
+    bool erasePicked() {
+        if (!idle() || !picked() || !dlasso::erase(*ed_, *P_, pick_.drawing, pick_.what.seen)) return false;
+        pick_ = {};
+        remember();
+        touched();
+        return true;
+    }
+    /** O que o laço mostra por cima da folha, no ecrã: o risco do dedo, ou a caixa com as pegas. */
+    std::vector<marks::Mark> marks() const {
+        std::vector<marks::Mark> out;
+        if (!P_ || tool != Tool::Lasso) return out;
+        if (strokeActive_ && grab_ == pick::None) {
+            std::vector<float> xy(path_.size());
+            for (size_t i = 0; i + 1 < path_.size(); i += 2) sheetToScreen(path_[i], path_[i + 1], &xy[i], &xy[i + 1]);
+            marks::line(out, xy, 1.f * dp, 0.75f * dp, 6.f * dp);
+        } else if (dragging_) {
+            pick::Frame f = pick_.frame;
+            f.pose = lifted_.move.after(f.pose);
+            pick::show(out, f, view_, dp, true);
+        } else if (picked()) {
+            pick::show(out, pick_.frame, view_, dp, false);
+        }
+        return out;
+    }
 
     bool strokeActive() const { return strokeActive_; }
     /** Há dois dedos a mexer na vista. */
@@ -490,6 +580,145 @@ private:
 
     void touched() { dirty_ = true; ++revision_; }
 
+    // ---------- laço ----------
+    /** O que está escolhido: o desenho, a versão dele em que os índices valem, e a caixa. */
+    struct Pick {
+        int64_t drawing = -1;
+        uint32_t version = 0;
+        dlasso::Picked what;
+        pick::Frame frame;
+    };
+    bool idle() const { return P_ && !strokeActive_ && !playing_; }
+    /** O desenho do frame atual na camada atual, sem criar nada. -1 se não há. */
+    int64_t drawingHere() const {
+        return layer_ >= 0 && layer_ < layerCount() ? P_->doc.layers[static_cast<size_t>(layer_)].drawingAt(frame_) : -1;
+    }
+    /** Um bocado para o lado e para baixo, igual no ecrã com qualquer zoom. */
+    Xform aside() const {
+        float ax, ay, bx, by;
+        screenToSheet(0.f, 0.f, &ax, &ay);
+        screenToSheet(16.f * dp, 16.f * dp, &bx, &by);
+        return Xform::shift(bx - ax, by - ay);
+    }
+    /** O que estava escolhido mudou de lugar por [by]: a caixa vai atrás. */
+    bool placedPick(const Xform& by) {
+        pick_.frame.pose = by.after(pick_.frame.pose);
+        pick_.version = drawingVersion(pick_.drawing);
+        remember();
+        touched();
+        screenInvalid_ = true;
+        return true;
+    }
+    /** Guarda o que está escolhido neste ponto do histórico: desfazer e refazer voltam a mostrá-lo. */
+    void remember() {
+        if (pick_.drawing < 0) picks_.erase(ed_->state());
+        else picks_[ed_->state()] = pick_;
+        while (picks_.size() > 200) picks_.erase(picks_.begin());
+    }
+    void recall() {
+        const auto it = picks_.find(ed_->state());
+        pick_ = it == picks_.end() ? Pick{} : it->second;
+        pick_.version = drawingVersion(pick_.drawing);
+    }
+    void take(int64_t drawing, std::vector<size_t> seen) {
+        pick_ = {};
+        float b[4];
+        if (!seen.empty() && dlasso::bounds(*P_, drawing, seen, b)) {
+            pick_.drawing = drawing;
+            pick_.version = drawingVersion(drawing);
+            pick_.what.seen = std::move(seen);
+            pick_.frame.x0 = b[0]; pick_.frame.y0 = b[1]; pick_.frame.x1 = b[2]; pick_.frame.y1 = b[3];
+        }
+        remember();
+        screenInvalid_ = true;
+    }
+
+    void beginLasso(int id, float x, float y) {
+        if (playing_) return;
+        grab_ = picked() ? pick::hit(pick_.frame, view_, dp, x, y) : pick::None;
+        drawing_ = drawingHere();
+        strokeId_ = id;
+        strokeActive_ = true;
+        downX_ = x; downY_ = y;
+        roamed_ = false;
+        path_.clear();
+        followLasso(x, y);
+    }
+    void followLasso(float x, float y) {
+        if (!roamed_ && std::hypot(x - downX_, y - downY_) > (grab_ == pick::None ? 8.f : 4.f) * dp) {
+            roamed_ = true;
+            if (grab_ == pick::None) pick_ = {};
+            else {  // daqui para a frente mexe-se: até aqui era o dedo a pousar
+                downX_ = x; downY_ = y;
+                held_ = pick_;
+                ed_->beginGroup();
+                if (!dlasso::lift(*ed_, *P_, pick_.drawing, &pick_.what)) { ed_->cancelGroup(); pick_ = held_; strokeActive_ = false; return; }
+                lifted_ = Lifted{pick_.drawing, pick_.what.all, {}};
+                dragging_ = true;
+            }
+        }
+        float cx, cy;
+        screenToSheet(x, y, &cx, &cy);
+        screenInvalid_ = true;
+        if (grab_ == pick::None) {
+            const size_t n = path_.size();
+            if (n < 2 || std::hypot(cx - path_[n - 2], cy - path_[n - 1]) * view_.scale >= 2.f) { path_.push_back(cx); path_.push_back(cy); }
+            return;
+        }
+        if (!dragging_) return;
+        float ax, ay;
+        screenToSheet(downX_, downY_, &ax, &ay);
+        const Xform move = pick::moveFor(pick_.frame, grab_, ax, ay, cx, cy);
+        if (move == lifted_.move) return;
+        lifted_.move = move;
+        showLifted();
+    }
+    void showLifted() {
+        ++placed_;
+        if (vrend_) vrend_->lift(lifted_.drawing, lifted_.strokes, lifted_.move);
+    }
+    void cancelLasso() {
+        path_.clear();
+        if (dragging_) {
+            dragging_ = false;
+            ++placed_;
+            ed_->cancelGroup();
+            if (vrend_) vrend_->strokesPlaced(lifted_.drawing);
+            pick_ = held_;
+            pick_.version = drawingVersion(pick_.drawing);
+        }
+        grab_ = pick::None;
+        screenInvalid_ = true;
+    }
+    void endLasso(float x, float y) {
+        followLasso(x, y);
+        if (!strokeActive_) return;
+        if (dragging_) {
+            const Xform move = lifted_.move;
+            if (move.identity()) { cancelLasso(); strokeActive_ = false; return; }
+            ed_->placeStrokes(pick_.drawing, pick_.what.all, move);
+            ed_->endGroup();
+            dragging_ = false;
+            ++placed_;
+            placedPick(move);
+        } else if (roamed_) {
+            const std::vector<size_t> in = drawing_ >= 0 ? dlasso::select(*P_, drawing_, path_.data(), path_.size() / 2) : std::vector<size_t>();
+            missed_ = in.empty();
+            take(drawing_, in);
+        } else if (drawing_ >= 0 && (grab_ == pick::None || grab_ == pick::Body)) {
+            // um toque escolhe o que está debaixo do dedo; no vazio, fora da caixa, larga o que estava escolhido
+            float cx, cy;
+            screenToSheet(x, y, &cx, &cy);
+            std::vector<size_t> at = dlasso::selectAt(*P_, drawing_, cx, cy, 10.f * dp / view_.scale);
+            const bool inside = grab_ == pick::Body;
+            if (!inside || (!at.empty() && !std::binary_search(pick_.what.seen.begin(), pick_.what.seen.end(), at[0]))) take(drawing_, std::move(at));
+        }
+        strokeActive_ = false;
+        grab_ = pick::None;
+        path_.clear();
+        screenInvalid_ = true;
+    }
+
     void start(int w, int h, int fps) {
         static uint64_t opened = 0;
         projectSerial_ = ++opened;
@@ -501,6 +730,10 @@ private:
         fading_ = -1;
         refusing_ = refused_ = false;
         origin_.clear();
+        pick_ = {};
+        picks_.clear();
+        clip_ = {};
+        dragging_ = false;
         playing_ = false;
         strokeActive_ = false;
         dirty_ = false;
@@ -537,6 +770,20 @@ private:
             ++revision_;
             if (rend_) rend_->strokesTruncated(id, n);
             if (vrend_) vrend_->strokesTruncated(id, n);
+        };
+        ed_->onStrokesPlaced = [this](int64_t id) {
+            ++versions_[id];
+            ++placed_;
+            ++revision_;
+            if (rend_) rend_->strokesPlaced(id);
+            if (vrend_) vrend_->strokesPlaced(id);
+        };
+        P_->keepBlobs = [this](std::set<uint64_t>& used) {
+            if (ed_) ed_->blobs(used);
+            for (const pdoc::Stroke& s : clip_.strokes) {
+                if (s.fillBlob >= 0) used.insert(static_cast<uint64_t>(s.fillBlob));
+                if (s.imageBlob >= 0) used.insert(static_cast<uint64_t>(s.imageBlob));
+            }
         };
     }
 
@@ -577,6 +824,7 @@ private:
             // a que era ativa deixou de existir: a que ficou no lugar dela, ou a de baixo se era uma cópia por cima
             if (at < 0) at = indexOfLayer(origin_.count(active) ? origin_[active] : -1);
             layer_ = std::max(0, std::min(at >= 0 ? at : layer_, layerCount() - 1));
+            recall();
             touched();
         }
         return ok;
@@ -621,15 +869,16 @@ private:
         if (navigating_ && ptrs_.size() >= 2) { navUpdate(); return; }
         if (ignoreSingle_) return;
         if (strokeActive_ && id == strokeId_) {
+            if (used_ == Tool::Lasso) { followLasso(x, y); return; }
             float cx, cy;
             screenToSheet(x, y, &cx, &cy);
-            if ((tool == Tool::Pen || tool == Tool::Eraser) && snapped_.kind) pullShape(x, y);
-            else if (tool == Tool::Pen || tool == Tool::Eraser) {
+            if ((used_ == Tool::Pen || used_ == Tool::Eraser) && snapped_.kind) pullShape(x, y);
+            else if (used_ == Tool::Pen || used_ == Tool::Eraser) {
                 if (std::hypot(x - restX_, y - restY_) > kRestPx) { restX_ = x; restY_ = y; restT_ = t; restTried_ = false; }
                 follow(x, y, p, t);
             }
-            else if (tool == Tool::EraseStroke) { path_.push_back(cx); path_.push_back(cy); }
-            else if (tool == Tool::Bucket) bucketMoved_ = bucketMoved_ || std::hypot(x - downX_, y - downY_) > 12.f;
+            else if (used_ == Tool::EraseStroke) { path_.push_back(cx); path_.push_back(cy); }
+            else if (used_ == Tool::Bucket) bucketMoved_ = bucketMoved_ || std::hypot(x - downX_, y - downY_) > 12.f;
         }
     }
 
@@ -644,7 +893,7 @@ private:
         if (strokeActive_ && id == strokeId_ && !ignoreSingle_) {
             float cx, cy;
             screenToSheet(x, y, &cx, &cy);
-            if ((tool == Tool::Pen || tool == Tool::Eraser) && !snapped_.kind) {
+            if ((used_ == Tool::Pen || used_ == Tool::Eraser) && !snapped_.kind) {
                 follow(x, y, p, t);
                 // a corda junta-se ao dedo por uma curva
                 const std::vector<float> tail = ink::rope::finish(rope_, x, y, ropePx());
@@ -670,6 +919,8 @@ private:
     // ---------- ferramentas ----------
     void beginTool(int id, float x, float y, float p, int64_t t) {
         if (hidden()) { refusing_ = true; return; }  // não se desenha às cegas
+        used_ = tool;
+        if (used_ == Tool::Lasso) { beginLasso(id, x, y); return; }
         drawing_ = currentDrawing();
         if (drawing_ < 0) return;
         strokeId_ = id;
@@ -679,9 +930,9 @@ private:
         bucketMoved_ = false;
         float cx, cy;
         screenToSheet(x, y, &cx, &cy);
-        if (tool == Tool::Pen || tool == Tool::Eraser) {
+        if (used_ == Tool::Pen || used_ == Tool::Eraser) {
             cur_ = pdoc::Stroke{};
-            const bool rubber = tool == Tool::Eraser;
+            const bool rubber = used_ == Tool::Eraser;
             const float strength = std::min(1.f, std::max(0.f, rubber ? eraserOpacity : opacity)) * static_cast<float>(color >> 24);
             cur_.color = (color & 0xFFFFFFu) | (static_cast<uint32_t>(std::lround(strength)) << 24);
             cur_.width = rubber ? eraserWidth : width;
@@ -697,7 +948,7 @@ private:
             restX_ = x; restY_ = y; restT_ = t; restTried_ = false;
             ink::rope::start(rope_, x, y);
             addScreenPoint(x, y, p, t);
-        } else if (tool == Tool::EraseStroke) {
+        } else if (used_ == Tool::EraseStroke) {
             path_.clear();
             path_.push_back(cx); path_.push_back(cy);
         }
@@ -709,7 +960,7 @@ private:
 
     /** Com a caneta parada no fim do traço, troca-o pela forma que parece ser. */
     void holdStill(int64_t t) {
-        if (!snapShapes || !strokeActive_ || tool != Tool::Pen || snapped_.kind || restTried_ || ptrs_.size() != 1 || t - restT_ < kRestMs) return;
+        if (!snapShapes || !strokeActive_ || used_ != Tool::Pen || snapped_.kind || restTried_ || ptrs_.size() != 1 || t - restT_ < kRestMs) return;
         restTried_ = true;
         const catalog::Preset* p = library::preset(brush.c_str());
         if (p && tip::physical(p->tip)) return;  // numa nuvem ou num fogo, parar é só parar
@@ -832,7 +1083,8 @@ private:
 
     void cancelStroke() {
         if (!strokeActive_) return;
-        if (tool == Tool::Pen || tool == Tool::Eraser) dropLive();
+        if (used_ == Tool::Pen || used_ == Tool::Eraser) dropLive();
+        if (used_ == Tool::Lasso) cancelLasso();
         strokeActive_ = false;
         liveDirty_ = false;
         cur_ = pdoc::Stroke{};
@@ -841,8 +1093,9 @@ private:
     }
 
     void endTool(float x, float y) {
+        if (used_ == Tool::Lasso) { endLasso(x, y); return; }
         strokeActive_ = false;
-        if (tool == Tool::Pen || tool == Tool::Eraser) {
+        if (used_ == Tool::Pen || used_ == Tool::Eraser) {
             dropLive();
             liveDirty_ = false;
             buildPoints();
@@ -851,14 +1104,14 @@ private:
                 if (ed_->addStroke(drawing_, std::move(cur_))) touched();
             }
             cur_ = pdoc::Stroke{};
-        } else if (tool == Tool::Bucket) {
+        } else if (used_ == Tool::Bucket) {
             if (!bucketMoved_) {
                 float cx, cy;
                 screenToSheet(x, y, &cx, &cy);
                 const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
                 if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color)) touched();
             }
-        } else if (tool == Tool::EraseStroke) {
+        } else if (used_ == Tool::EraseStroke) {
             if (!path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f)) > 0) touched();
             path_.clear();
         }
@@ -1002,6 +1255,17 @@ private:
 
     bool strokeActive_ = false;
     int strokeId_ = -1;
+    Tool used_ = Tool::Pen;  // a ferramenta com que o gesto em curso começou (outro dedo pode trocá-la a meio)
+    // laço
+    Pick pick_, held_;                 // o que está escolhido; e o que estava antes de o dedo mexer
+    std::map<uint64_t, Pick> picks_;   // o que estava escolhido em cada ponto do histórico
+    Lifted lifted_;
+    dlasso::Loose clip_;               // o que se copiou
+    pick::Frame clipFrame_;
+    int64_t clipFrom_ = -1;
+    pick::Grab grab_ = pick::None;
+    bool dragging_ = false, roamed_ = false, missed_ = false;
+    uint64_t placed_ = 0;
     int64_t drawing_ = -1;
     size_t base_ = 0;
     bool livePatched_ = false;

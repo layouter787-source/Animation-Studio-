@@ -19,6 +19,7 @@
 
 #include "studio_app.hpp"
 #include "studio_gldabs.hpp"
+#include "studio_glmarks.hpp"
 #include "studio_glstroke.hpp"
 #include "studio_pool.hpp"
 
@@ -34,8 +35,9 @@ struct Msaa {
 struct Stats {
     int flat = 0, textured = 0, fills = 0, cpu = 0;  // traços lisos, pincéis com textura, baldes, itens calculados na CPU
     int rounds = 0;                                  // vezes que se abriu o alvo com várias amostras
-        int dabs = 0;  // toques pintados do traço em curso
-    };
+    int dabs = 0;    // toques pintados do traço em curso
+    int built = 0;   // itens cuja geometria se calculou
+};
 
 class Renderer {
 public:
@@ -75,23 +77,24 @@ public:
         // a mesma conta de render::fillViewCover, um píxel de cada vez
         const char* fill =
             "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\n"
-            "uniform sampler2D grid; uniform vec4 view, cell, color; uniform int n;\n"
+            "uniform sampler2D grid; uniform vec4 inv, color; uniform vec3 cell; uniform vec2 o; uniform int n;\n"
             "out vec4 c;\n"
             "float at(ivec2 p, ivec2 sz){ return (p.x < 0 || p.y < 0 || p.x >= sz.x || p.y >= sz.y) ? 0.0 : texelFetch(grid, p, 0).r; }\n"
             "void main(){\n"
             "  ivec2 sz = textureSize(grid, 0); vec2 px = floor(gl_FragCoord.xy); float sum = 0.0;\n"
             "  for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {\n"
-            "    vec2 d = px + (vec2(i, j) + 0.5) / float(n) - view.xy;\n"
-            "    vec2 g = vec2(view.z*d.x + view.w*d.y, -view.w*d.x + view.z*d.y) * cell.x - cell.yz - 0.5;\n"
+            "    vec2 d = px + (vec2(i, j) + 0.5) / float(n) - o;\n"
+            "    vec2 g = vec2(inv.x*d.x + inv.z*d.y, inv.y*d.x + inv.w*d.y) - cell.xy - 0.5;\n"
             "    if (g.x <= -1.0 || g.y <= -1.0 || g.x >= float(sz.x) || g.y >= float(sz.y)) continue;\n"
             "    ivec2 b = ivec2(floor(g)); vec2 t = g - vec2(b);\n"
             "    float v = mix(mix(at(b, sz), at(b + ivec2(1, 0), sz), t.x), mix(at(b + ivec2(0, 1), sz), at(b + ivec2(1, 1), sz), t.x), t.y);\n"
-            "    sum += clamp((v - 0.5) * cell.w + 0.5, 0.0, 1.0);\n"
+            "    sum += clamp((v - 0.5) * cell.z + 0.5, 0.0, 1.0);\n"
             "  }\n"
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(vs, fill);
-        if (!quad_ || !fill_ || !strokes_.init() || !dabs_.init()) return false;
-        fView_ = glGetUniformLocation(fill_, "view");
+        if (!quad_ || !fill_ || !strokes_.init() || !dabs_.init() || !marks_.init()) return false;
+        fInv_ = glGetUniformLocation(fill_, "inv");
+        fO_ = glGetUniformLocation(fill_, "o");
         fCell_ = glGetUniformLocation(fill_, "cell");
         fColor_ = glGetUniformLocation(fill_, "color");
         fN_ = glGetUniformLocation(fill_, "n");
@@ -173,6 +176,8 @@ public:
             if (live && !s.tint && s.drawing == S.liveDrawing()) s.tex = liveTexture(S, c, *live);
         }
 
+        if (!S.lifted() && hold_.drawing >= 0) dropHold();
+
         // 3. juntar no ecrã
         glBindFramebuffer(GL_FRAMEBUFFER, out);
         glViewport(0, 0, w, h);
@@ -205,6 +210,7 @@ public:
         glUniform2f(uRot_, std::cos(X.angle), std::sin(X.angle));
         const float outside[4] = {S.outside[0] / 255.f, S.outside[1] / 255.f, S.outside[2] / 255.f, 1.f};
         quad(0, 2, 0, 0, fh, 1.f, outside);
+        marks_.draw(S.marks(), w, h, flip);
         if (ui_ && uiW_ == w && uiH_ == h) {
             gl::blendFor(canvas::Layer::OVER);
             const float none[4] = {0, 0, 0, 0};
@@ -217,6 +223,7 @@ public:
     void release() {
         releaseCels();
         strokes_.release();
+        marks_.release();
         dabs_.papers.release();
         dabs_.release();
         if (quad_) glDeleteProgram(quad_);
@@ -230,7 +237,7 @@ public:
     }
 
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
-    int fullPaints = 0, appendPaints = 0;
+    int fullPaints = 0, appendPaints = 0, liftPaints = 0;
     Stats stats;
 
 private:
@@ -243,6 +250,13 @@ private:
         int parts = 0;
         gl::DabStroke dabs;
         bool toned = false;  // a peça está na malha com sombra
+        float detail = 1.f;  // quantas vezes mais fina do que a malha normal (o laço aumentou o traço)
+
+        size_t size() const {
+            size_t n = static_cast<size_t>(dabs.count);
+            for (int i = 0; i < parts; ++i) n += static_cast<size_t>(part[i].count);
+            return n;
+        }
     };
     /** O mesmo antes de se juntar à malha do desenho (calcula-se em paralelo). */
     struct Raw {
@@ -251,6 +265,7 @@ private:
         int parts = 0;
         stroke::DabRecipe dabs;
         std::vector<float> polys, tones;  // geometria (studio_shapes.hpp); [tones]: com sombra
+        float detail = 1.f;
     };
 
     /** Os itens de um desenho (lidos uma vez) e a sua geometria. */
@@ -266,6 +281,7 @@ private:
         gl::DabBuffer dabBuf;
         size_t strokes = 0;  // traços do documento já lidos
         uint32_t rewrite = 0;
+        uint64_t placed = 0;  // [app::Session::placedSerial] com que os lugares foram lidos
         bool loaded = false, anyFill = false;
         Xform painted;
         bool valid = false;  // a textura está certa para [painted]
@@ -283,8 +299,15 @@ private:
      * no zoom máximo (4000 %) a borda afasta-se menos de um píxel da borda exata.
      */
     static constexpr float kMeshScale = 8.f;
+    /** O detalhe de que um item precisa: um traço aumentado 3 vezes pelo laço vê-se 3 vezes mais de perto. */
+    static float detailOf(const dpaint::Item& it) {
+        float d = 1.f;
+        while (d < it.place.scale && d < 64.f) d *= 2.f;
+        return d;
+    }
     static Raw prepare(const dpaint::Item& it) {
         Raw out;
+        out.detail = detailOf(it);
         if (dabbed(it)) { out.dabs = gl::sheetDabs(it.el.spec, it.el.pts); return out; }
         if (!meshed(it) || it.el.pts.empty()) return out;
         const stroke::Spec& S = it.el.spec;
@@ -292,7 +315,7 @@ private:
         const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
         auto add = [&](float width, float strength) {
             std::vector<studio::ink::Sample> in;
-            const studio::ink::Params P = stroke::detail::inkParams(it.el.pts, width, S.taper, endT, kMeshScale, S.pen, in, S.speedWidth);
+            const studio::ink::Params P = stroke::detail::inkParams(it.el.pts, width, S.taper, endT, kMeshScale * out.detail, S.pen, in, S.speedWidth);
             out.spine[out.parts] = studio::ink::spine(in, P);
             out.strength[out.parts++] = strength;
         };
@@ -306,10 +329,11 @@ private:
     }
     static Shape join(const Raw& r, Cel& c) {
         Shape s;
+        s.detail = r.detail;
         s.parts = r.parts;
         s.toned = !r.tones.empty();
         if (!r.polys.empty()) { s.part[0] = s.toned ? gl::append(c.shaded, r.polys, &r.tones) : gl::append(c.geo, r.polys); s.parts = 1; }
-        for (int i = 0; i < r.parts; ++i) { s.part[i] = gl::append(c.geo, r.spine[i], 0.12f / kMeshScale); s.strength[i] = r.strength[i]; }
+        for (int i = 0; i < r.parts; ++i) { s.part[i] = gl::append(c.geo, r.spine[i], 0.12f / (kMeshScale * r.detail)); s.strength[i] = r.strength[i]; }
         if (!r.dabs.dabs.empty()) s.dabs = gl::append(c.dabs, r.dabs);
         return s;
     }
@@ -330,36 +354,81 @@ private:
         const uint32_t rewrite = S.rewriteCount(id);
         const bool reload = !c.loaded || c.rewrite != rewrite || n < c.strokes;
         size_t fresh = c.items.size();  // primeiro item novo
+        // O desenho mudou sem ser no fim (desfazer, laço, apagar um traço): os traços que já se conheciam aproveitam-se com a sua
+        // geometria, só se calculam os que são mesmo novos.
+        std::map<uint64_t, size_t> known;
+        Cel old;
         if (reload) {
-            dropGrids(c);
-            c.items.clear();
+            old.items.swap(c.items);
+            old.mesh.swap(c.mesh);
+            old.grids.swap(c.grids);
+            for (size_t i = 0; i < old.items.size(); ++i) if (old.items[i].uid) known[old.items[i].uid] = i;
+            c.gridBytes = 0;
             c.strokes = 0;
             c.anyFill = false;
             c.valid = false;
             fresh = 0;
         }
-        bool newFill = false;
+        const bool more = reload || n > c.strokes;
+        std::vector<size_t> todo;  // itens sem geometria
+        size_t kept = 0;
         for (size_t i = c.strokes; i < n; ++i) {
+            pdoc::Stroke& s = d->second.strokes[i];
+            if (!s.uid) s.uid = pdoc::freshUid();
             dpaint::Item it;
-            if (!dpaint::itemAt(P, id, i, true, &it)) continue;
-            if (!it.isImage && render::isFill(it.el)) newFill = true;
+            Shape shape;
+            GLuint grid = 0;
+            const auto had = known.find(s.uid);
+            const bool ready = had != known.end();
+            if (ready) {
+                const size_t k = had->second;
+                known.erase(had);  // uma cópia do mesmo traço no mesmo desenho lê-se outra vez
+                it = std::move(old.items[k]);
+                shape = old.mesh[k];
+                kept += shape.size();
+                if (k < old.grids.size()) std::swap(grid, old.grids[k]);
+                it.stroke = i;
+                it.set = s.set;
+                it.place = s.place;
+            } else if (!dpaint::itemAt(P, id, i, true, &it)) continue;
+            if (!it.isImage && render::isFill(it.el)) c.anyFill = true;
+            if (grid) c.gridBytes += static_cast<size_t>(it.el.fill.w) * it.el.fill.h;
+            if (!ready || detailOf(it) > shape.detail) todo.push_back(c.items.size());
             c.items.push_back(std::move(it));
+            c.mesh.push_back(shape);
+            c.grids.push_back(grid);
         }
+        if (reload) dropGrids(old);
         c.strokes = n;
         c.rewrite = rewrite;
         c.loaded = true;
-        c.anyFill = c.anyFill || newFill;
-
-        // a malha: toda de novo se o desenho foi relido, senão só os itens novos
-        if (reload) { c.geo = {}; c.shaded = {}; c.dabs.clear(); c.mesh.clear(); }
-        if (c.mesh.size() < c.items.size()) {
-            const size_t from = c.mesh.size();
-            c.mesh.resize(c.items.size());
+        // a malha que já ninguém usa: quando pesa mais do que a que se usa, faz-se de novo
+        if (reload && c.geo.idx.size() + c.shaded.idx.size() + c.dabs.size() / dabs::kStride > 2 * kept + 60000) {
+            c.geo = {}; c.shaded = {}; c.dabs.clear();
+            todo.resize(c.items.size());
+            for (size_t i = 0; i < todo.size(); ++i) todo[i] = i;
+        }
+        // o laço mudou o lugar de alguns traços (ou está a mudar, com o dedo)
+        const app::Lifted* lift = S.lifted() && S.lifted()->drawing == id ? S.lifted() : nullptr;
+        if (more || c.placed != S.placedSerial()) {
+            c.placed = S.placedSerial();
+            for (size_t i = 0; i < c.items.size(); ++i) {
+                dpaint::Item& it = c.items[i];
+                Xform to = d->second.strokes[it.stroke].place;
+                if (lift && std::binary_search(lift->strokes.begin(), lift->strokes.end(), it.stroke)) to = lift->move.after(to);
+                if (to == it.place) continue;
+                it.place = to;
+                c.valid = false;
+                if (detailOf(it) > c.mesh[i].detail && std::find(todo.begin(), todo.end(), i) == todo.end()) todo.push_back(i);
+            }
+        }
+        if (!todo.empty()) {
             // as linhas centrais e os toques calculam-se em paralelo; só a junção é em fila
-            std::vector<Raw> raw(c.items.size() - from);
-            pool::parallelFor(raw.size(), [&](size_t i) { raw[i] = prepare(c.items[from + i]); });
-            for (size_t i = from; i < c.items.size(); ++i) c.mesh[i] = join(raw[i - from], c);
+            std::vector<Raw> raw(todo.size());
+            pool::parallelFor(raw.size(), [&](size_t i) { raw[i] = prepare(c.items[todo[i]]); });
+            for (size_t i = 0; i < todo.size(); ++i) c.mesh[todo[i]] = join(raw[i], c);
             upload(c);
+            stats.built += static_cast<int>(todo.size());
         }
 
         if (c.items.empty()) {  // desenho vazio: nem gasta uma textura
@@ -377,6 +446,8 @@ private:
         if (sameView && !c.anyFill) {
             paint(c, c.tex, true, X, fresh, c.items.size(), All);
             ++appendPaints;
+        } else if (lift) {
+            paintLifted(c, id, X, *lift);
         } else if (!c.anyFill) {
             paint(c, c.tex, false, X, 0, c.items.size(), All);
             ++fullPaints;
@@ -529,7 +600,7 @@ private:
                 glDisable(GL_STENCIL_TEST);
                 glDisable(GL_SCISSOR_TEST);
             }
-            if (!near.empty()) items(liveCel_, X, {0}, 0, 1, std::vector<gl::Slot>(1));
+            if (!near.empty()) items(liveCel_, X, {Step{}}, 0, 1, std::vector<gl::Slot>(1));
             endTarget(live_);
         }
         tip_ = Tip{};
@@ -545,69 +616,190 @@ private:
 
     enum Group { All, Ink, Fills };
 
-    /**
-     * Pinta os itens [from, to) do grupo na textura [target]. [load]: por cima do que lá está; [base]: começa com esta textura;
-     * [over]: textura a pôr por cima no fim. Primeiro acumulam-se os toques nas páginas, depois pinta-se tudo pela ordem; se as
-     * páginas não chegam para todos, continua-se noutra volta.
-     */
-    void paint(Cel& c, GLuint target, bool load, const Xform& X, size_t from, size_t to, Group group, GLuint over = 0, GLuint base = 0) {
+    /** Uma coisa a pintar: um item do desenho, ou uma textura que já o traz pintado. */
+    struct Step {
+        size_t item = 0;
+        GLuint tex = 0;
+    };
+    /** Os itens [from, to) da lista escolhida: um solto, ou um conjunto (pdoc::Stroke::set), que se pinta à parte. */
+    struct Unit { size_t from, to; };
+
+    static bool isFill(const dpaint::Item& it) { return !it.isImage && render::isFill(it.el); }
+    static bool wanted(const dpaint::Item& it, Group group) {
+        return group == All || (group == Fills ? isFill(it) || dpaint::erases(it) : !isFill(it));
+    }
+    static std::vector<size_t> pickOf(const Cel& c, size_t from, size_t to, Group group) {
         std::vector<size_t> pick;
-        for (size_t i = from; i < to; ++i) {
-            const dpaint::Item& it = c.items[i];
-            const bool fill = !it.isImage && render::isFill(it.el);
-            if (group == Fills && !(fill || (!it.isImage && render::isErase(it.el)))) continue;
-            if (group == Ink && fill) continue;
-            pick.push_back(i);
+        for (size_t i = from; i < to; ++i) if (wanted(c.items[i], group)) pick.push_back(i);
+        return pick;
+    }
+    /** Reparte a lista em peças; os conjuntos que neste grupo só têm borrachas não contam. */
+    static std::vector<Unit> unitsOf(const Cel& c, const std::vector<size_t>& pick) {
+        std::vector<Unit> out;
+        for (size_t from = 0, to; from < pick.size(); from = to) {
+            const uint32_t set = c.items[pick[from]].set;
+            to = from + 1;
+            if (!set) { out.push_back({from, to}); continue; }
+            bool seen = !dpaint::erases(c.items[pick[from]]);
+            for (; to < pick.size() && c.items[pick[to]].set == set; ++to) seen = seen || !dpaint::erases(c.items[pick[to]]);
+            if (seen) out.push_back({from, to});
         }
-        std::vector<gl::Slot> slots(pick.size());
-        size_t at = 0;
-        do {
-            const size_t end = pages(c, X, pick, at, slots);
-            beginTarget(target, load || at > 0, at > 0 ? 0 : base);
-            ++stats.rounds;
-            items(c, X, pick, at, end, slots);
-            if (over && end == pick.size()) {
-                gl::blendFor(canvas::Layer::OVER);
-                const float none[4] = {0, 0, 0, 0};
-                quad(over, 0, 0, 0, 0.f, 1.f, none);
-            }
-            endTarget(target);
-            at = end;
-        } while (at < pick.size());
+        return out;
     }
 
-    /** Acumula nas páginas os toques dos itens a partir de [at]; devolve até onde couberam. */
-    size_t pages(const Cel& c, const Xform& X, const std::vector<size_t>& pick, size_t at, std::vector<gl::Slot>& slots) {
+    /** Junta a [out] os passos das peças [from, to); cada conjunto pinta-se já numa textura das de [used]. */
+    void stepsOf(Cel& c, const Xform& X, const std::vector<size_t>& pick, const std::vector<Unit>& units, size_t from, size_t to, size_t* used, std::vector<Step>* out) {
+        for (size_t u = from; u < to; ++u) {
+            if (!c.items[pick[units[u].from]].set) { out->push_back({pick[units[u].from], 0}); continue; }
+            std::vector<Step> mine;
+            for (size_t k = units[u].from; k < units[u].to; ++k) mine.push_back({pick[k], 0});
+            if (sets_.size() <= *used) sets_.push_back(makeTexture(w_, h_));
+            const GLuint t = sets_[(*used)++];
+            run(c, t, false, X, mine);
+            out->push_back({0, t});
+        }
+    }
+
+    /** Pinta os itens [from, to) do grupo na textura [target] (ver [run]). */
+    void paint(Cel& c, GLuint target, bool load, const Xform& X, size_t from, size_t to, Group group, GLuint over = 0, GLuint base = 0) {
+        const std::vector<size_t> pick = pickOf(c, from, to, group);
+        const std::vector<Unit> units = unitsOf(c, pick);
+        std::vector<Step> steps;
+        size_t used = 0;
+        stepsOf(c, X, pick, units, 0, units.size(), &used, &steps);
+        if (over) steps.push_back({0, over});
+        run(c, target, load, X, steps, base);
+        while (sets_.size() > 2) { glDeleteTextures(1, &sets_.back()); sets_.pop_back(); }
+    }
+
+    /**
+     * Pinta os passos na textura [target]. [load]: por cima do que lá está; [base]: começa com esta textura. Primeiro acumulam-se
+     * os toques nas páginas, depois pinta-se tudo pela ordem; se as páginas não chegam para todos, continua-se noutra volta.
+     */
+    void run(Cel& c, GLuint target, bool load, const Xform& X, const std::vector<Step>& steps, GLuint base = 0) {
+        std::vector<gl::Slot> slots(steps.size());
+        size_t at = 0;
+        do {
+            const size_t end = pages(c, X, steps, at, slots);
+            beginTarget(target, load || at > 0, at > 0 ? 0 : base);
+            ++stats.rounds;
+            items(c, X, steps, at, end, slots);
+            endTarget(target);
+            at = end;
+        } while (at < steps.size());
+    }
+
+    /**
+     * O desenho com o que o laço tem na mão. O que fica quieto pinta-se uma vez para texturas (tudo o que está por baixo do primeiro
+     * que se mexe, e os pedaços seguidos entre os outros); em cada imagem só se pinta o que se mexe, e juntam-se.
+     */
+    struct Hold {
+        struct Part { std::vector<size_t> pick; std::vector<Unit> units; std::vector<std::pair<Unit, GLuint>> runs; };  // runs: peças [from, to), com textura se quietas
+        int64_t drawing = -1;
+        std::vector<size_t> strokes;
+        Xform view;
+        uint32_t rewrite = 0;
+        size_t count = 0;
+        std::vector<Part> parts;  // tinta e, se há balde, preenchimentos
+    };
+    void dropHold() {
+        for (Hold::Part& p : hold_.parts)
+            for (auto& r : p.runs) if (r.second) glDeleteTextures(1, &r.second);
+        hold_ = Hold{};
+    }
+    static canvas::Layer::Op opOf(const dpaint::Item& it) {
+        return it.isImage ? canvas::Layer::OVER : it.el.kind == render::Element::INK ? dpaint::inkOp(it.el.spec) : render::fillOp(it.el);
+    }
+    void paintLifted(Cel& c, int64_t id, const Xform& X, const app::Lifted& lift) {
+        if (hold_.drawing != id || hold_.strokes != lift.strokes || hold_.view != X || hold_.rewrite != c.rewrite || hold_.count != c.items.size()) {
+            dropHold();
+            hold_.drawing = id; hold_.strokes = lift.strokes; hold_.view = X; hold_.rewrite = c.rewrite; hold_.count = c.items.size();
+            size_t room = 6;  // texturas do tamanho do ecrã, no máximo
+            for (const Group g : c.anyFill ? std::vector<Group>{Ink, Fills} : std::vector<Group>{All}) {
+                hold_.parts.emplace_back();
+                Hold::Part& p = hold_.parts.back();
+                p.pick = pickOf(c, 0, c.items.size(), g);
+                p.units = unitsOf(c, p.pick);
+                auto moving = [&](size_t u) { return std::binary_search(lift.strokes.begin(), lift.strokes.end(), c.items[p.pick[p.units[u].from]].stroke); };
+                auto plain = [&](size_t u) { const dpaint::Item& it = c.items[p.pick[p.units[u].from]]; return it.set || opOf(it) == canvas::Layer::OVER; };
+                for (size_t from = 0, to; from < p.units.size(); from = to) {
+                    // um pedaço quieto junta-se numa textura; por cima do que se mexe, só se for tinta normal (uma borracha tem de atuar no que está por baixo)
+                    const bool stays = !moving(from) && (from == 0 || plain(from));
+                    for (to = from + 1; to < p.units.size() && stays == (!moving(to) && (from == 0 || plain(to))); ++to) {}
+                    GLuint tex = 0;
+                    if (stays && room > 0 && (from == 0 || to - from > 1 || dabbed(c.items[p.pick[p.units[from].from]]))) {
+                        --room;
+                        std::vector<Step> steps;
+                        size_t used = 0;
+                        stepsOf(c, X, p.pick, p.units, from, to, &used, &steps);
+                        tex = makeTexture(w_, h_);
+                        run(c, tex, false, X, steps);
+                    }
+                    p.runs.push_back({{from, to}, tex});
+                }
+            }
+        }
+        for (size_t k = 0; k < hold_.parts.size(); ++k) {
+            const Hold::Part& p = hold_.parts[k];
+            const bool last = k + 1 == hold_.parts.size();
+            std::vector<Step> steps;
+            size_t used = 0;
+            for (const auto& r : p.runs) {
+                if (r.second) steps.push_back({0, r.second});
+                else stepsOf(c, X, p.pick, p.units, r.first.from, r.first.to, &used, &steps);
+            }
+            if (!last && !group_) group_ = makeTexture(w_, h_);
+            if (last && hold_.parts.size() > 1) steps.push_back({0, group_});
+            run(c, last ? c.tex : group_, false, X, steps);
+        }
+        ++liftPaints;
+    }
+
+    /** Acumula nas páginas os toques dos passos a partir de [at]; devolve até onde couberam. */
+    size_t pages(const Cel& c, const Xform& X, const std::vector<Step>& steps, size_t at, std::vector<gl::Slot>& slots) {
         slots_.clear();
         std::vector<size_t> on[gl::Slots::kPages];
         size_t end = at;
-        for (; end < pick.size(); ++end) {
-            const gl::DabStroke& d = c.mesh[pick[end]].dabs;
-            const gl::Box box = gl::screenBox(d, X, w_, h_);
+        for (; end < steps.size(); ++end) {
+            if (steps[end].tex) continue;
+            const dpaint::Item& it = c.items[steps[end].item];
+            const gl::DabStroke& d = c.mesh[steps[end].item].dabs;
+            const gl::Box box = gl::screenBox(d, it.seen(&X), w_, h_);
             if (box.empty()) continue;  // não é de toques, ou está fora do ecrã
-            if (!slots_.place(box, &slots[end], tone::perPiece(stroke::dyeKind(c.items[pick[end]].el.spec)))) break;
+            if (!slots_.place(box, &slots[end], tone::perPiece(stroke::dyeKind(it.el.spec)))) break;
             on[slots[end].page].push_back(end);
         }
         for (int p = 0; p < gl::Slots::kPages; ++p) {
             if (on[p].empty() || !dabs_.beginPage(p)) continue;
-            for (size_t k : on[p]) dabs_.cover(c.dabBuf, c.mesh[pick[k]].dabs, slots[k], X, c.items[pick[k]].el.spec.width);
+            for (size_t k : on[p]) {
+                const dpaint::Item& it = c.items[steps[k].item];
+                dabs_.cover(c.dabBuf, c.mesh[steps[k].item].dabs, slots[k], it.seen(&X), it.el.spec.width);
+            }
         }
         return end;
     }
 
-    void items(Cel& c, const Xform& X, const std::vector<size_t>& pick, size_t from, size_t to, const std::vector<gl::Slot>& slots) {
+    void items(Cel& c, const Xform& view, const std::vector<Step>& steps, size_t from, size_t to, const std::vector<gl::Slot>& slots) {
         // carimbos, borracha de cerdas e imagens calculam-se na CPU (em paralelo) e enviam-se como textura, pela ordem
         constexpr size_t kBatch = 32;
         for (size_t at = from; at < to; at += kBatch) {
             const size_t n = std::min(kBatch, to - at);
             std::vector<Pixels> ready(n);
             pool::parallelFor(n, [&](size_t k) {
-                const dpaint::Item& it = c.items[pick[at + k]];
-                if (!meshed(it) && !dabbed(it) && !gridFill(it)) ready[k] = rasterize(it, X);
+                if (steps[at + k].tex) return;
+                const dpaint::Item& it = c.items[steps[at + k].item];
+                if (!meshed(it) && !dabbed(it) && !gridFill(it)) ready[k] = rasterize(it, view);
             });
             for (size_t k = 0; k < n; ++k) {
-                const size_t i = pick[at + k];
+                if (steps[at + k].tex) {
+                    gl::blendFor(canvas::Layer::OVER);
+                    const float none[4] = {0, 0, 0, 0};
+                    quad(steps[at + k].tex, 0, 0, 0, 0.f, 1.f, none);
+                    continue;
+                }
+                const size_t i = steps[at + k].item;
                 const dpaint::Item& it = c.items[i];
+                const Xform X = it.seen(&view);
                 if (meshed(it)) {
                     const stroke::Spec& S = it.el.spec;
                     gl::Paper paper;
@@ -626,7 +818,7 @@ private:
                     dabs_.ink(slots[at + k], it.el.spec, X, dpaint::inkOp(it.el.spec));
                     ++stats.textured;
                 } else if (gridFill(it)) {
-                    fillItem(c, i, X);
+                    fillItem(c, i, view);
                     ++stats.fills;
                 } else {
                     send(ready[k]);
@@ -641,8 +833,9 @@ private:
         return !it.isImage && render::isFill(it.el) && it.el.fill.w <= maxTexture_ && it.el.fill.h <= maxTexture_;
     }
 
-    void fillItem(Cel& c, size_t i, const Xform& X) {
+    void fillItem(Cel& c, size_t i, const Xform& view) {
         const render::Element& e = c.items[i].el;
+        const Xform X = c.items[i].seen(&view);
         const render::FillView v = render::fillViewBox(e, X, w_, h_);
         if (v.empty() || e.alpha <= 0.f) return;
         if (c.grids.size() < c.items.size()) c.grids.resize(c.items.size(), 0);
@@ -664,8 +857,12 @@ private:
         gl::blendFor(render::fillOp(e));
         glUseProgram(fill_);
         glBindVertexArray(empty_);
-        glUniform4f(fView_, X.ox, X.oy, std::cos(X.angle), std::sin(X.angle));
-        glUniform4f(fCell_, 1.f / (X.scale * e.fill.unit), static_cast<float>(e.fill.x), static_cast<float>(e.fill.y), v.sharp);
+        float m[4];
+        X.inverseLinear(m);
+        const float u = 1.f / e.fill.unit;
+        glUniform4f(fInv_, m[0] * u, m[1] * u, m[2] * u, m[3] * u);
+        glUniform2f(fO_, X.ox, X.oy);
+        glUniform3f(fCell_, static_cast<float>(e.fill.x), static_cast<float>(e.fill.y), v.sharp);
         const float a = e.alpha / 255.f;
         glUniform4f(fColor_, e.rgb[0] * a, e.rgb[1] * a, e.rgb[2] * a, e.alpha);
         glUniform1i(fN_, v.n);
@@ -704,7 +901,7 @@ private:
             if (it.el.kind == render::Element::INK) mask(std::move(p.mask), it.el.spec.rgb, it.el.spec.alpha, dpaint::inkOp(it.el.spec));
             else mask(std::move(p.mask), it.el.rgb, it.el.alpha, render::fillOp(it.el));
         } else if (p.kind == dpaint::Prepared::FILL_VIEW) {
-            mask(render::fillViewCover(it.el, p.fill, X, p.y0, p.y1), it.el.rgb, it.el.alpha, render::fillOp(it.el));
+            mask(render::fillViewCover(it.el, p.fill, p.view, p.y0, p.y1), it.el.rgb, it.el.alpha, render::fillOp(it.el));
         } else if (p.kind == dpaint::Prepared::IMAGE) {
             out.image = true;
             out.x0 = p.img.x0; out.y0 = p.y0; out.w = p.img.x1 - p.img.x0; out.h = p.y1 - p.y0;
@@ -794,6 +991,9 @@ private:
 
     void releaseTargets() {
         dabs_.releasePages();
+        dropHold();
+        for (GLuint& t : sets_) glDeleteTextures(1, &t);
+        sets_.clear();
         tip_.stroke = 0;
         if (stencil_) glDeleteRenderbuffers(1, &stencil_);
         if (color_) glDeleteRenderbuffers(1, &color_);
@@ -834,6 +1034,7 @@ private:
         c.tex = 0;
     }
     void releaseCels() {
+        dropHold();
         for (auto& kv : cels_) drop(*kv.second);
         cels_.clear();
         liveCel_.buf.release();
@@ -922,11 +1123,14 @@ private:
     Msaa ext_;
     int samples_ = 0, w_ = 0, h_ = 0, uiW_ = 0, uiH_ = 0;
     GLuint fill_ = 0, quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0;
-    GLint fView_ = -1, fCell_ = -1, fColor_ = -1, fN_ = -1, maxTexture_ = 0;
+    GLint fInv_ = -1, fO_ = -1, fCell_ = -1, fColor_ = -1, fN_ = -1, maxTexture_ = 0;
     GLint uMode_ = -1, uOrigin_ = -1, uFlip_ = -1, uOpacity_ = -1, uColor_ = -1, uView_ = -1, uSheet_ = -1, uRot_ = -1;
     gl::Strokes strokes_;
     gl::Dabs dabs_;
     gl::Slots slots_;
+    gl::Marks marks_;
+    Hold hold_;
+    std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     std::map<int64_t, std::unique_ptr<Cel>> cels_;
     Cel liveCel_;
     /** O que ficou da última imagem do traço em curso ([liveDabs], [liveShapes]). */

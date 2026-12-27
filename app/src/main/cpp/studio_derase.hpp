@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "studio_dedit.hpp"
-#include "studio_dlasso.hpp"
+#include "studio_dpaint.hpp"
 
 namespace studio::derase {
 
@@ -86,14 +86,19 @@ inline std::vector<uint8_t> maskOf(const pimport::FillBlob& f) {
 }
 
 /** Índices (por ordem) dos traços que o caminho do dedo apanha. Traços de apagar, linhas de fecho de falhas e imagens ficam de fora. */
-inline std::vector<size_t> hit(pstore::Project& P, int64_t drawingId, const float* xy, size_t n, float radius, int kinds = kBoth) {
+inline std::vector<size_t> hit(pstore::Project& P, int64_t drawingId, const float* finger, size_t n, float reach, int kinds = kBoth) {
     std::vector<size_t> out;
     auto d = P.doc.drawings.find(drawingId);
-    if (d == P.doc.drawings.end() || !xy || n == 0) return out;
-    radius = std::max(radius, 0.5f);
+    if (d == P.doc.drawings.end() || !finger || n == 0) return out;
+    reach = std::max(reach, 0.5f);
     for (size_t i = 0; i < d->second.strokes.size(); ++i) {
         const pdoc::Stroke& s = d->second.strokes[i];
         if (s.erase || s.imageBlob >= 0 || s.mode == dpaint::kGapCloser) continue;
+        // o que o laço mexeu está noutro lugar: leva-se o dedo ao sítio do original
+        std::vector<float> path(finger, finger + 2 * n);
+        for (size_t k = 0; k < n && !s.place.identity(); ++k) s.place.invert(finger[2 * k], finger[2 * k + 1], &path[2 * k], &path[2 * k + 1]);
+        const float* xy = path.data();
+        const float radius = reach / s.place.scale;
         if (s.fillBlob >= 0) {
             if (!(kinds & kFill)) continue;
             pstore::StrokeOut so;

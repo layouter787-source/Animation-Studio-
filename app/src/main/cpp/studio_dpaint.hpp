@@ -32,6 +32,13 @@ struct Item {
     render::Element el;
     png::Image img;
     image::Affine m;
+    size_t stroke = 0;  // o traço do documento de onde veio
+    Xform place;        // onde o laço o pôs (pdoc::Stroke::place)
+    uint32_t set = 0;   // o conjunto a que pertence (pdoc::Stroke::set)
+    uint64_t uid = 0;
+
+    /** Como se vê: o lugar do item e depois a vista [X] (nula = a folha). */
+    Xform seen(const Xform* X) const { return X ? place.identity() ? *X : X->after(place) : place; }
 };
 
 inline bool imageOf(const pstore::StrokeOut& so, Item* it) {
@@ -61,6 +68,7 @@ inline bool inkItem(const pdoc::Stroke& s, bool taperEnds, Item* out, bool live 
     info.hasSeed = s.hasSeed; info.seed = s.seed;
     stroke::Spec S;
     if (!brushspec::make(info, pts, taperEnds, live, &S)) return false;
+    out->place = s.place;
     render::Element& e = out->el;
     e = render::Element{};
     e.kind = render::Element::INK;
@@ -74,6 +82,10 @@ inline bool itemAt(pstore::Project& P, int64_t drawingId, size_t i, bool taperEn
     pstore::StrokeOut so;
     if (!P.strokeAt(drawingId, i, &so)) return false;
     if (so.s.mode == kGapCloser) return false;  // fecho de falhas: só existe para o balde, nunca se vê
+    out->stroke = i;
+    out->place = so.s.place;
+    out->set = so.s.set;
+    out->uid = so.s.uid;
     if (so.hasImage) return imageOf(so, out);
     if (so.hasFill) {
         render::Element& e = out->el;
@@ -89,22 +101,23 @@ inline bool itemAt(pstore::Project& P, int64_t drawingId, size_t i, bool taperEn
     return inkItem(so.s, taperEnds, out);
 }
 
-/** A colocação de uma imagem no ecrã (vista [X]). */
-inline image::Affine imageMatrix(const Item& it, const Xform* X) {
+/** A colocação de uma imagem no ecrã (vista [X], já com o lugar do item). */
+inline image::Affine imageMatrix(const Item& it, const Xform& X) {
     image::Affine m = it.m;
-    if (X) {
-        const float c = std::cos(X->angle) * X->scale, s = std::sin(X->angle) * X->scale;
-        m.a = c * it.m.a - s * it.m.b; m.b = s * it.m.a + c * it.m.b;
-        m.c = c * it.m.c - s * it.m.d; m.d = s * it.m.c + c * it.m.d;
-        X->apply(it.m.tx, it.m.ty, &m.tx, &m.ty);
-    }
+    if (X.identity()) return m;
+    float k[4];
+    X.linear(k);
+    m.a = k[0] * it.m.a + k[2] * it.m.b; m.b = k[1] * it.m.a + k[3] * it.m.b;
+    m.c = k[0] * it.m.c + k[2] * it.m.d; m.d = k[1] * it.m.c + k[3] * it.m.d;
+    X.apply(it.m.tx, it.m.ty, &m.tx, &m.ty);
     return m;
 }
 
 /** Pinta um item; com [X], diretamente à resolução do ecrã. É o caminho de um só traço (o traço em curso, o balde). */
 inline void paintItem(canvas::Layer& L, const Item& it, const Xform* X = nullptr) {
-    if (!it.isImage) { render::paint(L, it.el, X); return; }
-    image::draw(L, it.img.rgba.data(), it.img.w, it.img.h, imageMatrix(it, X));
+    const Xform V = it.seen(X);
+    if (!it.isImage) { render::paint(L, it.el, X || !V.identity() ? &V : nullptr); return; }
+    image::draw(L, it.img.rgba.data(), it.img.w, it.img.h, imageMatrix(it, V));
 }
 
 /**
@@ -114,6 +127,7 @@ inline void paintItem(canvas::Layer& L, const Item& it, const Xform* X = nullptr
 struct Prepared {
     enum Kind { NONE, SHAPE, MASK, FILL_VIEW, IMAGE } kind = NONE;
     const Item* it = nullptr;
+    Xform view;             // a vista com o lugar do item
     raster::Shape shape;    // tinta lisa: arestas do contorno no ecrã
     bool twice = false;     // borracha cheia: passa duas vezes (tira o fio de anti-aliasing)
     raster::Mask mask;      // pincéis com textura e preenchimentos à resolução da folha
@@ -129,8 +143,10 @@ inline canvas::Layer::Op inkOp(const stroke::Spec& S) {
 inline Prepared prepareItem(const Item& it, int W, int H, const Xform* X) {
     Prepared p;
     p.it = &it;
+    p.view = it.seen(X);
+    if (X || !it.place.identity()) X = &p.view;
     if (it.isImage) {
-        p.img = image::prepare(W, H, it.img.rgba.data(), it.img.w, it.img.h, imageMatrix(it, X));
+        p.img = image::prepare(W, H, it.img.rgba.data(), it.img.w, it.img.h, imageMatrix(it, p.view));
         if (!p.img.empty()) { p.kind = Prepared::IMAGE; p.y0 = p.img.y0; p.y1 = p.img.y1; }
     } else if (it.el.kind == render::Element::INK) {
         if (stroke::isFlat(it.el.spec)) {
@@ -152,7 +168,7 @@ inline Prepared prepareItem(const Item& it, int W, int H, const Xform* X) {
 }
 
 /** Pinta as linhas [from, to) de um item preparado. [from] e [to] são limites de tiles: faixas diferentes não se tocam. */
-inline void paintRows(canvas::Layer& L, const Prepared& p, const Xform* X, int from, int to) {
+inline void paintRows(canvas::Layer& L, const Prepared& p, int from, int to) {
     if (p.kind == Prepared::NONE || p.y1 <= from || p.y0 >= to) return;
     const Item& it = *p.it;
     if (p.kind == Prepared::SHAPE) {
@@ -168,7 +184,7 @@ inline void paintRows(canvas::Layer& L, const Prepared& p, const Xform* X, int f
         if (it.el.kind == render::Element::INK) L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.spec.rgb, it.el.spec.alpha, inkOp(it.el.spec), stroke::dyeOf(it.el.spec, p.mask, static_cast<size_t>(a - p.mask.y0) * p.mask.w));
         else L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.rgb, it.el.alpha, render::fillOp(it.el));
     } else if (p.kind == Prepared::FILL_VIEW) {
-        const raster::Mask m = render::fillViewCover(it.el, p.fill, *X, from, to);
+        const raster::Mask m = render::fillViewCover(it.el, p.fill, p.view, from, to);
         if (!m.empty()) L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), it.el.rgb, it.el.alpha, render::fillOp(it.el));
     } else {
         const int a = std::max(from, p.y0), b = std::min(to, p.y1);
@@ -177,24 +193,41 @@ inline void paintRows(canvas::Layer& L, const Prepared& p, const Xform* X, int f
     }
 }
 
+/** Uma borracha (ou tinta do balde que apaga). */
+inline bool erases(const Item& it) { return !it.isImage && render::isErase(it.el); }
+
 /**
- * Pinta os itens escolhidos por [want], pela ordem, com todos os núcleos: primeiro prepara-se cada item (em paralelo), depois cada
- * faixa de tiles recebe, pela ordem, os itens que a tocam. O resultado é o mesmo, píxel por píxel, que pintar um a um.
+ * Pinta os [n] itens de [list], pela ordem, com todos os núcleos: primeiro prepara-se cada item (em paralelo), depois cada faixa de
+ * tiles recebe, pela ordem, os itens que a tocam. O resultado é o mesmo, píxel por píxel, que pintar um a um.
  */
+inline void paintList(canvas::Layer& L, const Item* const* list, size_t count, const Xform* X) {
+    constexpr size_t kBatch = 96;  // limita a memória das máscaras guardadas
+    for (size_t from = 0; from < count; from += kBatch) {
+        const size_t n = std::min(kBatch, count - from);
+        std::vector<Prepared> ready(n);
+        pool::parallelFor(n, [&](size_t i) { ready[i] = prepareItem(*list[from + i], L.width(), L.height(), X); });
+        pool::parallelFor(static_cast<size_t>(L.tileRows()), [&](size_t row) {
+            const int y0 = static_cast<int>(row) * canvas::kTile, y1 = std::min(L.height(), y0 + canvas::kTile);
+            for (const Prepared& p : ready) paintRows(L, p, y0, y1);
+        });
+    }
+}
+
+/** Pinta os itens escolhidos por [want]. Cada conjunto pinta-se à parte: as suas borrachas não tocam no resto. */
 template <class Want>
 inline void paintItems(canvas::Layer& L, const std::vector<Item>& items, const Xform* X, Want want) {
     std::vector<const Item*> list;
     list.reserve(items.size());
     for (const Item& it : items) if (want(it)) list.push_back(&it);
-    constexpr size_t kBatch = 96;  // limita a memória das máscaras guardadas
-    for (size_t from = 0; from < list.size(); from += kBatch) {
-        const size_t n = std::min(kBatch, list.size() - from);
-        std::vector<Prepared> ready(n);
-        pool::parallelFor(n, [&](size_t i) { ready[i] = prepareItem(*list[from + i], L.width(), L.height(), X); });
-        pool::parallelFor(static_cast<size_t>(L.tileRows()), [&](size_t row) {
-            const int y0 = static_cast<int>(row) * canvas::kTile, y1 = std::min(L.height(), y0 + canvas::kTile);
-            for (const Prepared& p : ready) paintRows(L, p, X, y0, y1);
-        });
+    for (size_t from = 0, to; from < list.size(); from = to) {
+        const uint32_t set = list[from]->set;
+        bool ink = false;
+        for (to = from; to < list.size() && list[to]->set == set; ++to) ink = ink || !erases(*list[to]);
+        if (!set) { paintList(L, list.data() + from, to - from, X); continue; }
+        if (!ink) continue;
+        canvas::Layer apart(L.width(), L.height());
+        paintList(apart, list.data() + from, to - from, X);
+        pool::parallelFor(static_cast<size_t>(L.tileRows()), [&](size_t row) { L.compositeOverRows(apart, static_cast<int>(row), static_cast<int>(row) + 1); });
     }
 }
 
@@ -253,6 +286,23 @@ public:
         items_.erase(id);
         comp_.invalidateDrawing(id);
     }
+    /** Os traços mudaram só de lugar (o laço): os itens já lidos servem. */
+    void strokesPlaced(int64_t id) {
+        auto it = items_.find(id);
+        const auto d = P_->doc.drawings.find(id);
+        if (it != items_.end() && d != P_->doc.drawings.end())
+            for (Item& i : it->second) i.place = d->second.strokes[i.stroke].place;
+        comp_.invalidateDrawing(id);
+    }
+    /** Mostra os traços [picked] (por ordem) mudados por [move], sem mexer no documento, até [strokesPlaced]. */
+    void lift(int64_t id, const std::vector<size_t>& picked, const Xform& move) {
+        auto it = load(id);
+        const auto d = P_->doc.drawings.find(id);
+        if (it == items_.end() || d == P_->doc.drawings.end()) return;
+        for (Item& i : it->second)
+            if (std::binary_search(picked.begin(), picked.end(), i.stroke)) i.place = move.after(d->second.strokes[i.stroke].place);
+        comp_.invalidateDrawing(id);
+    }
     /** Os traços do fim do desenho (a partir de [newSize]) foram tirados. */
     void strokesTruncated(int64_t id, size_t newSize) {
         items_.erase(id);
@@ -264,8 +314,8 @@ public:
         // Com preenchimentos, o desenho pinta-os por baixo da tinta (ver paintDrawing): acrescentar não é só pintar por cima.
         auto d = P_->doc.drawings.find(id);
         if (d == P_->doc.drawings.end()) { comp_.invalidateDrawing(id); return; }
-        for (const pdoc::Stroke& s : d->second.strokes)
-            if (s.fillBlob >= 0) { comp_.invalidateDrawing(id); return; }
+        for (size_t i = 0; i < d->second.strokes.size(); ++i)
+            if (d->second.strokes[i].fillBlob >= 0 || (i >= first && d->second.strokes[i].set)) { comp_.invalidateDrawing(id); return; }
         comp_.patchDrawing(id, first, [&](canvas::Layer& L) {
             for (size_t i = first; i < first + count; ++i) {
                 Item it;
@@ -281,14 +331,16 @@ public:
 private:
     /** Pinta um desenho: os itens leem-se do documento só na primeira vez e ficam guardados até ele mudar (o zoom não relê nada). */
     bool paint(int64_t id, canvas::Layer& L) {
-        auto it = items_.find(id);
-        if (it == items_.end()) {
-            std::vector<Item> items;
-            if (!loadDrawing(*P_, id, &items)) return false;
-            it = items_.emplace(id, std::move(items)).first;
-        }
+        const auto it = load(id);
+        if (it == items_.end()) return false;
         paintLoaded(L, it->second, view_);
         return true;
+    }
+    std::map<int64_t, std::vector<Item>>::iterator load(int64_t id) {
+        const auto it = items_.find(id);
+        if (it != items_.end()) return it;
+        std::vector<Item> items;
+        return loadDrawing(*P_, id, &items) ? items_.emplace(id, std::move(items)).first : items_.end();
     }
 
     std::map<int64_t, std::vector<Item>> items_;

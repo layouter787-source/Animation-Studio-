@@ -326,17 +326,18 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
         case DABS_PEN:
         case DABS_TIP: {
             DabRecipe r;
-            if (X && S.kind == DABS_TIP && tip::physical(S.tip)) {
+            if (X && ((S.kind == DABS_TIP && tip::physical(S.tip)) || X->angle != 0.f || X->flip)) {  // rodado ou espelhado, a pintura vai junto
                 for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
                 r = dabRecipe(S, xy, S.width);
                 for (size_t i = 0; i + dabs::kStride <= r.dabs.size(); i += dabs::kStride) {
                     float* d = &r.dabs[i];
                     X->apply(d[0], d[1], &d[0], &d[1]);
                     d[2] *= X->scale;
-                    if (dyeKind(S) != tone::VOLUME) d[3] += X->angle;
+                    if (dyeKind(S) != tone::VOLUME) d[3] = X->angle + (X->flip ? -d[3] : d[3]);
                 }
             } else r = dabRecipe(S, xy, width);
             dabs::detail::Finish finish;
+            if (X) { X->inverseLinear(finish.inv); finish.inv[4] = X->ox; finish.inv[5] = X->oy; }
             if (S.kind == DABS_TIP) {
                 finish.rubbed = true;
                 finish.grit = gritOf(S.grainKind);
@@ -346,14 +347,10 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
                 if (S.tip.fleece > 0.f) {
                     finish.fleece = S.tip.fleece; finish.edge = S.tip.edge; finish.wide = std::max(0.01f, S.width);
                     finish.cloud = grain::texture(13).data();
-                    if (X) {
-                        const float c = std::cos(X->angle) / X->scale, n = std::sin(X->angle) / X->scale;
-                        const float inv[6] = {c, -n, n, c, X->ox, X->oy};
-                        std::copy_n(inv, 6, finish.inv);
-                    }
                 }
                 if (r.kind >= 3) finish.skin = r.kind == 3 ? &face::moon() : &face::hairs();
                 finish.fall = tip::kFall / std::max(0.01f, width);
+                finish.mirrored = X && X->flip;
                 if (X) { finish.up[0] = std::sin(X->angle); finish.up[1] = -std::cos(X->angle); }
                 if (S.tip.wet > 0.f) { finish.wet = S.tip.wet; finish.cloud = grain::texture(4).data(); }
             }
@@ -426,15 +423,9 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
         const float g = std::round(std::min(1.f, std::max(0.f, S.grain)) * 20.f) / 20.f;
         for (int y = 0; y < cov.h; ++y)
             for (int x = 0; x < cov.w; ++x) {
-                int gx = cov.x0 + x, gy = cov.y0 + y;
-                if (X) {  // o grão é do papel: acompanha a folha, não o ecrã
-                    float cx, cy;
-                    X->invert(gx + 0.5f, gy + 0.5f, &cx, &cy);
-                    gx = static_cast<int>(std::floor(cx)); gy = static_cast<int>(std::floor(cy));
-                }
-                const int tx = ((gx % grain::kSize) + grain::kSize) % grain::kSize;
-                const int ty = ((gy % grain::kSize) + grain::kSize) % grain::kSize;
-                cov.a[static_cast<size_t>(y) * cov.w + x] *= 1.f - g * tex[ty * grain::kSize + tx];
+                float cx = cov.x0 + x + 0.5f, cy = cov.y0 + y + 0.5f;
+                if (X) X->invert(cx, cy, &cx, &cy);  // o grão é do papel: acompanha a folha, não o ecrã
+                cov.a[static_cast<size_t>(y) * cov.w + x] *= 1.f - g * dabs::detail::sample(tex, cx, cy);
             }
     }
     // Borracha contínua cheia: o desenho antigo passava duas vezes (tira o fio de anti-aliasing das bordas).
@@ -449,9 +440,10 @@ inline bool isFlat(const Spec& S) { return S.kind == SOLID && S.grain <= 0.f; }
 /** Com zoom, um traço todo fora do ecrã nem se calcula. */
 inline bool offScreen(const Spec& S, const std::vector<Pt>& pts, int W, int H, const Xform& X) {
     float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
-    const float c = std::cos(X.angle) * X.scale, s = std::sin(X.angle) * X.scale;
+    float m[4];
+    X.linear(m);
     for (const Pt& p : pts) {
-        const float x = X.ox + c * p.x - s * p.y, y = X.oy + s * p.x + c * p.y;
+        const float x = X.ox + m[0] * p.x + m[2] * p.y, y = X.oy + m[1] * p.x + m[3] * p.y;
         minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y);
     }
     const float reach = (S.width + S.eraserBleed) * X.scale * reachOf(S) + 4.f;

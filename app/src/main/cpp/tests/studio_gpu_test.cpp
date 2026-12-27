@@ -215,6 +215,177 @@ int main() {
         CHECK(d.mean < 8 && d.far < 0.06);
         CHECK(R.stats.rounds > 1);
     }
+    // ---- o laço: o que se vê a arrastar é o que fica, a GPU dá o mesmo que a CPU, e desfazer dá a imagem de antes ----
+    const char* moved[] = {"", "pencil_hb", "lapis.6b", "oil", "airbrush", "aquarela.redondo", "luz.fogo", "natureza.grama", "ceu.nuvens", "ceu.lua-real", "luz.neon", "p_foliage"};
+    for (const char* brush : moved) {
+        for (const bool rubbed : {false, true}) {
+            app::Session g, c;
+            Image last[2], first[2];
+            for (app::Session* s : {&g, &c}) {
+                const bool gpu = s == &g;
+                open(*s, gpu);
+                s->dp = 1.f;
+                auto look = [&]() { s->render(); return gpu ? out.shot(R, *s) : s->screen(); };
+                int64_t t = 1000;
+                s->brush = "";
+                s->width = 8.f;
+                s->color = 0xFF2040C0u;
+                swipe(*s, 40, 260, 440, 280, t);  // o que fica quieto
+                s->brush = brush; s->width = 50.f; s->color = 0xFFC03010u;
+                swipe(*s, 120, 120, 260, 130, t);
+                s->brush = ""; s->width = 6.f; s->color = 0xFF000000u;
+                swipe(*s, 60, 60, 420, 70, t);
+                if (rubbed) { s->tool = app::Tool::Eraser; s->eraserWidth = 14.f; swipe(*s, 190, 60, 195, 200, t); }
+                s->tool = app::Tool::Lasso;
+                const Image before = look();
+                first[gpu ? 0 : 1] = before;
+                const auto& strokes = s->project()->doc.drawings.at(s->layerId() < 0 ? 0 : s->project()->doc.layers[static_cast<size_t>(s->layer())].drawingAt(0)).strokes;
+                const std::vector<pdoc::Stroke> were = strokes;
+                // dá-se a volta ao traço do meio
+                const float loop[][2] = {{85, 92}, {300, 95}, {300, 165}, {85, 165}};
+                s->pointer(app::Down, 1, loop[0][0], loop[0][1], 1.f, t);
+                for (int k = 1; k <= 40; ++k) {
+                    const int e = k * 4 / 41;
+                    const float u = k * 4.f / 41 - e;
+                    s->pointer(app::Move, 1, loop[e][0] + (loop[(e + 1) % 4][0] - loop[e][0]) * u, loop[e][1] + (loop[(e + 1) % 4][1] - loop[e][1]) * u, 1.f, t += 8);
+                }
+                s->pointer(app::Up, 1, 85, 94, 1.f, t += 8);
+                if (s->pickedCount() != 1) std::printf("%s: apanhou %zu\n", brush, s->pickedCount());
+                CHECK(s->pickedCount() == 1);
+                auto shown = [&]() { s->tool = app::Tool::Pen; Image i = look(); s->tool = app::Tool::Lasso; return i; };  // sem as marcas
+                CHECK(shown() == before);
+                // arrasta, para a meio, larga
+                const int full = R.fullPaints, built = R.stats.built;
+                (void)built;
+                auto pull = [&](float ax, float ay, float bx, float by) {
+                    s->pointer(app::Down, 1, ax, ay, 1.f, t += 300);
+                    for (int k = 1; k <= 6; ++k) {
+                        s->pointer(app::Move, 1, ax + (bx - ax) * k / 6, ay + (by - ay) * k / 6, 1.f, t += 16);
+                        look();
+                        if (gpu && k > 2) { CHECK(R.stats.built == 0); }
+                    }
+                    const Image live = shown();
+                    s->pointer(app::Up, 1, bx, by, 1.f, t += 16);
+                    const Image kept = shown();
+                    const Diff d = compare(live, kept);
+                    if (d.worst > 1) std::printf("%s %s: ao largar muda %d\n", brush, gpu ? "gpu" : "cpu", d.worst);
+                    CHECK(d.worst <= 1);
+                    return kept;
+                };
+                const Image slid = pull(200, 130, 240, 170);
+                CHECK(slid != before);
+                if (gpu) CHECK(R.fullPaints == full);
+                CHECK(s->mirrorPicked());
+                last[gpu ? 0 : 1] = shown();
+                // desfazer tudo o que o laço fez
+                CHECK(s->undo());
+                CHECK(shown() == slid);
+                CHECK(s->picked());
+                CHECK(s->undo());
+                CHECK(shown() == before);
+                CHECK(s->pickedCount() == 1);
+                CHECK(strokes.size() == were.size());
+                for (size_t k = 0; k < were.size() && k < strokes.size(); ++k) CHECK(strokes[k].place == were[k].place && strokes[k].pts.size() == were[k].pts.size());
+                CHECK(s->redo() && shown() == slid && s->redo() && shown() == last[gpu ? 0 : 1]);
+                // cancelar a meio (segundo dedo) deixa tudo como estava
+                const Image now = shown();
+                s->pointer(app::Down, 1, 240, 170, 1.f, t += 300);
+                s->pointer(app::Move, 1, 300, 200, 1.f, t += 16);
+                CHECK(s->lifted());
+                look();
+                s->pointer(app::Down, 2, 400, 250, 1.f, t += 16);
+                CHECK(!s->lifted());
+                s->pointer(app::Up, 2, 400, 250, 1.f, t += 500);
+                s->pointer(app::Up, 1, 300, 200, 1.f, t += 16);
+                CHECK(shown() == now);
+                CHECK(s->pickedCount() == 1);
+                // copiar para outro frame: a mesma imagem no mesmo sítio
+                CHECK(s->duplicatePicked() && s->undo() && shown() == now);
+                CHECK(s->copyPicked() && s->addFrame() && s->paste() && s->pickedCount() == 1);
+                look();
+                s->undo(); s->undo();
+                CHECK(s->frame() == 0 && shown() == now);
+            }
+            // a diferença entre as duas é a que já havia antes de o laço mexer (as bordas: 4 amostras aqui, cobertura exata na CPU)
+            const Diff d = compare(last[0], last[1]), was = compare(first[0], first[1]);
+            std::printf("laço %-18s %s média %.1f (antes %.1f), pior %d (%d), longe %.3f (%.3f)\n", brush, rubbed ? "apagado" : "inteiro", d.mean, was.mean, d.worst, was.worst, d.far, was.far);
+            CHECK(d.mean < was.mean + 1.5 && d.far < was.far + 0.02);
+        }
+    }
+
+    // ---- aumentar com o laço é o mesmo que fazer zoom: nada se estica, tudo se calcula de novo ----
+    for (const char* brush : moved) {
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        s.brush = brush; s.width = 12.f; s.color = 0xFF000000u;
+        swipe(s, 20, 30, 90, 40, t);
+        const int64_t d = s.project()->doc.layers[static_cast<size_t>(s.layer())].drawingAt(0);
+        Xform big;
+        big.scale = 5.f; big.ox = -60.f; big.oy = -40.f;
+        s.setView(big);
+        s.render();
+        const Image zoomed = out.shot(R, s);
+        s.setView(Xform{});
+        s.render();
+        out.shot(R, s);  // a malha normal já está feita: tem de se refazer mais fina
+        dlasso::Picked what;
+        what.seen = {0};
+        CHECK(dlasso::transform(*s.editor(), *s.project(), d, &what, big));
+        s.render();
+        const Diff e = compare(zoomed, out.shot(R, s));
+        // só na borda dos traços de malha pode haver diferença: a malha é 8 vezes mais fina em vez de 5
+        if (e.worst > 40 || e.far > 0.005) std::printf("aumentar %-18s média %.2f, pior %d, longe %.4f\n", brush, e.mean, e.worst, e.far);
+        CHECK(e.mean < 1.0 && e.far <= 0.005);
+    }
+
+    // ---- um desenho cheio, com balde e borrachas: o que está quieto pinta-se uma vez só ----
+    {
+        app::Session s;
+        open(s, true);
+        s.dp = 1.f;
+        int64_t t = 1000;
+        for (int i = 0; i < 160; ++i) {
+            s.brush = i % 4 == 0 ? "pencil_hb" : "";
+            s.width = 4.f;
+            s.color = 0xFF000000u | static_cast<uint32_t>(i * 9973);
+            swipe(s, 20.f + (i * 37) % 300, 20.f + (i * 53) % 250, 80.f + (i * 71) % 380, 20.f + (i * 91) % 280, t);
+        }
+        for (int i = 0; i < 6; ++i) s.bucketAt(40.f + 70 * i, 150.f);
+        s.tool = app::Tool::Lasso;
+        s.render();
+        out.shot(R, s);
+        s.pointer(app::Down, 1, 20.f + (80 * 37) % 300, 20.f + (80 * 53) % 250, 1.f, t += 400);
+        s.pointer(app::Up, 1, 20.f + (80 * 37) % 300, 20.f + (80 * 53) % 250, 1.f, t += 8);
+        CHECK(s.pickedCount() == 1);
+        const std::vector<marks::Mark> m = s.marks();
+        const float x = 20.f + (80 * 37) % 300, y = 20.f + (80 * 53) % 250;
+        s.pointer(app::Down, 1, x, y, 1.f, t += 400);
+        double first = 0, rest = 0;
+        for (int k = 1; k <= 20; ++k) {
+            s.pointer(app::Move, 1, x + 6.f * k, y + 2.f * k, 1.f, t += 16);
+            const auto at = std::chrono::steady_clock::now();
+            s.render();
+            out.shot(R, s);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count();
+            if (k <= 2) first = std::max(first, ms); else rest += ms / 18;
+            CHECK(s.lifted());
+            if (k > 2) CHECK(R.stats.flat + R.stats.textured + R.stats.fills <= 60);
+        }
+        std::printf("desenho cheio, a arrastar: primeira %.1f ms, depois %.1f ms por imagem (%d itens repintados)\n", first, rest, R.stats.flat + R.stats.textured + R.stats.fills);
+        s.pointer(app::Up, 1, x + 120, y + 40, 1.f, t += 8);
+        const int full = R.fullPaints;
+        s.render();
+        out.shot(R, s);
+        CHECK(R.fullPaints == full);
+        CHECK(s.undo());
+        s.render();
+        const auto at = std::chrono::steady_clock::now();
+        out.shot(R, s);
+        std::printf("desfazer: %.1f ms, %d itens calculados\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count(), R.stats.built);
+        CHECK(R.stats.built == 0);
+    }
+
     CHECK(!gpu::Renderer::failed());
     R.release();
     std::printf(fails ? "%d falhas\n" : "studio_gpu_test OK\n", fails);

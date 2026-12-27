@@ -165,18 +165,19 @@ public:
     void draw(const Buffers& b, const Stroke& k, const Xform& X, int w, int h, const uint8_t rgb[3], float alpha, canvas::Layer::Op op,
               const Paper& paper = Paper{}, bool again = false, bool toned = false) {
         if (k.count <= 0 || alpha <= 0.f || offScreen(k, X, w, h)) return;
-        const float c = std::cos(X.angle) * X.scale, s = std::sin(X.angle) * X.scale;
+        float m[4];
+        X.linear(m);
         const bool rough = paper.tex != 0 && !toned;
         glUseProgram(toned ? toneProg_ : rough ? grainProg_ : prog_);
         glBindVertexArray(b.vao);
-        glUniform4f(toned ? tm_ : rough ? gm_ : m_, c, s, -s, c);
+        glUniform4f(toned ? tm_ : rough ? gm_ : m_, m[0], m[1], m[2], m[3]);
         glUniform2f(toned ? to_ : rough ? go_ : o_, X.ox, X.oy);
         glUniform2f(toned ? tSize_ : rough ? gSize_ : size_, static_cast<float>(w), static_cast<float>(h));
         if (rough) {
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, paper.tex);
-            const float k = 1.f / (X.scale * X.scale);
-            glUniform4f(gInv_, c * k, -s * k, s * k, c * k);
+            X.inverseLinear(m);
+            glUniform4f(gInv_, m[0], m[1], m[2], m[3]);
             glUniform1f(gGrain_, paper.grain);
             glUniform1i(gN_, paper.samples);
             glUniform2f(gFine_, paper.fine[0], paper.fine[1]);

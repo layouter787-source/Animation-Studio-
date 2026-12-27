@@ -10,6 +10,7 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -133,6 +134,9 @@ public:
         if (!st.ok) { *err = st.err; std::remove(dest.c_str()); return nullptr; }
         return p;
     }
+
+    /** Ao limpar o ficheiro, junta os blobs que já não estão em nenhum desenho mas ainda fazem falta (histórico, área de transferência). */
+    std::function<void(std::set<uint64_t>&)> keepBlobs;
 
     // ---------- entrega do que mudou ----------
 
@@ -302,6 +306,7 @@ private:
                 if (s.fillBlob >= 0) used.insert(static_cast<uint64_t>(s.fillBlob));
                 if (s.imageBlob >= 0) used.insert(static_cast<uint64_t>(s.imageBlob));
             }
+        if (keepBlobs) keepBlobs(used);
         for (uint64_t k : j_.keys(pfile::Blob)) if (!used.count(k)) j_.remove(pfile::Blob, k);
         std::string e;
         if (j_.hasStaged() && !j_.commit(&e)) return false;

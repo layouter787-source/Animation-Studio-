@@ -608,6 +608,42 @@ int main(int argc, char** argv) {
         CHECK(tap(U, S, Btn::Layer, 0) && tap(U, S, Btn::Item, -1, 4) && S.layerCount() == 1);
     }
 
+    // o laço: o botão liga-o, e o que se pode fazer só aparece com alguma coisa apanhada
+    {
+        S.tool = app::Tool::Pen;
+        S.snapShapes = false;
+        S.addFrame();
+        CHECK(U.boxOf(S, Btn::Picked).w == 0);
+        const Xform X = S.view();
+        float x, y;
+        X.apply(S.sheetW() * 0.5f, S.sheetH() * 0.5f, &x, &y);
+        t += 500;
+        S.pointer(app::Down, 1, x, y, 1.f, t);
+        for (int i = 1; i <= 10; ++i) S.pointer(app::Move, 1, x + 8 * i, y, 1.f, t += 8);
+        S.pointer(app::Up, 1, x + 80, y, 1.f, t += 8);
+        CHECK(tap(U, S, Btn::Lasso) && S.tool == app::Tool::Lasso && U.boxOf(S, Btn::Picked).w == 0);
+        U.tick(S, t);
+        S.pointer(app::Down, 1, x + 40, y, 1.f, t += 500);
+        S.pointer(app::Up, 1, x + 40, y, 1.f, t += 8);
+        CHECK(S.pickedCount() == 1);
+        const auto strokes = [&]() { return S.project()->doc.drawings.at(S.project()->doc.layers[static_cast<size_t>(S.layer())].drawingAt(S.frame())).strokes.size(); };
+        const size_t had = strokes();
+        CHECK(U.boxOf(S, Btn::Picked, -1, 3).w == 0);  // ainda não há nada copiado: não há Colar
+        CHECK(tap(U, S, Btn::Picked, -1, 0) && strokes() == had + 1);
+        CHECK(tap(U, S, Btn::Picked, -1, 1));
+        CHECK(tap(U, S, Btn::Picked, -1, 2) && U.boxOf(S, Btn::Picked, -1, 3).w > 0);
+        CHECK(tap(U, S, Btn::Picked, -1, 4) && strokes() == had && !S.picked());
+        CHECK(tap(U, S, Btn::Picked, -1, 3) && strokes() == had + 1 && S.pickedCount() == 1);
+        // os botões não saem do ecrã, e com o painel à direita ficam do outro lado dele
+        const ui::Box l = U.boxOf(S, Btn::Picked, -1, 0);
+        U.toolsRight = true;
+        const ui::Box r = U.boxOf(S, Btn::Picked, -1, 0), panel = U.boxOf(S, Btn::Lasso);
+        CHECK(l.x > 0 && l.y > 0 && r.x + r.w < panel.x);
+        U.toolsRight = false;
+        S.tool = app::Tool::Pen;
+        CHECK(U.boxOf(S, Btn::Picked).w == 0);
+    }
+
     // o medidor do zoom
     {
         meter::Zoom m;
