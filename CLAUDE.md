@@ -103,9 +103,12 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Desenhar numa repetição muda o frame do ciclo. Fora do tempo da camada não se desenha: um aviso diz onde começa ou acaba (`Session::refusal`).
 - No ficheiro é um bloco opcional (`TIME`) no fim do registo da camada: uma camada normal grava-se byte a byte como antes.
 - Um vídeo importado entra numa camada independente, para nunca se desencontrar do som dele.
-- Escolher vários frames: `studio_frames.hpp` (o dedo e o desenho) e `Editor::copyFrames`, `moveFrames`, `removeFrames` (um passo cada, só uma camada). Segurar num frame
-  e arrastar; o menu fica dentro da barra, na linha ao lado, para não tapar a folha; Copiar deixa um cartão que se arrasta e **insere** onde está a marca.
-  Só frames verdadeiros (`Pick::real`): nem repetições nem o último a durar.
+- **Painel dos frames, como no Kotlin antigo** (pedido do dono; não voltar a um menu de ícones junto à escolha): tocar no frame atual abre-o. Colar e Novo à
+  esquerda, Copiar, Vários, Duplicar, Apagar, Novo e Colar à direita (`Ui::frameAct`). O que se copia cola-se também noutra camada (`Session::keepFrames`).
+- Vários frames (`studio_frames.hpp`): por "Vários" (o primeiro arrasto escolhe) ou segurando num frame e arrastando. Arrastar os escolhidos leva uma **cópia**, que se
+  **insere** onde está a marca; segurar neles e arrastar leva-os a eles; tocar neles abre o painel, que vale para todos; tocar fora larga-os. Um passo de
+  desfazer cada (`Editor::copyFrames`, `moveFrames`, `removeFrames`), e só numa camada. Só frames verdadeiros (`Pick::real`): nem repetições nem o último a durar.
+- O dono quer os menus baixos: o da camada (`kPropsTall`) e o dos frames não devem crescer em altura.
 - Testes: `studio_timing_test` e `studio_frames_test`.
 
 ## Cor

@@ -43,7 +43,6 @@ int main(int argc, char** argv) {
     const auto to = [&](std::pair<float, float> a, std::pair<float, float> b) { for (int i = 1; i <= 10; ++i) U.touch(S, app::Move, 1, a.first + (b.first - a.first) * i / 10, a.second + (b.second - a.second) * i / 10, t += 16); };
     const auto up = [&](std::pair<float, float> p) { U.touch(S, app::Up, 1, p.first, p.second, t += 16); look(); };
     const auto part = [&](Part p) { return static_cast<int>(p); };
-    const auto act = [&](int a) { tap(Btn::Frames, static_cast<int>(Part::Menu), a); };
     const auto chosen = [&] { return U.boxOf(S, Btn::Frames, part(Part::Body)).w > 0; };
     const int me = S.layer();
     const auto mine = [&]() -> const Ids& { return S.document().layers[static_cast<size_t>(me)].frames; };
@@ -82,56 +81,82 @@ int main(int argc, char** argv) {
     down(a); to(a, b); up(b);
     a = mid(Btn::Frames, part(Part::Right)); b = mid(Btn::Frame, me, 4);
     down(a); to(a, b); up(b);
-    // o menu está dentro da barra: não tapa a folha
-    const ui::Box m = U.boxOf(S, Btn::Frames, part(Part::Menu));
-    CHECK(m.y >= 0 && m.y + m.h <= U.topReserve() && m.x > 0);
-    // copiar: o cartão espera a seguir ao último e arrasta-se; largar no meio insere
-    act(ui::frames::Copy);
-    look("c_copia");
-    CHECK(mine() == was);
-    a = mid(Btn::Frames, part(Part::Card)); b = {U.boxOf(S, Btn::Frame, me, 2).x + 4, a.second};
-    down(a); to(a, b); look("d_na_mao"); up(b);
+    // arrastar os escolhidos leva uma cópia; largar no meio insere
+    const auto pick = [&](int from, int last) { S.setFrame(0); look(); if (chosen()) { U.touch(S, app::Down, 1, 5, 600, t += 500); U.touch(S, app::Up, 1, 5, 600, t += 20); } CHECK(!chosen()); a = mid(Btn::Frame, me, from); b = mid(Btn::Frame, me, last); down(a); idle(480); to(a, b); up(b); CHECK(chosen()); };
+    a = mid(Btn::Frames, part(Part::Body)); b = {U.boxOf(S, Btn::Frame, me, 2).x + 4, a.second};
+    down(a); to(a, b); look("d_na_mao"); CHECK(mine() == was); up(b);
     CHECK(mine().size() == 10 && mine()[1] == was[1] && mine()[7] == was[2] && mine()[2] != was[0] && S.frame() == 2 && chosen());
     look("e_caiu");
     CHECK(S.undo() && mine() == was);
-    // um toque na cópia larga-a ali mesmo: 5 e mais 5
-    look();
-    a = mid(Btn::Frame, me, 0); b = mid(Btn::Frame, me, 4);
-    U.touch(S, app::Down, 1, 5, 600, t += 500); U.touch(S, app::Up, 1, 5, 600, t += 20);  // um toque fora larga a escolha, sem desenhar
+    // um toque fora larga a escolha, sem desenhar; a cópia largada depois do 5 dá 10
+    pick(0, 4);
+    U.touch(S, app::Down, 1, 5, 600, t += 500); U.touch(S, app::Up, 1, 5, 600, t += 20);
     CHECK(!chosen() && !S.strokeActive() && mine() == was);
-    down(a); idle(480); to(a, b); up(b);
-    act(ui::frames::Copy);
-    tap(Btn::Frames, part(Part::Card));
-    CHECK(mine().size() == 10 && Ids(mine().begin(), mine().begin() + 5) == was && S.frame() == 5 && S.undo() && mine() == was);
-    // duplicar e apagar: um passo cada
-    look();
-    if (!chosen()) { down(a); idle(480); to(a, b); up(b); }
-    act(ui::frames::Twice);
-    CHECK(mine().size() == 10 && chosen());
-    act(ui::frames::Erase);
-    CHECK(mine() == was && !chosen() && S.undo() && mine().size() == 10 && S.undo() && mine() == was);
-    look();
-    // mover: arrastar a própria escolha
-    S.setFrame(0); look();
-    a = mid(Btn::Frame, me, 0); b = mid(Btn::Frame, me, 1);
-    down(a); idle(480); to(a, b); up(b);
+    pick(0, 4);
     a = mid(Btn::Frames, part(Part::Body)); b = mid(Btn::Frame, me, 4); b.first += cell * 0.4f;
-    down(a); to(a, b); look("f_mover"); up(b);
+    down(a); to(a, b); up(b);
+    CHECK(mine().size() == 10 && Ids(mine().begin(), mine().begin() + 5) == was && S.frame() == 5 && S.undo() && mine() == was);
+    // segurar nos escolhidos e arrastar leva-os a eles
+    pick(0, 1);
+    a = mid(Btn::Frames, part(Part::Body)); b = mid(Btn::Frame, me, 4); b.first += cell * 0.4f;
+    down(a); idle(480); to(a, b); look("f_mover"); up(b);
     CHECK(mine() == (Ids{was[2], was[3], was[4], was[0], was[1]}) && S.undo() && mine() == was);
-    look();
-    // cancelar a meio não muda nada; Cancelar larga a escolha
-    if (!chosen()) { a = mid(Btn::Frame, me, 0); down(a); idle(480); up(a); }
+    // cancelar a meio não muda nada; tocar noutro frame larga
+    pick(0, 1);
     a = mid(Btn::Frames, part(Part::Body)); b = mid(Btn::Frame, me, 4);
     down(a); to(a, b); U.touch(S, app::Cancel, 1, 0, 0, t); look();
     CHECK(mine() == was && chosen());
-    act(ui::frames::Leave);
-    CHECK(!chosen() && mine() == was);
-    // tocar noutro frame também larga
-    a = mid(Btn::Frame, me, 1); down(a); idle(480); up(a);
-    CHECK(chosen());
     tap(Btn::Frame, me, 4);
     CHECK(!chosen() && U.popup() == ui::Popup::None);
-    CHECK(S.document().layers[0].frames == other);
+
+    // o painel do frame: tocar no que já é o atual
+    using namespace ui::frames;
+    S.setFrame(2); look();
+    const auto open = [&] { look(); tap(Btn::Frame, me, S.frame()); CHECK(U.popup() == ui::Popup::FrameMenu); };
+    const auto act = [&](int i) { tap(Btn::Item, -1, i); };
+    const auto strokes = [&](size_t f) { return S.document().drawings.at(mine()[f]).strokes.size(); };
+    open();
+    look("c_painel");
+    act(PasteLeft);
+    CHECK(U.popup() == ui::Popup::FrameMenu && mine() == was);  // ainda não há nada para colar
+    act(NewLeft);
+    CHECK(U.popup() == ui::Popup::None && mine().size() == 6 && mine()[1] == was[1] && mine()[3] == was[2] && strokes(2) == 0 && S.frame() == 2 && S.undo());
+    S.setFrame(2); open(); act(NewRight);
+    CHECK(mine().size() == 6 && mine()[2] == was[2] && mine()[4] == was[3] && S.frame() == 3 && S.undo());
+    S.setFrame(2); open(); act(Copy);
+    CHECK(mine() == was && S.hasFrames());
+    S.setFrame(0); open(); act(PasteLeft);
+    CHECK(mine().size() == 6 && strokes(0) == 3 && mine()[1] == was[0] && S.frame() == 0 && S.undo());
+    S.setFrame(0); open(); act(PasteRight);
+    CHECK(mine().size() == 6 && strokes(1) == 3 && mine()[0] == was[0] && mine()[1] != was[2] && S.frame() == 1 && S.undo());
+    S.setFrame(3); open(); act(Twice);
+    CHECK(mine().size() == 6 && strokes(4) == 4 && S.frame() == 4 && S.undo());
+    S.setFrame(3); open(); act(Erase);
+    CHECK(mine().size() == 4 && mine()[3] == was[4] && S.undo() && mine() == was);
+    // "Vários": arrasta-se logo, sem segurar; e tocar nos escolhidos abre o painel para todos
+    S.setFrame(1); open(); act(Many);
+    CHECK(chosen());
+    a = mid(Btn::Frame, me, 3); b = mid(Btn::Frame, me, 2);
+    down(a); to(a, b); up(b);
+    CHECK(std::fabs(U.boxOf(S, Btn::Frames, part(Part::Body)).w - 2 * cell) < 3 && mine() == was);
+    tap(Btn::Frames, part(Part::Body));
+    CHECK(U.popup() == ui::Popup::FrameMenu && chosen());
+    look("l_varios");
+    act(Copy);
+    CHECK(U.popup() == ui::Popup::None && chosen() && mine() == was);
+    tap(Btn::Frame, me, 4);
+    S.setFrame(4); open(); act(PasteRight);
+    CHECK(mine().size() == 7 && strokes(5) == 3 && strokes(6) == 4 && S.undo() && mine() == was);
+    pick(1, 3); tap(Btn::Frames, part(Part::Body)); act(Twice);
+    CHECK(mine().size() == 8 && chosen() && strokes(4) == 2 && strokes(6) == 4 && mine()[7] == was[4]);
+    tap(Btn::Frames, part(Part::Body)); act(Erase);
+    CHECK(mine() == was && !chosen() && S.undo() && mine().size() == 8 && S.undo() && mine() == was);
+    // copiado aqui, cola-se noutra camada, e só ela muda
+    S.setLayer(0); S.setFrame(0); look();
+    tap(Btn::Frame, 0, 0); act(PasteRight);
+    CHECK(S.document().layers[0].frames.size() == other.size() + 2 && mine() == was && S.undo());
+    S.setLayer(me);
+    CHECK(S.document().layers[0].frames == other && mine() == was);
 
     // perto da beira a fita anda sozinha
     for (int i = 0; i < 40; ++i) { S.setFrame(S.length() - 1); CHECK(S.addFrame()); }
@@ -144,7 +169,7 @@ int main(int argc, char** argv) {
     idle(8000);
     CHECK(U.boxOf(S, Btn::Frame, me, 0).w <= 0 && U.boxOf(S, Btn::Frame, me, 44).w > 0);
     up(b);
-    act(ui::frames::Erase);
+    tap(Btn::Frames, part(Part::Body)); act(Erase);
     CHECK(mine().size() == 1 && S.undo() && mine().size() == 45);
     while (mine().size() > 5) CHECK(S.undo());
     S.setFrame(0); look();
@@ -184,7 +209,7 @@ int main(int argc, char** argv) {
     a = mid(Btn::Frame, me, 3); b = mid(Btn::Frame, me, 7);
     down(a); idle(480); to(a, b); up(b);
     CHECK(std::fabs(U.boxOf(S, Btn::Frames, part(Part::Body)).w - 2 * cell) < 3);  // pára no último original
-    act(ui::frames::Twice);
+    tap(Btn::Frames, part(Part::Body)); act(Twice);
     CHECK(mine().size() == 7 && S.document().delay() == 14 && S.undo());
     // antes de a camada começar não se desenha: diz-se quando começa
     look();

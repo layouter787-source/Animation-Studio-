@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
     CHECK(tap(U, S, Btn::Prev) && S.frame() == 0);
     CHECK(tap(U, S, Btn::Frame, 1, 1) && S.frame() == 1);
     CHECK(tap(U, S, Btn::Frame, 1, 1) && U.popup() == ui::Popup::FrameMenu);  // tocar no atual abre o menu
-    CHECK(tap(U, S, Btn::Item, -1, 1) && S.length() == 1);                    // apagar frame
+    CHECK(tap(U, S, Btn::Item, -1, ui::frames::Erase) && S.length() == 1);                    // apagar frame
 
     // pega do fim da exposição: arrastar um frame para a direita alonga só esta camada
     const ui::Box hold = U.boxOf(S, Btn::Hold);

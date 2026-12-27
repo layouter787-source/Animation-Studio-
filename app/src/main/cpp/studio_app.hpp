@@ -254,6 +254,34 @@ public:
         touched();
         return true;
     }
+    /** Guarda-os para se colarem (também noutra camada). */
+    bool keepFrames(int from, int to) {
+        if (!P_ || localFrame() < 0) return false;
+        const std::vector<int64_t>& f = P_->doc.layers[static_cast<size_t>(layer_)].frames;
+        if (from < 0 || to < from || to >= static_cast<int>(f.size())) return false;
+        cels_.clear();
+        for (int i = from; i <= to; ++i) {
+            if (i > from && f[static_cast<size_t>(i)] == f[static_cast<size_t>(i - 1)]) { ++cels_.back().hold; continue; }  // dura vários frames: um desenho só
+            const auto d = P_->doc.drawings.find(f[static_cast<size_t>(i)]);
+            cels_.push_back({d == P_->doc.drawings.end() ? std::vector<pdoc::Stroke>{} : d->second.strokes, 1});
+        }
+        return true;
+    }
+    bool hasFrames() const { return !cels_.empty(); }
+    /** Cola o que se guardou antes do frame [at] da camada ativa, empurrando os seguintes. */
+    bool pasteFrames(int at) {
+        if (!idle() || cels_.empty() || localFrame() < 0 || at < 0 || !ed_->insertFilm(static_cast<size_t>(layer_), static_cast<size_t>(at), cels_)) return false;
+        goTo(0, at);
+        touched();
+        return true;
+    }
+    /** Frame em branco antes do frame [at] da camada ativa. */
+    bool newFrame(int at) {
+        if (!idle() || localFrame() < 0 || at < 0 || ed_->insertFrame(static_cast<size_t>(layer_), static_cast<size_t>(at)) < 0) return false;
+        goTo(0, at);
+        touched();
+        return true;
+    }
     bool removeFrames(int from, int to) {
         if (!idle() || from < 0 || to < from || !ed_->removeFrames(static_cast<size_t>(layer_), static_cast<size_t>(from), static_cast<size_t>(to))) return false;
         goTo(0, std::min<int64_t>(from, static_cast<int64_t>(P_->doc.layers[static_cast<size_t>(layer_)].frames.size()) - 1));
@@ -1009,6 +1037,7 @@ private:
         pick_ = {};
         picks_.clear();
         clip_ = {};
+        cels_.clear();
         dragging_ = false;
         playing_ = false;
         strokeActive_ = false;
@@ -1059,10 +1088,12 @@ private:
             if (ed_) ed_->blobs(used);
             if (soundFrom_) pdoc::blobsOf(*soundFrom_, &used);
             for (const auto& f : film_) used.insert(static_cast<uint64_t>(f.strokes[0].imageBlob));
-            for (const pdoc::Stroke& s : clip_.strokes) {
+            const auto keep = [&](const pdoc::Stroke& s) {
                 if (s.fillBlob >= 0) used.insert(static_cast<uint64_t>(s.fillBlob));
                 if (s.imageBlob >= 0) used.insert(static_cast<uint64_t>(s.imageBlob));
-            }
+            };
+            for (const pdoc::Stroke& s : clip_.strokes) keep(s);
+            for (const auto& f : cels_) for (const pdoc::Stroke& s : f.strokes) keep(s);
         };
     }
 
@@ -1573,6 +1604,7 @@ private:
     Pick pick_, held_;                 // o que está escolhido; e o que estava antes de o dedo mexer
     std::map<uint64_t, Pick> picks_;   // o que estava escolhido em cada ponto do histórico
     Lifted lifted_;
+    std::vector<dedit::Editor::Film> cels_;  // os frames que se copiaram
     dlasso::Loose clip_;               // o que se copiou
     std::vector<dedit::Editor::Film> film_;  // as imagens que se estão a importar
     sound::Stage stage_;

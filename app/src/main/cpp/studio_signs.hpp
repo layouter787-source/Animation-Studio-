@@ -11,7 +11,7 @@ namespace studio::ui {
 enum class Sign : int {
     Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
     Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check, Opacity, Size,
-    Music, Speaker, Muted, Split, Twice
+    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many
 };
 
 namespace path {  // ícones Material (Apache 2.0)
@@ -55,6 +55,20 @@ inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
     };
     switch (what) {
         case Sign::Copy: g.icon(path::kCopy, b, s, c); break;
+        case Sign::NewLeft: case Sign::NewRight: case Sign::PasteLeft: case Sign::PasteRight: {  // um frame a tracejado, com o que entra, e para que lado
+            const bool paste = what == Sign::PasteLeft || what == Sign::PasteRight, right = what == Sign::NewRight || what == Sign::PasteRight;
+            const float cx = x + s * 0.5f, cy = y + s * 0.4f, w = s * 0.08f, tip = x + s * (right ? 0.82f : 0.18f), back = right ? -1.f : 1.f, low = y + s * 0.93f;
+            dashed(g, frame(0.16f, 0.06f, 0.84f, 0.74f), s * 0.13f, s * 0.09f, w, c);
+            if (paste) g.icon(path::kPaste, Box{cx - s * 0.25f, cy - s * 0.25f, s * 0.5f, s * 0.5f}, s * 0.46f, c);
+            else { g.line(cx - s * 0.15f, cy, cx + s * 0.15f, cy, w, c); g.line(cx, cy - s * 0.15f, cx, cy + s * 0.15f, w, c); }
+            g.line(x + s * 0.18f, low, x + s * 0.82f, low, w, c);
+            g.line(tip, low, tip + back * s * 0.13f, low - s * 0.11f, w, c);
+            g.line(tip, low, tip + back * s * 0.13f, low + s * 0.11f, w, c);
+            break;
+        }
+        case Sign::Many:  // três frames seguidos
+            for (int i = 0; i < 3; ++i) g.rrect(Box{x + s * (0.02f + 0.34f * static_cast<float>(i)), y + s * 0.18f, s * 0.28f, s * 0.64f}, s * 0.06f, c);
+            break;
         case Sign::Twice: g.icon(path::kTwice, b, s, c); break;
         case Sign::Paste: g.icon(path::kPaste, b, s, c); break;
         case Sign::Music: g.icon(path::kMusic, b, s, c); break;
