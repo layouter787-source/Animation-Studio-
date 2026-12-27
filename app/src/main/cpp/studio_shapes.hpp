@@ -1408,7 +1408,7 @@ inline bool upright(int kind) {
 namespace detail {
 
 /** Uma forma já desenhada, num quadrado de lado 2 com o y da folha: o que custa é desenhá-la, não pousá-la. */
-struct Mould { std::vector<float> polys, tones; };
+struct Mould { std::vector<float> polys, tones; float reach = 0.f; };  // reach: o ponto mais longe do centro
 constexpr uint32_t kMoulds = 24;  // desenhos diferentes de cada forma
 
 inline std::shared_ptr<const Mould> mould(int kind, uint32_t variant, float half, bool shaded) {
@@ -1431,6 +1431,7 @@ inline std::shared_ptr<const Mould> mould(int kind, uint32_t variant, float half
     for (size_t k = 0; k < m->polys.size();) {
         const size_t n = static_cast<size_t>(m->polys[k]);
         for (size_t i = 1; i <= 2 * n; ++i) m->polys[k + i] /= real;
+        for (size_t i = 0; i < n; ++i) m->reach = std::max(m->reach, std::hypot(m->polys[k + 1 + 2 * i], m->polys[k + 2 + 2 * i]));
         k += 1 + 2 * n;
     }
     std::lock_guard<std::mutex> hold(lock);
@@ -1483,38 +1484,73 @@ inline void frontFirst(std::vector<float>* polys, std::vector<float>* tones) {
 
 }  // namespace detail
 
-/** As peças do traço [points] com a espessura [width]. Com [tones], também o tom de cada vértice, e as peças vêm da frente para trás. */
-inline std::vector<float> build(const std::vector<brush::P2>& points, float width, const tip::Tip& T, float taper, uint32_t seed, std::vector<float>* tones = nullptr) {
-    std::vector<float> out;
-    if (points.empty() || width <= 0.f) return out;
-    Ink g(out, tones);
-    const detail::Path L(points, std::max(0.4f, std::min(4.f, width * 0.12f)));
-    auto done = [&] { if (tones) detail::frontFirst(&out, tones); return std::move(out); };
-    if (T.shape == NIB) { detail::nib(g, L, width, T, taper); return done(); }
-    if (T.shape < LEAF) {
-        if (L.p.size() < 2) { g.identity(); g.disc(L.p[0], width * 0.2f); return done(); }
-        if (detail::pattern(g, L, width, T, seed)) return done();
+/** Uma forma pousada na folha. */
+struct Cast {
+    std::shared_ptr<const detail::Mould> mould;
+    V at;
+    float half = 0, rot = 0, shift = 0;
+    bool flip = false;
+    bool operator==(const Cast& o) const {
+        return mould == o.mould && at.x == o.at.x && at.y == o.at.y && half == o.half && rot == o.rot && shift == o.shift && flip == o.flip;
     }
-    // espalhadas: cada posição tem os seus números, que não dependem do comprimento do traço
+    float reach() const { return mould->reach * half; }
+};
+
+/** Se o traço é feito de formas independentes, pousadas ao longo dele. */
+inline bool scattered(const tip::Tip& T) { return T.shape != NIB && T.shape >= LEAF; }
+
+/** Onde caem as formas do traço, da primeira à última. Cada posição tem os seus números, que não dependem do comprimento do traço. */
+inline std::vector<Cast> casts(const std::vector<brush::P2>& points, float width, const tip::Tip& T, uint32_t seed, bool shaded) {
+    std::vector<Cast> out;
+    if (points.empty() || width <= 0.f) return out;
+    const detail::Path L(points, std::max(0.4f, std::min(4.f, width * 0.12f)));
     const float step = std::max(1.f, width * std::max(0.05f, T.spacing)), total = L.total();
     const bool stands = detail::upright(T.shape);
+    size_t floats = 0;
     int id = 0;
-    for (float s = 0.f; s <= total + 1e-3f && !g.full(); s += step)
+    for (float s = 0.f; s <= total + 1e-3f && floats <= kMaxFloats; s += step)
         for (int k = 0; k < std::max(1, T.count); ++k, ++id) {
             const uint32_t own = seed * 7919u + static_cast<uint32_t>(id) * 104729u + 1u;
             V q, d;
             L.at(s, &q, &d);
             const float lat = (rnd(own, 1) * 2 - 1) * T.scatter * width * 0.5f, lon = (rnd(own, 2) * 2 - 1) * std::min(step, T.scatter * width) * 0.5f;
-            const float half = width * 0.5f * (1.f - T.sizeJitter * rnd(own, 3));
+            Cast c;
+            c.half = width * 0.5f * (1.f - T.sizeJitter * rnd(own, 3));
             // de pé, a forma nasce do traço e cresce para cima
-            const float lift = stands ? -half * 0.95f : 0.f, dy = d.x * lat + d.y * lon;
-            const float rot = (T.follow ? std::atan2(d.y, d.x) + kPi * 0.5f : 0.f) + (T.angle + (rnd(own, 4) - 0.5f) * T.turn) * kPi / 180.f;
+            const float lift = stands ? -c.half * 0.95f : 0.f, dy = d.x * lat + d.y * lon;
+            c.rot = (T.follow ? std::atan2(d.y, d.x) + kPi * 0.5f : 0.f) + (T.angle + (rnd(own, 4) - 0.5f) * T.turn) * kPi / 180.f;
             // cada uma tem o seu tom, e as que caem mais acima apanham mais luz
-            const float shift = 0.12f * (rnd(own, 7) - 0.5f) + (stands ? 0.f : -0.16f * std::min(1.f, std::max(-1.f, dy / width)));
-            const auto m = detail::mould(T.shape, static_cast<uint32_t>(rnd(own, 6) * static_cast<float>(detail::kMoulds)), half, tones != nullptr);
-            detail::stampMould(out, tones, *m, {q.x - d.y * lat + d.x * lon, q.y + dy + lift}, half, rot, stands && rnd(own, 5) < 0.5f, shift);
+            c.shift = 0.12f * (rnd(own, 7) - 0.5f) + (stands ? 0.f : -0.16f * std::min(1.f, std::max(-1.f, dy / width)));
+            c.mould = detail::mould(T.shape, static_cast<uint32_t>(rnd(own, 6) * static_cast<float>(detail::kMoulds)), c.half, shaded);
+            c.at = {q.x - d.y * lat + d.x * lon, q.y + dy + lift};
+            c.flip = stands && rnd(own, 5) < 0.5f;
+            if (floats + c.mould->polys.size() > kMaxFloats) continue;
+            floats += c.mould->polys.size();
+            out.push_back(std::move(c));
         }
-    return done();
+    return out;
+}
+
+/** As peças de [list]. Com [tones], também o tom de cada vértice, e as peças vêm da frente para trás. */
+inline std::vector<float> pieces(const std::vector<Cast>& list, std::vector<float>* tones) {
+    std::vector<float> out;
+    for (const Cast& c : list) detail::stampMould(out, tones, *c.mould, c.at, c.half, c.rot, c.flip, c.shift);
+    if (tones) detail::frontFirst(&out, tones);
+    return out;
+}
+
+/** As peças do traço [points] com a espessura [width]. Com [tones], também o tom de cada vértice, e as peças vêm da frente para trás. */
+inline std::vector<float> build(const std::vector<brush::P2>& points, float width, const tip::Tip& T, float taper, uint32_t seed, std::vector<float>* tones = nullptr) {
+    std::vector<float> out;
+    if (points.empty() || width <= 0.f) return out;
+    if (scattered(T)) return pieces(casts(points, width, T, seed, tones != nullptr), tones);
+    Ink g(out, tones);
+    const detail::Path L(points, std::max(0.4f, std::min(4.f, width * 0.12f)));
+    auto done = [&] { if (tones) detail::frontFirst(&out, tones); return std::move(out); };
+    if (T.shape == NIB) { detail::nib(g, L, width, T, taper); return done(); }
+    if (L.p.size() < 2) { g.identity(); g.disc(L.p[0], width * 0.2f); return done(); }
+    if (detail::pattern(g, L, width, T, seed)) return done();
+    return pieces(casts(points, width, T, seed, tones != nullptr), tones);
 }
 
 }  // namespace studio::shapes

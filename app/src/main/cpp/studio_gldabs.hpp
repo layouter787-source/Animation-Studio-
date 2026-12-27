@@ -66,13 +66,27 @@ inline DabStroke append(std::vector<float>& all, const stroke::DabRecipe& r) {
     return s;
 }
 
+/** Mede de novo a caixa de [s], só com os toques que tem agora. */
+inline void fit(const std::vector<float>& all, DabStroke* s) {
+    const float reach = 0.5f * (s->tip.square ? std::sqrt(1.f + s->tip.round * s->tip.round) : 1.f);
+    s->x0 = s->y0 = 1e30f;
+    s->x1 = s->y1 = -1e30f;
+    for (int i = s->first; i < s->first + s->count; ++i) {
+        const float* d = &all[static_cast<size_t>(i) * dabs::kStride];
+        const float h = d[2] * reach;
+        s->x0 = std::min(s->x0, d[0] - h); s->x1 = std::max(s->x1, d[0] + h);
+        s->y0 = std::min(s->y0, d[1] - h); s->y1 = std::max(s->y1, d[1] + h);
+    }
+}
+
 /** Os toques de um desenho na memória da GPU. */
 struct DabBuffer {
     GLuint vao = 0, vbo = 0;
-    void upload(const std::vector<float>& all) {
+    void upload(const std::vector<float>& all) { upload(all.data(), all.size()); }
+    void upload(const float* v, size_t n) {
         if (!vao) { glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); }
         glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(all.size() * sizeof(float)), all.data(), GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(n * sizeof(float)), v, GL_STATIC_DRAW);
     }
     void release() {
         if (!vao) return;
@@ -88,6 +102,12 @@ struct Box {
     bool empty() const { return x1 <= x0 || y1 <= y0; }
     bool touches(const Box& o) const { return x0 < o.x1 && o.x0 < x1 && y0 < o.y1 && o.y0 < y1; }
 };
+
+inline Box join(const Box& a, const Box& b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    return {std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)};
+}
 
 inline Box screenBox(const DabStroke& s, const Xform& X, int w, int h) {
     if (s.count <= 0) return {};
@@ -357,12 +377,14 @@ public:
         if (ink_) glDeleteProgram(ink_);
         if (empty_) glDeleteVertexArrays(1, &empty_);
         if (fbo_) glDeleteFramebuffers(1, &fbo_);
+        if (copyFbo_) glDeleteFramebuffers(1, &copyFbo_);
         if (strands_) glDeleteTextures(1, &strands_);
-        dab_ = ink_ = empty_ = fbo_ = strands_ = 0;
+        dab_ = ink_ = empty_ = fbo_ = copyFbo_ = strands_ = 0;
     }
 
     /** Começa a pintar a página [i], vazia. false = esta GPU não aceita o formato. */
-    bool beginPage(int i) {
+    /** [clear] = false: continua por cima do que a página já tem. */
+    bool beginPage(int i, bool clear = true) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
         const bool fresh = !pages_[i];
         if (fresh) {
@@ -382,10 +404,22 @@ public:
         glDisable(GL_CULL_FACE);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glClearColor(0.f, 0.f, 0.f, 0.f);
-        glClear(GL_COLOR_BUFFER_BIT);
+        if (clear || fresh) glClear(GL_COLOR_BUFFER_BIT);
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);  // a' = a + (1 - a) * toque, canal a canal
         return true;
+    }
+
+    /** Passa a caixa [b] da página [from] para a [to], tal e qual. */
+    void copyPage(int from, int to, const Box& b) {
+        if (!copyFbo_) glGenFramebuffers(1, &copyFbo_);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, copyFbo_);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pages_[from], 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo_);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pages_[to], 0);
+        glBlitFramebuffer(b.x0, b.y0, b.x1, b.y1, b.x0, b.y0, b.x1, b.y1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
 
     /** Acumula os toques de um traço no seu canal da página atual. */
@@ -473,11 +507,14 @@ public:
         glDisable(GL_SCISSOR_TEST);
     }
 
+    /** Páginas do traço em curso: os toques que já não mudam, e esses com a ponta por cima. */
+    static constexpr int kKept = Slots::kPages, kLive = Slots::kPages + 1;
+
     Papers papers;
 
 private:
     static constexpr int kVariants = 6;
-    GLuint dab_ = 0, ink_ = 0, empty_ = 0, fbo_ = 0, strands_ = 0, pages_[Slots::kPages] = {};
+    GLuint dab_ = 0, ink_ = 0, empty_ = 0, fbo_ = 0, strands_ = 0, pages_[Slots::kPages + 2] = {}, copyFbo_ = 0;
     int w_ = 0, h_ = 0;
     GLint dM_ = -1, dO_ = -1, dSize_ = -1, dScale_ = -1, dAngle_ = -1, dChannel_ = -1, dHard_ = -1, dFlow_ = -1, dBristle_ = -1, dRow_ = -1,
           dKind_ = -1, dTip_ = -1, dExact_ = -1, dSolid_ = -1, dUp_ = -1, iDye_ = -1, iWool_ = -1;

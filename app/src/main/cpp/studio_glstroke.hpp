@@ -149,6 +149,8 @@ public:
     }
     /** O stencil do alvo acabou de ser posto a zero. */
     void newTarget() { mark_ = 0; }
+    /** A marca que leva o primeiro traço pintado depois de [newTarget]. */
+    static constexpr int kFirstMark = 1;
     void release() {
         if (prog_) glDeleteProgram(prog_);
         if (grainProg_) glDeleteProgram(grainProg_);
@@ -181,7 +183,6 @@ public:
         }
         glDisable(GL_CULL_FACE);
         glDisable(GL_DEPTH_TEST);
-        glDisable(GL_SCISSOR_TEST);
         glEnable(GL_STENCIL_TEST);
         glStencilMask(0xFF);
         if (!again || mark_ == 0) {

@@ -283,14 +283,16 @@ inline void moons(std::vector<float>* out, const Walk& L, float w, const Tip& T)
  * em menos espaço. Nasce do nada e desfaz-se no fim.
  */
 inline void silk(std::vector<float>* out, const Walk& L, float w, const Tip& T, uint32_t seed) {
-    const float total = L.total(), thin = 0.5f * w * std::max(0.02f, T.round), step = std::max({0.2f, thin * 0.4f, 2.f * total / static_cast<float>(brush::kMaxStamps - 4)});
+    const float total = L.total(), thin = 0.5f * w * std::max(0.02f, T.round), most = static_cast<float>(brush::kMaxStamps / 2 - 4);
+    float step = std::max(0.2f, thin * 0.4f);
+    while (total / step > most) step *= 1.25f;  // aos saltos, para os toques já dados não mudarem a cada ponto
     const float one = 1.f - std::pow(1.f - std::min(0.99f, std::max(0.f, T.density)), step / std::max(0.01f, thin));
     const float base = -T.angle * brush::kPi / 180.f, ax = std::cos(base), ay = std::sin(base);
     for (int i = 0; static_cast<float>(i) * step <= total + 1e-3f; ++i) {
         const float s = static_cast<float>(i) * step, at = s / w;
         brush::P2 q; float dir = 0.f;
         L.at(s, &q, &dir);
-        const float ends = total < 0.3f * w ? 0.6f : brush::smooth(std::min(s, total - s) / std::max(1e-3f, T.fade * total));
+        const float ends = total < 0.3f * w ? 0.6f : brush::smooth(std::min(s, total - s) / std::max(1e-3f, std::min(T.fade * total, 3.f * w)));
         for (uint32_t k = 0; k < 2; ++k) {  // duas folhas, cada uma com o seu ar: os fios cruzam-se
             const uint32_t own = seed + k * 101u;
             const float turn = (along(own + 3u, at * 0.5f) - 0.5f) * 2.f * T.scatter, breath = 0.6f + 0.4f * along(own + 8u, at * 0.6f);

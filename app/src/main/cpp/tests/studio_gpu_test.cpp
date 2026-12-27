@@ -166,6 +166,35 @@ int main() {
             CHECK(d.worst <= 2);
         }
     }
+    {  // pintar o traço em curso aos poucos, imagem a imagem, dá o mesmo que pintá-lo todo de uma vez
+        gpu::Renderer whole;
+        CHECK(whole.init(gpu::Msaa{}));
+        int most = 0;
+        for (const library::Brush& b : library::kBrushes) {
+            app::Session s;
+            open(s, true);
+            s.setView(Xform{1.3f, 0.2f, -20.f, -50.f});
+            int64_t t = 1000;
+            const bool under = (most++ & 1) != 0;  // metade com um desenho já por baixo
+            s.brush = "caneta-b"; s.width = 9.f;
+            if (under) swipe(s, 40, 60, 420, 250, t);
+            s.brush = b.preset.id; s.width = std::min(40.f, b.preset.size); s.taper = b.preset.taper; s.hardness = b.preset.hardness;
+            s.pointer(app::Down, 1, 70, 90, 0.7f, t += 8);
+            Image bit;
+            for (int i = 1; i <= 36; ++i) {  // uma volta que se cruza
+                const float a = static_cast<float>(i) * 0.24f;
+                s.pointer(app::Move, 1, 70.f + i * 6.f + 70.f * std::sin(a), 160.f - 70.f * std::cos(a), 0.5f + 0.4f * std::sin(a), t += 8);
+                s.render();
+                if (i % 3 == 0 || i > 33) bit = out.shot(R, s);
+            }
+            whole.release();
+            CHECK(whole.init(gpu::Msaa{}));
+            const Diff d = compare(bit, out.shot(whole, s));
+            if (d.worst > 0) std::printf("aos poucos %-20s média %.3f  pior %d  longe %.2f%%\n", b.preset.id, d.mean, d.worst, d.far * 100);
+            CHECK(d.worst == 0);
+        }
+        whole.release();
+    }
     {  // vinte traços uns por cima dos outros (mais do que os canais), com opacidade, tinta lisa e borracha pelo meio
         app::Session g, c;
         for (app::Session* s : {&g, &c}) {

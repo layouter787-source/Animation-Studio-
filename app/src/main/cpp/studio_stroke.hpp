@@ -275,6 +275,13 @@ inline std::vector<float> shapePolys(const Spec& S, const std::vector<Pt>& pts, 
     return shapes::build(xy, S.width, S.tip, S.taper, static_cast<uint32_t>(S.seed), dyeKind(S) == tone::VOLUME ? tones : nullptr);
 }
 
+/** As formas pousadas de um traço que é feito delas ([shapes::scattered]). */
+inline std::vector<shapes::Cast> shapeCasts(const Spec& S, const std::vector<Pt>& pts) {
+    std::vector<brush::P2> xy(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
+    return shapes::casts(xy, S.width, S.tip, static_cast<uint32_t>(S.seed), dyeKind(S) == tone::VOLUME);
+}
+
 /** Quanto um traço se pode afastar da sua linha, em espessuras. */
 inline float reachOf(const Spec& S) {
     if (S.kind == STAMPS) return 4.f;

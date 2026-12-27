@@ -360,6 +360,8 @@ public:
     const dpaint::Item* liveItem() const { return liveOn_ ? &live_ : nullptr; }
     int64_t liveDrawing() const { return drawing_; }
     uint64_t liveSerial() const { return liveSerial_; }
+    /** Muda quando começa outro traço. */
+    uint64_t liveStroke() const { return liveStroke_; }
 
     bool strokeActive() const { return strokeActive_; }
     /** Há dois dedos a mexer na vista. */
@@ -554,6 +556,7 @@ private:
         if (drawing_ < 0) return;
         strokeId_ = id;
         strokeActive_ = true;
+        ++liveStroke_;
         downX_ = x; downY_ = y;
         bucketMoved_ = false;
         float cx, cy;
@@ -806,7 +809,7 @@ private:
 
     bool gpu_ = false, liveOn_ = false;
     dpaint::Item live_;
-    uint64_t projectSerial_ = 0, liveSerial_ = 0, revision_ = 0, paintedRevision_ = 0, paintedOnion_ = 0;
+    uint64_t projectSerial_ = 0, liveSerial_ = 0, liveStroke_ = 0, revision_ = 0, paintedRevision_ = 0, paintedOnion_ = 0;
     int paintedFrame_ = -1;
     std::map<int64_t, uint32_t> rewrites_;
 

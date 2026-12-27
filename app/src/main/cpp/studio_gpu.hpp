@@ -34,7 +34,8 @@ struct Msaa {
 struct Stats {
     int flat = 0, textured = 0, fills = 0, cpu = 0;  // traços lisos, pincéis com textura, baldes, itens calculados na CPU
     int rounds = 0;                                  // vezes que se abriu o alvo com várias amostras
-};
+        int dabs = 0;  // toques pintados do traço em curso
+    };
 
 class Renderer {
 public:
@@ -66,7 +67,8 @@ public:
             "    float a = clamp(min(s.x, sheet.x - s.x)*view.z + 0.5, 0.0, 1.0) * clamp(min(s.y, sheet.y - s.y)*view.z + 0.5, 0.0, 1.0);\n"
             "    c = vec4(color.rgb, 1.0 - a); return; }\n"
             "  vec4 t = texelFetch(tex, ivec2(f) - origin, 0);\n"
-            "  if (mode == 1) c = color * t.r;\n"                                  // máscara de cobertura com cor uniforme
+            "  if (mode == 3) { if (f.x < color.x || f.y < color.y || f.x > color.z || f.y > color.w) discard; c = t * opacity; }\n"  // só na caixa
+            "  else if (mode == 1) c = color * t.r;\n"                                  // máscara de cobertura com cor uniforme
             "  else if (color.a > 0.0) { float a = t.a * opacity; c = vec4(color.rgb * a, a); }\n"  // onion: uma só cor
             "  else c = t * opacity; }";
         quad_ = gl::link(vs, fs);
@@ -361,10 +363,10 @@ private:
         }
 
         if (c.items.empty()) {  // desenho vazio: nem gasta uma textura
+            if (c.tex || !c.generation) c.generation = ++generation_;  // já vazio, nada mudou
             if (c.tex) glDeleteTextures(1, &c.tex);
             c.tex = 0;
             c.valid = false;
-            c.generation = ++generation_;
             return c;
         }
         if (!c.tex) { c.tex = makeTexture(w_, h_); c.valid = false; }
@@ -393,15 +395,152 @@ private:
     GLuint liveTexture(app::Session& S, const Cel& base, const dpaint::Item& it) {
         if (!live_) live_ = makeTexture(w_, h_);
         if (liveSerial_ == S.liveSerial() && liveBase_ == base.generation) return live_;
+        const bool sameBase = liveBase_ == base.generation;
         liveSerial_ = S.liveSerial();
         liveBase_ = base.generation;
-        liveCel_.items.assign(1, it);
-        for (gl::Mesh* m : {&liveCel_.geo, &liveCel_.shaded}) { m->verts.clear(); m->idx.clear(); m->tones.clear(); }
-        liveCel_.dabs.clear();
+        if (dabbed(it)) return liveDabs(S, base, it, sameBase);
+        if (it.el.kind == render::Element::INK && it.el.spec.kind == stroke::SHAPES && shapes::scattered(it.el.spec.tip)) return liveShapes(S, base, it, sameBase);
+        tip_.stroke = 0;
+        clearLive(it);
         liveCel_.mesh.assign(1, join(prepare(it), liveCel_));  // a mesma geometria de quando ficar no desenho
         upload(liveCel_);
         paint(liveCel_, live_, false, S.view(), 0, 1, All, 0, base.tex);
         return live_;
+    }
+
+    /**
+     * O traço de toques em curso. Os toques que ficaram iguais de uma imagem para a outra já não mudam: acumulam-se uma vez numa
+     * página à parte. Em cada imagem só se pintam os da ponta, por cima dela, e só se refaz o pedaço do ecrã onde houve mudança. A
+     * ordem e as contas são as do desenho largado, por isso o resultado é o mesmo, píxel a píxel. Se um toque guardado mudar (uma
+     * ponta que afina com o comprimento), recomeça-se.
+     */
+    GLuint liveDabs(app::Session& S, const Cel& base, const dpaint::Item& it, bool sameBase) {
+        constexpr int kBatch = 48;  // guardam-se aos lotes: menos passagens
+        const Xform& X = S.view();
+        std::vector<float> all;
+        gl::DabStroke s = gl::append(all, gl::sheetDabs(it.el.spec, it.el.pts));
+        const size_t stride = dabs::kStride;
+        const bool same = sameBase && tip_.stroke == S.liveStroke() && tip_.view == X && tip_.seed == it.el.spec.seed && tip_.kind == s.kind && tip_.variant == s.variant && tip_.casts.empty();
+        int equal = 0;
+        if (same) {
+            const int most = std::min(s.count, static_cast<int>(tip_.dabs.size() / stride));
+            while (equal < most && std::equal(all.begin() + static_cast<std::ptrdiff_t>(equal * stride), all.begin() + static_cast<std::ptrdiff_t>((equal + 1) * stride), tip_.dabs.begin() + static_cast<std::ptrdiff_t>(equal * stride))) ++equal;
+        }
+        const bool anew = !same || equal < tip_.kept;
+        const int from = anew ? 0 : tip_.kept, keep = equal - from >= kBatch ? equal : from;
+        gl::DabStroke part = s;
+        part.first = from; part.count = s.count - from;
+        gl::fit(all, &part);
+        const gl::Box fresh = gl::screenBox(part, X, w_, h_);
+        const gl::Box dirty = anew ? gl::Box{0, 0, w_, h_} : gl::join(fresh, tip_.box);
+        const bool pair = tone::perPiece(stroke::dyeKind(it.el.spec));
+        gl::Slot at{gl::Dabs::kKept, 0, dirty, pair};
+        stats.dabs = part.count;
+        if (!dirty.empty()) {
+            liveCel_.dabBuf.upload(all.data() + static_cast<size_t>(from) * stride, static_cast<size_t>(part.count) * stride);
+            gl::DabStroke run = s;
+            run.first = 0; run.count = keep - from;
+            if (anew || run.count > 0) {
+                dabs_.beginPage(gl::Dabs::kKept, anew);
+                if (run.count > 0) dabs_.cover(liveCel_.dabBuf, run, at, X, it.el.spec.width);
+            }
+            at.page = gl::Dabs::kLive;
+            if (anew) dabs_.beginPage(gl::Dabs::kLive);
+            dabs_.copyPage(gl::Dabs::kKept, gl::Dabs::kLive, dirty);
+            run.first = keep - from; run.count = s.count - keep;
+            if (run.count > 0) {
+                dabs_.beginPage(gl::Dabs::kLive, false);
+                dabs_.cover(liveCel_.dabBuf, run, at, X, it.el.spec.width);
+            }
+            // o pedaço do ecrã: o desenho por baixo e o traço por cima
+            glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, live_, 0);
+            glViewport(0, 0, w_, h_);
+            glDisable(GL_STENCIL_TEST);
+            glDisable(GL_BLEND);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(dirty.x0, dirty.y0, dirty.x1 - dirty.x0, dirty.y1 - dirty.y0);
+            const float none[4] = {0, 0, 0, 0};
+            if (base.tex) quad(base.tex, 0, 0, 0, 0.f, 1.f, none);
+            else { glClearColor(0.f, 0.f, 0.f, 0.f); glClear(GL_COLOR_BUFFER_BIT); }
+            dabs_.ink(at, it.el.spec, X, dpaint::inkOp(it.el.spec));
+            glDisable(GL_SCISSOR_TEST);
+        }
+        ++stats.textured;
+        // a caixa da ponta: é o que a próxima imagem tem de limpar
+        part.first = keep; part.count = s.count - keep;
+        gl::fit(all, &part);
+        tip_ = Tip{S.liveStroke(), X, it.el.spec.seed, s.kind, s.variant, keep, gl::screenBox(part, X, w_, h_), std::move(all), {}};
+        return live_;
+    }
+
+    /**
+     * O traço de formas em curso (erva, folhas, árvores). Cada forma é independente: só se refaz o pedaço do ecrã onde apareceu ou
+     * mudou alguma, com todas as que lá tocam e pela mesma ordem. O resto do ecrã já está certo.
+     */
+    GLuint liveShapes(app::Session& S, const Cel& base, const dpaint::Item& it, bool sameBase) {
+        const Xform& X = S.view();
+        const stroke::Spec& spec = it.el.spec;
+        std::vector<shapes::Cast> all = stroke::shapeCasts(spec, it.el.pts);
+        const bool anew = !(sameBase && tip_.stroke == S.liveStroke() && tip_.view == X && tip_.seed == spec.seed && !tip_.casts.empty());
+        auto boxOf = [&](const shapes::Cast& c) {
+            gl::DabStroke d;
+            const float r = c.reach();
+            d.count = 1;
+            d.x0 = c.at.x - r; d.x1 = c.at.x + r; d.y0 = c.at.y - r; d.y1 = c.at.y + r;
+            return gl::screenBox(d, X, w_, h_);
+        };
+        gl::Box dirty{0, 0, w_, h_};
+        if (!anew) {
+            dirty = {};
+            const size_t most = std::min(all.size(), tip_.casts.size());
+            size_t equal = 0;
+            while (equal < most && all[equal] == tip_.casts[equal]) ++equal;
+            for (const auto* list : {&all, &tip_.casts})
+                for (size_t i = equal; i < list->size(); ++i) dirty = gl::join(dirty, boxOf((*list)[i]));
+        }
+        if (!dirty.empty()) {
+            std::vector<shapes::Cast> near;
+            for (const shapes::Cast& c : all)
+                if (anew || boxOf(c).touches(dirty)) near.push_back(c);
+            Raw raw;
+            raw.polys = shapes::pieces(near, stroke::dyeKind(spec) == tone::VOLUME ? &raw.tones : nullptr);
+            clearLive(it);
+            liveCel_.mesh.assign(1, join(raw, liveCel_));
+            upload(liveCel_);
+            stats.dabs = static_cast<int>(near.size());
+            beginTarget(live_, !anew, anew ? base.tex : 0);
+            ++stats.rounds;
+            if (!anew) {
+                // o stencil fica com a marca do traço em todo o lado, menos no pedaço: só aí se pinta. Recortar as próprias peças
+                // com o scissor mudava, em algumas GPU, o arredondamento da borda
+                const float in[4] = {static_cast<float>(dirty.x0), static_cast<float>(dirty.y0), static_cast<float>(dirty.x1), static_cast<float>(dirty.y1)};
+                glClearStencil(gl::Strokes::kFirstMark);
+                glClear(GL_STENCIL_BUFFER_BIT);
+                // o scissor só poupa trabalho; quem decide, por píxel inteiro, é o shader (com várias amostras o scissor pode cortar a meio)
+                glScissor(std::max(0, dirty.x0 - 2), std::max(0, dirty.y0 - 2), dirty.x1 - dirty.x0 + 4, dirty.y1 - dirty.y0 + 4);
+                glEnable(GL_SCISSOR_TEST);
+                glEnable(GL_STENCIL_TEST);
+                glStencilFunc(GL_ALWAYS, 0, 0xFF);
+                glStencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE);
+                glDisable(GL_BLEND);
+                quad(base.tex, 3, 0, 0, 0.f, base.tex ? 1.f : 0.f, in);  // o desenho por baixo, ou nada
+                glDisable(GL_STENCIL_TEST);
+                glDisable(GL_SCISSOR_TEST);
+            }
+            if (!near.empty()) items(liveCel_, X, {0}, 0, 1, std::vector<gl::Slot>(1));
+            endTarget(live_);
+        }
+        tip_ = Tip{};
+        tip_.stroke = S.liveStroke(); tip_.view = X; tip_.seed = spec.seed;
+        tip_.casts = std::move(all);
+        return live_;
+    }
+    void clearLive(const dpaint::Item& it) {
+        liveCel_.items.assign(1, it);
+        for (gl::Mesh* m : {&liveCel_.geo, &liveCel_.shaded}) { m->verts.clear(); m->idx.clear(); m->tones.clear(); }
+        liveCel_.dabs.clear();
     }
 
     enum Group { All, Ink, Fills };
@@ -655,6 +794,7 @@ private:
 
     void releaseTargets() {
         dabs_.releasePages();
+        tip_.stroke = 0;
         if (stencil_) glDeleteRenderbuffers(1, &stencil_);
         if (color_) glDeleteRenderbuffers(1, &color_);
         if (live_) glDeleteTextures(1, &live_);
@@ -789,6 +929,17 @@ private:
     gl::Slots slots_;
     std::map<int64_t, std::unique_ptr<Cel>> cels_;
     Cel liveCel_;
+    /** O que ficou da última imagem do traço em curso ([liveDabs], [liveShapes]). */
+    struct Tip {
+        uint64_t stroke = 0;
+        Xform view;
+        int64_t seed = 0;
+        int kind = 0, variant = 0, kept = 0;
+        gl::Box box;
+        std::vector<float> dabs;
+        std::vector<shapes::Cast> casts;
+    };
+    Tip tip_;
     pstore::Project* project_ = nullptr;
     uint64_t projectSerial_ = 0, tick_ = 0, generation_ = 0, liveSerial_ = ~uint64_t{0}, liveBase_ = 0;
 };
