@@ -75,21 +75,20 @@ public:
             "  else c = t * opacity; }";
         quad_ = gl::link(gl::kBlockVs, fs);
         // a mesma conta de render::fillViewCover, um píxel de cada vez
-        const char* fill =
-            "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\n"
+        const std::string fill = std::string("#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\n") + gl::kBendFs +
             "uniform sampler2D grid, map; uniform int mapped; uniform float group; uniform vec4 inv, color; uniform vec3 cell; uniform vec2 o; uniform int n;\n"
             "out vec4 c;\n"
             "float at(ivec2 p, ivec2 sz){ return (p.x < 0 || p.y < 0 || p.x >= sz.x || p.y >= sz.y) ? 0.0 : texelFetch(grid, p, 0).r; }\n"
             "void main(){\n"
             "  ivec2 sz = textureSize(grid, 0); vec2 px = floor(gl_FragCoord.xy); float sum = 0.0;\n"
             "  if (mapped == 1) {\n"  // no meio do cheio ou do vazio a conta já se sabe
-            "    vec2 d = px + 0.5 - o; ivec2 u = ivec2(floor((vec2(inv.x*d.x + inv.z*d.y, inv.y*d.x + inv.w*d.y) - cell.xy) / group)) + 1;\n"
+            "    vec2 d = flatAt(px + 0.5) - o; ivec2 u = ivec2(floor((vec2(inv.x*d.x + inv.z*d.y, inv.y*d.x + inv.w*d.y) - cell.xy) / group)) + 1;\n"
             "    float k = (u.x < 0 || u.y < 0 || u.x >= textureSize(map, 0).x || u.y >= textureSize(map, 0).y) ? 0.0 : texelFetch(map, u, 0).r;\n"
             "    if (k == 0.0) discard;\n"
             "    if (k == 1.0) { c = color; return; }\n"
             "  }\n"
             "  for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {\n"
-            "    vec2 d = px + (vec2(i, j) + 0.5) / float(n) - o;\n"
+            "    vec2 d = flatAt(px + (vec2(i, j) + 0.5) / float(n)) - o;\n"
             "    vec2 g = vec2(inv.x*d.x + inv.z*d.y, inv.y*d.x + inv.w*d.y) - cell.xy - 0.5;\n"
             "    if (g.x <= -1.0 || g.y <= -1.0 || g.x >= float(sz.x) || g.y >= float(sz.y)) continue;\n"
             "    ivec2 b = ivec2(floor(g)); vec2 t = g - vec2(b);\n"
@@ -97,10 +96,10 @@ public:
             "    sum += clamp((v - 0.5) * cell.z + 0.5, 0.0, 1.0);\n"
             "  }\n"
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
-        fill_ = gl::link(gl::kBlockVs, fill);
+        fill_ = gl::link(gl::kBlockVs, fill.c_str());
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
         if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init()) return false;
-        quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_);
+        quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_); fillBend_.find(fill_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
         fO_ = glGetUniformLocation(fill_, "o");
@@ -368,7 +367,7 @@ private:
     /** O detalhe de que um item precisa: um traço aumentado 3 vezes pelo laço vê-se 3 vezes mais de perto. */
     static float detailOf(const dpaint::Item& it) {
         float d = 1.f;
-        while (d < it.place.scale && d < 64.f) d *= 2.f;
+        while (d < it.place.scale * (it.place.bent ? 1.5f : 1.f) && d < 64.f) d *= 2.f;
         return d;
     }
     static Raw prepare(const dpaint::Item& it) {
@@ -970,7 +969,7 @@ private:
             if (op == canvas::Layer::OVER && e.alpha >= 1.f) glDisable(GL_BLEND);
             glUseProgram(flat_);
             glUniform4f(flatColor_, color[0], color[1], color[2], color[3]);
-            flatAt_.some(G.full, 0, G.full.count, side, fx, fy, m, X.ox, X.oy, w_, h_);
+            flatAt_.some(G.full, 0, G.full.count, side, fx, fy, m, X, w_, h_);
             glEnable(GL_BLEND);
         }
         if (split) {
@@ -980,6 +979,7 @@ private:
         }
         glBindTexture(GL_TEXTURE_2D, G.tex);
         glUseProgram(fill_);
+        fillBend_.set(X);
         glUniform1i(fMapped_, split ? 1 : 0);
         glUniform1f(fGroup_, static_cast<float>(G.group));
         X.inverseLinear(m);
@@ -991,7 +991,7 @@ private:
         glUniform1i(fN_, v.n);
         if (split) {
             X.linear(m);
-            fillAt_.some(G.edge, 0, G.edge.count, side, fx, fy, m, X.ox, X.oy, w_, h_);
+            fillAt_.some(G.edge, 0, G.edge.count, side, fx, fy, m, X, w_, h_);
             return;
         }
         glEnable(GL_SCISSOR_TEST);
@@ -1030,10 +1030,11 @@ private:
             else mask(std::move(p.mask), it.el.rgb, it.el.alpha, render::fillOp(it.el));
         } else if (p.kind == dpaint::Prepared::FILL_VIEW) {
             mask(render::fillViewCover(it.el, p.fill, p.view, p.y0, p.y1), it.el.rgb, it.el.alpha, render::fillOp(it.el));
-        } else if (p.kind == dpaint::Prepared::IMAGE) {
+        } else if (p.kind == dpaint::Prepared::IMAGE || p.kind == dpaint::Prepared::PIXELS) {
+            const bool ready = p.kind == dpaint::Prepared::PIXELS;
             out.image = true;
-            out.x0 = p.img.x0; out.y0 = p.y0; out.w = p.img.x1 - p.img.x0; out.h = p.y1 - p.y0;
-            out.data = image::rows(p.img, p.y0, p.y1);
+            out.x0 = ready ? p.mask.x0 : p.img.x0; out.y0 = p.y0; out.w = ready ? p.mask.w : p.img.x1 - p.img.x0; out.h = p.y1 - p.y0;
+            out.data = ready ? std::move(p.rgba) : image::rows(p.img, p.y0, p.y1);
             for (size_t i = 0; i + 3 < out.data.size(); i += 4) {
                 const int a = out.data[i + 3];
                 for (int k = 0; k < 3; ++k) out.data[i + k] = static_cast<uint8_t>((out.data[i + k] * a + 127) / 255);
@@ -1073,7 +1074,7 @@ private:
         if (!at) { quadAt_.whole(empty_); return; }
         // só nos quadradinhos [at] do ecrã (a primeira linha é a de cima)
         const float m[4] = {1.f, 0.f, 0.f, flipH > 0.f ? -1.f : 1.f};
-        quadAt_.some(*at, 0, at->count, static_cast<float>(blocks::kTile), 0.f, 0.f, m, 0.f, flipH, w_, h_);
+        quadAt_.some(*at, 0, at->count, static_cast<float>(blocks::kTile), 0.f, 0.f, m, Xform::shift(0.f, flipH), w_, h_);
     }
 
     static GLuint makeTexture(int w, int h) {
@@ -1257,6 +1258,7 @@ private:
     gl::BlockBuffer uiAt_;  // onde a interface tem alguma coisa
     GLint flatColor_ = -1;
     GLint fInv_ = -1, fO_ = -1, fCell_ = -1, fColor_ = -1, fN_ = -1, fMapped_ = -1, fGroup_ = -1, maxTexture_ = 0;
+    gl::BendAt fillBend_;
     GLint uMode_ = -1, uOrigin_ = -1, uFlip_ = -1, uOpacity_ = -1, uColor_ = -1, uView_ = -1, uSheet_ = -1, uRot_ = -1;
     gl::Strokes strokes_;
     gl::Dabs dabs_;

@@ -1,6 +1,7 @@
 // Desenho na GPU comparado com a CPU, com OpenGL ES 3 por programa (Mesa, sem ecrã). Não está na lista do CI (testNativeCpp) porque
 // precisa das bibliotecas: apt-get install libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri. A partir de app/src/main/cpp:
 //   g++ -std=c++17 -O1 -Wall -Wextra -pthread -I. -Itests tests/studio_gpu_test.cpp -lEGL -lGLESv2 -o /tmp/t && EGL_PLATFORM=surfaceless /tmp/t
+#include <fstream>
 #include <EGL/egl.h>
 
 #include <chrono>
@@ -71,7 +72,7 @@ static void swipe(app::Session& s, float x0, float y0, float x1, float y1, int64
     if (lift) { t += 8; s.pointer(app::Up, 1, x1, y1 + 14.f * std::sin(12.f), 0.7f, t); }
 }
 
-int main() {
+int main(int argc, char** argv) {
     EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     EGLint n = 0;
     EGLConfig cfg{};
@@ -352,6 +353,68 @@ int main() {
         const Diff was = compare(whole[1], whole[0]), now = compare(cut[1], cut[0]);
         if (now.mean > was.mean + 2 || now.far > was.far + 0.05) std::printf("cortado %-16s média %.1f (antes %.1f), longe %.3f (%.3f)\n", brush, now.mean, was.mean, now.far, was.far);
         CHECK(now.mean < was.mean + 2.5 && now.far < was.far + 0.06);
+    }
+    // ---- esticar e pôr em perspetiva: a GPU leva os pontos, a CPU os píxeis; tem de dar o mesmo desenho ----
+    for (const char* brush : {"", "caneta-b", "oil", "airbrush", "lapis.6b", "natureza.grama", "ceu.nuvens", "bristle_eraser", "balde"}) {
+        const bool fill = std::string(brush) == "balde";
+        const float box[8] = {60, 60, 420, 60, 420, 200, 60, 200}, lean[8] = {60, 60, 420, 110, 420, 170, 60, 290};
+        const Xform moves[3] = {Xform::stretch(60.f, 60.f, 0.6f, 1.7f), Xform::corners(box, lean), Xform::stretch(100.f, 40.f, 1.4f, 1.0f)};
+        for (int k = 0; k < 3; ++k) {
+            app::Session g, c;
+            Image was[2], now[2];
+            for (app::Session* s : {&g, &c}) {
+                const bool gpu = s == &g;
+                open(*s, gpu);
+                int64_t t = 1000;
+                auto look = [&]() { s->render(); return gpu ? out.shot(R, *s) : s->screen(); };
+                s->width = 9.f; s->color = 0xFF000000u;
+                swipe(*s, 60, 170, 400, 90, t);
+                s->brush = fill ? "" : brush; s->width = 40.f; s->color = 0xFFC03010u;
+                if (!fill) swipe(*s, 60, 100, 400, 120, t);
+                const int64_t d = s->project()->doc.layers[static_cast<size_t>(s->layer())].drawingAt(0);
+                if (fill) {
+                    const float area[] = {80, 60, 300, 60, 300, 200, 80, 200};
+                    CHECK(dlasso::fillInside(*s->editor(), *s->project(), d, W, H, area, 4, 0xFF20A040u));
+                }
+                was[gpu] = look();
+                std::vector<float> a = {-999, -999, 999, -999, 999, 999, -999, 999};
+                if (k == 2) a = {120.3f, 40.f, 240.7f, 52.2f, 231.1f, 170.9f, 110.f, 180.4f};  // esticar só um pedaço cortado
+                dlasso::Picked p = dlasso::select(*s->project(), d, a.data(), 4);
+                CHECK(dlasso::transform(*s->editor(), *s->project(), d, &p, moves[k]));
+                now[gpu] = look();
+                if (gpu && argc > 1) { std::ofstream f(std::string(argv[1]) + "/dobra-" + (*brush ? brush : "liso") + std::to_string(k) + ".ppm", std::ios::binary); f << "P6 " << W << " " << H << " 255\n"; for (size_t i = 0; i < now[1].size(); i += 4) f.write(reinterpret_cast<const char*>(&now[1][i]), 3); }
+                if (gpu && k < 2) {  // e de volta ao sítio é o que era
+                    CHECK(dlasso::transform(*s->editor(), *s->project(), d, &p, moves[k].inverse()));
+                    const Diff e = compare(look(), was[1]);
+                    if (e.mean > 1.5) std::printf("voltar %s %d: %.2f, pior %d\n", brush, k, e.mean, e.worst);
+                    CHECK(e.mean <= 1.5);
+                }
+            }
+            const Diff a = compare(was[1], was[0]), b = compare(now[1], now[0]);
+            if (b.mean > a.mean + 3 || b.far > a.far + 0.08) std::printf("dobrado %-16s %d média %.1f (antes %.1f), longe %.3f (%.3f)\n", brush, k, b.mean, a.mean, b.far, a.far);
+            CHECK(b.mean < a.mean + 7 && b.far < a.far + 0.16);  // a erva na CPU é um pouco mais mole: passa por um quadro
+        }
+    }
+    {   // uma dobra que não dobra nada (aumentar por igual) é o mesmo que aumentar
+        for (const char* brush : {"", "oil", "airbrush", "lapis.6b", "ceu.nuvens", "natureza.grama"}) {
+            Image px[2];
+            for (const int k : {0, 1}) {
+                app::Session s;
+                open(s, true);
+                int64_t t = 1000;
+                s.brush = brush; s.width = 30.f; s.color = 0xFF203040u;
+                swipe(s, 60, 100, 300, 120, t);
+                Xform X = Xform::around(60.f, 60.f, 1.2f, 0.f);
+                if (k) { X.bent = true; }
+                const int64_t d = s.project()->doc.layers[static_cast<size_t>(s.layer())].drawingAt(0);
+                CHECK(s.editor()->placeStrokes(d, {0}, X));
+                s.render();
+                px[k] = out.shot(R, s);
+            }
+            const Diff e = compare(px[0], px[1]);
+            if (e.worst > 2) std::printf("dobra nula %s: %d\n", brush, e.worst);
+            CHECK(e.worst <= 2);
+        }
     }
     {   // mais traços cortados do que marcas há no stencil
         app::Session s;

@@ -62,7 +62,7 @@ inline Box wholeBox(pstore::Project& P, int64_t drawing, size_t i, float widths 
     const pdoc::Stroke& s = P.doc.drawings[drawing].strokes[i];
     if (s.fillBlob < 0 && s.imageBlob < 0) {
         for (const pdoc::Pt& p : s.pts) { float x, y; s.place.apply(p.x, p.y, &x, &y); b.add(x, y); }
-        if (!b.empty()) b.grow(pdoc::widthOf(s) * widths);
+        if (!b.empty()) b.grow(pdoc::widestOf(s) * widths);
         return b;
     }
     pstore::StrokeOut so;
@@ -110,7 +110,7 @@ inline bool cuts(pstore::Project& P, int64_t drawing, size_t e, size_t i) {
     const auto& v = P.doc.drawings[drawing].strokes;
     if (!boxOf(P, drawing, e, reach(v[e])).touches(boxOf(P, drawing, i, reach(v[i])))) return false;
     if (v[i].fillBlob >= 0 || v[i].imageBlob >= 0 || v[e].fillBlob >= 0) return true;
-    const float near = pdoc::widthOf(v[e]) * reach(v[e]) + pdoc::widthOf(v[i]) * reach(v[i]), step = std::max(0.5f, near * 0.5f);
+    const float near = pdoc::widestOf(v[e]) * reach(v[e]) + pdoc::widestOf(v[i]) * reach(v[i]), step = std::max(0.5f, near * 0.5f);
     const std::vector<float> a = coarse(v[e], step), b = coarse(v[i], step);
     for (size_t p = 0; p < a.size(); p += 2) {
         const size_t p2 = p + 3 < a.size() ? p + 2 : p;
@@ -464,7 +464,7 @@ inline std::vector<size_t> selectAt(pstore::Project& P, int64_t drawing, float x
         s.place.invert(x, y, &px, &py);
         if (s.imageBlob < 0) {
             const float at[2] = {px, py};
-            if (derase::touchesInk(s, at, 1, radius / s.place.scale)) return {i};
+            if (derase::touchesInk(s, at, 1, radius / s.place.growth(at[0], at[1]))) return {i};
             continue;
         }
         pstore::StrokeOut so;

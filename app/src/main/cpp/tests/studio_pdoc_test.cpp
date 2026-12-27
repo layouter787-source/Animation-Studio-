@@ -222,6 +222,30 @@ int main() {
         pdoc::Drawing t;
         CHECK(!pdoc::decodeDrawing(huge, &t));
     }
+    // esticado e em perspetiva: volta igual, e a conta de ida e volta fecha
+    {
+        pdoc::Drawing d = sample().drawings.at(10);
+        const float from[8] = {10, 10, 110, 10, 110, 60, 10, 60}, to[8] = {10, 10, 150, 30, 120, 70, 0, 90};
+        const Xform turned = Xform::around(20.f, 30.f, 1.7f, 0.6f), lean = Xform::corners(from, to), wide = Xform::stretch(20.f, 5.f, 2.f, 0.5f);
+        d.strokes[0].place = wide.after(turned).after(lean);
+        pdoc::Drawing back;
+        CHECK(pdoc::decodeDrawing(pdoc::encodeDrawing(d), &back) && back.strokes[0].place == d.strokes[0].place);
+        for (int i = 0; i < 4; ++i) { float x, y; lean.apply(from[2 * i], from[2 * i + 1], &x, &y); CHECK(std::fabs(x - to[2 * i]) < 0.01f && std::fabs(y - to[2 * i + 1]) < 0.01f); }
+        const Xform& all = d.strokes[0].place;
+        for (float x = 0; x <= 100; x += 25) {
+            float a, b, c, e;
+            lean.apply(x, 40.f, &a, &b); turned.apply(a, b, &a, &b); wide.apply(a, b, &a, &b);
+            all.apply(x, 40.f, &c, &e);
+            CHECK(std::fabs(a - c) < 0.02f && std::fabs(b - e) < 0.02f);
+            all.invert(c, e, &a, &b);
+            CHECK(std::fabs(a - x) < 0.02f && std::fabs(b - 40.f) < 0.02f);
+            all.inverse().apply(c, e, &a, &b);
+            CHECK(std::fabs(a - x) < 0.02f && std::fabs(b - 40.f) < 0.02f);
+        }
+        pdoc::Stroke s;
+        s.width = 10.f; s.place = Xform::stretch(0.f, 0.f, 3.f, 1.f); s.pts = {{0, 0}, {50, 0}, {50, 50}, {50, 100}};
+        CHECK(std::fabs(pdoc::widthAt(s, s.pts, 0) - 10.f) < 0.01f && std::fabs(pdoc::widthAt(s, s.pts, 3) - 30.f) < 0.01f && std::fabs(pdoc::widestOf(s) - 30.f) < 0.05f);
+    }
     // semente do aspeto: bloco opcional no fim do registo do desenho
     {
         pdoc::Drawing d = sample().drawings.at(10);

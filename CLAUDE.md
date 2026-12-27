@@ -112,9 +112,13 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   traço. As pontas de quem passa do ponto de partida não contam (`withoutTails`).
 - `studio_dlasso.hpp`: escolher olha para a tinta que se vê (`look`), não para os pontos. Somar, tirar (`Join`) e "inteiros" existem no
   motor mas não na interface: o dono mandou tirá-los, com Duplicar, Espelhar, Copiar e Apagar.
-- Interface do laço, pelo modelo do Kotlin antigo (`SelectionPanel.kt`). Já há: Laço, Retângulo, Copiar, Colar, Selec. tudo, Selec. nada.
-  Sem elipse. O dono pediu também **Perspetiva** e as **pegas a meio dos lados** (esticar e comprimir): por fazer, em vetor. Risco
+- Interface do laço, pelo modelo do Kotlin antigo (`SelectionPanel.kt`). Botões: Laço, Retângulo, Copiar, Colar, Selec. tudo, Selec. nada
+  e Perspetiva. Sem elipse. As pegas a meio dos lados da caixa esticam e comprimem (não têm botão, por pedido do dono). Risco
   tracejado e fino (não quer fio liso), e **uma marca de cada vez**: o risco enquanto se desenha, a caixa depois de largar.
+- Esticar e perspetiva: `Xform::bend` (`studio_xform.hpp`), uma projeção por cima do lugar, gravada num bloco à parte (`BEND`). `scale`,
+  `angle` e `linear` não a contam: quem pinta desenha direito e só no fim leva cada ponto ao sítio. Na GPU todos os shaders passam por
+  `bentAt` (vértices) ou `flatAt` (contas por píxel), em `studio_glstroke.hpp`: um shader novo também tem de passar. Na CPU os contornos vão por
+  pontos e o resto por `dpaint::prepareBent`. A espessura muda ao longo do traço: usar `pdoc::widthAt`.
 - Quem lê os pontos de um traço (balde, borracha de traços, toque) tem de usar `cut::pieces`: o que está escondido não conta.
 - Na CPU, num píxel cortado a meio onde há linha por cima de tinta, a mistura não é exata (1 píxel de borda); na GPU é.
 - Borrachas: o que está apagado fica apagado. Um traço com borrachas por cima vai com cópias delas num conjunto (`Stroke::set`), que se

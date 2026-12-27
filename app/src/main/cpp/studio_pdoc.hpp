@@ -81,6 +81,25 @@ inline std::vector<Pt> pointsOf(const Stroke& s) {
     return p;
 }
 inline float widthOf(const Stroke& s) { return s.width * s.place.scale; }
+/** A espessura no ponto [i], medida atravessada à linha: esticado ou em perspetiva muda ao longo dela. */
+inline float widthAt(const Stroke& s, const std::vector<Pt>& pts, size_t i) {
+    if (!s.place.bent || pts.size() < 2) return widthOf(s);
+    const Pt &a = pts[i ? i - 1 : 0], &b = pts[std::min(i + 1, pts.size() - 1)], &p = pts[i];
+    const float dx = b.x - a.x, dy = b.y - a.y, len = std::hypot(dx, dy);
+    if (len < 1e-6f) return widthOf(s);
+    const float nx = -dy / len * 0.5f, ny = dx / len * 0.5f, tx = dx / len * 0.5f, ty = dy / len * 0.5f;
+    float x[4], y[4];
+    s.place.apply(p.x - nx, p.y - ny, &x[0], &y[0]); s.place.apply(p.x + nx, p.y + ny, &x[1], &y[1]);
+    s.place.apply(p.x - tx, p.y - ty, &x[2], &y[2]); s.place.apply(p.x + tx, p.y + ty, &x[3], &y[3]);
+    const float ux = x[3] - x[2], uy = y[3] - y[2], along = std::hypot(ux, uy);
+    return along < 1e-6f ? widthOf(s) : s.width * std::fabs((x[1] - x[0]) * uy - (y[1] - y[0]) * ux) / along;
+}
+/** O mais largo que o traço pode ficar em algum sítio (esticado ou em perspetiva não é igual em todo ele). */
+inline float widestOf(const Stroke& s) {
+    float k = s.place.scale;
+    if (s.place.bent) for (const Pt& p : s.pts) k = std::max(k, s.place.growth(p.x, p.y));
+    return s.width * k;
+}
 
 struct Drawing {
     int64_t id = 0;
@@ -248,6 +267,7 @@ constexpr uint32_t kSeedMagic = 0x53454544u;   // "SEED"
 constexpr uint32_t kPlaceMagic = 0x504C4143u;  // "PLAC"
 constexpr uint32_t kSetMagic = 0x53455453u;    // "SETS"
 constexpr uint32_t kCutMagic = 0x43555453u;    // "CUTS"
+constexpr uint32_t kBendMagic = 0x42454E44u;   // "BEND"
 
 inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
     Out o;
@@ -285,6 +305,18 @@ inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
             o.u32(static_cast<uint32_t>(i));
             o.f32(p.scale); o.f32(p.angle); o.f32(p.ox); o.f32(p.oy);
             o.u8(p.flip ? 1 : 0);
+        }
+    }
+    // O que está esticado ou em perspetiva, por cima do lugar.
+    uint32_t bent = 0;
+    for (const Stroke& s : d.strokes) if (s.place.bent) ++bent;
+    if (bent > 0) {
+        o.u32(kBendMagic);
+        o.u32(bent);
+        for (size_t i = 0; i < d.strokes.size(); ++i) {
+            if (!d.strokes[i].place.bent) continue;
+            o.u32(static_cast<uint32_t>(i));
+            for (const float v : d.strokes[i].place.bend.m) o.f32(v);
         }
     }
     // E os conjuntos.
@@ -364,6 +396,15 @@ inline bool decodeDrawing(const std::vector<uint8_t>& v, Drawing* d) {
                 p.flip = in.u8() != 0;
                 const bool sane = std::isfinite(p.scale) && std::isfinite(p.angle) && std::isfinite(p.ox) && std::isfinite(p.oy) && p.scale > 0.f;
                 if (in.ok() && sane && idx < d->strokes.size()) d->strokes[idx].place = p;
+            }
+        } else if (block == kBendMagic) {
+            const uint32_t bent = in.count(40);
+            for (uint32_t i = 0; i < bent && in.ok(); ++i) {
+                const uint32_t idx = in.u32();
+                Bend b;
+                bool sane = true;
+                for (float& v : b.m) { v = in.f32(); sane = sane && std::isfinite(v); }
+                if (in.ok() && sane && idx < d->strokes.size()) { d->strokes[idx].place.bend = b; d->strokes[idx].place.bent = true; }
             }
         } else if (block == kSetMagic) {
             const uint32_t grouped = in.count(8);

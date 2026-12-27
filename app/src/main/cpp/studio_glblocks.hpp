@@ -5,6 +5,7 @@
 
 #include <vector>
 
+#include "studio_glstroke.hpp"
 #include "studio_xform.hpp"
 
 namespace studio::gl {
@@ -15,12 +16,12 @@ namespace studio::gl {
  */
 inline constexpr const char* kBlockVs =
     "#version 300 es\nprecision highp float;\n"
-    "layout(location=0) in vec2 b; uniform vec4 bM; uniform vec2 bO, bSize, bFrom; uniform float bSide;\n"
+    "layout(location=0) in vec2 b; uniform vec4 bM; uniform vec2 bO, bSize, bFrom; uniform float bSide; uniform mat3 bend;\n"
     "invariant gl_Position;\n"
     "void main(){ vec2 k = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));\n"
     "  if (bSide <= 0.0) { gl_Position = vec4(k*2.0 - 1.0, 0.0, 1.0); return; }\n"
     "  vec2 p = (b + k)*bSide + bFrom, q = vec2(bM.x*p.x + bM.z*p.y, bM.y*p.x + bM.w*p.y) + bO;\n"
-    "  gl_Position = vec4(q.x/bSize.x*2.0 - 1.0, q.y/bSize.y*2.0 - 1.0, 0.0, 1.0); }";
+    "  vec3 h = bend * vec3(q, 1.0); gl_Position = vec4(h.xy / bSize * 2.0 - vec2(h.z), 0.0, h.z); }";
 
 /** Quadradinhos na memória da GPU: pares (coluna, linha). */
 struct BlockBuffer {
@@ -43,7 +44,9 @@ struct BlockBuffer {
 /** Os lugares dos números de [kBlockVs] num programa (que tem de estar em uso ao chamar o resto). */
 struct BlockProgram {
     GLint m = -1, o = -1, size = -1, from = -1, side = -1;
+    BendAt bend;
     void find(GLuint p) {
+        bend.find(p);
         m = glGetUniformLocation(p, "bM"); o = glGetUniformLocation(p, "bO"); size = glGetUniformLocation(p, "bSize");
         from = glGetUniformLocation(p, "bFrom"); side = glGetUniformLocation(p, "bSide");
     }
@@ -55,10 +58,11 @@ struct BlockProgram {
         glBindVertexArray(0);
     }
     /** Pinta [n] quadradinhos a partir do [first], de lado [s] e origem (fx, fy) na folha, num alvo [w] x [h]. */
-    void some(const BlockBuffer& b, int first, int n, float s, float fx, float fy, const float lin[4], float ox, float oy, int w, int h) const {
+    void some(const BlockBuffer& b, int first, int n, float s, float fx, float fy, const float lin[4], const Xform& X, int w, int h) const {
         if (n <= 0 || !b.vao) return;
         glUniform4f(m, lin[0], lin[1], lin[2], lin[3]);
-        glUniform2f(o, ox, oy);
+        glUniform2f(o, X.ox, X.oy);
+        bend.set(X);
         glUniform2f(size, static_cast<float>(w), static_cast<float>(h));
         glUniform2f(from, fx, fy);
         glUniform1f(side, s);

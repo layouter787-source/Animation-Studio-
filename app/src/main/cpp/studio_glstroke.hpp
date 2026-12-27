@@ -84,6 +84,25 @@ struct Buffers {
     }
 };
 
+/**
+ * O que está esticado ou em perspetiva (Xform::bend). O desenho faz-se direito, em píxeis; no fim cada vértice vai para o seu sítio, e a GPU leva
+ * tudo o resto atrás com a perspetiva certa. Quem faz contas a partir do píxel desfaz-lhe primeiro a dobra (flatAt).
+ */
+inline constexpr const char* kBendVs =
+    "uniform mat3 bend; vec4 bentAt(vec2 q, vec2 size){ vec3 h = bend * vec3(q, 1.0); return vec4(h.xy / size * 2.0 - vec2(h.z), 0.0, h.z); }\n";
+inline constexpr const char* kBendFs =
+    "uniform mat3 unbend; uniform int bent; vec2 flatAt(vec2 p){ if (bent == 0) return p; vec3 h = unbend * vec3(p, 1.0); return h.xy / h.z; }\n";
+struct BendAt {
+    GLint bend = -1, unbend = -1, bent = -1;
+    void find(GLuint p) { bend = glGetUniformLocation(p, "bend"); unbend = glGetUniformLocation(p, "unbend"); bent = glGetUniformLocation(p, "bent"); }
+    /** Com o programa já em uso, antes de cada desenho. */
+    void set(const Xform& X) const {
+        if (bend >= 0) glUniformMatrix3fv(bend, 1, GL_TRUE, X.bend.m);
+        if (bent >= 0) glUniform1i(bent, X.bent ? 1 : 0);
+        if (unbend >= 0 && X.bent) glUniformMatrix3fv(unbend, 1, GL_TRUE, X.bend.inverse().m);
+    }
+};
+
 /** O papel de um traço com grão: textura (0 = traço liso), força e amostras por píxel (n x n). */
 struct Paper {
     GLuint tex = 0;
@@ -95,22 +114,22 @@ struct Paper {
 class Strokes {
 public:
     bool init() {
-        const char* vs =
-            "#version 300 es\nlayout(location=0) in vec2 p; uniform vec4 m; uniform vec2 o, size;\n"
+        const std::string vs = std::string("#version 300 es\nprecision highp float;\n") + kBendVs +
+            "layout(location=0) in vec2 p; uniform vec4 m; uniform vec2 o, size;\n"
             "void main(){ vec2 q = vec2(m.x*p.x + m.z*p.y, m.y*p.x + m.w*p.y) + o;\n"
-            "  gl_Position = vec4(q.x/size.x*2.0-1.0, q.y/size.y*2.0-1.0, 0.0, 1.0); }";
+            "  gl_Position = bentAt(q, size); }";
         const char* fs = "#version 300 es\nprecision mediump float; uniform vec4 color; out vec4 c; void main(){ c = color; }";
-        prog_ = link(vs, fs);
+        prog_ = link(vs.c_str(), fs);
         if (!prog_) return false;
         m_ = glGetUniformLocation(prog_, "m");
         o_ = glGetUniformLocation(prog_, "o");
         size_ = glGetUniformLocation(prog_, "size");
         color_ = glGetUniformLocation(prog_, "color");
         // o mesmo traço com o grão do papel, preso à folha (a cobertura vezes 1 - g * papel, como na CPU)
-        const char* gvs =
-            "#version 300 es\nprecision highp float;\nlayout(location=0) in vec2 p; uniform vec4 m; uniform vec2 o, size; out vec2 at;\n"
+        const std::string gvs = std::string("#version 300 es\nprecision highp float;\n") + kBendVs +
+            "layout(location=0) in vec2 p; uniform vec4 m; uniform vec2 o, size; out vec2 at;\n"
             "void main(){ at = p; vec2 q = vec2(m.x*p.x + m.z*p.y, m.y*p.x + m.w*p.y) + o;\n"
-            "  gl_Position = vec4(q.x/size.x*2.0-1.0, q.y/size.y*2.0-1.0, 0.0, 1.0); }";
+            "  gl_Position = bentAt(q, size); }";
         const char* gfs =
             "#version 300 es\nprecision highp float; precision highp int;\n"
             "in vec2 at; uniform sampler2D paper; uniform vec4 color, inv; uniform vec2 fine; uniform float grain; uniform int n; out vec4 c;\n"
@@ -124,15 +143,16 @@ public:
             "    sum += clamp(t, 0.0, 1.0);\n"
             "  }\n"
             "  c = color * (1.0 - grain * sum / float(n * n)); }";
-        grainProg_ = link(gvs, gfs);
+        grainProg_ = link(gvs.c_str(), gfs);
         if (!grainProg_) return false;
         // com sombra: um tom por vértice; as peças vêm da frente para trás e a marca do stencil deixa ficar a primeira
-        const std::string tvs = std::string("#version 300 es\nprecision highp float;\n") + tone::kGlsl +
+        const std::string tvs = std::string("#version 300 es\nprecision highp float;\n") + kBendVs + tone::kGlsl +
             "layout(location=0) in vec2 p; layout(location=1) in float t; uniform vec4 m, color; uniform vec2 o, size; out vec3 q;\n"
             "void main(){ q = volume(color.rgb, t) * color.a; vec2 s = vec2(m.x*p.x + m.z*p.y, m.y*p.x + m.w*p.y) + o;\n"
-            "  gl_Position = vec4(s.x/size.x*2.0-1.0, s.y/size.y*2.0-1.0, 0.0, 1.0); }";
+            "  gl_Position = bentAt(s, size); }";
         toneProg_ = link(tvs.c_str(), "#version 300 es\nprecision highp float; in vec3 q; uniform vec4 color; out vec4 c; void main(){ c = vec4(q, color.a); }");
         if (!toneProg_) return false;
+        bendAt_[0].find(prog_); bendAt_[1].find(grainProg_); bendAt_[2].find(toneProg_);
         tm_ = glGetUniformLocation(toneProg_, "m");
         to_ = glGetUniformLocation(toneProg_, "o");
         tSize_ = glGetUniformLocation(toneProg_, "size");
@@ -171,6 +191,7 @@ public:
         X.linear(m);
         const bool rough = paper.tex != 0 && !toned;
         glUseProgram(toned ? toneProg_ : rough ? grainProg_ : prog_);
+        bendAt_[toned ? 2 : rough ? 1 : 0].set(X);
         glBindVertexArray(b.vao);
         glUniform4f(toned ? tm_ : rough ? gm_ : m_, m[0], m[1], m[2], m[3]);
         glUniform2f(toned ? to_ : rough ? go_ : o_, X.ox, X.oy);
@@ -223,6 +244,7 @@ private:
         return hx < 0.f || hy < 0.f || lx > static_cast<float>(w) || ly > static_cast<float>(h);
     }
     GLuint prog_ = 0, grainProg_ = 0, toneProg_ = 0;
+    BendAt bendAt_[3];
     GLint tm_ = -1, to_ = -1, tSize_ = -1, tColor_ = -1;
     int mark_ = 0;  // a marca do último traço pintado no alvo atual
     GLint m_ = -1, o_ = -1, size_ = -1, color_ = -1;

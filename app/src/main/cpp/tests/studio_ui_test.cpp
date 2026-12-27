@@ -629,7 +629,7 @@ int main(int argc, char** argv) {
         CHECK(has(0) && has(1) && !has(2) && !has(3) && has(4) && !has(5));
         CHECK(!S.lassoRect && tap(U, S, Btn::Picked, -1, 1) && S.lassoRect && tap(U, S, Btn::Picked, -1, 0) && !S.lassoRect);
         CHECK(tap(U, S, Btn::Picked, -1, 4) && S.pickedCount() == 1);
-        CHECK(!has(0) && !has(1) && has(2) && !has(3) && has(4) && has(5));
+        CHECK(!has(0) && !has(1) && has(2) && !has(3) && has(4) && has(5) && has(6) && tap(U, S, Btn::Picked, -1, 6) && S.lassoLean);
         CHECK(tap(U, S, Btn::Picked, -1, 2) && has(3) && tap(U, S, Btn::Picked, -1, 5) && !S.picked());
         CHECK(has(3) && tap(U, S, Btn::Picked, -1, 3) && S.pickedCount() == 1 && S.undo());
         S.unpick();

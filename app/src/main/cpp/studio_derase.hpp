@@ -114,7 +114,7 @@ inline std::vector<size_t> hit(pstore::Project& P, int64_t drawingId, const floa
         std::vector<float> path(finger, finger + 2 * n);
         for (size_t k = 0; k < n && !s.place.identity(); ++k) s.place.invert(finger[2 * k], finger[2 * k + 1], &path[2 * k], &path[2 * k + 1]);
         const float* xy = path.data();
-        const float radius = reach / s.place.scale;
+        const float radius = reach / s.place.growth(path[0], path[1]);
         if (s.fillBlob >= 0) {
             if (!(kinds & kFill)) continue;
             pstore::StrokeOut so;

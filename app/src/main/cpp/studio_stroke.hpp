@@ -440,6 +440,7 @@ inline bool isFlat(const Spec& S) { return S.kind == SOLID && S.grain <= 0.f; }
 /** Com zoom, um traço todo fora do ecrã nem se calcula. */
 inline bool offScreen(const Spec& S, const std::vector<Pt>& pts, int W, int H, const Xform& X) {
     float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+    if (X.bent) return false;
     float m[4];
     X.linear(m);
     for (const Pt& p : pts) {

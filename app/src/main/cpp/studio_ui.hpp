@@ -463,7 +463,7 @@ private:
 
         // como o laço escolhe (risco, retângulo, tudo); com alguma coisa escolhida, copiar e largar; com alguma coisa copiada, colar
         if (S.tool == app::Tool::Lasso && !S.playing()) {
-            const auto there = [&](int i) { return i == kAll || (i == kPaste ? S.canPaste() : (i == kCopy || i == kNone) == S.picked()); };
+            const auto there = [&](int i) { return i == kAll || (i == kPaste ? S.canPaste() : (i == kCopy || i == kNone || i == kLean) == S.picked()); };
             int n = 0;
             for (int i = 0; i < kPickedCount; ++i) n += there(i);
             const float w = dp(84), h = dp(5) + n * dp(33);
@@ -652,6 +652,7 @@ private:
                 break;
             case Btn::Picked:
                 if (h.frame == kNone) S.unpick();
+                else if (h.frame == kLean) S.lassoLean = !S.lassoLean;
                 else if (h.frame == kCopy) { if (S.copyPicked()) say("Copiado: muda de frame ou de camada e toca em Colar", t); }
                 else if (h.frame == kPaste) S.paste();
                 else if (h.frame == kAll) { if (!S.pickAll()) say("Não há nada para escolher neste frame", t); }
@@ -1490,10 +1491,10 @@ private:
         moveTab(g, L.panelTab, false);
     }
 
-    static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kPickedCount = 6;
+    static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kLean = 6, kPickedCount = 7;
     void drawPicked(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.picked.w <= 0.f) return;
-        static constexpr const char* kNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selec. tudo", "Selec. nada"};
+        static constexpr const char* kNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selec. tudo", "Selec. nada", "Perspetiva"};
         card(g, L.picked, dp(12));
         const float ts = dp(12);
         for (const Zone& z : L.zones) {
@@ -1503,7 +1504,7 @@ private:
             g.border(b, dp(8), dp(1), theme::kOutline);
             if (down_ == z.hit && !dragging_) g.rrect(b, dp(8), 0x28FFFFFFu);
             const char* name = kNames[z.hit.frame];
-            const bool on = z.hit.frame == (S.lassoRect ? kRect : kFree);
+            const bool on = z.hit.frame == (S.lassoRect ? kRect : kFree) || (z.hit.frame == kLean && S.lassoLean);
             if (on) g.border(b, dp(8), dp(2), theme::kAccent);
             g.text(font_, name, b.x + (b.w - font_.width(name, ts)) * 0.5f, b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
         }

@@ -121,7 +121,7 @@ inline image::Affine imageMatrix(const Item& it, const Xform& X) {
  * pincel com textura, reduções de uma imagem) fica aqui; o que custa por píxel faz-se na faixa, para se repartir pelos núcleos.
  */
 struct Prepared {
-    enum Kind { NONE, SHAPE, MASK, FILL_VIEW, IMAGE } kind = NONE;
+    enum Kind { NONE, SHAPE, MASK, FILL_VIEW, IMAGE, PIXELS } kind = NONE;
     const Item* it = nullptr;
     Xform view;             // a vista com o lugar do item
     raster::Shape shape;    // tinta lisa: arestas do contorno no ecrã
@@ -129,6 +129,7 @@ struct Prepared {
     raster::Mask mask;      // pincéis com textura e preenchimentos à resolução da folha
     render::FillView fill;
     image::Ready img;
+    std::vector<uint8_t> rgba;     // PIXELS: uma imagem já no sítio, na caixa de [mask]
     std::vector<cut::Trim> trims;  // os recortes, no ecrã
     int y0 = 0, y1 = 0;     // linhas que toca
 };
@@ -137,10 +138,100 @@ inline canvas::Layer::Op inkOp(const stroke::Spec& S) {
     return S.erase ? canvas::Layer::ERASE : S.mode == stroke::ATOP ? canvas::Layer::ATOP : S.mode == stroke::UNDER ? canvas::Layer::UNDER : canvas::Layer::OVER;
 }
 
+/**
+ * O que está esticado ou em perspetiva e não é um contorno: pinta-se direito, num quadro à parte com o tamanho com que se vê, e cada píxel do
+ * ecrã vai lá buscar o seu. Só na CPU (miniaturas, capas); a GPU leva os pontos.
+ */
+inline Prepared prepareItem(const Item& it, int W, int H, const Xform* X);
+inline Prepared prepareBent(const Item& it, int W, int H, const Xform& V) {
+    Prepared p;
+    p.it = &it;
+    p.view = V;
+    // que parte do quadro direito se vê: a do ecrã levada para lá, e a do próprio item
+    const Bend back = V.bend.inverse();
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+    const Xform flat = V.straight();
+    const auto add = [&](float x, float y) { flat.apply(x, y, &x, &y); x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); };
+    float room = 4.f;
+    if (it.isImage) for (int i = 0; i < 4; ++i) {
+        const float u = i & 1 ? static_cast<float>(it.img.w) : 0.f, v = i & 2 ? static_cast<float>(it.img.h) : 0.f;
+        add(it.m.a * u + it.m.c * v + it.m.tx, it.m.b * u + it.m.d * v + it.m.ty);
+    } else if (it.el.kind == render::Element::INK) {
+        for (const auto& q : it.el.pts) add(q.x, q.y);
+        room += (it.el.spec.width + it.el.spec.eraserBleed) * flat.scale * stroke::reachOf(it.el.spec);
+    } else for (int i = 0; i < 4; ++i) add((it.el.fill.x + (i & 1 ? it.el.fill.w : 0)) * it.el.fill.unit, (it.el.fill.y + (i & 2 ? it.el.fill.h : 0)) * it.el.fill.unit);
+    if (x1 < x0) return p;
+    x0 -= room; y0 -= room; x1 += room; y1 += room;
+    float sx0 = 1e30f, sy0 = 1e30f, sx1 = -1e30f, sy1 = -1e30f;  // a caixa dele no ecrã
+    for (int i = 0; i < 4; ++i) { float x, y; V.bend.apply(i & 1 ? x1 : x0, i & 2 ? y1 : y0, &x, &y); sx0 = std::min(sx0, x); sx1 = std::max(sx1, x); sy0 = std::min(sy0, y); sy1 = std::max(sy1, y); }
+    const auto in = [](float v, int hi) { return static_cast<int>(std::min(static_cast<float>(hi), std::max(0.f, v))); };
+    const int ax = in(std::floor(sx0), W), ay = in(std::floor(sy0), H), bx = in(std::ceil(sx1), W), by = in(std::ceil(sy1), H);
+    if (bx <= ax || by <= ay) return p;
+    bool near = true;  // o ecrã todo do lado de cá do horizonte: basta a parte que se vê
+    float vx0 = 1e30f, vy0 = 1e30f, vx1 = -1e30f, vy1 = -1e30f;
+    for (int i = 0; i < 4; ++i) {
+        const float x = static_cast<float>(i & 1 ? bx : ax), y = static_cast<float>(i & 2 ? by : ay);
+        near = near && back.m[6] * x + back.m[7] * y + back.m[8] > 1e-5f;
+        float u, v;
+        back.apply(x, y, &u, &v);
+        vx0 = std::min(vx0, u); vx1 = std::max(vx1, u); vy0 = std::min(vy0, v); vy1 = std::max(vy1, v);
+    }
+    if (near) { x0 = std::max(x0, vx0 - 2.f); y0 = std::max(y0, vy0 - 2.f); x1 = std::min(x1, vx1 + 2.f); y1 = std::min(y1, vy1 + 2.f); }
+    if (x1 - x0 < 1.f || y1 - y0 < 1.f) return p;
+    // com o dobro do detalhe, quando cabe, para o lado que cresceu não ficar mole
+    const float k = std::min(2.f, 3000.f / std::max(x1 - x0, y1 - y0));
+    Xform zoom; zoom.scale = k; zoom.ox = -std::floor(x0 * k); zoom.oy = -std::floor(y0 * k);
+    const Xform at = zoom.after(flat);
+    const int w = static_cast<int>(std::ceil((x1 - x0) * k)) + 2, h = static_cast<int>(std::ceil((y1 - y0) * k)) + 2;
+    Item direct = it;
+    direct.place = Xform{};
+    direct.cuts.clear();
+    Prepared q = prepareItem(direct, w, h, &at);
+    if (q.kind == Prepared::NONE) return p;
+    const bool image = q.kind == Prepared::IMAGE;
+    std::vector<uint8_t> src;
+    int qx = q.mask.x0, qy = q.mask.y0, qw = q.mask.w, qh = q.mask.h;
+    if (image) { src = image::rows(q.img, q.y0, q.y1); qx = q.img.x0; qy = q.y0; qw = q.img.x1 - qx; qh = q.y1 - qy; }
+    else if (q.kind == Prepared::FILL_VIEW) { q.mask = render::fillViewCover(direct.el, q.fill, q.view, q.y0, q.y1); qx = q.mask.x0; qy = q.mask.y0; qw = q.mask.w; qh = q.mask.h; }
+    if (qw <= 0 || qh <= 0) return p;
+    p.kind = image ? Prepared::PIXELS : Prepared::MASK;
+    p.mask.x0 = ax; p.mask.y0 = ay; p.mask.w = bx - ax; p.mask.h = by - ay;
+    p.y0 = ay; p.y1 = by;
+    const size_t n = static_cast<size_t>(bx - ax) * (by - ay);
+    const bool toned = !q.mask.tone.empty();
+    if (image) p.rgba.assign(n * 4, 0); else p.mask.cov.assign(n, 0);
+    if (toned) p.mask.tone.assign(n, 0);
+    constexpr int kSub = 3;
+    for (int y = ay; y < by; ++y)
+        for (int x = ax; x < bx; ++x) {
+            int sum[4] = {0, 0, 0, 0}, tones = 0;
+            for (int s = 0; s < kSub * kSub; ++s) {
+                const float px = x + (s % kSub + 0.5f) / kSub, py = y + (s / kSub + 0.5f) / kSub;
+                if (back.m[6] * px + back.m[7] * py + back.m[8] <= 0.f) continue;
+                float u, v;
+                back.apply(px, py, &u, &v);
+                zoom.apply(u, v, &u, &v);
+                const int c = static_cast<int>(std::floor(u)) - qx, r = static_cast<int>(std::floor(v)) - qy;
+                if (c < 0 || r < 0 || c >= qw || r >= qh) continue;
+                const size_t o = static_cast<size_t>(r) * qw + c;
+                if (image) { const int a = src[o * 4 + 3]; for (int j = 0; j < 3; ++j) sum[j] += src[o * 4 + j] * a; sum[3] += a; }
+                else { const int a = q.mask.cov[o]; sum[3] += a; if (toned) tones += q.mask.tone[o] * a; }
+            }
+            if (!sum[3]) continue;
+            const size_t o = static_cast<size_t>(y - ay) * (bx - ax) + (x - ax);
+            const uint8_t a = static_cast<uint8_t>((sum[3] + kSub * kSub / 2) / (kSub * kSub));
+            if (image) { for (int j = 0; j < 3; ++j) p.rgba[o * 4 + j] = static_cast<uint8_t>(sum[j] / sum[3]); p.rgba[o * 4 + 3] = a; }
+            else { p.mask.cov[o] = a; if (toned) p.mask.tone[o] = static_cast<uint8_t>(tones / sum[3]); }
+        }
+    p.trims = cut::trims(it.cuts, V, W, H);
+    return p;
+}
+
 inline Prepared prepareItem(const Item& it, int W, int H, const Xform* X) {
     Prepared p;
     p.it = &it;
     p.view = it.seen(X);
+    if (p.view.bent && (it.isImage || it.el.kind != render::Element::INK || !stroke::isFlat(it.el.spec))) return prepareBent(it, W, H, p.view);
     if (X || !it.place.identity()) X = &p.view;
     if (it.isImage) {
         p.img = image::prepare(W, H, it.img.rgba.data(), it.img.w, it.img.h, imageMatrix(it, p.view));
@@ -193,6 +284,12 @@ inline void paintRows(canvas::Layer& L, const Prepared& p, int from, int to) {
         if (m.empty()) return;
         cut::apply(p.trims, m.x0, m.y0, m.w, m.h, m.cov.data());
         L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), it.el.rgb, it.el.alpha, render::fillOp(it.el));
+    } else if (p.kind == Prepared::PIXELS) {
+        const int a = std::max(from, p.y0), b = std::min(to, p.y1);
+        const auto line = [&](int y) { return p.rgba.begin() + static_cast<long>(y - p.y0) * p.mask.w * 4; };
+        std::vector<uint8_t> px(line(a), line(b));
+        cut::applyAlpha(p.trims, p.mask.x0, a, p.mask.w, b - a, px.data());
+        L.blendPixelsTiles(p.mask.x0, a, p.mask.w, b - a, px.data(), 1.f, canvas::Layer::OVER);
     } else {
         const int a = std::max(from, p.y0), b = std::min(to, p.y1);
         std::vector<uint8_t> px = image::rows(p.img, a, b);
@@ -203,7 +300,7 @@ inline void paintRows(canvas::Layer& L, const Prepared& p, int from, int to) {
 
 /** Pinta um item; com [X], diretamente à resolução do ecrã. É o caminho de um só traço (o traço em curso, o balde). */
 inline void paintItem(canvas::Layer& L, const Item& it, const Xform* X = nullptr) {
-    if (!it.cuts.empty()) { paintRows(L, prepareItem(it, L.width(), L.height(), X), 0, L.height()); return; }
+    if (!it.cuts.empty() || it.seen(X).bent) { paintRows(L, prepareItem(it, L.width(), L.height(), X), 0, L.height()); return; }
     const Xform V = it.seen(X);
     if (!it.isImage) { render::paint(L, it.el, X || !V.identity() ? &V : nullptr); return; }
     image::draw(L, it.img.rgba.data(), it.img.w, it.img.h, imageMatrix(it, V));

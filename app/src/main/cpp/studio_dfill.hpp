@@ -77,8 +77,11 @@ inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int 
         const bool erase = s.erase && s.mode != dpaint::kGapCloser;
         if (s.mode == dpaint::kGapCloser) continue;  // já pintadas acima
         const uint32_t col = erase ? 0u : ((s.color & 0x00FFFFFFu) | 0x01000000u);
-        const float rad = erase ? pdoc::widthOf(s) * 0.5f + 0.5f : 0.f;
         for (std::vector<pdoc::Pt>& pts : cut::pieces(s)) {
+        // no sítio mais fino: apagar de mais aqui abria uma falha na linha
+        float thin = pdoc::widthOf(s);
+        if (erase && s.place.bent) for (size_t i = 0; i < pts.size(); ++i) thin = std::min(thin, pdoc::widthAt(s, pts, i));
+        const float rad = erase ? thin * 0.5f + 0.5f : 0.f;
         for (pdoc::Pt& p : pts) s.place.apply(p.x, p.y, &p.x, &p.y);
         float px = pts[0].x, py = pts[0].y;
         stamp(static_cast<int>(std::floor(px)), static_cast<int>(std::floor(py)), col, rad);
@@ -155,7 +158,10 @@ inline std::vector<fillaa::Seg> wallSegments(pstore::Project& P, int64_t drawing
             if (piece.size() < 2) continue;
             xy.clear();
             for (const pdoc::Pt& p : piece) { float x, y; s.place.apply(p.x, p.y, &x, &y); xy.push_back(x); xy.push_back(y); }
-            fillaa::addPolyline(segs, xy.data(), piece.size(), pdoc::widthOf(s));
+            if (!s.place.bent) { fillaa::addPolyline(segs, xy.data(), piece.size(), pdoc::widthOf(s)); continue; }
+            std::vector<float> wide;
+            for (size_t i = 0; i < piece.size(); ++i) wide.push_back(pdoc::widthAt(s, piece, i));
+            fillaa::addPolyline(segs, xy.data(), piece.size(), 0.f, wide.data());
         }
     }
     return segs;

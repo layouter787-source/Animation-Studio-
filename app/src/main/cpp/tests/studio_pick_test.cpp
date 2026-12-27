@@ -253,14 +253,73 @@ int main() {
         CHECK(s.pickedCount() == 0 || s.erasePicked());
         CHECK(!ink(shown(), 80, 100) && ink(shown(), 125, 100) && ink(shown(), 200, 100));
         CHECK(s.undo() && shown() == before);
-        // nunca o risco e a caixa ao mesmo tempo: a desenhar só o fio, ao largar só a caixa (4 lados, haste e 5 pegas, cada um com contorno)
+        // esticar pelo lado direito: o esquerdo fica, a altura também; comprimir de volta dá o mesmo desenho
+        s.unpick();
+        CHECK(s.pickAll());
+        const auto pull = [&](int knob, float dx, float dy) {
+            const pick::OnScreen o = pick::onScreen(s.pickedFrame(), s.view(), s.dp);
+            s.pointer(app::Down, 1, o.p[2 * knob], o.p[2 * knob + 1], 1.f, t += 400);
+            for (int k = 1; k <= 10; ++k) { s.pointer(app::Move, 1, o.p[2 * knob] + dx * k / 10, o.p[2 * knob + 1] + dy * k / 10, 1.f, t += 8); s.render(); }
+            const std::vector<uint8_t> live = shown();
+            s.pointer(app::Up, 1, o.p[2 * knob] + dx, o.p[2 * knob + 1] + dy, 1.f, t += 8);
+            return live;
+        };
+        const std::vector<uint8_t> squeezing = pull(6, -120.f, 0.f), squeezed = shown();
+        CHECK(squeezing == squeezed);
+        CHECK(ink(squeezed, 50, 100) && ink(squeezed, 100, 100) && !ink(squeezed, 200, 100));
+        CHECK(ink(squeezed, 90, 97) && !ink(squeezed, 90, 108) && !ink(squeezed, 90, 92));  // não ficou mais fina
+        CHECK(s.save(true));
+        CHECK(s.undo() && shown() == before);
+        pull(7, 0.f, 40.f);  // para baixo: engrossa e não alarga
+        const std::vector<uint8_t> tall = shown();
+        CHECK(ink(tall, 150, 118) && !ink(before, 150, 118) && ink(tall, 150, 97) && !ink(tall, 150, 92) && !ink(tall, 275, 100));
+        CHECK(s.undo() && shown() == before);
+        // perspetiva: um canto anda, os outros três ficam
+        s.lassoLean = true;
+        pull(2, 0.f, 60.f);
+        const std::vector<uint8_t> lean = shown();
+        // a altura da linha nos mesmos dois pontos dela, antes (x = 90 e 210) e depois (72 e 187)
+        const auto high = [&](const std::vector<uint8_t>& px, int x0) { int n = 0; for (int y = 0; y < H; ++y) for (int x = x0 - 3; x <= x0 + 3; ++x) n += ink(px, x, y); return static_cast<double>(n); };
+        const double grewLeft = high(lean, 72) / high(before, 90), grewRight = high(lean, 187) / high(before, 210);
+        if (grewRight <= grewLeft + 0.1) std::printf("perspetiva: %.2f %.2f\n", grewLeft, grewRight);
+        CHECK(grewLeft > 0.95 && grewLeft < 1.3 && grewRight > grewLeft + 0.1 && grewRight < 1.7);
+        CHECK(s.undo() && shown() == before);
+        pull(2, -900.f, -900.f);  // para lá do que é possível: para antes de se dobrar
+        CHECK(s.picked() && s.undo() && shown() == before);
+        s.unpick();
+        CHECK(!s.lassoLean);
+        {   // balde num quadrado de linha fina, esticado e inclinado: enche até à linha e não vaza
+            app::Session f;
+            std::remove("/tmp/studio_pick_bend.studio");
+            CHECK(f.create("/tmp/studio_pick_bend.studio", W, H, 12));
+            f.setViewport(W, H);
+            f.brush = ""; f.width = 0.3f; f.color = 0xFF000000u; f.snapShapes = false;
+            int64_t u = 1000;
+            const float c[10] = {100, 60, 200, 60, 200, 120, 100, 120, 100, 60};
+            f.setView(Xform{});
+            f.pointer(app::Down, 1, c[0], c[1], 1.f, u += 400);
+            for (int i = 0; i < 4; ++i) for (int k = 1; k <= 20; ++k) f.pointer(app::Move, 1, c[2 * i] + (c[2 * i + 2] - c[2 * i]) * k / 20, c[2 * i + 1] + (c[2 * i + 3] - c[2 * i + 1]) * k / 20, 1.f, u += 8);
+            f.pointer(app::Up, 1, c[8], c[9], 1.f, u += 8);
+            const int64_t id = f.project()->doc.layers[static_cast<size_t>(f.layer())].drawingAt(0);
+            const float all[8] = {-999, -999, 999, -999, 999, 999, -999, 999};
+            dlasso::Picked p = dlasso::select(*f.project(), id, all, 4);
+            const float from[8] = {100, 60, 200, 60, 200, 120, 100, 120}, to[8] = {70, 50, 230, 70, 220, 110, 70, 150};
+            CHECK(dlasso::transform(*f.editor(), *f.project(), id, &p, Xform::corners(from, to)));
+            f.tool = app::Tool::Bucket; f.color = 0xFF20A040u;
+            f.pointer(app::Down, 1, 150, 90, 1.f, u += 400); f.pointer(app::Up, 1, 150, 90, 1.f, u += 20);
+            f.render();
+            const std::vector<uint8_t> px = f.screen();
+            const auto green = [&](int x, int y) { const uint8_t* q = &px[(static_cast<size_t>(y) * W + x) * 4]; return q[1] > q[0] + 40; };
+            CHECK(green(150, 90) && green(76, 60) && green(76, 105) && green(214, 80) && !green(60, 100) && !green(240, 90) && !green(150, 40) && !green(150, 145));
+        }
+        // nunca o risco e a caixa ao mesmo tempo: a desenhar só o fio, ao largar só a caixa (4 lados, haste e 9 pegas, cada um com contorno)
         s.unpick();
         s.lassoRect = true;
         s.pointer(app::Down, 1, 120, 140, 1.f, t += 400);
         for (int k = 1; k <= 10; ++k) s.pointer(app::Move, 1, 120 - 10.f * k, 140 - 8.f * k, 1.f, t += 8);
         CHECK(s.marks().size() > 20);  // o retângulo, tracejado
         s.pointer(app::Up, 1, 20, 60, 1.f, t += 8);
-        CHECK(s.pickedCount() == 1 && s.marks().size() == 20);
+        CHECK(s.pickedCount() == 1 && s.marks().size() == 28);
         CHECK(s.erasePicked());
         const std::vector<uint8_t> square = shown();
         CHECK(!ink(square, 100, 100) && ink(square, 140, 100));

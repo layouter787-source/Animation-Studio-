@@ -14,11 +14,12 @@ namespace studio::gl {
 class Cutter {
 public:
     bool init() {
-        prog_ = link("#version 300 es\nprecision highp float;\nlayout(location=0) in vec2 p; uniform vec4 m; uniform vec2 o, size;\n"
-                     "void main(){ vec2 q = vec2(m.x*p.x + m.z*p.y, m.y*p.x + m.w*p.y) + o; gl_Position = vec4(q / size * 2.0 - 1.0, 0.0, 1.0); }",
+        prog_ = link((std::string("#version 300 es\nprecision highp float;\n") + kBendVs + "layout(location=0) in vec2 p; uniform vec4 m; uniform vec2 o, size;\n"
+                     "void main(){ vec2 q = vec2(m.x*p.x + m.z*p.y, m.y*p.x + m.w*p.y) + o; gl_Position = bentAt(q, size); }").c_str(),
                      "#version 300 es\nprecision mediump float; out vec4 c; void main(){ c = vec4(0.0); }");
         if (!prog_) return false;
         m_ = glGetUniformLocation(prog_, "m");
+        bend_.find(prog_);
         o_ = glGetUniformLocation(prog_, "o");
         size_ = glGetUniformLocation(prog_, "size");
         glGenVertexArrays(1, &vao_);
@@ -99,6 +100,7 @@ private:
     void turns(const Xform& X, GLint first, GLsizei count, GLuint bits) {
         float m[4];
         X.linear(m);
+        bend_.set(X);
         glUniform4f(m_, m[0], m[1], m[2], m[3]);
         glUniform2f(o_, X.ox, X.oy);
         glStencilMask(bits);
@@ -109,12 +111,14 @@ private:
     }
     void screen(GLenum func, GLuint ref, GLuint mask, GLuint bits) {
         glUniform4f(m_, 1.f, 0.f, 0.f, 1.f);
+        bend_.set(Xform{});
         glUniform2f(o_, 0.f, 0.f);
         glStencilMask(bits);
         glStencilFunc(func, static_cast<GLint>(ref), mask);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
     GLuint prog_ = 0, vao_ = 0, buf_ = 0;
+    BendAt bend_;
     GLint m_ = -1, o_ = -1, size_ = -1;
 };
 

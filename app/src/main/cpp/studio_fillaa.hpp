@@ -23,8 +23,8 @@ struct Seg {
     float half;                // meia espessura
 };
 
-/** Eixos das linhas: cada polilinha vira segmentos com normais de junta. */
-inline void addPolyline(std::vector<Seg>& out, const float* xy, size_t n, float width) {
+/** Eixos das linhas: cada polilinha vira segmentos com normais de junta. [widths]: uma espessura por ponto, se não é sempre a mesma. */
+inline void addPolyline(std::vector<Seg>& out, const float* xy, size_t n, float width, const float* widths = nullptr) {
     if (n < 2) return;
     std::vector<float> nx(n, 0.f), ny(n, 0.f);
     std::vector<float> sx(n - 1), sy(n - 1);  // normais dos segmentos
@@ -45,7 +45,7 @@ inline void addPolyline(std::vector<Seg>& out, const float* xy, size_t n, float 
     }
     for (size_t i = 0; i + 1 < n; ++i) {
         if (!ok[i]) continue;
-        Seg s{xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], nx[i], ny[i], nx[i + 1], ny[i + 1], std::max(0.f, width) * 0.5f};
+        Seg s{xy[2 * i], xy[2 * i + 1], xy[2 * i + 2], xy[2 * i + 3], nx[i], ny[i], nx[i + 1], ny[i + 1], std::max(0.f, widths ? (widths[i] + widths[i + 1]) * 0.5f : width) * 0.5f};
         // extremidades da linha toda: sem normal (o lado ali não é fiável)
         if (i == 0) { s.nax = 0; s.nay = 0; }
         if (i + 2 == n) { s.nbx = 0; s.nby = 0; }

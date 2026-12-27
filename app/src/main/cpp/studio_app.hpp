@@ -489,8 +489,9 @@ public:
         return P_ && tool == Tool::Lasso && !playing_ && pick_.drawing >= 0 && !hidden() && pick_.drawing == drawingHere() && pick_.version == drawingVersion(pick_.drawing);
     }
     size_t pickedCount() const { return picked() ? pick_.what.seen.size() : 0; }
+    const pick::Frame& pickedFrame() const { return pick_.frame; }
     bool canPaste() const { return P_ && !clip_.empty() && !hidden(); }
-    void unpick() { if (!P_ || strokeActive_) return; pick_ = {}; lassoJoin = dlasso::Join::New; remember(); screenInvalid_ = true; }
+    void unpick() { if (!P_ || strokeActive_) return; lassoLean = false; pick_ = {}; lassoJoin = dlasso::Join::New; remember(); screenInvalid_ = true; }
     /** O laço corta pelo risco, ou leva os traços inteiros que têm pelo menos metade dentro. */
     bool lassoWhole = false;
     /** O próximo risco (ou toque) escolhe de novo, junta ou tira. */
@@ -562,6 +563,8 @@ public:
         }
         return out;
     }
+    /** Perspetiva: cada canto da caixa mexe-se sozinho. */
+    bool lassoLean = false;
     /** Em vez do risco livre, um retângulo de canto a canto. */
     bool lassoRect = false;
     /** Escolhe tudo o que se vê no desenho atual. */
@@ -722,7 +725,7 @@ private:
         if (!dragging_) return;
         float ax, ay;
         screenToSheet(downX_, downY_, &ax, &ay);
-        const Xform move = pick::moveFor(pick_.frame, grab_, ax, ay, cx, cy);
+        const Xform move = lassoLean && grab_ >= pick::Corner0 && grab_ <= pick::Corner3 ? pick::leanFor(pick_.frame, grab_, view_, dp, ax, ay, cx, cy) : pick::moveFor(pick_.frame, grab_, ax, ay, cx, cy);
         if (move == lifted_.move) return;
         lifted_.move = move;
         showLifted();
