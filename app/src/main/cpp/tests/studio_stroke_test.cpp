@@ -180,6 +180,21 @@ int main() {
         CHECK(totalAlpha(C) > 0.0);
         CHECK(stroke::render(C, T, {}).empty());
     }
+    {  // caneta natural: acabar devagar dá uma ponta redonda, sair rápido dá uma ponta afiada; a caneta antiga não muda
+        auto widthNearEnd = [](float msPerStep, bool pen) {  // largura da tinta 2 px antes do fim de um traço de 200 px
+            std::vector<stroke::Pt> pts;
+            for (int i = 0; i <= 50; ++i) pts.push_back({20.f + 4.f * i, 30.f, 1.f, msPerStep * i});
+            stroke::Spec S;
+            S.width = 10.f; S.pen = pen; S.taper = pen ? 0.5f : 1.f; S.endTaper = pen ? 0.6f : 1.f;
+            const stroke::Cov c = stroke::coverage(S, pts, 260, 60);
+            float w = 0.f;
+            for (int y = 0; y < 60; ++y) w += c.at(218, y);
+            return w;
+        };
+        CHECK(widthNearEnd(40.f, true) > 6.f);                       // 0,1 px/ms: redonda
+        CHECK(widthNearEnd(2.f, true) < 4.f);                        // 2 px/ms: afiada
+        CHECK(widthNearEnd(40.f, false) < widthNearEnd(40.f, true));  // sem a caneta, o fim continua em bico
+    }
     std::printf(fails ? "FALHOU (%d)\n" : "OK\n", fails);
     return fails ? 1 : 0;
 }

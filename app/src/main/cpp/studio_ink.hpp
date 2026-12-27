@@ -39,6 +39,9 @@ struct Params {
     float taperMs = 100.f;         // tempo que a ponta mede quando o parâmetro de ponta vale 1
     float smooth = 0.5f;           // 0..1: alisamento da linha central (0,5 = filtro gaussiano de ~2*(1,2+0,3*largura) px de largura)
     float scale = 1.f;             // píxeis de ecrã por unidade do projeto (só para o passo da amostragem)
+    // Ponta curta (mão devagar) fica redonda; ponta comprida (mão rápida) fica afiada. Sem isto uma ponta curtíssima
+    // saía em bico, como uma seta.
+    bool roundSlow = false;
 };
 
 namespace detail {
@@ -276,6 +279,8 @@ inline std::vector<float> outline(const std::vector<Sample>& input, const Params
     const float minR = std::max(P.minRadius, R * P.minWidthFraction);
     const float size = std::min(1.f, std::max(0.f, P.taperSize));
     std::vector<float> r(N);
+    auto sharpness = [&](float length) { return P.roundSlow ? size * smoothstep((length / R - 1.5f) / 3.f) : size; };
+    const float startSize = sharpness(startLen), endSize = sharpness(endLen);
     for (size_t i = 0; i < N; ++i) {
         float f = 1.f;
         if (P.pressureWidth > 0.f) {
@@ -288,9 +293,9 @@ inline std::vector<float> outline(const std::vector<Sample>& input, const Params
             f *= 1.f - P.speedWidth * std::sqrt(v) * (1.f - minR / R);
         }
         float tipK = 1.f;
-        if (startLen > 0.f && arc[i] < startLen) tipK = std::min(tipK, 1.f - size * (1.f - tipProfile(arc[i] / startLen)));
+        if (startLen > 0.f && arc[i] < startLen) tipK = std::min(tipK, 1.f - startSize * (1.f - tipProfile(arc[i] / startLen)));
         const float dEnd = total - arc[i];
-        if (endLen > 0.f && dEnd < endLen) tipK = std::min(tipK, 1.f - size * (1.f - tipProfile(dEnd / endLen)));
+        if (endLen > 0.f && dEnd < endLen) tipK = std::min(tipK, 1.f - endSize * (1.f - tipProfile(dEnd / endLen)));
         r[i] = std::max(minR, R * f * tipK);
     }
     // Um alisamento do raio tira degraus (pressão e velocidade).

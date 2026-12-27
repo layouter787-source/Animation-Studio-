@@ -55,6 +55,11 @@ int main() {
     CHECK(brushspec::make(st, pts, true, false, &S) && near(S.stampSpacing, 0.3f) && near(S.stampSizeJitter, 0.3f) && near(S.stampScatter, 0.2f) && near(S.stampRot, 6.2832f) && !S.stampFollow);
     st.brush = "p_paw";
     CHECK(brushspec::make(st, pts, true, false, &S) && S.stampFollow && near(S.stampSpacing, 1.6f));
+    st = {}; st.brush = brushspec::kPen;  // a caneta natural é um traço contínuo com o seu próprio aspeto
+    CHECK(brushspec::make(st, pts, true, false, &S) && S.pen && S.kind == stroke::SOLID && near(S.taper, 0.5f) && near(S.endTaper, 0.6f));
+    CHECK(brushspec::make(st, pts, true, true, &S) && S.endTaper == 0.f);
+    st.brush = "";  // os desenhos antigos ficam como estavam
+    CHECK(brushspec::make(st, pts, true, false, &S) && !S.pen && near(S.taper, 1.f) && near(S.endTaper, 1.f));
     if (fails) { std::printf("%d falhas\n", fails); return 1; }
     std::printf("studio_brushspec_test OK\n");
     return 0;

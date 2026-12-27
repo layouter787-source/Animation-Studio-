@@ -45,6 +45,7 @@ struct Spec {
     float hardness = 1.f;    // SOLID/SOFT_STACK: dureza da borda; DABS: dureza do toque
     float taper = 0.f;       // pontas de tinta (0 = sem; 1 = normais; até 1,5)
     float endTaper = -1.f;   // ponta do fim (< 0 = igual a taper; 0 no traço em curso)
+    bool pen = false;        // caneta natural: espessura segue um pouco a velocidade, pontas redondas quando a mão vai devagar
     // toques
     float spacing = 0.08f;   // fração da espessura (DABS_SOFT)
     float flow = 1.f;
@@ -114,7 +115,8 @@ inline void over(Cov& acc, const Cov& add, float k) {
 inline Cov fromPolys(const std::vector<float>& polys, int W, int H) { return fromMask(raster::fillNonZero(polys, W, H)); }
 
 /** Polígonos do contorno de tinta; vazio se não há amostras. Um só ponto dá um círculo. */
-inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, float taper, float endTaper, float scale = 1.f) {
+inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, float taper, float endTaper, float scale = 1.f,
+                                   bool pen = false) {
     std::vector<float> out;
     if (pts.empty()) return out;
     if (pts.size() == 1) { ink::detail::circle(out, pts[0].x, pts[0].y, width * 0.5f, scale); return out; }
@@ -125,6 +127,7 @@ inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, floa
     P.startTaper = std::min(1.5f, std::max(0.f, taper));
     P.endTaper = std::min(1.5f, std::max(0.f, endTaper));
     P.taperSize = 1.f; P.taperMs = 100.f; P.smooth = 0.5f; P.scale = scale;
+    if (pen) { P.speedWidth = 0.2f; P.taperSize = 0.9f; P.smooth = 0.3f; P.roundSlow = true; }
     return ink::outline(s, P);
 }
 
@@ -193,7 +196,7 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
     for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
     const float k = X ? X->scale : 1.f;
     auto outlineAt = [&](float w) {
-        std::vector<float> p = inkPolys(pts, w, S.taper, endT, k);
+        std::vector<float> p = inkPolys(pts, w, S.taper, endT, k, S.pen);
         if (X) X->applyPolys(p);
         return fromPolys(p, W, H);
     };
@@ -324,7 +327,7 @@ inline raster::Shape flatShape(const Spec& S, const std::vector<Pt>& pts, int W,
     *twice = S.erase && S.alpha >= 0.999f;
     if (pts.empty() || (X && offScreen(S, pts, W, H, *X))) return raster::Shape{};
     const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
-    std::vector<float> polys = detail::inkPolys(pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, X ? X->scale : 1.f);
+    std::vector<float> polys = detail::inkPolys(pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, X ? X->scale : 1.f, S.pen);
     if (X) X->applyPolys(polys);
     return raster::shape(polys.data(), polys.size(), W, H);
 }

@@ -13,6 +13,9 @@
 namespace studio::brushspec {
 
 /** O que o traço gravado guarda (sem os pontos). */
+/** Id dos traços feitos com a caneta natural. Os desenhos antigos têm o id vazio e ficam com o aspeto de sempre. */
+inline constexpr const char* kPen = "caneta-b";
+
 struct StrokeInfo {
     uint32_t colorArgb = 0xFF000000u;
     float width = 4.f;
@@ -97,8 +100,9 @@ inline bool make(const StrokeInfo& s, const std::vector<stroke::Pt>& pts, bool t
         }
     }
     const float inkTaper = taperEnds ? std::min(1.5f, std::max(0.f, s.taper / 0.6f)) : 0.f;
-    S.taper = inkTaper;
-    S.endTaper = live ? 0.f : inkTaper;
+    S.pen = std::strcmp(s.brush, kPen) == 0;
+    S.taper = S.pen ? inkTaper * 0.5f : inkTaper;
+    S.endTaper = live ? 0.f : (S.pen ? inkTaper * 0.6f : inkTaper);
     S.kind = S.hardness > 0.95f ? stroke::SOLID : stroke::SOFT_STACK;
     *out = S;
     return true;
