@@ -85,6 +85,13 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Mudar a estrutura não copia desenhos (`Editor::discard` só guarda os apagados): manter assim, senão engasga em projetos grandes.
 - Desenho e plano: `docs/superpowers/`.
 
+## Cor
+
+- `studio_colors.hpp`: contas (matiz, saturação, brilho), paletas prontas, cores usadas há pouco e guardadas (`cores.txt`, com a cor atual).
+- Painel (`studio_ui.hpp`): tocar na amostra abre Roda, HSB, RGB e Paletas; arrastar a amostra para uma zona fechada pinta-a.
+- O dedo fica preso à parte onde começou (anel ou quadrado). O cinzento e o preto não esquecem a matiz (`hsv_`).
+- As usadas há pouco só mudam quando o painel fecha (`endPick`), para não encherem enquanto se arrasta.
+
 ## Estado em 27/12/2026
 
 O dono mediu na versão f382e75 16 fps e 120 ms de GPU com 11 traços, e viu um fio branco pontilhado dentro de um traço
@@ -95,5 +102,5 @@ o aviso do medidor.
 ## Por fazer
 
 Medir abertura, muitas camadas, reprodução, importar e exportar; laço; câmara;
-exportar vídeo; ossos; roda de cores; arrastar frames; lista de projetos;
+exportar vídeo; ossos; arrastar frames; lista de projetos;
 menu principal; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

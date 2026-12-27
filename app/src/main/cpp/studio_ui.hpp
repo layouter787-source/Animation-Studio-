@@ -19,6 +19,7 @@
 #include "studio_font.hpp"
 #include "studio_icon.hpp"
 #include "studio_brushlist.hpp"
+#include "studio_colors.hpp"
 #include "studio_library.hpp"
 
 namespace studio::ui {
@@ -200,6 +201,12 @@ public:
         }
         image(cell, cw, ch, b, r);
     }
+    /** Píxeis 0xAARRGGBB (não premultiplicados), um para um, com o canto em (x, y). */
+    void pixels(const std::vector<uint32_t>& argb, int w, int h, int x, int y) {
+        for (int j = std::max(0, cy0_ - y); j < std::min(h, cy1_ - y); ++j)
+            for (int i = std::max(0, cx0_ - x); i < std::min(w, cx1_ - x); ++i)
+                blend(p_ + static_cast<size_t>(y + j) * stride_ + static_cast<size_t>(x + i) * 4, argb[static_cast<size_t>(j) * w + i], 255);
+    }
     /** Imagem RGBA opaca com cantos redondos. */
     void image(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
         std::vector<float> p;
@@ -244,10 +251,13 @@ private:
 enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
-    LibraryTab, Search, SearchClear, Key, KeepBrush, MyBrush, ForgetBrush
+    LibraryTab, Search, SearchClear, Key, KeepBrush, MyBrush, ForgetBrush,
+    ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
+/** As vistas da cor. */
+enum class ColorTab : int { Wheel, Hsb, Rgb, Palettes };
 enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename };
 
 struct Hit {
@@ -261,7 +271,6 @@ public:
     float density = 2.f;        // píxeis por dp
     bool timelineBottom = false;  // barra em baixo (arrasta-se pela pega)
     bool toolsRight = false;      // painel à direita
-    static constexpr uint32_t kSwatches[10] = {0xFF111111u, 0xFFFFFFFFu, 0xFFE5484Du, 0xFFF76B15u, 0xFFFFC53Du, 0xFF30A46Cu, 0xFF12A594u, 0xFF3E63DDu, 0xFF8E4EC6u, 0xFFD6409Fu};
     static constexpr float kMinSize = 0.3f, kMaxSize = 100.f;
     static constexpr int64_t kLongPressMs = 420, kToastMs = 1600;
     /** Largura (dp) de cada frame na linha do tempo: dois dedos na barra esticam ou comprimem. Não muda o número de frames. */
@@ -290,6 +299,8 @@ public:
     /** Os pincéis usados há pouco e os guardados: vivem num ficheiro à parte ([brushlist::save]). */
     brushlist::Lists penLists, rubberLists;
     const std::string& query() const { return query_; }
+    /** As cores usadas há pouco e as guardadas: vivem num ficheiro à parte ([colors::save]). */
+    colors::Lists inks;
     /** Onde está um comando (para os testes). */
     Box boxOf(const app::Session& S, Btn b, int layer = -1, int frame = -1) const {
         const Layout L = arrange(S);
@@ -349,19 +360,24 @@ public:
             if (popup_ != Popup::None && !L.popup.has(x, y)) {  // tocar fora fecha, sem desenhar
                 if (popup_ == Popup::Rename) applyName(S);
                 popup_ = Popup::None;
+                endPick(S);
                 if (h.b == Btn::None) { ptr_ = id; down_ = Hit{Btn::Blank}; downT_ = tMs; dragging_ = false; return true; }
             }
             if (h.b == Btn::None) return false;
             ptr_ = id; down_ = h; downT_ = tMs; dragging_ = false; longDone_ = false;
             dx0_ = lx_ = x; dy0_ = ly_ = y; acc_ = 0.f;
             if (h.b == Btn::Layer || h.b == Btn::LayerGrip) { settling_ = false; vspeed_ = 0.f; moveT_ = tMs; }  // o dedo pára a lista
+            pickFrom_ = S.color;
             if (h.b == Btn::Slider) slide(S, L, h, x);
+            if (h.b == Btn::Wheel) { onRing_ = ringAt(L, x, y); pick(S, L, x, y); }
             if (h.b == Btn::Hold) holdBarX_ = L.bar.x;
             if (h.b == Btn::Key) type(S, h.frame);
             return true;
         }
         if (id != ptr_ && id != ptr2_) return false;
-        if (action == app::Cancel) { S.endOpacity(false); seenLayer_ = -1; release(); return true; }
+        if (action == app::Cancel) {
+            if (popup_ == Popup::Colors && (down_.b == Btn::Wheel || down_.b == Btn::Slider)) S.color = pickFrom_;
+            S.endOpacity(false); seenLayer_ = -1; release(); return true; }
         if (ptr2_ >= 0) { pinch(S, action, id, x, y); return true; }
         if (!dragging_ && std::hypot(x - dx0_, y - dy0_) > dp(8)) dragging_ = true;
         if (action == app::Move) {
@@ -382,6 +398,7 @@ public:
             } else if (hitAt(now, x, y) == d) {
                 tap(S, d, x, tMs);
             }
+            endPick(S);
         }
         return true;
     }
@@ -641,7 +658,7 @@ private:
             } else if (popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu)
                 for (int i = 0; i < (popup_ == Popup::LayerMenu ? 3 : 2); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Colors)
-                for (int i = 0; i < 10; ++i) add(Box{M.x + dp(6) + (i % 5) * dp(36), M.y + dp(6) + (i / 5) * dp(36), dp(36), dp(36)}, Btn::Item, -1, i);
+                colorZones(M, add);
             else if (popup_ == Popup::Library)
                 libraryZones(S, M, add);
             else {
@@ -655,7 +672,7 @@ private:
 
     Box popupBox(const Layout& L) const {
         float w = dp(190), h = dp(80);
-        if (popup_ == Popup::Colors) { w = dp(192); h = dp(84); }
+        if (popup_ == Popup::Colors) { w = dp(214); h = dp(inks.recent.empty() ? 240 : 272); }
         if (popup_ == Popup::LayerMenu) h = dp(116);
         if (popup_ == Popup::Onion) {  // diálogo ao centro
             w = dp(300); h = dp(236);
@@ -719,8 +736,13 @@ private:
                 showEnd(S);
                 break;
             case Btn::Slider: slide(S, arrange(S), down_, x); break;
+            case Btn::Wheel: pick(S, arrange(S), x, y); break;
             case Btn::Category: case Btn::BrushItem: case Btn::MyBrush: case Btn::KeepBrush: case Btn::ForgetBrush: case Btn::Blank:
                 if (popup_ == Popup::Library) scrollLibrary(S, down_.b == Btn::Category, ly_ - y);
+                if (popup_ == Popup::Colors) scrollPalettes(ly_ - y);
+                break;
+            case Btn::Item: case Btn::MyColor: case Btn::KeepColor:
+                if (popup_ == Popup::Colors) scrollPalettes(ly_ - y);
                 break;
             case Btn::Expand: {
                 const float dy = (y - dy0_) * (timelineBottom ? -1.f : 1.f);
@@ -764,6 +786,7 @@ private:
         }
         const float x0 = L.popup.x + dp(20), x1 = L.popup.x + L.popup.w - dp(20);
         const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
+        if (popup_ == Popup::Colors) { setChannel(S, h.layer, u); return; }
         if (h.layer == 2) { S.previewOpacity(S.layer(), std::max(5, static_cast<int>(std::lround(u * 100.f)))); return; }
         if (h.layer == 1) {
             (S.tool == app::Tool::Eraser ? S.eraserOpacity : S.opacity) = std::max(0.05f, std::round(u * 100.f) / 100.f);
@@ -796,7 +819,16 @@ private:
                 if (S.layer() == h.layer && S.frame() == h.frame) popup_ = Popup::FrameMenu;
                 else S.selectCell(h.layer, h.frame);
                 break;
-            case Btn::Swatch: popup_ = Popup::Colors; break;
+            case Btn::Swatch:
+                popup_ = Popup::Colors;
+                picking_ = true;
+                before_ = S.color;
+                break;
+            case Btn::ColorTab: colorTab_ = static_cast<ColorTab>(h.frame); break;
+            case Btn::ColorBack: S.color = before_; break;
+            case Btn::KeepColor: say(inks.toggle(S.color) ? "Cor guardada em Paletas" : "Cor retirada das guardadas", t); scrollPalettes(0.f); break;
+            case Btn::RecentColor: takeColor(S, inks.recent, h.frame); break;
+            case Btn::MyColor: takeColor(S, inks.mine, h.frame); break;
             case Btn::Brush:
                 S.tool = app::Tool::Pen;
                 if (twice) popup_ = Popup::Size;
@@ -858,7 +890,7 @@ private:
                     if (h.frame == 4) say(S.removeLayer(l) ? "Camada apagada · 2 dedos desfazem" : "A última camada não se apaga", t);
                 }
                 else if (popup_ == Popup::FrameMenu) { if (h.frame == 0) S.duplicateFrame(); else S.removeFrame(); }
-                else if (popup_ == Popup::Colors) S.color = kSwatches[h.frame];
+                else if (popup_ == Popup::Colors) S.color = 0xFF000000u | colors::kPalettes[h.frame / 12].c[h.frame % 12];
                 popup_ = Popup::None;
                 break;
             default: break;
@@ -1219,6 +1251,245 @@ private:
         drawKeys(g, nameKeys(M), true);
     }
 
+    // ---------- cor ----------
+    /** Partes do painel: separadores, o que muda com eles, e as cores usadas há pouco. */
+    struct Pots { Box tabs, body, recent; };
+    static constexpr float kWheelDp = 190.f, kRingDp = 19.f, kHueGapDp = 6.f, kDropDp = 31.f, kTitleDp = 20.f;
+    Pots pots(const Box& M) const {
+        Pots p;
+        p.tabs = Box{M.x + dp(8), M.y + dp(8), M.w - dp(16), dp(28)};
+        p.body = Box{p.tabs.x, p.tabs.y + p.tabs.h + dp(6), p.tabs.w, dp(kWheelDp)};
+        p.recent = Box{p.tabs.x, p.body.y + p.body.h + dp(6), p.tabs.w, dp(26)};
+        return p;
+    }
+    Box colorTabBox(const Pots& p, int i) const {  // "Paletas" é a palavra maior: leva mais espaço
+        const float w = p.tabs.w * 0.23f;
+        return Box{p.tabs.x + w * static_cast<float>(i), p.tabs.y, i == 3 ? p.tabs.w - 3 * w : w, p.tabs.h};
+    }
+    Box recentBox(const Pots& p, int i) const {
+        const float w = p.recent.w / static_cast<float>(colors::kRecents);
+        return Box{p.recent.x + w * static_cast<float>(i), p.recent.y, w, p.recent.h};
+    }
+    /** O círculo inteiro; o quadrado de dentro (saturação e brilho) cabe no buraco do anel. */
+    Box wheelBox(const Pots& p) const { return Box{std::round(p.body.x + (p.body.w - dp(kWheelDp)) * 0.5f), std::round(p.body.y), std::round(dp(kWheelDp)), std::round(dp(kWheelDp))}; }
+    Box shadeBox(const Box& W) const {
+        const float side = std::round((W.w * 0.5f - dp(kRingDp + kHueGapDp)) * 1.41421356f);
+        return Box{std::round(W.x + (W.w - side) * 0.5f), std::round(W.y + (W.h - side) * 0.5f), side, side};
+    }
+    Box nowBox(const Pots& p) const { return Box{p.body.x, p.body.y, p.body.w - dp(36), dp(34)}; }
+    Box channelBox(const Pots& p, int i) const { return Box{p.body.x, p.body.y + dp(62) + static_cast<float>(i) * dp(44), p.body.w, dp(28)}; }
+
+    /** Percorre as casas das paletas: título (cor -1), guardadas (0..) e prontas (a partir de 1000). Devolve a altura toda. */
+    template <class Each> float eachDrop(const Box& B, Each&& each) const {
+        const float w = B.w / 6.f;
+        float y = B.y - paletteScroll_;
+        const float top = y;
+        auto title = [&](const char* name) { each(name, -1, Box{B.x, y, B.w, dp(kTitleDp)}); y += dp(kTitleDp); };
+        auto drops = [&](int first, int count) {
+            for (int i = 0; i < count; ++i) each(nullptr, first + i, Box{B.x + w * static_cast<float>(i % 6), y + static_cast<float>(i / 6) * dp(kDropDp), w, dp(kDropDp)});
+            y += static_cast<float>((count + 5) / 6) * dp(kDropDp) + dp(4);
+        };
+        title("Guardadas");
+        drops(-2, static_cast<int>(inks.mine.size()) + 1);  // a primeira casa (-2) guarda ou tira a cor atual; ver dropIndex
+        for (int k = 0; k < colors::kPaletteCount; ++k) { title(colors::kPalettes[k].name); drops(1000 + 12 * k, 12); }
+        return y - top;
+    }
+    void scrollPalettes(float dy) {
+        if (colorTab_ != ColorTab::Palettes) return;
+        const float all = eachDrop(Box{0, 0, dp(198), 0}, [](const char*, int, const Box&) {});
+        paletteScroll_ = std::max(0.f, std::min(paletteScroll_ + dy, all - dp(kWheelDp)));
+    }
+    /** eachDrop conta as guardadas a partir de -2: -2 é o botão, -1 e seguintes são as cores 0, 1, ... */
+    static int dropIndex(int k) { return k + 1; }
+
+    template <class Add> void colorZones(const Box& M, Add& add) const {
+        const Pots p = pots(M);
+        const Box B = p.body;
+        if (colorTab_ == ColorTab::Wheel) {
+            const Box W = wheelBox(p);
+            add(W, Btn::Wheel);
+            add(Box{B.x, B.y, dp(32), dp(32)}, Btn::ColorBack);
+            add(Box{B.x + B.w - dp(32), B.y, dp(32), dp(32)}, Btn::KeepColor);
+        } else if (colorTab_ == ColorTab::Palettes) {
+            eachDrop(B, [&](const char* name, int k, const Box& whole) {
+                const Box b = inside(whole, B);
+                if (name || b.h <= 0) return;
+                if (k == -2) add(b, Btn::KeepColor);
+                else if (k < 1000) add(b, Btn::MyColor, -1, dropIndex(k));
+                else add(b, Btn::Item, -1, k - 1000);
+            });
+        } else {
+            const Box n = nowBox(p);
+            add(Box{n.x + n.w * 0.5f, n.y, n.w * 0.5f, n.h}, Btn::ColorBack);
+            add(Box{B.x + B.w - dp(32), n.y, dp(32), n.h}, Btn::KeepColor);
+            for (int i = 0; i < 3; ++i) add(channelBox(p, i), Btn::Slider, i);
+        }
+        for (int i = 0; i < 4; ++i) add(colorTabBox(p, i), Btn::ColorTab, -1, i);
+        for (size_t i = 0; i < inks.recent.size(); ++i) add(recentBox(p, static_cast<int>(i)), Btn::RecentColor, -1, static_cast<int>(i));
+    }
+
+    /** A cor em matiz, saturação e brilho; um cinzento não esquece a matiz em que se estava. */
+    colors::Hsv hsvOf(const app::Session& S) const { return colors::rgb(hsv_) == (S.color & 0xFFFFFFu) ? hsv_ : colors::hsv(S.color & 0xFFFFFFu, hsv_); }
+    void setHsv(app::Session& S, const colors::Hsv& c) { hsv_ = c; S.color = 0xFF000000u | colors::rgb(c); }
+    bool ringAt(const Layout& L, float x, float y) const {
+        const Box W = wheelBox(pots(L.popup));
+        return std::hypot(x - W.x - W.w * 0.5f, y - W.y - W.h * 0.5f) > W.w * 0.5f - dp(kRingDp + kHueGapDp * 0.6f);
+    }
+    /** O dedo na roda: no anel escolhe a matiz; no quadrado, saturação e brilho. Fica preso à parte onde começou. */
+    void pick(app::Session& S, const Layout& L, float x, float y) {
+        const Box W = wheelBox(pots(L.popup)), Q = shadeBox(W);
+        colors::Hsv c = hsvOf(S);
+        if (onRing_) {
+            const float a = std::atan2(x - W.x - W.w * 0.5f, W.y + W.h * 0.5f - y) / 6.2831853f;  // vermelho em cima, no sentido do relógio
+            c.h = a < 0 ? a + 1.f : a;
+        } else {
+            c.s = std::max(0.f, std::min(1.f, (x - Q.x) / Q.w));
+            c.v = 1.f - std::max(0.f, std::min(1.f, (y - Q.y) / Q.h));
+        }
+        setHsv(S, c);
+    }
+    void setChannel(app::Session& S, int i, float u) {
+        if (colorTab_ == ColorTab::Hsb) {
+            colors::Hsv c = hsvOf(S);
+            (i == 0 ? c.h : i == 1 ? c.s : c.v) = i == 0 ? std::min(u, 0.9999f) : u;
+            setHsv(S, c);
+            return;
+        }
+        const int shift = 16 - 8 * i;
+        S.color = (S.color & ~(0xFFu << shift)) | static_cast<uint32_t>(std::lround(u * 255.f)) << shift;
+        hsv_ = colors::hsv(S.color & 0xFFFFFFu, hsv_);
+    }
+    void takeColor(app::Session& S, const std::vector<uint32_t>& from, int i) {
+        if (i < 0 || static_cast<size_t>(i) >= from.size()) return;
+        S.color = 0xFF000000u | from[static_cast<size_t>(i)];
+        popup_ = Popup::None;
+    }
+    /** Se o painel fechou: a cor escolhida, e a que estava antes, passam para as usadas há pouco. */
+    void endPick(app::Session& S) {
+        if (!picking_ || popup_ == Popup::Colors) return;
+        picking_ = false;
+        if (S.color == before_) return;
+        inks.used(before_);
+        inks.used(S.color);
+    }
+
+    /** Um quadrado de cores: [at](u, v) com u e v de 0 a 1. Numa faixa ([strip]) as linhas são todas iguais: calcula-se uma. */
+    template <class At> void shade(Painter& g, const Box& b, float r, bool strip, At&& at) {
+        const int w = std::max(1, static_cast<int>(std::lround(b.w))), h = std::max(1, static_cast<int>(std::lround(b.h)));
+        shade_.resize(static_cast<size_t>(w) * h * 4);
+        for (int y = 0; y < (strip ? 1 : h); ++y)
+            for (int x = 0; x < w; ++x) {
+                const uint32_t c = at(static_cast<float>(x) / static_cast<float>(std::max(1, w - 1)), static_cast<float>(y) / static_cast<float>(std::max(1, h - 1)));
+                uint8_t* q = &shade_[(static_cast<size_t>(y) * w + x) * 4];
+                q[0] = static_cast<uint8_t>(c >> 16); q[1] = static_cast<uint8_t>(c >> 8); q[2] = static_cast<uint8_t>(c); q[3] = 255;
+            }
+        for (int y = 1; strip && y < h; ++y) std::memcpy(&shade_[static_cast<size_t>(y) * w * 4], shade_.data(), static_cast<size_t>(w) * 4);
+        g.image(shade_, w, h, b, r);
+    }
+    /** O anel das matizes: calcula-se uma vez para cada tamanho. */
+    const std::vector<uint32_t>& ring(int n) {
+        if (ringN_ == n) return ring_;
+        ringN_ = n;
+        ring_.assign(static_cast<size_t>(n) * n, 0);
+        const float c = static_cast<float>(n) * 0.5f, out = c - 0.5f, in = c - dp(kRingDp);
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                const float dx = static_cast<float>(x) + 0.5f - c, dy = static_cast<float>(y) + 0.5f - c, d = std::hypot(dx, dy);
+                const float cov = std::max(0.f, std::min(1.f, out - d + 0.5f)) * std::max(0.f, std::min(1.f, d - in + 0.5f));
+                if (cov > 0.f) ring_[static_cast<size_t>(y) * n + x] = static_cast<uint32_t>(std::lround(cov * 255.f)) << 24 | colors::rgb({std::atan2(dx, -dy) / 6.2831853f, 1.f, 1.f});
+            }
+        return ring_;
+    }
+    /** Marca do sítio escolhido: a cor, com um aro branco e outro escuro, para se ver sobre qualquer cor. */
+    void knob(Painter& g, float x, float y, float r, uint32_t color) const {
+        g.circle(x, y, r + dp(1), 0x90000000u);
+        g.circle(x, y, r, theme::kWhite);
+        g.circle(x, y, r - dp(2.2f), 0xFF000000u | color);
+    }
+    void drop(Painter& g, const Box& b, float r, uint32_t color, bool on) const {
+        const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f;
+        g.circle(x, y, r + dp(on ? 2.5f : 1.f), on ? theme::kBlue : theme::kOutline);
+        if (on) g.circle(x, y, r + dp(1), theme::kBar);
+        g.circle(x, y, r, 0xFF000000u | color);
+    }
+    void drawColors(Painter& g, const app::Session& S, const Layout& L) {
+        const Pots p = pots(L.popup);
+        const Box B = p.body;
+        const uint32_t now = S.color & 0xFFFFFFu;
+        const colors::Hsv c = hsvOf(S);
+        auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
+            g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
+        };
+        auto inkOn = [](uint32_t color) { return colors::light(color) > 0.55f ? theme::kDark : theme::kWhite; };
+        auto keep = [&](const Box& b) {  // + guarda a cor; - tira-a
+            g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, dp(12), theme::kCell);
+            const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f, k = dp(5);
+            g.line(x - k, y, x + k, y, dp(1.8f), theme::kInk);
+            if (!inks.has(now)) g.line(x, y - k, x, y + k, dp(1.8f), theme::kInk);
+        };
+        static constexpr const char* kTabs[4] = {"Roda", "HSB", "RGB", "Paletas"};
+        g.rrect(p.tabs, dp(9), theme::kCell);
+        for (int i = 0; i < 4; ++i) {
+            const Box b = colorTabBox(p, i);
+            const bool on = static_cast<int>(colorTab_) == i;
+            if (on) g.rrect(b.inset(dp(2)), dp(7), theme::kAccent);
+            middle(kTabs[i], b, dp(12), on ? theme::kDark : theme::kInk);
+        }
+        if (colorTab_ == ColorTab::Wheel) {
+            const Box W = wheelBox(p), Q = shadeBox(W);
+            g.pixels(ring(static_cast<int>(W.w)), static_cast<int>(W.w), static_cast<int>(W.w), static_cast<int>(W.x), static_cast<int>(W.y));
+            const uint32_t pure = colors::rgb({c.h, 1.f, 1.f});
+            const float lack[3] = {1.f - static_cast<float>(pure >> 16 & 255) / 255.f, 1.f - static_cast<float>(pure >> 8 & 255) / 255.f, 1.f - static_cast<float>(pure & 255) / 255.f};
+            shade(g, Q, dp(5), false, [&](float u, float v) { return colors::pack((1.f - v) * (1.f - u * lack[0]), (1.f - v) * (1.f - u * lack[1]), (1.f - v) * (1.f - u * lack[2])); });
+            const float a = c.h * 6.2831853f, r = W.w * 0.5f - dp(kRingDp * 0.5f);
+            knob(g, W.x + W.w * 0.5f + r * std::sin(a), W.y + W.h * 0.5f - r * std::cos(a), dp(9.5f), colors::rgb({c.h, 1.f, 1.f}));
+            knob(g, Q.x + Q.w * c.s, Q.y + Q.h * (1.f - c.v), dp(8), now);
+            // a cor que estava antes: tocar volta a ela
+            const Box back = zone(L, Btn::ColorBack);
+            drop(g, back, dp(12), before_ & 0xFFFFFFu, false);
+            g.icon(path::kUndo, back, dp(14), inkOn(before_ & 0xFFFFFFu));
+            keep(zone(L, Btn::KeepColor));
+        } else if (colorTab_ == ColorTab::Palettes) {
+            g.clip(B);
+            eachDrop(B, [&](const char* name, int k, const Box& b) {
+                if (inside(b, B).h <= 0) return;
+                if (name) { g.text(font_, name, b.x + dp(4), b.y + dp(14), dp(11), 0xFFA9ADB4u); return; }
+                if (k == -2) { keep(b); return; }
+                const uint32_t v = k < 1000 ? inks.mine[static_cast<size_t>(dropIndex(k))] : colors::kPalettes[(k - 1000) / 12].c[(k - 1000) % 12];
+                drop(g, b, dp(12), v, v == now);
+            });
+            g.unclip();
+        } else {
+            const Box n = nowBox(p), half{n.x, n.y, n.w * 0.5f, n.h}, old{n.x + n.w * 0.5f, n.y, n.w * 0.5f, n.h};
+            shade(g, n, dp(9), true, [&](float u, float) { return u < 0.5f ? now : before_ & 0xFFFFFFu; });
+            g.border(n, dp(9), dp(1), theme::kOutline);
+            middle("Agora", half, dp(11), inkOn(now));
+            middle("Antes", old, dp(11), inkOn(before_ & 0xFFFFFFu));
+            keep(zone(L, Btn::KeepColor));
+            const bool hsb = colorTab_ == ColorTab::Hsb;
+            static constexpr const char* kNames[2][3] = {{"Matiz", "Saturação", "Brilho"}, {"Vermelho", "Verde", "Azul"}};
+            for (int i = 0; i < 3; ++i) {
+                const Box b = channelBox(p, i);
+                const float x0 = L.popup.x + dp(20), x1 = L.popup.x + L.popup.w - dp(20), cy = b.y + b.h * 0.5f;
+                const int shift = 16 - 8 * i;
+                const float u = hsb ? (i == 0 ? c.h : i == 1 ? c.s : c.v) : static_cast<float>(now >> shift & 255) / 255.f;
+                char num[16];
+                if (hsb) std::snprintf(num, sizeof num, i == 0 ? "%d°" : "%d%%", static_cast<int>(std::lround(u * (i == 0 ? 360.f : 100.f))));
+                else std::snprintf(num, sizeof num, "%d", static_cast<int>(now >> shift & 255));
+                g.text(font_, kNames[hsb ? 0 : 1][i], x0 - dp(8), b.y - dp(3), dp(11), theme::kInk);
+                g.text(font_, num, x1 + dp(8) - font_.width(num, dp(11)), b.y - dp(3), dp(11), theme::kInk);
+                // a faixa mostra no que a cor se torna em cada ponto
+                shade(g, Box{x0 - dp(7), std::round(cy - dp(7)), x1 - x0 + dp(14), std::round(dp(14))}, dp(7), true, [&](float e, float) {
+                    const float q = std::max(0.f, std::min(1.f, (e * (x1 - x0 + dp(14)) - dp(7)) / (x1 - x0)));
+                    if (!hsb) return (now & ~(0xFFu << shift)) | static_cast<uint32_t>(std::lround(q * 255.f)) << shift;
+                    return colors::rgb(i == 0 ? colors::Hsv{q, 1.f, 1.f} : i == 1 ? colors::Hsv{c.h, q, c.v} : colors::Hsv{c.h, c.s, q});
+                });
+                knob(g, x0 + (x1 - x0) * u, cy, dp(9.5f), hsb && i == 0 ? colors::rgb({c.h, 1.f, 1.f}) : now);
+            }
+        }
+        for (size_t i = 0; i < inks.recent.size(); ++i) drop(g, recentBox(p, static_cast<int>(i)), dp(10), inks.recent[i], inks.recent[i] == now);
+    }
+
     // ---------- pintura ----------
     /** Cartão do estúdio: sombra suave, fundo e contorno em degradê. */
     void card(Painter& g, const Box& b, float r) const {
@@ -1462,14 +1733,10 @@ private:
         card(g, M, dp(14));
         if (popup_ == Popup::Library) { drawLibrary(g, S, M); return; }
         if (popup_ == Popup::Rename) { drawRename(g, M); return; }
+        if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         const float ts = dp(13);
         for (const Zone& z : L.zones) {
-            if (z.hit.b == Btn::Item && popup_ == Popup::Colors) {
-                const float cx = z.box.x + z.box.w * 0.5f, cy = z.box.y + z.box.h * 0.5f;
-                const bool on = (S.color | 0xFF000000u) == kSwatches[z.hit.frame];
-                g.circle(cx, cy, dp(on ? 16 : 13.5f), on ? theme::kBlue : theme::kInk);
-                g.circle(cx, cy, dp(on ? 13 : 12.5f), kSwatches[z.hit.frame]);
-            } else if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
+            if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
                 if (z.hit.frame == 0) {  // interruptor
                     const float cy = z.box.y + z.box.h * 0.5f, x = z.box.x + dp(6);
                     g.text(font_, "Onion skin", M.x + dp(14), M.y + dp(25), dp(15), theme::kInk);
@@ -1539,6 +1806,14 @@ private:
     bool carried_ = false;         // já andou o bastante para mudar de lugar
     std::map<int64_t, float> glide_;  // linha de cada camada enquanto se arruma
     int64_t tickT_ = 0, moveT_ = 0;
+    ColorTab colorTab_ = ColorTab::Wheel;
+    colors::Hsv hsv_;              // a cor da roda (um cinzento não guarda a matiz na cor)
+    bool picking_ = false, onRing_ = false;
+    uint32_t before_ = 0xFF111111u, pickFrom_ = 0xFF111111u;  // a cor ao abrir o painel; a do início do toque
+    float paletteScroll_ = 0.f;
+    std::vector<uint32_t> ring_;
+    int ringN_ = 0;
+    std::vector<uint8_t> shade_;
     std::string name_;             // o nome que se está a escrever
     bool fresh_ = false;           // ainda não se tocou em nenhuma tecla
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;

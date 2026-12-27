@@ -71,7 +71,10 @@ std::string prefsPath(android_app* a) { return std::string(a->activity->internal
 
 std::string brushesPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/pinceis.txt"; }
 
+std::string colorsPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/cores.txt"; }
+
 void loadPrefs(android_app* a, State& s) {
+    colors::load(colorsPath(a), &s.ui.inks, &s.session.color);
     brushlist::load(brushesPath(a), &s.ui.penLists, &s.ui.rubberLists);
     std::FILE* f = std::fopen(prefsPath(a).c_str(), "r");
     if (!f) return;
@@ -94,6 +97,7 @@ void loadPrefs(android_app* a, State& s) {
 }
 
 void savePrefs(android_app* a, const State& s) {
+    colors::save(colorsPath(a), s.ui.inks, s.session.color);
     brushlist::save(brushesPath(a), s.ui.penLists, s.ui.rubberLists);
     std::FILE* f = std::fopen(prefsPath(a).c_str(), "w");
     if (!f) return;

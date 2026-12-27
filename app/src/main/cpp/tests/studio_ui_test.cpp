@@ -185,7 +185,91 @@ int main(int argc, char** argv) {
     // cor: tocar abre a paleta; tocar fora fecha sem desenhar
     CHECK(tap(U, S, Btn::Swatch) && U.popup() == ui::Popup::Colors);
     CHECK(tapAt(U, S, 900, 500) && !U.popoverOpen());
-    CHECK(tap(U, S, Btn::Swatch) && tap(U, S, Btn::Item, -1, 7) && S.color == ui::Ui::kSwatches[7]);
+    {
+        auto now = [&] { return S.color & 0xFFFFFFu; };
+        auto shot = [&](const char* name) {
+            if (argc <= 8) return;
+            std::vector<uint8_t> o(S.screen());
+            U.draw(o.data(), W * 4, S);
+            std::FILE* f = std::fopen((std::string(argv[8]) + name + ".ppm").c_str(), "wb");
+            std::fprintf(f, "P6 %d %d 255\n", W, H);
+            for (size_t i = 0; i < o.size(); i += 4) std::fwrite(&o[i], 1, 3, f);
+            std::fclose(f);
+        };
+        const uint32_t first = now();
+        CHECK(tap(U, S, Btn::Swatch) && now() == first);  // abrir não muda a cor
+        const ui::Box w = U.boxOf(S, Btn::Wheel);
+        const float cx = w.x + w.w / 2, cy = w.y + w.h / 2, r = w.w / 2 - 16, q = w.w * 0.25f;
+        // canto de cima à direita do quadrado: a cor pura da matiz
+        drag(U, S, cx, cy, cx + w.w, cy - w.h);
+        CHECK(U.popup() == ui::Popup::Colors && now() == 0xFF0000);
+        // o anel: à direita é um quarto de volta (90°); o dedo pode sair do anel e atravessar o quadrado sem mudar de parte
+        drag(U, S, cx, cy - r, cx + r, cy);
+        CHECK(std::fabs(colors::hsv(now()).h - 0.25f) < 0.01f && colors::hsv(now()).s > 0.99f);
+        drag(U, S, cx + r, cy, cx - 10, cy);
+        CHECK(std::fabs(colors::hsv(now()).h - 0.75f) < 0.01f && colors::hsv(now()).v > 0.99f);
+        // passar pelo branco não perde a matiz
+        drag(U, S, cx, cy, cx - w.w, cy - w.h);
+        CHECK(now() == 0xFFFFFF);
+        drag(U, S, cx, cy, cx + q, cy - q);
+        CHECK(std::fabs(colors::hsv(now()).h - 0.75f) < 0.01f);
+        shot("roda");
+        {  // arrastar na roda redesenha o painel a cada imagem: tem de ser leve
+            std::vector<uint8_t> o(S.screen());
+            const uint32_t c0 = S.color;
+            const auto from = std::chrono::steady_clock::now();
+            for (int i = 0; i < 20; ++i) { S.color = 0xFF000000u | colors::rgb({i / 20.f, 0.7f, 0.8f}); U.draw(o.data(), W * 4, S); }
+            std::printf("roda de cores: %.2f ms por imagem\n", std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count() / 20);
+            S.color = c0;
+        }
+        // um segundo dedo cancela o toque e devolve a cor
+        const uint32_t kept = now();
+        U.touch(S, app::Down, 1, cx, cy, t += 500);
+        U.touch(S, app::Move, 1, cx - q, cy + q, t += 10);
+        CHECK(now() != kept);
+        U.touch(S, app::Cancel, 1, cx, cy, t += 10);
+        CHECK(now() == kept);
+        // guardar, voltar à de antes
+        CHECK(tap(U, S, Btn::KeepColor) && U.inks.has(now()) && U.inks.mine.size() == 1);
+        CHECK(tap(U, S, Btn::ColorBack) && now() == first && U.popup() == ui::Popup::Colors);
+
+        // HSB e RGB
+        CHECK(tap(U, S, Btn::ColorTab, -1, 2));
+        auto bar = [&](int i, float u) {
+            const ui::Box b = U.boxOf(S, Btn::Slider, i);
+            drag(U, S, b.x + b.w / 2, b.y + b.h / 2, u > 0.5f ? b.x + b.w + 50 : b.x - 50, b.y + b.h / 2);
+        };
+        bar(0, 1); bar(1, 0); bar(2, 1);
+        CHECK(now() == 0xFF00FF);
+        shot("rgb");
+        CHECK(tap(U, S, Btn::ColorTab, -1, 1));
+        bar(2, 0);
+        CHECK(now() == 0x000000);
+        bar(2, 1);
+        CHECK(now() == 0xFF00FF);  // o preto não esquece a matiz nem a saturação
+        bar(1, 0);
+        CHECK(now() == 0xFFFFFF);
+        bar(1, 1);
+        CHECK(now() == 0xFF00FF);
+        shot("hsb");
+
+        // paletas: rolar não escolhe; tocar escolhe e fecha
+        CHECK(tap(U, S, Btn::ColorTab, -1, 3) && now() == 0xFF00FF);
+        shot("paletas");
+        const ui::Box p0 = U.boxOf(S, Btn::Item, -1, 14);
+        drag(U, S, p0.x + p0.w / 2, p0.y + p0.h / 2, p0.x + p0.w / 2, p0.y + p0.h / 2 - 60);
+        CHECK(U.popup() == ui::Popup::Colors && now() == 0xFF00FF && U.boxOf(S, Btn::Item, -1, 14).y < p0.y - 30);
+        CHECK(tap(U, S, Btn::Item, -1, 14) && now() == colors::kPalettes[1].c[2] && !U.popoverOpen());
+        // fechar o painel põe a cor nova e a de antes nas usadas há pouco; tocar nelas escolhe
+        CHECK(U.inks.recent.size() == 2 && U.inks.recent[0] == now() && U.inks.recent[1] == first);
+        CHECK(tap(U, S, Btn::Swatch) && tap(U, S, Btn::RecentColor, -1, 1) && now() == first && !U.popoverOpen());
+        // o painel cabe inteiro no ecrã
+        CHECK(tap(U, S, Btn::Swatch));
+        const ui::Box in = U.boxOf(S, Btn::RecentColor, -1, 0);
+        CHECK(in.y + in.h < H);
+        CHECK(tapAt(U, S, 900, 700) && !U.popoverOpen());
+        U.inks = colors::Lists{};
+    }
     S.color = 0xFF111111u;
 
     // toque longo no pincel: espessura
