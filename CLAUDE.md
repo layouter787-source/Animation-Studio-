@@ -103,7 +103,7 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Desenhar numa repetição muda o frame do ciclo. Fora do tempo da camada não se desenha: um aviso diz onde começa ou acaba (`Session::refusal`).
 - No ficheiro é um bloco opcional (`TIME`) no fim do registo da camada: uma camada normal grava-se byte a byte como antes.
 - Um vídeo importado entra numa camada independente, para nunca se desencontrar do som dele.
-- **Painel dos frames, como no Kotlin antigo** (pedido do dono; não voltar a um menu de ícones junto à escolha): tocar no frame atual abre-o. Colar e Novo à
+- **Painel dos frames, como no Kotlin antigo** (pedido do dono; não voltar a um menu de ícones junto à escolha): tocar no frame atual abre-o, **ao meio do ecrã**. Colar e Novo à
   esquerda, Copiar, Vários, Duplicar, Apagar, Novo e Colar à direita (`Ui::frameAct`). O que se copia cola-se também noutra camada (`Session::keepFrames`).
 - Vários frames (`studio_frames.hpp`): por "Vários" (o primeiro arrasto escolhe) ou segurando num frame e arrastando. Arrastar os escolhidos leva uma **cópia**, que se
   **insere** onde está a marca; segurar neles e arrastar leva-os a eles; tocar neles abre o painel, que vale para todos; tocar fora larga-os. Um passo de

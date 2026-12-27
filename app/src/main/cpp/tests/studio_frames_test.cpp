@@ -117,6 +117,10 @@ int main(int argc, char** argv) {
     const auto strokes = [&](size_t f) { return S.document().drawings.at(mine()[f]).strokes.size(); };
     open();
     look("c_painel");
+    {  // ao meio do ecrã, como no Kotlin
+        const ui::Box l = U.boxOf(S, Btn::Item, -1, PasteLeft), r = U.boxOf(S, Btn::Item, -1, PasteRight);
+        CHECK(std::fabs((l.x + r.x + r.w) / 2 - 820) < 2 && l.y > 300 && l.y + l.h < 440);
+    }
     act(PasteLeft);
     CHECK(U.popup() == ui::Popup::FrameMenu && mine() == was);  // ainda não há nada para colar
     act(NewLeft);

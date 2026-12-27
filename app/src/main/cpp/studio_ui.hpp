@@ -344,9 +344,9 @@ public:
             const Layout now = arrange(S);
             if (d.b == Btn::Hold) {  // um toque simples na zona da pega vale o que está por baixo (o frame)
                 d = hitAt(now, x, y, Btn::Hold);
-                if (d.b != Btn::None) tap(S, d, x, tMs);
+                if (d.b != Btn::None) tap(S, d, tMs);
             } else if (hitAt(now, x, y) == d) {
-                tap(S, d, x, tMs);
+                tap(S, d, tMs);
             }
             endPick(S);
         }
@@ -403,7 +403,7 @@ private:
     sound::Listener listener_;            // o som que se está a importar
     tracks::Rows rows_{density, font_};
     frames::Pick frames_{density, font_};  // vários frames escolhidos na timeline
-    float propsX_ = 0.f;                   // onde se abriu o menu da camada ou o dos frames: fica quieto quando a barra muda de largura
+    float propsX_ = 0.f;                   // onde se abriu o menu da camada: fica quieto quando a barra muda de largura
     media::List songs_;                   // os sons do telemóvel
     float songAt_ = 0.f, heard_ = 0.f;    // [heard_]: a altura das faixas de som na barra
     bool asked_ = false, opening_ = false, tuning_ = false;  // [tuning_]: os ficheiros do telemóvel estão abertos, a escolher um som
@@ -651,7 +651,7 @@ private:
                 if (!name_.text.empty()) add(typing::Field::clearBox(nameField(M), density), Btn::SearchClear);
                 add(nameDone(M), Btn::Done);
             } else if (popup_ == Popup::FrameMenu) {
-                for (int i = 0; i < frames::kActs; ++i) add(Box{M.x + dp(4) + static_cast<float>(i) * dp(46), M.y + dp(16), dp(46), dp(43)}, Btn::Item, -1, i);
+                for (int i = 0; i < frames::kActs; ++i) add(Box{M.x + dp(9) + static_cast<float>(i) * (M.w - dp(18)) / frames::kActs, M.y + dp(19), (M.w - dp(18)) / frames::kActs, dp(45)}, Btn::Item, -1, i);
             } else if (popup_ == Popup::Main || popup_ == Popup::LayerMenu)
                 for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : 3); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Organize) {
@@ -757,7 +757,10 @@ private:
         if (popup_ == Popup::Colors) { w = dp(214); h = dp(inks.recent.empty() ? 240 : 272); }
         if (popup_ == Popup::Main) { w = dp(156); h = dp(8 + 36 * kMainCount); }
         if (popup_ == Popup::LayerMenu) h = dp(116);
-        if (popup_ == Popup::FrameMenu) { w = dp(8 + 46 * frames::kActs); h = dp(61); }
+        if (popup_ == Popup::FrameMenu) {  // ao meio do ecrã, com as medidas do Kotlin antigo (pedido do dono)
+            w = std::min(w_ - dp(8), dp(18 + 52 * frames::kActs)); h = dp(68);
+            return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
+        }
         if (popup_ == Popup::Onion) {  // diálogo ao centro
             w = dp(240); h = dp(200);
             return Box{(w_ - w) * 0.5f, std::max(dp(4), (h_ - h) * 0.5f), w, h};
@@ -808,10 +811,10 @@ private:
             const float py = !inBar ? o.y : timelineBottom ? L.bar.y - h - dp(6) : L.bar.y + L.bar.h + dp(16);
             return Box{std::max(dp(4), std::min(px, w_ - w - dp(4))), std::max(dp(4), std::min(py, h_ - h - dp(4))), w, h};
         }
-        const bool fromBar = popup_ == Popup::Main || popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu || popup_ == Popup::LayerProps || popup_ == Popup::Sound;
+        const bool fromBar = popup_ == Popup::Main || popup_ == Popup::LayerMenu || popup_ == Popup::LayerProps || popup_ == Popup::Sound;
         float x, y;
         if (fromBar) {
-            x = popup_ == Popup::Main || popup_ == Popup::LayerMenu ? L.bar.x : popup_ == Popup::LayerProps ? propsX_ : popup_ == Popup::FrameMenu ? propsX_ - w * 0.5f : L.strip.x;
+            x = popup_ == Popup::Main || popup_ == Popup::LayerMenu ? L.bar.x : popup_ == Popup::LayerProps ? propsX_ : L.strip.x;
             y = timelineBottom ? L.bar.y - h - dp(6) : L.bar.y + L.bar.h + dp(16);
         } else {
             x = toolsRight ? L.panel.x - w - dp(6) : L.panel.x + L.panel.w + dp(6);
@@ -946,7 +949,7 @@ private:
 
     void say(const char* text, int64_t t) { toast_ = text; toastUntil_ = t + kToastMs; }
 
-    void tap(app::Session& S, const Hit& h, float x, int64_t t) {
+    void tap(app::Session& S, const Hit& h, int64_t t) {
         const bool twice = h.b == lastTap_ && t - lastTapT_ < 320;
         lastTap_ = h.b; lastTapT_ = t;
         switch (h.b) {
@@ -992,13 +995,13 @@ private:
                 else S.setLayer(h.layer);
                 break;
             case Btn::Time: timeTap(S, h.frame); break;
-            case Btn::Frames: propsX_ = x; popup_ = Popup::FrameMenu; break;  // tocar nos escolhidos: o painel vale para todos
+            case Btn::Frames: popup_ = Popup::FrameMenu; break;  // tocar nos escolhidos: o painel vale para todos
             case Btn::Frame:
                 if (frames_.on(S)) { frames_.clear(); break; }
                 if (S.layer() == h.layer && S.frame() == h.frame) {
                     const pdoc::Layer& l = S.document().layers[static_cast<size_t>(h.layer)];
                     const int64_t k = S.document().localOf(l, h.frame);
-                    if (k >= 0 && k < static_cast<int64_t>(l.frames.size())) { propsX_ = x; popup_ = Popup::FrameMenu; }
+                    if (k >= 0 && k < static_cast<int64_t>(l.frames.size())) popup_ = Popup::FrameMenu;
                 } else { const int was = S.frame(); S.selectCell(h.layer, h.frame); if (S.frame() != was) S.hear(); }
                 break;
             case Btn::Swatch:
@@ -2441,7 +2444,7 @@ private:
             const bool some = frames_.on(S) && frames_.count() > 1;
             const int64_t from = S.document().startOf(S.document().layers[static_cast<size_t>(S.layer())]) + 1;
             const std::string name = some ? "FRAMES " + std::to_string(from + frames_.first()) + " A " + std::to_string(from + frames_.last()) : "FRAME " + std::to_string(frames_.on(S) ? from + frames_.first() : S.frame() + 1);
-            g.text(font_, name, M.x + (M.w - font_.width(name, dp(10.5f))) * 0.5f, M.y + dp(14), dp(10), theme::kInk);
+            g.text(font_, name, M.x + (M.w - font_.width(name, dp(10.5f))) * 0.5f, M.y + dp(16), dp(10), theme::kInk);
         }
         for (const Zone& z : L.zones) {
             if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
