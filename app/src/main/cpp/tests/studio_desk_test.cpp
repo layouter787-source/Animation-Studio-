@@ -156,11 +156,14 @@ int main(int argc, char** argv) {
         for (const char* k : {"", ".copia", ".info"}) std::remove((root + "/x.studio" + k).c_str());
     }
 
-    // o botão Menu da barra volta à lista
+    // pelo menu volta-se à lista
     {
         const ui::Box m = U.boxOf(S, ui::Btn::Menu);
         U.touch(S, app::Down, 1, m.x + 9, m.y + 9, t += 500);
         U.touch(S, app::Up, 1, m.x + 9, m.y + 9, t += 30);
+        const ui::Box b = U.boxOf(S, ui::Btn::Item, -1, 5);
+        U.touch(S, app::Down, 1, b.x + 9, b.y + 9, t += 500);
+        U.touch(S, app::Up, 1, b.x + 9, b.y + 9, t += 30);
         run(*D, S, 1);
         CHECK(D->atHome());
     }
@@ -335,16 +338,18 @@ int main(int argc, char** argv) {
         CHECK(tap(h, Btn::Import) && h.sheet() == home::Sheet::None);
         h.photos = &roll;
         const auto part = [&](album::Part p) { return static_cast<int>(p); };
-        CHECK(tap(h, Btn::Import) && h.sheet() == home::Sheet::Album && roll.asked && h.boxOf(Btn::Photo, 0).w == 0);
+        CHECK(tap(h, Btn::Import) && h.sheet() == home::Sheet::From && tap(h, Btn::From, 0) && h.sheet() == home::Sheet::Album && roll.asked && h.boxOf(Btn::Photo, 0).w == 0);
         shot(h, "importar-autorizar");
         roll.ok = true;
         run(*D, S, 1);
         shot(h, "importar");
         CHECK(h.boxOf(Btn::Photo, 0).w > 0 && h.boxOf(Btn::Album, part(album::Part::Done)).w == 0);
-        CHECK(tap(h, Btn::Album, part(album::Part::Zip)) && h.sheet() == home::Sheet::Zip && tap(h, Btn::Files) && roll.browsed);
+        CHECK(h.back() && tap(h, Btn::Import));
+        shot(h, "importar-de");
+        CHECK(tap(h, Btn::From, 1) && h.sheet() == home::Sheet::Zip && tap(h, Btn::Files) && roll.browsed);
         shot(h, "importar-zip");
         CHECK(D->shelf().list().size() == n0 && D->shelf().trash().size() == bin0);  // não se mexeu em projeto nenhum
-        CHECK(h.back() && h.sheet() == home::Sheet::Album);
+        CHECK(h.back() && h.sheet() == home::Sheet::From && tap(h, Btn::From, 0));
         // deslizar a galeria não escolhe nada nem mexe na lista por trás
         const float list0 = h.boxOf(Btn::Card, 0).y;
         const ui::Box z = h.boxOf(Btn::Photo, 7);
@@ -354,14 +359,14 @@ int main(int argc, char** argv) {
         CHECK(!h.moving() && h.boxOf(Btn::Card, 0).y == list0 && h.boxOf(Btn::Photo, 0).w == 0 && h.boxOf(Btn::Album, part(album::Part::Done)).w == 0);
         CHECK(h.back() && h.sheet() == home::Sheet::None);
         // um vídeo
-        CHECK(tap(h, Btn::Import) && tap(h, Btn::Photo, 0));
+        CHECK(tap(h, Btn::Import) && tap(h, Btn::From, 0) && tap(h, Btn::Photo, 0));
         run(*D, S, 1);
         settle([&] { return !D->atHome() && !U.waitingImport(); });
         CHECK(S.length() == 60 && S.fps() == 30 && S.sheetH() == 1920);
         CHECK(D->leave(t));
         run(*D, S, 2);
         // três imagens, pela ordem em que se tocam; a que não se abre não estraga as outras
-        CHECK(tap(h, Btn::Import) && tap(h, Btn::Photo, 3) && tap(h, Btn::Photo, 6) && tap(h, Btn::Photo, 1));
+        CHECK(tap(h, Btn::Import) && tap(h, Btn::From, 0) && tap(h, Btn::Photo, 3) && tap(h, Btn::Photo, 6) && tap(h, Btn::Photo, 1));
         shot(h, "importar-escolhidas");
         CHECK(tap(h, Btn::Album, part(album::Part::Done)));
         run(*D, S, 1);
@@ -409,9 +414,9 @@ int main(int argc, char** argv) {
         f << "P6\n" << W << " " << H << "\n255\n";
         for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
     };
-    CHECK(press(ui::Btn::More) && U.popup() == ui::Popup::LayerMenu);
+    CHECK(press(ui::Btn::Menu) && U.popup() == ui::Popup::Main);
     screen("menu-projeto");
-    CHECK(press(ui::Btn::Item, 3) && U.popup() == ui::Popup::Export);
+    CHECK(press(ui::Btn::Item, 2) && U.popup() == ui::Popup::Export);
     screen("exportar");
     CHECK(press(ui::Btn::ExportSide, 0) && U.exportSide == 720 && press(ui::Btn::ExportSide, 1) && U.exportSide == 1080);
     phone.can = false;

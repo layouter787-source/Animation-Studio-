@@ -23,6 +23,7 @@
 #include "studio_colors.hpp"
 #include "studio_library.hpp"
 #include "studio_media.hpp"
+#include "studio_reference.hpp"
 #include "studio_thumbs.hpp"
 
 namespace studio::ui {
@@ -30,7 +31,7 @@ namespace studio::ui {
 enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
-    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipHelp, ZipFiles, FilmLayer, FilmProject, ExportSide, ExportFilm, ExportProject, ExportStop,
+    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, FilmLayer, FilmProject, ExportSide, ExportFilm, ExportProject, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked
 };
@@ -38,7 +39,7 @@ enum class Btn : int {
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
 enum class ColorTab : int { Wheel, Hsb, Rgb, Palettes };
-enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting };
+enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting };
 
 struct Hit {
     Btn b = Btn::None;
@@ -68,17 +69,20 @@ public:
 
     Popup popup() const { return popup_; }
     bool popoverOpen() const { return popup_ != Popup::None; }
-    bool holding() const { return ptr_ >= 0; }
+    bool holding() const { return ptr_ >= 0 || ref_.holding(); }
     /** Há algo que muda com o tempo (um aviso para apagar). */
-    bool busy() const { return !toast_.empty() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting; }
+    bool busy() const { return !toast_.empty() || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
+    const reference::Window& reference() const { return ref_; }
     const font::Font& letters() const { return font_; }
     /** Abriu-se outro projeto: nada do que estava a meio passa para ele. */
     void enter(app::Session& S) {
         release();
         loader_.stop();
         film_.reset();
+        ref_.drop();
+        album_.forget();
         reading_ = false;
         popup_ = Popup::None;
         keys_ = leaving_ = false;
@@ -207,7 +211,16 @@ public:
             popup_ = Popup::Size;
             redraw = true;
         }
-        if (popup_ == Popup::Photos) redraw = tickPhotos(S, tMs) || redraw;
+        if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && down_.b == Btn::Reference) {  // segurar: escolher outra
+            longDone_ = true;
+            openPhotos(S, tMs, true);
+            redraw = true;
+        }
+        if (const reference::Window::Loaded l = ref_.poll(); l != reference::Window::Loaded::No) {
+            if (l == reference::Window::Loaded::Failed) say("Não se conseguiu abrir a imagem", tMs);
+            redraw = true;
+        }
+        if (popup_ == Popup::Photos || album_.waiting()) redraw = tickPhotos(S, tMs) || redraw;
         if (popup_ != Popup::Film) reading_ = false;
         if (pending()) redraw = true;
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
@@ -233,6 +246,7 @@ public:
 
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
+        if ((ref_.holding() || (action == app::Down && popup_ == Popup::None && !loader_.active())) && ref_.touch(action, id, x, y, tMs)) return true;
         if (action == app::Down) {
             if (ptr_ >= 0) return startPinch(S, id, x, y);
             const Layout L = arrange(S);
@@ -310,6 +324,8 @@ public:
         drawBar(g, S, L);
         drawPanel(g, S, L);
         drawPicked(g, S, L);
+        ref_.layout(w_, h_, topReserve());
+        ref_.draw(g);
         if (dragging_ && down_.b == Btn::Hold) drawHoldBubble(g, S, L);
         if (popup_ != Popup::None) drawPopup(g, S, L);
         if (dragging_ && down_.b == Btn::Swatch) {
@@ -330,6 +346,8 @@ private:
     bool stop_ = false;
     int outDone_ = 0, outTotal_ = 0;
     album::Album album_{density, font_};  // a galeria
+    reference::Window ref_{density, font_};
+    bool forRef_ = false;                 // o que se está a escolher é a referência
     std::shared_ptr<media::Reel> film_;        // o vídeo ou ZIP de que se está a perguntar o destino
     media::Finder::Open seek_;
     std::string layerName_;                    // a camada nova onde entra o que se importa; vazio = na camada atual
@@ -565,8 +583,8 @@ private:
                 add(nameField(M), Btn::Search);
                 if (!name_.text.empty()) add(typing::Field::clearBox(nameField(M), density), Btn::SearchClear);
                 add(nameDone(M), Btn::Done);
-            } else if (popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu)
-                for (int i = 0; i < (popup_ == Popup::LayerMenu ? 4 : 2); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
+            } else if (popup_ == Popup::Main || popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu)
+                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : popup_ == Popup::LayerMenu ? 3 : 2); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Colors)
                 colorZones(M, add);
             else if (popup_ == Popup::Library)
@@ -597,7 +615,8 @@ private:
     Box popupBox(const Layout& L) const {
         float w = dp(190), h = dp(80);
         if (popup_ == Popup::Colors) { w = dp(214); h = dp(inks.recent.empty() ? 240 : 272); }
-        if (popup_ == Popup::LayerMenu) h = dp(152);
+        if (popup_ == Popup::Main) { w = dp(204); h = dp(8 + 36 * kMainCount); }
+        if (popup_ == Popup::LayerMenu) h = dp(116);
         if (popup_ == Popup::Onion) {  // diálogo ao centro
             w = dp(300); h = dp(236);
             return Box{(w_ - w) * 0.5f, std::max(dp(4), (h_ - h) * 0.5f), w, h};
@@ -628,10 +647,10 @@ private:
             if (keys_) return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(4)), w, h_ - insetTop_ - typing::covered(keyboard_, static_cast<float>(h_)) - dp(8)};
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
         }
-        const bool fromBar = popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu || popup_ == Popup::LayerProps;
+        const bool fromBar = popup_ == Popup::Main || popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu || popup_ == Popup::LayerProps;
         float x, y;
         if (fromBar) {
-            x = popup_ == Popup::LayerMenu ? L.bar.x : popup_ == Popup::LayerProps ? L.names.x : L.strip.x;
+            x = popup_ == Popup::Main || popup_ == Popup::LayerMenu ? L.bar.x : popup_ == Popup::LayerProps ? L.names.x : L.strip.x;
             y = timelineBottom ? L.bar.y - h - dp(6) : L.bar.y + L.bar.h + dp(16);
         } else {
             x = toolsRight ? L.panel.x - w - dp(6) : L.panel.x + L.panel.w + dp(6);
@@ -743,14 +762,18 @@ private:
         const bool twice = h.b == lastTap_ && t - lastTapT_ < 320;
         lastTap_ = h.b; lastTapT_ = t;
         switch (h.b) {
-            case Btn::Menu: leaving_ = true; break;
+            case Btn::Menu: popup_ = Popup::Main; break;
             case Btn::Camera: say("Câmara: ainda por fazer", t); break;
             case Btn::Studio: say("Modo Studio: ainda por fazer", t); break;
-            case Btn::Reference: openPhotos(S, t); break;
+            case Btn::Reference:  // mostra e esconde; sem nenhuma, escolhe-se
+                if (ref_.loading()) break;
+                if (ref_.has()) ref_.show(!ref_.shown());
+                else if (const std::string kept = reference::beside(S.project()->path()); reference::Window::exists(kept)) ref_.reopen(kept);
+                else openPhotos(S, t, true);
+                break;
             case Btn::PhotoAsk: if (photos) photos->ask(); break;
             case Btn::PhotoStop: cancelImport(S); break;
-            case Btn::Photo: tapPhoto(S, h.frame); break;
-            case Btn::ZipHelp: popup_ = Popup::Zip; break;
+            case Btn::Photo: if (album_.tap(photos, h.frame) == album::Step::Chosen) taken(S, t); break;
             case Btn::ZipFiles: if (photos) photos->browse(); break;
             case Btn::FilmLayer: bring(S, std::move(film_), t, room ? room() : -1); break;
             case Btn::ExportSide: exportSide = h.frame ? 1080 : 720; break;
@@ -759,9 +782,7 @@ private:
             case Btn::ExportStop: stop_ = true; popup_ = Popup::None; break;
             case Btn::FilmProject: wantsProject_ = true; popup_ = Popup::None; break;
             case Btn::PhotoDone:
-                if (!S.project()->doc.layers[static_cast<size_t>(S.layer())].visible) { say("Escolhe uma camada que se veja", t); break; }
-                S.beginImages();
-                loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, album_.chosen);
+                taken(S, t);
                 break;
             case Btn::Lasso:
                 S.tool = app::Tool::Lasso;
@@ -849,9 +870,15 @@ private:
             case Btn::Item:
                 if (popup_ == Popup::Onion) {
                     if (h.frame == 0) { S.onion = !S.onion; break; }
+                } else if (popup_ == Popup::Main) {
+                    if (h.frame == 0) { openPhotos(S, t, false); break; }
+                    if (h.frame == 1) { popup_ = Popup::Zip; break; }
+                    if (h.frame == 2) { askExport(S); break; }
+                    if (h.frame == 3) { timelineBottom = !timelineBottom; fit(S); }
+                    if (h.frame == 4) toolsRight = !toolsRight;
+                    if (h.frame == 5) leaving_ = true;
                 } else if (popup_ == Popup::LayerMenu) {
                     if (h.frame == 2) { popup_ = Popup::Onion; break; }
-                    if (h.frame == 3) { askExport(S); break; }
                     if (h.frame == 0) S.addLayer(); else S.addScenery();
                 }
                 else if (popup_ == Popup::LayerProps) {
@@ -986,24 +1013,43 @@ private:
 
     template <class Add> void photoZones(const Box& M, Add& add) const {
         if (loader_.active()) { add(stopImportBox(M), Btn::PhotoStop); return; }  // está a importar: só se pode parar
-        constexpr Btn as[] = {Btn::Blank, Btn::PhotoAsk, Btn::PhotoDone, Btn::ZipHelp, Btn::Photo};
+        constexpr Btn as[] = {Btn::Blank, Btn::PhotoAsk, Btn::PhotoDone, Btn::Photo};
         album_.zones(photos, M, [&](const Box& b, album::Part p, int i) { add(b, as[static_cast<int>(p)], -1, i); });
     }
-    void openPhotos(app::Session& S, int64_t t) {
+    /** Escolher o que se importa, ou ([ref]) a imagem de referência. */
+    void openPhotos(app::Session& S, int64_t t, bool ref) {
+        popup_ = Popup::None;
         if (!photos) { say("Só no telemóvel", t); return; }
-        S.unpick();
-        popup_ = Popup::Photos;
+        if (!ref) S.unpick();
+        forRef_ = ref;
         layerName_.clear();
-        album_.open(photos);
+        if (album_.open(photos, ref) == album::Step::Show) popup_ = Popup::Photos;
     }
-    void tapPhoto(app::Session& S, int i) {
-        if (media::Entry e; album_.tap(photos, i, &e)) {  // um vídeo importa-se sozinho
-            seek_ = [from = photos, e] { return from->video(e); };
+    /** Já se escolheu. */
+    void taken(app::Session& S, int64_t t) {
+        popup_ = Popup::None;
+        if (forRef_) {
+            ref_.load([from = photos, id = album_.chosen[0].id](std::vector<uint8_t>* f) { return from->read(id, f); }, reference::beside(S.project()->path()));
+        } else if (album_.filmed) {
+            seek_ = [from = photos, e = album_.film] { return from->video(e); };
             reading(S);
+        } else if (!S.project()->doc.layers[static_cast<size_t>(S.layer())].visible) {
+            say("Escolhe uma camada que se veja", t);
+        } else {
+            S.beginImages();
+            loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, album_.chosen);
+            popup_ = Popup::Photos;
         }
     }
     bool tickPhotos(app::Session& S, int64_t t) {
-        bool redraw = album_.tick(photos);
+        bool redraw = false;
+        if (!loader_.active()) {
+            const album::Step s = album_.tick(photos, popup_ == Popup::Photos);
+            if (s == album::Step::Close) popup_ = Popup::None;
+            if (s == album::Step::Show) popup_ = Popup::Photos;
+            if (s == album::Step::Chosen) taken(S, t);
+            redraw = s != album::Step::None;
+        }
         media::Loaded one;
         for (int n = 0; n < 4 && loader_.active() && loader_.take(&one); ++n) {
             redraw = true;
@@ -1032,7 +1078,7 @@ private:
         loader_.stop();
         S.cancelImages();
         unread_ = 0;
-        album_.chosen.clear();
+        album_.clear();
         layerName_.clear();
         popup_ = Popup::None;
     }
@@ -1597,11 +1643,13 @@ private:
     void drawBar(Painter& g, app::Session& S, const Layout& L) {
         card(g, L.bar, dp(14));
         {
+            // um painel lateral: a moldura e a divisória
             const Box m = zone(L, Btn::Menu);
             const uint32_t c = cellBg(g, m, Btn::Menu);
-            const float s = dp(15), x = m.x + (m.w - s) * 0.5f, y = m.y + (m.h - s) * 0.5f, t = s * 0.15f;
-            g.line(x + t * 0.5f, y + s * 0.36f, x + s - t * 0.5f, y + s * 0.36f, t, c);
-            g.line(x + t * 0.5f, y + s * 0.64f, x + s * 0.66f - t * 0.5f, y + s * 0.64f, t, c);
+            const float t = std::max(1.f, std::round(dp(1.8f))), w = std::round(dp(18)), h = std::round(dp(14.5f));
+            const Box b{std::round(m.x + (m.w - w) * 0.5f), std::round(m.y + (m.h - h) * 0.5f), w, h};
+            g.border(b, dp(4), t, c);
+            g.rrect(Box{std::round(b.x + w * 0.3f), b.y + t * 0.5f, t, h - t}, 0.f, c);
         }
         iconCell(g, L, Btn::More, path::kMore);
         iconCell(g, L, Btn::Camera, path::kVideocam);
@@ -1809,12 +1857,14 @@ private:
                 for (int i = 0; i <= 3; ++i) g.circle(x0 + (x1 - x0) * i / 3.f, cy, dp(2.5f), theme::kInk);
                 g.circle(kx, cy, dp(9), theme::kInk);
             } else if (z.hit.b == Btn::Item) {
-                static const char* const layers[4] = {"Adicionar camada", "Adicionar cenário", "Configurar onion", "Exportar"};
+                static const char* const layers[3] = {"Adicionar camada", "Adicionar cenário", "Configurar onion"};
+                const char* const main[kMainCount] = {"Importar imagem ou vídeo", "Importar sequência (ZIP)", "Exportar", timelineBottom ? "Timeline em cima" : "Timeline em baixo",
+                                                      toolsRight ? "Ferramentas à esquerda" : "Ferramentas à direita", "Voltar aos projetos"};
                 static const char* const frames[2] = {"Duplicar frame", "Apagar frame"};
                 const bool shown = S.project()->doc.layers[static_cast<size_t>(S.layer())].visible;
                 const char* const layer[5] = {"Mudar o nome", shown ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar"};
                 const bool props = popup_ == Popup::LayerProps, dead = props && z.hit.frame == 4 && S.layerCount() < 2;
-                g.text(font_, props ? layer[z.hit.frame] : popup_ == Popup::LayerMenu ? layers[z.hit.frame] : frames[z.hit.frame], z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, dead ? theme::kDim : theme::kInk);
+                g.text(font_, props ? layer[z.hit.frame] : popup_ == Popup::Main ? main[z.hit.frame] : popup_ == Popup::LayerMenu ? layers[z.hit.frame] : frames[z.hit.frame], z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, dead ? theme::kDim : theme::kInk);
             } else if (z.hit.b == Btn::OpenLibrary) {  // o pincel escolhido: tocar abre a biblioteca
                 cellBg(g, z.box, Btn::OpenLibrary);
                 const float cx = z.box.x + z.box.w - dp(14), cy = z.box.y + z.box.h * 0.5f;
@@ -1862,6 +1912,7 @@ private:
     std::vector<uint32_t> ring_;
     int ringN_ = 0;
     std::vector<uint8_t> shade_;
+    static constexpr int kMainCount = 6;
     bool leaving_ = false;
     typing::Field name_;             // o nome que se está a escrever
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;

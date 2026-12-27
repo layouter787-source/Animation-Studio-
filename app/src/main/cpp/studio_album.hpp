@@ -1,5 +1,6 @@
-// A galeria do telemóvel num painel pequeno: escolher imagens ou um vídeo, e a ajuda para um ZIP. A mesma dentro de um projeto e na lista
-// deles; quem a mostra diz onde fica e o que se faz com o que se escolheu.
+// Escolher imagens ou um vídeo: abre-se a galeria do próprio telemóvel por cima da app; num Android que não a tenha, ou enquanto falta a
+// autorização, há um painel pequeno. Também a ajuda para um ZIP. A mesma dentro de um projeto e na lista deles; quem a mostra diz onde fica
+// e o que se faz com o que se escolheu.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -18,12 +19,16 @@ using ui::Box;
 using ui::Painter;
 namespace theme = ui::theme;
 
-enum class Part : int { Area, Ask, Done, Zip, Pick };
+enum class Part : int { Area, Ask, Done, Pick };
+/** O que quem mostra a galeria tem de fazer: abrir ou fechar o painel, ou usar o que se escolheu ([Album::chosen] ou [Album::film]). */
+enum class Step : int { None, Redraw, Close, Show, Chosen };
 
 class Album {
 public:
     Album(const float& density, const font::Font& letters) : density_(density), font_(letters) {}
     std::vector<media::Loader::Want> chosen;  // as imagens escolhidas, por ordem
+    media::Entry film;                        // ou um vídeo
+    bool filmed = false;
 
     /** O painel, ao centro do espaço dado; [help]: o da ajuda do ZIP. */
     Box sheet(float x, float y, float w, float h, bool help) const {
@@ -32,30 +37,54 @@ public:
     }
     Box filesBox(const Box& M) const { return Box{M.x + (M.w - dp(140)) * 0.5f, M.y + M.h - dp(38), dp(140), dp(30)}; }
 
-    void open(media::Source* from) {
+    /** Abre a galeria; [image]: só se quer uma imagem. Close: está aberta a do telemóvel. Show: é preciso o painel. */
+    Step open(media::Source* from, bool image = false) {
         scroll_ = 0.f;
-        chosen.clear();
+        clear();
+        image_ = image;
         allowed_ = from->allowed();
-        if (allowed_) from->refresh(); else from->ask();
+        if (!allowed_) { from->ask(); return Step::Show; }
+        return launch(from);
     }
-    /** true = é preciso voltar a desenhar. */
-    bool tick(media::Source* from) {
-        if (!from) return false;
+    void clear() { chosen.clear(); film = {}; filmed = false; }
+    /** A galeria do telemóvel está aberta por cima da app, ou acabou de fechar. */
+    bool waiting() const { return waiting_; }
+    /** Já não interessa o que se escolher. */
+    void forget() { waiting_ = false; }
+    Step tick(media::Source* from, bool panel) {
+        if (!from) return Step::None;
+        if (waiting_) {
+            std::vector<media::Entry> all;
+            const media::Source::Choice c = from->picked(&all);
+            if (c == media::Source::Choice::Waiting) return Step::None;
+            waiting_ = false;
+            if (c == media::Source::Choice::Broken) { from->refresh(); return Step::Show; }
+            // a galeria não diz por que ordem se tocaram: vão da mais antiga para a mais nova
+            std::stable_sort(all.begin(), all.end(), [](const media::Entry& a, const media::Entry& b) { return a.date != b.date ? a.date < b.date : a.id < b.id; });
+            for (const media::Entry& e : all) if (e.ms < 0) chosen.push_back({e.id, 1});
+            if (chosen.empty() && !image_ && !all.empty()) { film = all.front(); filmed = true; }
+            return chosen.empty() && !filmed ? Step::None : Step::Chosen;
+        }
+        if (!panel) return Step::None;
         const bool news = from->news();
-        if (allowed_ || !from->allowed()) return news;
+        if (allowed_ || !from->allowed()) return news ? Step::Redraw : Step::None;
         allowed_ = true;  // acabou de autorizar
-        from->refresh();
-        return true;
+        return launch(from);
     }
-    /** Um toque na amostra [i]: escolhe (ou larga) uma imagem. true = é um vídeo, que se importa sozinho. */
-    bool tap(media::Source* from, int i, media::Entry* film) {
+    /** Um toque na amostra [i]: escolhe (ou larga) uma imagem. Um vídeo, ou a única imagem que se quer, ficam logo escolhidos. */
+    Step tap(media::Source* from, int i) {
         const media::List all = from->list();
-        if (!all || i < 0 || i >= static_cast<int>(all->size())) return false;
+        if (!all || i < 0 || i >= static_cast<int>(all->size())) return Step::None;
         const media::Entry& e = (*all)[static_cast<size_t>(i)];
-        if (e.ms >= 0) { *film = e; return true; }
+        if (e.ms >= 0) {
+            if (image_) return Step::None;
+            film = e; filmed = true;
+            return Step::Chosen;
+        }
+        if (image_) { chosen = {{e.id, 1}}; return Step::Chosen; }
         const auto at = place(e.id);
         if (at != chosen.end()) chosen.erase(at); else chosen.push_back({e.id, 1});
-        return false;
+        return Step::Redraw;
     }
     void pan(media::Source* from, const Box& M, float dy) {
         const Box a = area(M);
@@ -75,14 +104,13 @@ public:
             if (b.h > 0) add(b, Part::Pick, i);
         }
         if (!chosen.empty()) add(doneBox(M), Part::Done, -1);
-        add(zipBox(M), Part::Zip, -1);
     }
 
     void draw(media::Source* from, Painter& g, const Box& M) const {
         g.text(font_, "Galeria", M.x + dp(14), M.y + dp(27), dp(14), theme::kInk);
         if (!from || !from->allowed()) {
             middle(g, "Para importar, a app precisa de ver", Box{M.x, M.y + M.h * 0.30f, M.w, dp(22)}, dp(13.5f), theme::kInk);
-            middle(g, "as imagens e os vídeos do telemóvel.", Box{M.x, M.y + M.h * 0.30f + dp(22), M.w, dp(22)}, dp(13.5f), theme::kInk);
+            middle(g, "todas as imagens e vídeos do telemóvel.", Box{M.x, M.y + M.h * 0.30f + dp(22), M.w, dp(22)}, dp(13.5f), theme::kInk);
             g.rrect(askBox(M), dp(10), theme::kBlue);
             middle(g, "Autorizar", askBox(M), dp(14), theme::kWhite);
             return;
@@ -95,8 +123,6 @@ public:
             g.rrect(b, dp(10), theme::kBlue);
             middle(g, chosen.size() == 1 ? "Importar" : "Importar " + std::to_string(chosen.size()), b, dp(13.5f), theme::kWhite);
         }
-        g.rrect(zipBox(M), dp(10), theme::kCell);
-        middle(g, "ZIP", zipBox(M), dp(12.5f), theme::kInk);
         g.clip(a);
         for (int i = 0; i < static_cast<int>(all->size()); ++i) {
             const Box b = box(M, i);
@@ -135,6 +161,12 @@ private:
     static constexpr int kCols = 5;
 
     float dp(float v) const { return v * density_; }
+    Step launch(media::Source* from) {
+        waiting_ = from->pick(image_);
+        if (waiting_) return Step::Close;
+        from->refresh();
+        return Step::Show;
+    }
     static Box seen(const Box& b, const Box& c) {
         const float y0 = std::max(b.y, c.y), y1 = std::min(b.y + b.h, c.y + c.h);
         return Box{b.x, y0, b.w, std::max(0.f, y1 - y0)};
@@ -150,7 +182,6 @@ private:
     }
     Box askBox(const Box& M) const { return Box{M.x + (M.w - dp(104)) * 0.5f, M.y + M.h * 0.62f, dp(104), dp(30)}; }
     Box doneBox(const Box& M) const { return Box{M.x + M.w - dp(8 + 90), M.y + dp(7), dp(90), dp(28)}; }
-    Box zipBox(const Box& M) const { return Box{M.x + M.w - dp(8 + 90 + 6 + 46), M.y + dp(7), dp(46), dp(28)}; }
     void middle(Painter& g, const std::string& text, const Box& b, float size, uint32_t color) const {
         g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
     }
@@ -158,7 +189,7 @@ private:
     const float& density_;
     const font::Font& font_;
     float scroll_ = 0.f;
-    bool allowed_ = false;
+    bool allowed_ = false, image_ = false, waiting_ = false;
 };
 
 /** As imagens escolhidas na galeria como uma sequência, uma por frame, pela ordem em que se tocaram. */

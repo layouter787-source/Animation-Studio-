@@ -38,9 +38,9 @@ constexpr int kFormatCount = 5, kCustom = 4;
 constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};
 constexpr int kRateCount = 8;
 
-enum class Btn : int { None, Swallow, Card, More, New, Bin, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Field, Clear, Import, Photo, Album, Files };
+enum class Btn : int { None, Swallow, Card, More, New, Bin, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Field, Clear, Import, Photo, Album, Files, From };
 enum class Page : int { Projects, Bin, New };
-enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip };
+enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip, From };
 
 struct Hit {
     Btn b = Btn::None;
@@ -87,7 +87,7 @@ public:
     media::Finder::Open takeSeek() { return std::exchange(seek_, nullptr); }
     /** O próximo ecrã tem de vir já (a lista a deslizar)? */
     bool moving() const { return speed_ != 0; }
-    bool waiting() const { return copying_.valid() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && down_.b == Btn::Card); }
+    bool waiting() const { return copying_.valid() || album_.waiting() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && down_.b == Btn::Card); }
 
     /** O campo onde se está a escrever, ou nulo: enquanto houver um, o teclado do telemóvel está aberto. */
     typing::Field* typing() { return sheet_ == Sheet::Write ? &field_ : nullptr; }
@@ -97,7 +97,7 @@ public:
     /** O botão de voltar do telemóvel. false = não há nada para fechar: sai-se da app. */
     bool back() {
         if (!busy_.empty()) return true;
-        if (sheet_ != Sheet::None) { sheet_ = sheet_ == Sheet::Zip ? Sheet::Album : Sheet::None; return true; }
+        if (sheet_ != Sheet::None) { sheet_ = sheet_ == Sheet::Zip ? Sheet::From : Sheet::None; return true; }
         if (page_ != Page::Projects) { turn(Page::Projects); return true; }
         return false;
     }
@@ -107,7 +107,14 @@ public:
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, tMs - last_)));
         last_ = tMs;
         now_ = static_cast<int64_t>(std::time(nullptr));
-        bool redraw = sheet_ == Sheet::Album && album_.tick(photos);
+        bool redraw = false;
+        if (sheet_ == Sheet::Album || album_.waiting()) {
+            const album::Step s = album_.tick(photos, sheet_ == Sheet::Album);
+            if (s == album::Step::Close) sheet_ = Sheet::None;
+            if (s == album::Step::Show) sheet_ = Sheet::Album;
+            if (s == album::Step::Chosen) taken();
+            redraw = s != album::Step::None;
+        }
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !held_ && down_.b == Btn::Card && tMs - downT_ >= kLongPressMs) {
             held_ = true;
@@ -250,6 +257,8 @@ private:
     Box itemBox(int i) const { const Box m = menuBox(); return Box{m.x + dp(4), m.y + dp(4) + static_cast<float>(i) * dp(38), m.w - dp(8), dp(38)}; }
 
     Box albumBox() const { return album_.sheet(0, 0, static_cast<float>(w_), static_cast<float>(h_), sheet_ == Sheet::Zip); }
+    Box fromBox() const { return Box{std::round((w_ - dp(216)) * 0.5f), std::round((h_ - dp(84)) * 0.5f), dp(216), dp(84)}; }
+    Box fromItem(int i) const { const Box m = fromBox(); return Box{m.x + dp(4), m.y + dp(4) + static_cast<float>(i) * dp(38), m.w - dp(8), dp(38)}; }
     Box askBox() const { return Box{(w_ - dp(340)) * 0.5f, (h_ - dp(150)) * 0.5f, dp(340), dp(150)}; }
     Box noBox() const { const Box a = askBox(); return Box{a.x + dp(14), a.y + a.h - dp(50), (a.w - dp(38)) * 0.5f, dp(36)}; }
     Box yesBox() const { const Box n = noBox(); return Box{n.x + n.w + dp(10), n.y, n.w, n.h}; }
@@ -315,6 +324,9 @@ private:
             } else if (sheet_ == Sheet::Album) {
                 add(albumBox(), Btn::Swallow);
                 album_.zones(photos, albumBox(), [&](const Box& b, album::Part p, int k) { add(b, p == album::Part::Pick ? Btn::Photo : Btn::Album, p == album::Part::Pick ? k : static_cast<int>(p)); });
+            } else if (sheet_ == Sheet::From) {
+                add(fromBox(), Btn::Swallow);
+                for (int i = 0; i < 2; ++i) add(fromItem(i), Btn::From, i);
             } else if (sheet_ == Sheet::Zip) {
                 add(albumBox(), Btn::Swallow);
                 add(album_.filesBox(albumBox()), Btn::Files);
@@ -380,15 +392,10 @@ private:
                 break;
             case Btn::Import:
                 if (!photos) { say("Só no telemóvel", t); break; }
-                sheet_ = Sheet::Album;
-                album_.open(photos);
+                sheet_ = Sheet::From;
                 break;
-            case Btn::Photo:
-                if (media::Entry film; album_.tap(photos, h.i, &film)) {
-                    seek_ = [from = photos, film] { return from->video(film); };
-                    sheet_ = Sheet::None;
-                }
-                break;
+            case Btn::From: sheet_ = h.i ? Sheet::Zip : album_.open(photos) == album::Step::Show ? Sheet::Album : Sheet::None; break;
+            case Btn::Photo: if (album_.tap(photos, h.i) == album::Step::Chosen) taken(); break;
             case Btn::Album: part(static_cast<album::Part>(h.i)); break;
             case Btn::Files: photos->browse(); break;
             case Btn::Bin: turn(Page::Bin); break;
@@ -425,13 +432,15 @@ private:
     void part(album::Part p) {
         switch (p) {
             case album::Part::Ask: photos->ask(); break;
-            case album::Part::Zip: sheet_ = Sheet::Zip; break;
-            case album::Part::Done:
-                seek_ = [from = photos, what = album_.chosen] { return album::Picked::open(from, what); };
-                sheet_ = Sheet::None;
-                break;
+            case album::Part::Done: taken(); break;
             default: break;
         }
+    }
+    /** Já se escolheu na galeria: vai para um projeto novo. */
+    void taken() {
+        sheet_ = Sheet::None;
+        if (album_.filmed) seek_ = [from = photos, film = album_.film] { return from->video(film); };
+        else seek_ = [from = photos, what = album_.chosen] { return album::Picked::open(from, what); };
     }
     void choose(int item, int64_t t) {
         sheet_ = Sheet::None;
@@ -549,7 +558,7 @@ private:
             const int n = std::min(p.w, w_ - x);
             for (int y = std::max(0, from - y0); y < p.h && y0 + y < h_; ++y)
                 std::memcpy(dst + static_cast<size_t>(y0 + y) * stride + static_cast<size_t>(x) * 4, &p.rgba[static_cast<size_t>(y) * p.w * 4], static_cast<size_t>(n) * 4);
-            const bool on = pressed(Btn::Card, i) || (sheet_ != Sheet::None && sheet_ != Sheet::Album && sheet_ != Sheet::Zip && chosen_ == i);
+            const bool on = pressed(Btn::Card, i) || (sheet_ != Sheet::None && sheet_ != Sheet::Album && sheet_ != Sheet::Zip && sheet_ != Sheet::From && chosen_ == i);
             if (on) {
                 g.clip(Box{0, static_cast<float>(from), static_cast<float>(w_), static_cast<float>(h_ - from)});
                 g.border(b, dp(12), dp(2), theme::kBlue);
@@ -638,6 +647,15 @@ private:
             return;
         }
         shade(g);
+        if (sheet_ == Sheet::From) {
+            panel(g, fromBox());
+            for (int i = 0; i < 2; ++i) {
+                const Box b = fromItem(i);
+                if (pressed(Btn::From, i)) g.rrect(b, dp(9), theme::kCell);
+                g.text(font_, i ? "Sequência de imagens (ZIP)" : "Imagens ou vídeo", b.x + dp(12), b.y + b.h * 0.5f + dp(13) * 0.36f, dp(13), theme::kWhite);
+            }
+            return;
+        }
         if (sheet_ == Sheet::Album || sheet_ == Sheet::Zip) {
             panel(g, albumBox());
             if (sheet_ == Sheet::Zip) album_.drawHelp(g, albumBox()); else album_.draw(photos, g, albumBox());

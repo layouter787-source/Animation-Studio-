@@ -43,6 +43,11 @@ struct Phone : media::Source {
     bool allowed() override { return ok; }
     void ask() override { asked = true; }
     void refresh() override {}
+    // a galeria do telemóvel, quando a há
+    bool device = false, waiting = false, single = false;
+    std::vector<media::Entry> picks;
+    bool pick(bool image) override { single = image; waiting = device; return device; }
+    Choice picked(std::vector<media::Entry>* out) override { if (waiting) return Choice::Waiting; *out = picks; return Choice::Made; }
     void browse() override { browsed = true; }
     std::shared_ptr<media::Reel> video(const media::Entry& e) override { return e.id == 7 ? std::make_shared<Clip>() : nullptr; }
     media::List list() override { return ok ? all : nullptr; }
@@ -689,7 +694,8 @@ int main(int argc, char** argv) {
     {
         Phone phone;
         U.photos = &phone;
-        CHECK(tap(U, S, Btn::Reference) && U.popup() == ui::Popup::Photos && phone.asked);
+        const auto bring = [&] { return tap(U, S, Btn::Menu) && U.popup() == ui::Popup::Main && tap(U, S, Btn::Item, -1, 0); };
+        CHECK(bring() && U.popup() == ui::Popup::Photos && phone.asked);
         CHECK(U.boxOf(S, Btn::Photo).w == 0 && tap(U, S, Btn::PhotoAsk));  // sem autorização só há o pedido
         phone.ok = true;
         U.tick(S, t);
@@ -727,13 +733,16 @@ int main(int argc, char** argv) {
         const int64_t mine = S.project()->doc.layers[l].id;
         const std::vector<int64_t> was = S.project()->doc.layers[l].frames;
         const int layers = S.layerCount(), at = S.frame();
-        tap(U, S, Btn::Reference);
+        bring();
         shot("escolher");
-        CHECK(tap(U, S, Btn::ZipHelp) && U.popup() == ui::Popup::Zip);
+        U.back(S);
+        tap(U, S, Btn::Menu);
+        shot("menu");
+        CHECK(tap(U, S, Btn::Item, -1, 1) && U.popup() == ui::Popup::Zip);
         shot("zip");
         CHECK(tap(U, S, Btn::ZipFiles) && phone.browsed);
         U.back(S);
-        tap(U, S, Btn::Reference);
+        bring();
         CHECK(tap(U, S, Btn::Photo, -1, 4) && U.popup() == ui::Popup::Film && U.seeking() && U.boxOf(S, Btn::FilmLayer).w == 0);
         U.offer(U.takeSeek()(), t);
         shot("video");
@@ -751,12 +760,12 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < film.frames.size(); ++i) CHECK(i < static_cast<size_t>(at) ? film.frames[i] < 0 : film.frames[i] >= 0);
         CHECK(S.undo() && S.layerCount() == layers && S.redo() && S.layerCount() == layers + 1 && S.undo());
         // parar a meio não deixa nada
-        tap(U, S, Btn::Reference); tap(U, S, Btn::Photo, -1, 4); U.offer(U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
+        bring(); tap(U, S, Btn::Photo, -1, 4); U.offer(U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
         for (int i = 0; i < 5; ++i) U.tick(S, t += 1);
         CHECK(tap(U, S, Btn::PhotoStop) && !U.waitingImport() && S.layerCount() == layers && S.images() == 0);
         // sem espaço diz-se antes de começar; um ficheiro que não presta também se diz; e quem fecha a meio da leitura já não o recebe
         U.room = [] { return int64_t{1} << 20; };
-        tap(U, S, Btn::Reference); tap(U, S, Btn::Photo, -1, 4); U.offer(U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
+        bring(); tap(U, S, Btn::Photo, -1, 4); U.offer(U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
         CHECK(!U.waitingImport() && U.popup() == ui::Popup::None);
         U.room = nullptr;
         U.reading(S); U.offer(nullptr, t); CHECK(U.popup() == ui::Popup::None);
@@ -765,7 +774,7 @@ int main(int argc, char** argv) {
         CHECK(S.project()->doc.layers[l].id == mine);
         // uma que não se abre: entram as outras; e voltar atrás a meio pára
         phone.broken = 101;
-        tap(U, S, Btn::Reference);
+        bring();
         for (const int i : {0, 1, 3}) CHECK(tap(U, S, Btn::Photo, -1, i));
         tap(U, S, Btn::PhotoDone);
         finish();
@@ -773,11 +782,75 @@ int main(int argc, char** argv) {
         for (const int64_t d : S.project()->doc.layers[l].frames) if (d >= 0 && !S.project()->doc.drawings.at(d).strokes.empty()) ++with;
         CHECK(with == 2);
         CHECK(S.undo() && S.project()->doc.layers[l].frames == was);
-        tap(U, S, Btn::Reference);
+        bring();
         for (int i = 5; i < 15; ++i) tap(U, S, Btn::Photo, -1, i);
         tap(U, S, Btn::PhotoDone);
         CHECK(U.back(S) && U.popup() == ui::Popup::None && S.isOpen());
         CHECK(!U.back(S));
+
+        // com a galeria do próprio telemóvel não há painel: fecha-se e fica só o que se escolheu
+        phone.device = true; phone.broken = -1;
+        const auto none = [&] { return U.popup() == ui::Popup::None && !U.waitingImport(); };
+        CHECK(bring() && none() && phone.waiting && !phone.single && U.busy());
+        U.tick(S, t += 16);
+        CHECK(none());
+        phone.waiting = false;  // voltou-se sem escolher nada
+        U.tick(S, t += 16);
+        CHECK(none() && !U.seeking());
+        bring(); phone.waiting = false; phone.picks = {{101, "b.jpg", 20, -1}, {102, "a.jpg", 10, -1}};
+        U.tick(S, t += 16);
+        CHECK(U.waitingImport());
+        finish();
+        with = 0;
+        for (const int64_t d : S.project()->doc.layers[l].frames) if (d >= 0 && !S.project()->doc.drawings.at(d).strokes.empty()) ++with;
+        CHECK(with >= 2 && S.undo() && S.project()->doc.layers[l].frames == was);
+        S.unpick();
+        bring(); phone.waiting = false; phone.picks = {{7, "praia.mp4", 0, 65000}};
+        U.tick(S, t += 16);
+        CHECK(U.popup() == ui::Popup::Film && U.seeking());
+        U.takeSeek(); U.back(S);
+        // acabada de autorizar, o painel que pedia a autorização dá lugar à galeria
+        phone.ok = false;
+        CHECK(bring() && U.popup() == ui::Popup::Photos);
+        phone.ok = true;
+        U.tick(S, t += 16);
+        CHECK(none() && phone.waiting);
+        phone.waiting = false; phone.picks.clear();
+        U.tick(S, t += 16);
+
+        // o botão da referência: escolhe-se uma imagem, que fica numa janela; depois só mostra e esconde
+        std::remove(reference::beside(S.project()->path()).c_str());
+        CHECK(tap(U, S, Btn::Reference) && phone.waiting && phone.single);
+        phone.waiting = false; phone.picks = {{103, "gato.jpg", 0, -1}};
+        const uint64_t drawn = S.revision();
+        for (int i = 0; i < 500 && !U.reference().shown(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); U.tick(S, t += 16); }
+        CHECK(U.reference().shown() && S.revision() == drawn);
+        const ui::Box r = U.reference().box();
+        shot("referencia");
+        const float mx = r.x + r.w * 0.5f, my = r.y + r.h * 0.5f;
+        drag(U, S, mx, my, mx - 200, my + 60);
+        CHECK(std::fabs(U.reference().box().x - r.x + 200) < 20 && S.revision() == drawn && !U.holding());
+        CHECK(tap(U, S, Btn::Reference) && !U.reference().shown() && tap(U, S, Btn::Reference) && U.reference().shown() && !phone.waiting);
+        // segurar escolhe outra
+        const ui::Box rb = U.boxOf(S, Btn::Reference);
+        U.touch(S, app::Down, 1, rb.x + 9, rb.y + 9, t += 500);
+        U.tick(S, t += 600);
+        U.touch(S, app::Up, 1, rb.x + 9, rb.y + 9, t += 10);
+        CHECK(phone.waiting && U.reference().shown());
+        phone.waiting = false; phone.picks.clear();
+        U.tick(S, t += 16);
+        // fechado e aberto outra vez, a imagem continua no projeto
+        U.enter(S);
+        CHECK(!U.reference().has());
+        tap(U, S, Btn::Reference);
+        for (int i = 0; i < 500 && !U.reference().shown(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); U.tick(S, t += 16); }
+        CHECK(U.reference().shown() && !phone.waiting);
+        U.enter(S);
+        std::remove(reference::beside(S.project()->path()).c_str());
+        // o resto do menu
+        CHECK(tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 4) && U.toolsRight && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 4) && !U.toolsRight);
+        CHECK(tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 3) && U.timelineBottom && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 3) && !U.timelineBottom);
+        CHECK(!U.takeLeaving() && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 5) && U.takeLeaving());
         U.photos = nullptr;
         S.tool = app::Tool::Pen;
     }

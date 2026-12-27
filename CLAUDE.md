@@ -151,8 +151,13 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
 
 ## Importação (em curso)
 
-- O botão da imagem abre a galeria (`studio_ui.hpp`, `Popup::Photos`): imagens e vídeos. Uma imagem entra no frame atual já agarrada pelo
-  laço; várias entram uma por frame, pela ordem em que se tocaram. Um vídeo escolhe-se sozinho.
+- Importa-se pelo menu do botão do painel lateral (`Popup::Main`, como no Kotlin antigo: importar, exportar, arrumação, voltar aos projetos). O ⋮ é
+  só das camadas. **A galeria é a do próprio telemóvel, por cima da app, sem sair dela** (pedido do dono; não voltar a um painel nosso).
+- Uma NativeActivity não recebe a resposta da galeria (`onActivityResult` só existe em Java). `Gallery::launch` abre-a (`PICK_IMAGES`, Android 13+) e, quando
+  a app volta (`uncovered`), `look` pergunta ao Android a que imagens a app ficou com acesso que se possa guardar: são as escolhidas. Antes de abrir tira-se
+  esse sinal às anteriores (`revokeUriPermission`, só à nossa app). Lido no código do Android 13 a 15, **falta ver no telemóvel**. Se não abrir, ou em
+  Android mais antigo, usa-se o painel de `studio_album.hpp`. A ordem dos toques não se sabe: entram da mais antiga para a mais nova.
+- Uma imagem entra no frame atual já agarrada pelo laço; várias entram uma por frame. Um vídeo importa-se sozinho.
 - **Uma sequência é sempre um ZIP** (decisão do dono), uma imagem por frame pela ordem dos nomes ("2" antes de "10"). `studio_zip.hpp`.
 - Um vídeo ou um ZIP é um `media::Reel`: mostra-se o que é (`Popup::Film`) e escolhe-se **Camada nova** (`Session::endFilm`: por baixo da
   atual, a partir do frame em que se está) ou **Projeto novo** (`Desk::make`: folha, velocidade e nome dele). Na lista de projetos vai logo
@@ -170,18 +175,22 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
 - `studio_photo.hpp`: abrir uma imagem, já direita (EXIF). Os formatos que não são PNG abre-os o telemóvel. Guarda-se sempre o ficheiro
   original, nunca se volta a comprimir (só os frames de um vídeo são novos).
 - `studio_java.hpp`: as chamadas ao Android sem exceções a meio, em qualquer fio.
-- Uma NativeActivity não recebe a resposta do seletor do Android (`onActivityResult` só existe em Java): por isso a galeria é nossa.
 - `studio_intake.hpp`: as contas (formato, tamanho da folha, velocidade, que imagem do vídeo vai em cada frame).
 - As imagens abrem-se noutro fio (`photo::Opener`): a GPU prepara as dos frames à volta (`Renderer::ahead`), volta a desenhar quando
   chegam (`wants`), e as miniaturas usam uma reduzida. Nunca abrir uma imagem no fio principal (`dpaint::Known`). Ainda o faz: o balde
   num desenho com imagem, o laço num PNG, e a capa ao sair.
-- `studio_album.hpp`: o painel da galeria, o mesmo dentro de um projeto e na lista deles. Na lista ("Importar") o que se escolhe vai sempre para
+- `studio_album.hpp`: escolher na galeria, dentro de um projeto e na lista deles. Na lista ("Importar") o que se escolhe vai sempre para
   um projeto novo: um vídeo, ou imagens uma por frame (`album::Picked`).
 - O painel é pequeno por pedido do dono; durante a importação só se vê o cartão do progresso e a folha não muda de frame.
 
+## Janela de referência
+
+`studio_reference.hpp`: o botão da imagem na barra. Sem nenhuma, escolhe-se na galeria; depois mostra e esconde; segurar escolhe outra. Arrasta-se,
+aumenta-se pelo canto, dois dedos ampliam a imagem, três opacidades. Fica em `referencia.img` na pasta do projeto; não entra no desenho nem no desfazer.
+
 ## Exportar
 
-- Menu ⋮ do projeto, ou da lista: painel pequeno com 720p ou 1080p, **Vídeo** (MP4 em Filmes) e **Projeto** (ZIP em Transferências). No fim o
+- Menu do projeto, ou ⋮ da lista: painel pequeno com 720p ou 1080p, **Vídeo** (MP4 em Filmes) e **Projeto** (ZIP em Transferências). No fim o
   painel fecha-se sozinho e fica uma mensagem pequena 3 s (pedido do dono: sem Fechar nem Partilhar). Durante a exportação só se vê o cartão do progresso; Parar não deixa nada para trás. Falta: som, GIF, imagens soltas.
 - `studio_export.hpp` (`Exporter`): o fio principal pinta uma imagem por volta e outro fio escreve. Frames seguidos com os mesmos desenhos
   pintam-se uma vez (`takesOf`). Sem GPU pinta-se na CPU. `Desk::deliver` liga-o à interface; `out::Device` é o que só o telemóvel faz.

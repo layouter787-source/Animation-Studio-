@@ -2,6 +2,8 @@
     <!-- Importar: a app mostra as imagens e os vídeos do telemóvel. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <!-- Sem isto, no Android 14 uma autorização só para algumas passava por ser para todas. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Guardar o que se exporta; desde o Android 10 já não é precisa. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />

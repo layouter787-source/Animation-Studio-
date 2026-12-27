@@ -1,5 +1,7 @@
-// As imagens e os vídeos do telemóvel. Uma NativeActivity não recebe a resposta do seletor do Android, por isso a galeria é nossa: lê-se a lista
-// (MediaStore) por JNI, com a autorização da pessoa. Tudo num fio à parte; só o pedido de autorização corre no fio da interface.
+// As imagens e os vídeos do telemóvel, por JNI. Escolhe-se na galeria do próprio Android, que abre por cima da app (desde o Android 13).
+// Uma NativeActivity não recebe a resposta dela, mas o Android dá à app acesso a cada coisa escolhida: quando a galeria fecha pergunta-se a que é que se
+// tem acesso, e é isso que se escolheu ([look]). Antes disso, há a lista (MediaStore) num painel nosso. Tudo num fio à parte; só os pedidos ao Android
+// correm no fio da interface.
 // Também abre os formatos que não são PNG (JPEG, WebP, HEIC), com o descodificador do telemóvel.
 #pragma once
 #include <android/bitmap.h>
@@ -279,6 +281,26 @@ public:
         const size_t dot = one.name.rfind('.');
         return video::Reel::open(descriptor(j, activity_->clazz, uri(j, one.id, true)), dot == std::string::npos ? one.name : one.name.substr(0, dot));
     }
+    bool pick(bool image) override {
+        if (sdk() < 33 || broken_ || fd_ < 0) return false;
+        { std::lock_guard<std::mutex> g(m_); picks_.clear(); choice_ = Choice::Waiting; }
+        pick_ = image ? 2 : 1;
+        ask();
+        return true;
+    }
+    Choice picked(std::vector<media::Entry>* out) override {
+        std::lock_guard<std::mutex> g(m_);
+        if (choice_ == Choice::Made) out->swap(picks_);
+        return choice_;
+    }
+    /** A app foi para trás de outra janela, ou voltou. Só conta a volta depois de a galeria ter aparecido. */
+    void covered() { int is = 1; out_.compare_exchange_strong(is, 2); }
+    void uncovered() {
+        int is = 2;
+        if (!out_.compare_exchange_strong(is, 0)) return;
+        { std::lock_guard<std::mutex> g(m_); look_ = true; }
+        wake_.notify_all();
+    }
     void ask() override { if (fd_ >= 0) { const uint64_t one = 1; (void)!write(fd_, &one, sizeof one); } }
     void refresh() override { { std::lock_guard<std::mutex> g(m_); stale_ = true; } wake_.notify_all(); }
     media::List list() override { std::lock_guard<std::mutex> g(m_); return list_; }
@@ -338,6 +360,7 @@ private:
         if (!frame.ok) return;
         java::Java j{e};
         if (browse_.exchange(false)) { files(j); return; }
+        if (const int what = pick_.exchange(0)) { launch(j, what == 2); return; }
         bool again = false;
         for (const char* p : permissions()) again = again || j.yes(activity_->clazz, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", e->NewStringUTF(p));
         if (asked_ && !again) {
@@ -364,22 +387,76 @@ private:
         if (intent) j.run(activity_->clazz, "startActivity", "(Landroid/content/Intent;)V", intent);
     }
 
+    // A galeria do Android. O que ela dá a quem a chamou são endereços kPicked + número, com acesso de leitura que se pode guardar; esse
+    // sinal ("pode-se guardar") tira-se antes de a abrir, por isso no fim só o têm as coisas escolhidas desta vez.
+    static constexpr int kRead = 1, kKeep = 0x40;
+    static std::string pickedFolder() { return "content://media/picker/" + std::to_string(getuid() / 100000) + "/com.android.providers.media.photopicker/media"; }
+
+    void launch(java::Java& j, bool image) {
+        JNIEnv* e = j.e;
+        jobject package = j.get(activity_->clazz, "getPackageName", "()Ljava/lang/String;");
+        j.run(activity_->clazz, "revokeUriPermission", "(Ljava/lang/String;Landroid/net/Uri;I)V", package, parse(j, pickedFolder()), kRead);
+        j.ok = true;
+        jobject intent = j.make(j.cls("android/content/Intent"), "(Ljava/lang/String;)V", e->NewStringUTF("android.provider.action.PICK_IMAGES"));
+        if (image) j.get(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", e->NewStringUTF("image/*"));
+        else j.get(intent, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;", e->NewStringUTF("android.provider.extra.PICK_IMAGES_MAX"), 100);
+        j.get(intent, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", e->NewStringUTF("android.intent.extra.LOCAL_ONLY"), static_cast<jboolean>(JNI_TRUE));  // o que está só na nuvem não se saberia qual é
+        out_ = 1;
+        if (j.ok) j.run(activity_->clazz, "startActivityForResult", "(Landroid/content/Intent;I)V", intent, 2);
+        if (j.ok) return;
+        out_ = 0;
+        broken_ = true;
+        std::lock_guard<std::mutex> g(m_);
+        choice_ = Choice::Broken;
+    }
+
     // ---------- fio da galeria ----------
+
+    /** O que se escolheu, de entre [all]. */
+    std::vector<media::Entry> look(const std::vector<media::Entry>& all) {
+        static constexpr size_t kPart = 400;  // cabem num só pedido ao Android
+        std::vector<media::Entry> got;
+        const std::string folder = pickedFolder() + "/";
+        for (size_t at = 0; at < all.size(); at += kPart) {
+            const size_t n = std::min(kPart, all.size() - at);
+            JNIEnv* e = java::here();
+            java::Frame frame(e, 32);
+            if (!frame.ok) return got;
+            java::Java j{e};
+            jobject list = j.make(j.cls("java/util/ArrayList"), "(I)V", static_cast<jint>(n));
+            const jmethodID add = j.id(list, "add", "(Ljava/lang/Object;)Z");
+            for (size_t i = 0; j.ok && i < n; ++i) {
+                java::Frame one(e, 8);
+                if (jobject u = parse(j, folder + std::to_string(all[at + i].id))) e->CallBooleanMethod(list, add, u);
+                j.good();
+            }
+            jintArray is = static_cast<jintArray>(j.get(activity_->clazz, "checkUriPermissions", "(Ljava/util/List;III)[I", list, static_cast<jint>(getpid()), static_cast<jint>(getuid()), static_cast<jint>(kRead | kKeep)));
+            if (!is || e->GetArrayLength(is) != static_cast<jsize>(n)) return got;
+            std::vector<jint> yes(n);
+            e->GetIntArrayRegion(is, 0, static_cast<jsize>(n), yes.data());
+            for (size_t i = 0; i < n; ++i) if (yes[i] == 0) got.push_back(all[at + i]);
+        }
+        return got;
+    }
 
     void work() {
         std::unique_lock<std::mutex> g(m_);
         while (!quit_) {
-            if (stale_) {
+            if (stale_ || look_) {
+                const bool looking = std::exchange(look_, false);  // a lista lê-se outra vez: a imagem pode ter acabado de chegar
                 stale_ = false;
                 g.unlock();
                 auto l = std::make_shared<std::vector<media::Entry>>();
                 const bool ok = query(false, l.get());
                 if (std::vector<media::Entry> films; query(true, &films)) l->insert(l->end(), films.begin(), films.end());
                 std::stable_sort(l->begin(), l->end(), [](const media::Entry& a, const media::Entry& b) { return a.date > b.date; });
+                std::vector<media::Entry> picks;
+                if (looking) picks = look(*l);
                 std::set<int64_t> films;
                 for (const media::Entry& e : *l) if (e.ms >= 0) films.insert(e.id);
                 g.lock();
                 films_.swap(films);
+                if (looking) { picks_.swap(picks); choice_ = Choice::Made; }
                 if (ok || !list_) { list_ = l; news_ = true; }
             } else if (!wanted_.empty()) {
                 // o último a ser pedido é o que se está a ver; o que ficou muito para trás volta a pedir-se se for preciso
@@ -481,13 +558,17 @@ private:
 
     ANativeActivity* activity_ = nullptr;
     int fd_ = -1;
-    std::atomic<bool> browse_{false};
+    std::atomic<bool> browse_{false}, broken_{false};
+    std::atomic<int> pick_{0};  // abrir a galeria: 1 = o que se quiser, 2 = uma imagem
+    std::atomic<int> out_{0};   // a galeria: 1 = pedida, 2 = por cima da app
     bool allowed_ = false, asked_ = false;
     int64_t checked_ = 0;
     std::thread worker_;
     std::mutex m_;
     std::condition_variable wake_;
-    bool quit_ = false, stale_ = false, news_ = false;
+    bool quit_ = false, stale_ = false, news_ = false, look_ = false;
+    Choice choice_ = Choice::Broken;
+    std::vector<media::Entry> picks_;
     media::List list_;
     std::set<int64_t> films_;  // quais são vídeos
     std::map<int64_t, Kept> thumbs_;

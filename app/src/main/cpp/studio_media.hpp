@@ -34,6 +34,11 @@ public:
     virtual void ask() = 0;
     /** Mostra os ficheiros do telemóvel (para partilhar um ZIP com a app). */
     virtual void browse() = 0;
+    enum class Choice : int { Waiting, Made, Broken };
+    /** Abre a galeria do próprio telemóvel por cima da app ([image]: uma só imagem). false = este Android não a tem. É preciso ter [allowed]. */
+    virtual bool pick(bool image) { (void)image; return false; }
+    /** O que lá se escolheu (vazio = nada). Broken: afinal não abriu. */
+    virtual Choice picked(std::vector<Entry>* out) { (void)out; return Choice::Broken; }
     /** Volta a ler a lista, noutro fio. */
     virtual void refresh() = 0;
     /** A última lista lida, da mais nova para a mais velha; nula enquanto não há. */

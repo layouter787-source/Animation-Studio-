@@ -416,10 +416,12 @@ void onCommand(android_app* a, int32_t cmd) {
         case APP_CMD_GAINED_FOCUS:
             s.redraw = true;
             break;
+        case APP_CMD_RESUME: s.gallery.uncovered(); break;
         case APP_CMD_PAUSE:
         case APP_CMD_SAVE_STATE:
             if (s.gpu && s.gpuFrames > 0) writeGpuFlag(a, "ok");
             savePrefs(a, s);
+            if (cmd == APP_CMD_PAUSE) s.gallery.covered();
             s.fingers = 0;
             if (s.desk) s.desk->pause(nowMs());
             break;

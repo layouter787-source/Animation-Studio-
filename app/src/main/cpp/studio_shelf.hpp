@@ -63,6 +63,8 @@ public:
 
     std::string folder(const std::string& id) const { return root_ + "/projetos/" + id; }
     std::string file(const std::string& id) const { return folder(id) + "/projeto.studio"; }
+    /** A imagem de referência, se houver. */
+    std::string reference(const std::string& id) const { return folder(id) + "/referencia.img"; }
     std::string cover(const std::string& id, bool deleted = false) const { return (deleted ? bin(id) : folder(id)) + "/capa.img"; }
 
     /** Quantos bytes livres há no disco (-1 = não se sabe). */
@@ -118,6 +120,7 @@ public:
         const std::string from = exists(file(id)) ? file(id) : safety::copyOf(file(id));
         safety::copyFile(file(id) + ".info", file(twin) + ".info");
         safety::copyFile(cover(id), cover(twin));
+        if (exists(reference(id))) safety::copyFile(reference(id), reference(twin));
         if (safety::copyFile(from, file(twin)) && label(folder(twin), {{"id", twin}, {"name", name}})) return twin;
         wipe(folder(twin));
         return {};
