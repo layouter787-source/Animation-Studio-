@@ -189,6 +189,32 @@ public:
     // ---------- frames (sempre de UMA camada) ----------
 
     /** Insere um frame vazio na camada, na posição [at] (0..frames.size()). Devolve o id do desenho novo, ou -1. */
+    /** Um desenho já feito e quantos frames dura. */
+    struct Film { std::vector<pdoc::Stroke> strokes; int hold = 1; };
+    /** Põe vários de seguida na camada, a partir de [at], num só passo (e com uma só foto das camadas, por muitos que sejam). */
+    bool insertFilm(size_t layer, size_t at, std::vector<Film> film) {
+        if (layer >= P_->doc.layers.size() || film.empty()) return false;
+        Snap before = snap();
+        std::vector<int64_t> ids;
+        pour(P_->doc.layers[layer], at, std::move(film), &ids);
+        finishStructure(std::move(before), ids);
+        return true;
+    }
+    /** O mesmo numa camada nova na posição [index]; antes do frame [at] e depois do fim está vazia. */
+    bool addFilm(size_t index, const std::string& name, size_t at, std::vector<Film> film) {
+        if (film.empty()) return false;
+        Snap before = snap();
+        pdoc::Layer l;
+        l.id = P_->doc.nextId++;
+        l.name = name;
+        l.tail = pdoc::TailEmpty;
+        l.frames.assign(at, -1);
+        std::vector<int64_t> ids;
+        pour(l, at, std::move(film), &ids);
+        P_->doc.layers.insert(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(std::min(index, P_->doc.layers.size())), std::move(l));
+        finishStructure(std::move(before), ids);
+        return true;
+    }
     int64_t insertFrame(size_t layer, size_t at) {
         if (layer >= P_->doc.layers.size()) return -1;
         Snap before = snap();
@@ -403,6 +429,20 @@ private:
         s.layers = P_->doc.layers;
         s.sceneLength = P_->doc.sceneLength;
         return s;
+    }
+
+    void pour(pdoc::Layer& l, size_t at, std::vector<Film> film, std::vector<int64_t>* ids) {
+        std::vector<int64_t> frames;
+        for (Film& f : film) {
+            pdoc::Drawing d;
+            d.id = P_->doc.nextId++;
+            d.strokes = std::move(f.strokes);
+            frames.insert(frames.end(), static_cast<size_t>(std::max(1, f.hold)), d.id);
+            l.drawingIds.push_back(d.id);
+            ids->push_back(d.id);
+            P_->doc.drawings[d.id] = std::move(d);
+        }
+        l.frames.insert(l.frames.begin() + static_cast<std::ptrdiff_t>(std::min(at, l.frames.size())), frames.begin(), frames.end());
     }
 
     /** Apaga um desenho do projeto; fica na foto, para se poder desfazer. */

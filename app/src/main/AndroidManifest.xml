@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Importar imagens: a app mostra as do telemóvel. -->
+    <!-- Importar: a app mostra as imagens e os vídeos do telemóvel. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- A aplicação é 100% C++: não há código Java nem Kotlin (hasCode="false"). -->
     <application
@@ -24,5 +25,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Receber um ZIP (uma sequência de imagens) ou um vídeo de outra app: copia-o e chama a app (studio_gallery.hpp). -->
+        <activity-alias
+            android:name="com.animationstudio.Receber"
+            android:targetActivity="android.app.NativeActivity"
+            android:label="Animation Studio"
+            android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="animation_engine" />
+            <meta-data android:name="android.app.func_name" android:value="studio_onCreate" />
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity-alias>
     </application>
 </manifest>

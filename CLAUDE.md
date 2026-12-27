@@ -151,21 +151,31 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
 
 ## Importação (em curso)
 
-- O botão da imagem abre a galeria (`studio_ui.hpp`, `Popup::Photos`). Uma imagem entra no frame atual já agarrada pelo laço; várias entram
-  uma por frame, pela ordem dos números, num só passo de desfazer (`Session::beginImages`, `addImage`, `endImages`). Escolher uma que
-  pertence a uma sequência numerada oferece a sequência inteira; um número que falta segura a anterior.
+- O botão da imagem abre a galeria (`studio_ui.hpp`, `Popup::Photos`): imagens e vídeos. Uma imagem entra no frame atual já agarrada pelo
+  laço; várias entram uma por frame, pela ordem em que se tocaram. Um vídeo escolhe-se sozinho.
+- **Uma sequência é sempre um ZIP** (decisão do dono), uma imagem por frame pela ordem dos nomes ("2" antes de "10"). `studio_zip.hpp`.
+- Um vídeo ou um ZIP é um `media::Reel`: mostra-se o que é (`Popup::Film`) e escolhe-se **Camada nova** (`Session::endFilm`: por baixo da
+  atual, a partir do frame em que se está) ou **Projeto novo** (`Desk::make`: folha, velocidade e nome dele). Na lista de projetos vai logo
+  para um projeto novo.
+- Durante a importação o projeto não muda: entra tudo no fim, num só passo de desfazer e com uma só foto das camadas (`Editor::addFilm`,
+  `insertFilm`). Parar deita tudo fora. O que chega vai-se pondo no disco (`Session::kStage`).
+- `studio_video.hpp`: lê com o descodificador do telemóvel (AMediaExtractor, AMediaCodec, AImageReader); cada frame fica como JPEG no
+  projeto, para andar nos frames ser imediato e o laço funcionar. Acima de 2560 reduz para metade. As cores e a rotação são nossas
+  (`studio_yuv.hpp`, com teste). O som ainda não se importa.
+- Receber um ZIP: o Android não deixa listar ficheiros que não são fotografias nem vídeos, por isso chega por Partilhar ou Abrir com. O
+  `activity-alias` Receber abre uma janela que só copia o ficheiro (`gallery::Receiver`), chama a app e fecha-se. `Only`, em
+  `studio_android.cpp`, garante que a app nunca corre em duas janelas.
 - `studio_media.hpp`: o que a interface vê (`Source`) e o fio que lê (`Loader`, no máximo 3 imagens à espera). `studio_gallery.hpp`: a parte
-  Android, por JNI (lista do MediaStore, amostras, ficheiros, autorização). Só esta não tem teste no computador.
+  Android, por JNI (lista do MediaStore, amostras, ficheiros, autorização). Esta, `studio_video.hpp` e a receção não têm teste no computador.
 - `studio_photo.hpp`: abrir uma imagem, já direita (EXIF). Os formatos que não são PNG abre-os o telemóvel. Guarda-se sempre o ficheiro
-  original, nunca se volta a comprimir.
+  original, nunca se volta a comprimir (só os frames de um vídeo são novos).
 - `studio_java.hpp`: as chamadas ao Android sem exceções a meio, em qualquer fio.
 - Uma NativeActivity não recebe a resposta do seletor do Android (`onActivityResult` só existe em Java): por isso a galeria é nossa.
-- `studio_intake.hpp`: as contas (formato, tamanho da folha, velocidade, que imagem do vídeo vai em cada frame, sequências).
+- `studio_intake.hpp`: as contas (formato, tamanho da folha, velocidade, que imagem do vídeo vai em cada frame).
 - As imagens abrem-se noutro fio (`photo::Opener`): a GPU prepara as dos frames à volta (`Renderer::ahead`), volta a desenhar quando
   chegam (`wants`), e as miniaturas usam uma reduzida. Nunca abrir uma imagem no fio principal (`dpaint::Known`). Ainda o faz: o balde
   num desenho com imagem, o laço num PNG, e a capa ao sair.
 - O painel é pequeno por pedido do dono; durante a importação só se vê o cartão do progresso e a folha não muda de frame.
-- Falta: vídeo (AMediaExtractor/AMediaCodec), numa camada própria que lê o ficheiro guardado na pasta do projeto; projeto novo a partir do vídeo.
 
 ## Estado em 27/12/2026
 

@@ -1,12 +1,9 @@
-// O que fazer com uma imagem, uma sequência ou um vídeo que se importa: que formato tem, quantos frames dá, que imagem do vídeo se vê em
+// O que fazer com uma imagem ou um vídeo que se importa: que formato tem, quantos frames dá, que imagem do vídeo se vê em
 // cada frame e onde fica na folha. Só contas; quem lê os ficheiros é outro.
 #pragma once
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdint>
-#include <map>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -84,47 +81,6 @@ inline Spot spotFor(int w, int h, int sheetW, int sheetH, bool fill = false) {
     s.x = (sheetW - w * s.scale) * 0.5f;
     s.y = (sheetH - h * s.scale) * 0.5f;
     return s;
-}
-
-/** Ficheiros numerados do mesmo nome ("cena_001.png", "cena_002.png"). [frames]: que ficheiro se vê em cada frame. */
-struct Sequence { std::string name; std::vector<int> files, frames; int missing = 0; };
-
-/** Junta em sequências o que se escolheu. Um número que falta segura a imagem anterior; um salto grande não é falha, é outra numeração. */
-inline std::vector<Sequence> sequences(const std::vector<std::string>& names) {
-    std::map<std::pair<std::string, std::string>, std::vector<std::pair<int64_t, int>>> groups;
-    std::vector<std::pair<std::string, std::string>> order;
-    for (size_t i = 0; i < names.size(); ++i) {
-        const std::string& n = names[i];
-        const size_t dot = n.rfind('.');
-        const size_t end = dot == std::string::npos || dot == 0 ? n.size() : dot;
-        size_t from = end;
-        while (from > 0 && end - from < 15 && std::isdigit(static_cast<unsigned char>(n[from - 1]))) --from;
-        std::string ext = n.substr(end);
-        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        // sem número no fim, cada ficheiro é o seu
-        const std::pair<std::string, std::string> key = from == end ? std::make_pair("\1" + n, ext) : std::make_pair(n.substr(0, from), ext);
-        if (!groups.count(key)) order.push_back(key);
-        groups[key].push_back({from == end ? 0 : std::stoll(n.substr(from, end - from)), static_cast<int>(i)});
-    }
-    std::vector<Sequence> out;
-    for (const auto& key : order) {
-        auto& g = groups[key];
-        std::stable_sort(g.begin(), g.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        Sequence s;
-        s.name = key.first[0] == '\1' ? key.first.substr(1, key.first.size() - 1 - key.second.size()) : key.first;
-        while (!s.name.empty() && std::string(" _-.(").find(s.name.back()) != std::string::npos) s.name.pop_back();
-        const int64_t span = g.back().first - g.front().first + 1;
-        const bool holes = span <= static_cast<int64_t>(g.size()) * 2;  // com mais buracos do que imagens não é uma sequência com falhas
-        for (size_t i = 0; i < g.size(); ++i) {
-            const int64_t skipped = i && holes ? std::max<int64_t>(0, g[i].first - g[i - 1].first - 1) : 0;
-            for (int64_t k = 0; k < skipped; ++k) s.frames.push_back(g[i - 1].second);
-            s.missing += static_cast<int>(skipped);
-            s.files.push_back(g[i].second);
-            s.frames.push_back(g[i].second);
-        }
-        out.push_back(std::move(s));
-    }
-    return out;
 }
 
 }  // namespace studio::intake

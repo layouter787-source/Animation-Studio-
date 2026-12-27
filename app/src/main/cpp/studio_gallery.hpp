@@ -1,9 +1,11 @@
-// As imagens do telemóvel. Uma NativeActivity não recebe a resposta do seletor do Android, por isso a galeria é nossa: lê-se a lista
+// As imagens e os vídeos do telemóvel. Uma NativeActivity não recebe a resposta do seletor do Android, por isso a galeria é nossa: lê-se a lista
 // (MediaStore) por JNI, com a autorização da pessoa. Tudo num fio à parte; só o pedido de autorização corre no fio da interface.
 // Também abre os formatos que não são PNG (JPEG, WebP, HEIC), com o descodificador do telemóvel.
 #pragma once
 #include <android/bitmap.h>
 #include <android/native_activity.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -12,14 +14,18 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "studio_java.hpp"
 #include "studio_media.hpp"
+#include "studio_video.hpp"
 
 namespace studio::gallery {
 
@@ -82,6 +88,143 @@ inline bool decode(const uint8_t* data, size_t n, png::Image* img) {
     return ok;
 }
 
+/** Um ficheiro de outra app, aberto para ler; -1 = não deixam. */
+inline int descriptor(java::Java& j, jobject activity, jobject uri) {
+    jobject r = j.get(activity, "getContentResolver", "()Landroid/content/ContentResolver;");
+    jobject opened = uri ? j.get(r, "openFileDescriptor", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;", uri, j.e->NewStringUTF("r")) : nullptr;
+    const int fd = opened ? j.num(opened, "detachFd", "()I") : -1;
+    return j.ok ? fd : -1;
+}
+
+/**
+ * O que outras apps mandam para esta ("Partilhar" ou "Abrir com"). Quem recebe é uma janela só para isso (Receber, no manifesto): copia o
+ * ficheiro, chama a app e fecha-se. A app nunca corre em duas janelas, que mexeriam no mesmo projeto.
+ */
+struct Parcel { std::string path, name; };
+class Inbox {
+public:
+    static Inbox& get() { static Inbox b; return b; }
+    void put(Parcel p) { std::lock_guard<std::mutex> g(m_); all_.push_back(std::move(p)); }
+    bool take(Parcel* p) {
+        std::lock_guard<std::mutex> g(m_);
+        if (all_.empty()) return false;
+        *p = std::move(all_.front());
+        all_.pop_front();
+        return true;
+    }
+private:
+    std::mutex m_;
+    std::deque<Parcel> all_;
+};
+/** Abre o que chegou: um ZIP, ou então um vídeo. */
+inline std::shared_ptr<media::Reel> open(const Parcel& p) {
+    uint8_t head[4] = {0, 0, 0, 0};
+    const int fd = ::open(p.path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return nullptr;
+    const bool zip = ::read(fd, head, 4) == 4 && head[0] == 'P' && head[1] == 'K';
+    std::shared_ptr<media::Reel> r;
+    if (zip) { close(fd); r = media::ZipReel::open(p.path, p.name); }
+    else r = video::Reel::open(fd, p.name);
+    if (!zip || !r) std::remove(p.path.c_str());  // o vídeo continua aberto; o ZIP apaga-se quando acabar
+    return r;
+}
+
+/** Copia o que veio no pedido que abriu esta janela e chama a app. */
+class Receiver {
+public:
+    /** Esta janela é a de receber? */
+    static bool is(ANativeActivity* a) {
+        java::machine() = a->vm;
+        JNIEnv* e = java::here();
+        java::Frame frame(e, 16);
+        if (!frame.ok) return false;
+        java::Java j{e};
+        jobject intent = j.get(a->clazz, "getIntent", "()Landroid/content/Intent;");
+        const std::string what = text(j, static_cast<jstring>(intent ? j.get(intent, "getAction", "()Ljava/lang/String;") : nullptr));
+        return what == "android.intent.action.VIEW" || what == "android.intent.action.SEND";
+    }
+    /** Corre num fio à parte: um ficheiro grande leva tempo a copiar. */
+    static void work(ANativeActivity* a) {
+        JNIEnv* e = java::here();
+        java::Frame frame(e, 48);
+        if (!frame.ok) return;
+        java::Java j{e};
+        jobject intent = j.get(a->clazz, "getIntent", "()Landroid/content/Intent;");
+        jobject uri = intent ? j.get(intent, "getData", "()Landroid/net/Uri;") : nullptr;
+        if (!uri && j.ok) uri = j.get(intent, "getParcelableExtra", "(Ljava/lang/String;)Landroid/os/Parcelable;", e->NewStringUTF("android.intent.extra.STREAM"));
+        const int in = uri ? descriptor(j, a->clazz, uri) : -1;
+        if (in >= 0) {
+            Parcel p;
+            const std::string folder = std::string(a->internalDataPath) + "/recebidos";
+            mkdir(folder.c_str(), 0700);
+            timespec t{};
+            clock_gettime(CLOCK_REALTIME, &t);
+            p.path = folder + "/" + std::to_string(static_cast<long long>(t.tv_sec)) + "-" + std::to_string(t.tv_nsec);
+            p.name = nameOf(j, a->clazz, uri);
+            if (copy(in, p.path)) Inbox::get().put(std::move(p)); else std::remove(p.path.c_str());
+            close(in);
+        }
+        j.ok = true;
+        jobject package = j.get(a->clazz, "getPackageName", "()Ljava/lang/String;");
+        jobject manager = j.get(a->clazz, "getPackageManager", "()Landroid/content/pm/PackageManager;");
+        jobject app = j.get(manager, "getLaunchIntentForPackage", "(Ljava/lang/String;)Landroid/content/Intent;", package);
+        if (app) j.run(a->clazz, "startActivity", "(Landroid/content/Intent;)V", app);  // traz para a frente a que já estiver aberta
+        ANativeActivity_finish(a);
+    }
+    /** Ao abrir a app: o que ficou de uma vez que não acabou. */
+    static void tidy(const std::string& root, const std::vector<std::string>& keep) {
+        const std::string folder = root + "/recebidos";
+        DIR* d = opendir(folder.c_str());
+        if (!d) return;
+        while (const dirent* f = readdir(d)) {
+            const std::string path = folder + "/" + f->d_name;
+            struct stat st{};
+            timespec t{};
+            clock_gettime(CLOCK_REALTIME, &t);
+            if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && t.tv_sec - st.st_mtime > 86400 && std::find(keep.begin(), keep.end(), path) == keep.end()) std::remove(path.c_str());
+        }
+        closedir(d);
+    }
+
+private:
+    static std::string text(java::Java& j, jstring v) {
+        std::string s;
+        if (!v || !j.ok) return s;
+        if (const char* p = j.e->GetStringUTFChars(v, nullptr)) { s = p; j.e->ReleaseStringUTFChars(v, p); }
+        return s;
+    }
+    static bool copy(int in, const std::string& path) {
+        const int out = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (out < 0) return false;
+        std::vector<uint8_t> part(1 << 18);
+        ssize_t n;
+        bool ok = true;
+        while (ok && (n = ::read(in, part.data(), part.size())) != 0) {
+            if (n < 0) { ok = false; break; }
+            for (ssize_t at = 0; ok && at < n;) { const ssize_t w = ::write(out, part.data() + at, static_cast<size_t>(n - at)); if (w <= 0) ok = false; else at += w; }
+        }
+        return close(out) == 0 && ok;
+    }
+    /** O nome que a pessoa conhece, sem a extensão. */
+    static std::string nameOf(java::Java& j, jobject activity, jobject uri) {
+        std::string s;
+        jobject r = j.get(activity, "getContentResolver", "()Landroid/content/ContentResolver;");
+        jclass string = j.cls("java/lang/String");
+        jobjectArray columns = string ? j.e->NewObjectArray(1, string, j.e->NewStringUTF("_display_name")) : nullptr;
+        jobject c = j.get(r, "query", "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+                          uri, columns, static_cast<jobject>(nullptr), static_cast<jobject>(nullptr), static_cast<jobject>(nullptr));
+        if (c) {
+            if (j.yes(c, "moveToFirst", "()Z")) s = text(j, static_cast<jstring>(j.get(c, "getString", "(I)Ljava/lang/String;", 0)));
+            j.ok = true;
+            j.run(c, "close", "()V");
+        }
+        j.ok = true;
+        const size_t dot = s.rfind('.');
+        if (dot != std::string::npos && dot > 0) s.resize(dot);
+        return s.empty() ? "Importado" : s;
+    }
+};
+
 class Gallery : public media::Source {
 public:
     ~Gallery() override { stop(); }
@@ -110,8 +253,18 @@ public:
         java::Frame frame(e, 8);
         if (!frame.ok) return false;
         java::Java j{e};
-        const int r = j.num(activity_->clazz, "checkSelfPermission", "(Ljava/lang/String;)I", e->NewStringUTF(permission()));
-        return allowed_ = j.ok && r == 0;
+        bool all = true;
+        for (const char* p : permissions()) all = all && j.num(activity_->clazz, "checkSelfPermission", "(Ljava/lang/String;)I", e->NewStringUTF(p)) == 0;
+        return allowed_ = j.ok && all;
+    }
+    void browse() override { browse_ = true; ask(); }
+    std::shared_ptr<media::Reel> video(const media::Entry& one) override {
+        JNIEnv* e = java::here();
+        java::Frame frame(e, 16);
+        if (!frame.ok) return nullptr;
+        java::Java j{e};
+        const size_t dot = one.name.rfind('.');
+        return video::Reel::open(descriptor(j, activity_->clazz, uri(j, one.id, true)), dot == std::string::npos ? one.name : one.name.substr(0, dot));
     }
     void ask() override { if (fd_ >= 0) { const uint64_t one = 1; (void)!write(fd_, &one, sizeof one); } }
     void refresh() override { { std::lock_guard<std::mutex> g(m_); stale_ = true; } wake_.notify_all(); }
@@ -130,10 +283,8 @@ public:
         java::Frame frame(e, 16);
         if (!frame.ok) return false;
         java::Java j{e};
-        jobject r = resolver(j), u = uri(j, id);
-        jobject opened = j.get(r, "openFileDescriptor", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;", u, e->NewStringUTF("r"));
-        const int fd = opened ? j.num(opened, "detachFd", "()I") : -1;
-        if (!j.ok || fd < 0) return false;
+        const int fd = descriptor(j, activity_->clazz, uri(j, id));
+        if (fd < 0) return false;
         file->clear();
         struct stat st{};
         if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size <= kMost) file->reserve(static_cast<size_t>(st.st_size));
@@ -151,7 +302,10 @@ private:
 
     static int64_t now() { timespec t{}; clock_gettime(CLOCK_MONOTONIC, &t); return int64_t{t.tv_sec} * 1000 + t.tv_nsec / 1000000; }
     int sdk() const { return activity_->sdkVersion; }
-    const char* permission() const { return sdk() >= 33 ? "android.permission.READ_MEDIA_IMAGES" : "android.permission.READ_EXTERNAL_STORAGE"; }
+    std::vector<const char*> permissions() const {
+        if (sdk() >= 33) return {"android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO"};
+        return {"android.permission.READ_EXTERNAL_STORAGE"};
+    }
     jobject resolver(java::Java& j) { return j.get(activity_->clazz, "getContentResolver", "()Landroid/content/ContentResolver;"); }
     static jobject parse(java::Java& j, const std::string& text) {
         jclass c = j.cls("android/net/Uri");
@@ -161,7 +315,7 @@ private:
         jobject u = j.e->CallStaticObjectMethod(c, m, j.e->NewStringUTF(text.c_str()));
         return j.good() ? u : nullptr;
     }
-    static jobject uri(java::Java& j, int64_t id) { return parse(j, "content://media/external/images/media/" + std::to_string(id)); }
+    static jobject uri(java::Java& j, int64_t id, bool film = false) { return parse(j, std::string("content://media/external/") + (film ? "video" : "images") + "/media/" + std::to_string(id)); }
 
     // ---------- fio da interface ----------
 
@@ -177,8 +331,9 @@ private:
         java::Frame frame(e, 24);
         if (!frame.ok) return;
         java::Java j{e};
-        jstring name = e->NewStringUTF(permission());
-        const bool again = j.yes(activity_->clazz, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", name);
+        if (browse_.exchange(false)) { files(j); return; }
+        bool again = false;
+        for (const char* p : permissions()) again = again || j.yes(activity_->clazz, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", e->NewStringUTF(p));
         if (asked_ && !again) {
             jstring package = static_cast<jstring>(j.get(activity_->clazz, "getPackageName", "()Ljava/lang/String;"));
             if (!package) return;
@@ -191,8 +346,16 @@ private:
         }
         asked_ = true;
         jclass text = j.cls("java/lang/String");
-        jobjectArray names = text ? e->NewObjectArray(1, text, name) : nullptr;
+        const std::vector<const char*> all = permissions();
+        jobjectArray names = text ? e->NewObjectArray(static_cast<jsize>(all.size()), text, nullptr) : nullptr;
+        for (size_t i = 0; names && i < all.size(); ++i) e->SetObjectArrayElement(names, static_cast<jsize>(i), e->NewStringUTF(all[i]));
         if (j.good() && names) j.run(activity_->clazz, "requestPermissions", "([Ljava/lang/String;I)V", names, 1);
+    }
+
+    /** Os ficheiros transferidos, na app de ficheiros do telemóvel. */
+    void files(java::Java& j) {
+        jobject intent = j.make(j.cls("android/content/Intent"), "(Ljava/lang/String;)V", j.e->NewStringUTF("android.intent.action.VIEW_DOWNLOADS"));
+        if (intent) j.run(activity_->clazz, "startActivity", "(Landroid/content/Intent;)V", intent);
     }
 
     // ---------- fio da galeria ----------
@@ -204,17 +367,23 @@ private:
                 stale_ = false;
                 g.unlock();
                 auto l = std::make_shared<std::vector<media::Entry>>();
-                const bool ok = query(l.get());
+                const bool ok = query(false, l.get());
+                if (std::vector<media::Entry> films; query(true, &films)) l->insert(l->end(), films.begin(), films.end());
+                std::stable_sort(l->begin(), l->end(), [](const media::Entry& a, const media::Entry& b) { return a.date > b.date; });
+                std::set<int64_t> films;
+                for (const media::Entry& e : *l) if (e.ms >= 0) films.insert(e.id);
                 g.lock();
+                films_.swap(films);
                 if (ok || !list_) { list_ = l; news_ = true; }
             } else if (!wanted_.empty()) {
                 // o último a ser pedido é o que se está a ver; o que ficou muito para trás volta a pedir-se se for preciso
                 const int64_t id = wanted_.back();
                 wanted_.pop_back();
                 while (wanted_.size() > kWanted) { thumbs_[wanted_.front()].asked = false; wanted_.erase(wanted_.begin()); }
+                const bool film = films_.count(id) != 0;
                 g.unlock();
                 auto t = std::make_shared<media::Thumb>();
-                make(id, t.get());
+                make(id, film, t.get());
                 g.lock();
                 Kept& k = thumbs_[id];
                 k.thumb = t; k.done = true; k.asked = false;
@@ -233,18 +402,19 @@ private:
             thumbs_.erase(old);
         }
     }
-    bool query(std::vector<media::Entry>* out) {
+    bool query(bool video, std::vector<media::Entry>* out) {
         JNIEnv* e = java::here();
         java::Frame frame(e, 32);
         if (!frame.ok) return false;
         java::Java j{e};
-        jobject r = resolver(j), u = parse(j, "content://media/external/images/media");
+        jobject r = resolver(j), u = parse(j, video ? "content://media/external/video/media" : "content://media/external/images/media");
         jclass text = j.cls("java/lang/String");
         if (!j.ok) return false;
-        static constexpr const char* kColumns[3] = {"_id", "_display_name", "bucket_id"};
-        jobjectArray columns = e->NewObjectArray(3, text, nullptr);
+        const char* const names[4] = {"_id", "_display_name", "date_added", "duration"};
+        const int count = video ? 4 : 3;
+        jobjectArray columns = e->NewObjectArray(count, text, nullptr);
         if (!j.good()) return false;
-        for (int i = 0; i < 3; ++i) e->SetObjectArrayElement(columns, i, e->NewStringUTF(kColumns[i]));
+        for (int i = 0; i < count; ++i) e->SetObjectArrayElement(columns, i, e->NewStringUTF(names[i]));
         jobject c = j.get(r, "query", "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
                           u, columns, static_cast<jobject>(nullptr), static_cast<jobject>(nullptr), e->NewStringUTF("date_added DESC, _id DESC"));
         if (!c) return false;
@@ -264,7 +434,8 @@ private:
             one.id = e->CallLongMethod(c, number, 0);
             if (!j.good()) break;
             one.name = string(1);
-            one.folder = string(2);
+            one.date = e->CallLongMethod(c, number, 2);
+            if (j.good() && video) { one.ms = std::max<int64_t>(0, e->CallLongMethod(c, number, 3)); j.good(); }
             if (j.ok) out->push_back(std::move(one));
         }
         const bool ok = j.ok;
@@ -272,7 +443,7 @@ private:
         j.run(c, "close", "()V");
         return ok;
     }
-    void make(int64_t id, media::Thumb* out) {
+    void make(int64_t id, bool film, media::Thumb* out) {
         JNIEnv* e = java::here();
         java::Frame frame(e, 16);
         if (!frame.ok) return;
@@ -280,9 +451,9 @@ private:
         jobject r = resolver(j), bitmap = nullptr;
         if (sdk() >= 29) {
             jobject size = j.make(j.cls("android/util/Size"), "(II)V", kThumb * 2, kThumb * 2);
-            jobject u = uri(j, id);
+            jobject u = uri(j, id, film);
             bitmap = j.get(r, "loadThumbnail", "(Landroid/net/Uri;Landroid/util/Size;Landroid/os/CancellationSignal;)Landroid/graphics/Bitmap;", u, size, static_cast<jobject>(nullptr));
-        } else if (jclass c = j.cls("android/provider/MediaStore$Images$Thumbnails")) {
+        } else if (jclass c = j.cls(film ? "android/provider/MediaStore$Video$Thumbnails" : "android/provider/MediaStore$Images$Thumbnails")) {
             jmethodID m = e->GetStaticMethodID(c, "getThumbnail", "(Landroid/content/ContentResolver;JILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;");
             if (j.good()) { bitmap = e->CallStaticObjectMethod(c, m, r, static_cast<jlong>(id), 1, static_cast<jobject>(nullptr)); if (!j.good()) bitmap = nullptr; }
         }
@@ -304,6 +475,7 @@ private:
 
     ANativeActivity* activity_ = nullptr;
     int fd_ = -1;
+    std::atomic<bool> browse_{false};
     bool allowed_ = false, asked_ = false;
     int64_t checked_ = 0;
     std::thread worker_;
@@ -311,6 +483,7 @@ private:
     std::condition_variable wake_;
     bool quit_ = false, stale_ = false, news_ = false;
     media::List list_;
+    std::set<int64_t> films_;  // quais são vídeos
     std::map<int64_t, Kept> thumbs_;
     std::vector<int64_t> wanted_;
     uint64_t clock_ = 0;

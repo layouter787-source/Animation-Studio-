@@ -520,7 +520,7 @@ int main(int argc, char** argv) {
         const uint64_t before = photo::opener().arrivals();
         app::Session m;
         open(m, true);
-        CHECK(m.beginImages());
+        m.beginImages();
         for (int k = 0; k < 4; ++k) { file[11 + 200 * 4] = static_cast<uint8_t>(k); CHECK(m.addImage(file, 640, 400, 1)); }
         m.endImages();
         const int first = m.frame();

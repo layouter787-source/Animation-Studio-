@@ -1,11 +1,14 @@
-// As imagens do telemóvel, vistas pela app: o que há, as amostras e o ficheiro de cada uma. Quem as vai buscar é uma [Source] (no Android,
+// As imagens e os vídeos do telemóvel, vistos pela app: o que há, as amostras e o ficheiro de cada um; e o que se importa inteiro (vídeo, ZIP). Quem as vai buscar é uma [Source] (no Android,
 // studio_gallery.hpp); aqui está o que a interface usa e o fio que lê o que se escolheu, sem nunca parar o ecrã.
 #pragma once
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
+#include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -14,10 +17,12 @@
 
 #include "studio_intake.hpp"
 #include "studio_photo.hpp"
+#include "studio_zip.hpp"
 
 namespace studio::media {
 
-struct Entry { int64_t id = 0; std::string name, folder; };
+/** [ms]: quanto dura um vídeo; -1 = é uma imagem. */
+struct Entry { int64_t id = 0; std::string name; int64_t date = 0, ms = -1; };
 struct Thumb { int w = 0, h = 0; std::vector<uint8_t> rgba; };
 using List = std::shared_ptr<const std::vector<Entry>>;
 
@@ -27,6 +32,8 @@ public:
     /** Pode ver as imagens? Se não, [ask] mostra o pedido do Android. */
     virtual bool allowed() = 0;
     virtual void ask() = 0;
+    /** Mostra os ficheiros do telemóvel (para partilhar um ZIP com a app). */
+    virtual void browse() = 0;
     /** Volta a ler a lista, noutro fio. */
     virtual void refresh() = 0;
     /** A última lista lida, da mais nova para a mais velha; nula enquanto não há. */
@@ -37,30 +44,42 @@ public:
     virtual bool news() = 0;
     /** O ficheiro, tal como é. Espera por ele: chama-se noutro fio. */
     virtual bool read(int64_t id, std::vector<uint8_t>* file) = 0;
+    /** Abre um vídeo para se lerem as imagens dele; nulo se não se consegue. Também espera. */
+    virtual std::shared_ptr<class Reel> video(const Entry& e) = 0;
 };
 
 /** Uma imagem pronta a pôr na folha. [hold]: quantos frames dura. */
-struct Loaded { std::vector<uint8_t> file; png::Image img; int w = 0, h = 0, hold = 1; bool ok = false; };
+struct Loaded {
+    std::vector<uint8_t> file;
+    png::Image img;
+    int w = 0, h = 0, hold = 1;
+    bool ok = false;
+    /** O [file] já cá está: abre-o. */
+    bool open() {
+        if (!photo::open(file.data(), file.size(), &img)) return false;
+        w = img.w; h = img.h;
+        return true;
+    }
+};
 
 /** Lê o que se escolheu, por ordem. Tem no máximo [kAhead] prontas à espera: uma sequência grande não enche a memória. */
 class Loader {
 public:
     static constexpr size_t kAhead = 3;
     struct Want { int64_t id = 0; int hold = 1; };
+    /** Lê uma; corre no fio do Loader, sempre pela ordem pedida. */
+    using Make = std::function<bool(int64_t id, Loaded* out)>;
     ~Loader() { stop(); }
-    void start(Source& from, std::vector<Want> what) {
+    void start(Make make, std::vector<Want> what) {
         stop();
         quit_ = false;
         total_ = what.size();
         taken_ = 0;
-        thread_ = std::thread([this, &from, what = std::move(what)] {
+        thread_ = std::thread([this, make = std::move(make), what = std::move(what)] {
             for (const Want& w : what) {
                 Loaded l;
                 l.hold = w.hold;
-                png::Image img;
-                l.ok = !quit_ && from.read(w.id, &l.file) && photo::open(l.file.data(), l.file.size(), &img);
-                l.w = img.w; l.h = img.h;
-                l.img = std::move(img);
+                l.ok = !quit_ && make(w.id, &l);
                 if (!l.ok) std::vector<uint8_t>().swap(l.file);
                 std::unique_lock<std::mutex> g(m_);
                 room_.wait(g, [&] { return quit_ || ready_.size() < kAhead; });
@@ -99,23 +118,80 @@ private:
     size_t total_ = 0, taken_ = 0;
 };
 
-/** A sequência numerada a que pertence a imagem [id] (pelo menos três), ou nada. Cada uma com os frames que dura: um número que falta segura a anterior. */
-inline std::vector<Loader::Want> sequenceOf(const std::vector<Entry>& all, int64_t id) {
-    std::string folder;
-    for (const Entry& e : all) if (e.id == id) folder = e.folder;
-    std::vector<std::string> names;
-    std::vector<int64_t> ids;
-    for (const Entry& e : all) if (e.folder == folder) { names.push_back(e.name); ids.push_back(e.id); }
-    for (const intake::Sequence& s : intake::sequences(names)) {
-        if (s.files.size() < 3 || std::none_of(s.files.begin(), s.files.end(), [&](int f) { return ids[static_cast<size_t>(f)] == id; })) continue;
+/** Uma sequência que se importa inteira: um vídeo, ou as imagens de um ZIP. */
+class Reel {
+public:
+    virtual ~Reel() = default;
+    std::string name;
+    int w = 0, h = 0;
+    std::vector<int64_t> times;  // vídeo: o instante de cada imagem (us, por ordem)
+    size_t count = 0;            // ZIP: quantas imagens
+    /** Lê a imagem [i]; pedem-se por ordem, saltando algumas. */
+    virtual bool load(size_t i, Loaded* out) = 0;
+
+    bool video() const { return !times.empty(); }
+    /** A velocidade de um projeto feito só para isto. */
+    int fps() const { return video() ? intake::fpsFor(times) : 12; }
+    /** As imagens que se veem a [rate] frames por segundo, e quantos frames dura cada uma. */
+    std::vector<Loader::Want> plan(int rate) const {
         std::vector<Loader::Want> out;
-        for (const int f : s.frames) {
-            const int64_t at = ids[static_cast<size_t>(f)];
-            if (!out.empty() && out.back().id == at) ++out.back().hold; else out.push_back({at, 1});
-        }
+        if (!video()) { for (size_t i = 0; i < count; ++i) out.push_back({static_cast<int64_t>(i), 1}); return out; }
+        for (const int i : intake::framesOf(times, rate)) if (!out.empty() && out.back().id == i) ++out.back().hold; else out.push_back({i, 1});
         return out;
     }
-    return {};
-}
+};
+
+/** As imagens de um ZIP, uma por frame, pela ordem dos nomes. O ficheiro é uma cópia nossa: apaga-se no fim. */
+class ZipReel : public Reel {
+public:
+    ~ZipReel() override { std::remove(path_.c_str()); }
+    static std::shared_ptr<Reel> open(const std::string& path, const std::string& name) {
+        auto r = std::make_shared<ZipReel>();
+        r->path_ = path;
+        r->name = name;
+        if (!r->zip_.open(path)) return nullptr;
+        for (const zip::Entry& e : r->zip_.list()) if (picture(e.name)) r->all_.push_back(e);
+        std::sort(r->all_.begin(), r->all_.end(), [](const zip::Entry& a, const zip::Entry& b) { return zip::before(a.name, b.name); });
+        r->count = r->all_.size();
+        // o tamanho é o da primeira que se consegue abrir
+        for (size_t i = 0; i < std::min<size_t>(r->count, 3) && r->w < 1; ++i) {
+            Loaded l;
+            if (r->load(i, &l)) { r->w = l.w; r->h = l.h; }
+        }
+        return r->w > 0 ? r : nullptr;
+    }
+    bool load(size_t i, Loaded* out) override { return i < all_.size() && zip_.read(all_[i], &out->file) && out->open(); }
+
+private:
+    static bool picture(const std::string& name) {
+        const size_t slash = name.rfind('/'), dot = name.rfind('.');
+        const std::string own = slash == std::string::npos ? name : name.substr(slash + 1);
+        if (own.empty() || own[0] == '.' || name.compare(0, 8, "__MACOSX") == 0 || dot == std::string::npos) return false;  // o lixo que o Mac junta
+        std::string ext = name.substr(dot + 1);
+        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (const char* k : {"png", "jpg", "jpeg", "webp", "heic", "heif", "bmp"}) if (ext == k) return true;
+        return false;
+    }
+    std::string path_;
+    zip::Archive zip_;
+    std::vector<zip::Entry> all_;
+};
+
+/** Abre um [Reel] noutro fio: um vídeo comprido leva tempo a percorrer. */
+class Finder {
+public:
+    using Open = std::function<std::shared_ptr<Reel>()>;
+    void start(Open open) { job_ = std::async(std::launch::async, std::move(open)); }
+    bool busy() const { return job_.valid(); }
+    /** Acabou? [out] fica nulo se não se conseguiu abrir. */
+    bool take(std::shared_ptr<Reel>* out) {
+        if (!job_.valid() || job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        *out = job_.get();
+        return true;
+    }
+
+private:
+    std::future<std::shared_ptr<Reel>> job_;
+};
 
 }  // namespace studio::media

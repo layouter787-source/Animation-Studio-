@@ -15,6 +15,7 @@
 
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include "studio_pstore.hpp"
@@ -64,6 +65,11 @@ public:
     std::string file(const std::string& id) const { return folder(id) + "/projeto.studio"; }
     std::string cover(const std::string& id, bool deleted = false) const { return (deleted ? bin(id) : folder(id)) + "/capa.img"; }
 
+    /** Quantos bytes livres há no disco (-1 = não se sabe). */
+    int64_t room() const {
+        struct statvfs s{};
+        return statvfs(root_.c_str(), &s) == 0 ? static_cast<int64_t>(s.f_bavail) * static_cast<int64_t>(s.f_frsize) : -1;
+    }
     /** Os projetos, do que se mexeu há menos tempo para o mais antigo. */
     std::vector<Card> list() const { return read(root_ + "/projetos", false); }
     /** Os apagados, do último para o primeiro. */

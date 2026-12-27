@@ -15,21 +15,26 @@ static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 #include "font_cases.hpp"
 
-/** Um telemóvel a fingir: 40 imagens soltas e uma sequência de 5, em que falta o número 3. */
+/** Um vídeo a fingir: 3 segundos a 30 por segundo. */
+struct Clip : media::Reel {
+    Clip() { name = "Praia"; w = 64; h = 48; for (int i = 0; i < 90; ++i) times.push_back(i * 100000 / 3); }
+    bool load(size_t i, media::Loaded* o) override { if (i == 45) return false; o->file = {'C', 'R', 'U', static_cast<uint8_t>(i)}; return o->open(); }
+};
+/** Um telemóvel a fingir: um vídeo e 40 imagens. */
 struct Phone : media::Source {
-    bool ok = false, asked = false;
+    bool ok = false, asked = false, browsed = false;
     std::shared_ptr<std::vector<media::Entry>> all = std::make_shared<std::vector<media::Entry>>();
     std::shared_ptr<media::Thumb> look = std::make_shared<media::Thumb>();
     std::vector<uint8_t> file;
     int64_t broken = -1;
     Phone() {
-        for (int i = 0; i < 40; ++i) all->push_back({100 + i, "foto" + std::string(1, static_cast<char>('a' + i % 26)) + (i > 25 ? "x" : "") + ".jpg", "camara"});
-        for (const int n : {6, 5, 4, 2, 1}) all->insert(all->begin() + 2, {n, "cena_00" + std::to_string(n) + ".png", "cenas"});
+        for (int i = 0; i < 40; ++i) all->push_back({100 + i, "foto.jpg", 0, -1});
+        all->insert(all->begin() + 4, {7, "praia.mp4", 0, 65000});
         look->w = 40; look->h = 30; look->rgba.assign(40 * 30 * 4, 180);
         for (int i = 0; i < 40 * 30; ++i) look->rgba[static_cast<size_t>(i) * 4] = static_cast<uint8_t>(i % 40 * 6);
         file = {'C', 'R', 'U'};
         photo::others() = [](const uint8_t* d, size_t n, png::Image* img) {
-            if (n != 3 || d[0] != 'C') return false;
+            if (n < 3 || d[0] != 'C') return false;
             img->w = 64; img->h = 48;
             img->rgba.assign(64 * 48 * 4, 255);
             return true;
@@ -38,6 +43,8 @@ struct Phone : media::Source {
     bool allowed() override { return ok; }
     void ask() override { asked = true; }
     void refresh() override {}
+    void browse() override { browsed = true; }
+    std::shared_ptr<media::Reel> video(const media::Entry& e) override { return e.id == 7 ? std::make_shared<Clip>() : nullptr; }
     media::List list() override { return ok ? all : nullptr; }
     std::shared_ptr<const media::Thumb> thumb(int64_t) override { return look; }
     bool news() override { return false; }
@@ -714,34 +721,52 @@ int main(int argc, char** argv) {
         S.unpick();
         CHECK(S.undo() && here() == before);
         S.unpick();
-        // a sequência inteira a partir de uma delas: o número que falta segura a anterior, e desfaz-se de uma vez
+        // um vídeo: diz o que é, e vai para uma camada só dele por baixo da atual, a durar o mesmo que durava
         while (S.addLayer() && S.layerCount() < 3) {}
         const size_t l = static_cast<size_t>(S.layer());
+        const int64_t mine = S.project()->doc.layers[l].id;
         const std::vector<int64_t> was = S.project()->doc.layers[l].frames;
+        const int layers = S.layerCount(), at = S.frame();
         tap(U, S, Btn::Reference);
-        CHECK(tap(U, S, Btn::Photo, -1, 4) && U.boxOf(S, Btn::PhotoAll).w > 0);
         shot("escolher");
-        CHECK(tap(U, S, Btn::PhotoAll) && U.boxOf(S, Btn::PhotoAll).w == 0);
-        shot("sequencia");
-        const int at = S.frame();
-        tap(U, S, Btn::PhotoDone);
+        CHECK(tap(U, S, Btn::ZipHelp) && U.popup() == ui::Popup::Zip);
+        shot("zip");
+        CHECK(tap(U, S, Btn::ZipFiles) && phone.browsed);
+        U.back(S);
+        tap(U, S, Btn::Reference);
+        CHECK(tap(U, S, Btn::Photo, -1, 4) && U.popup() == ui::Popup::Film && U.seeking() && U.boxOf(S, Btn::FilmLayer).w == 0);
+        U.offer(U.takeSeek()(), t);
+        shot("video");
+        CHECK(tap(U, S, Btn::FilmLayer) && U.waitingImport());
         shot("a_importar");
-        for (int i = 0; i < 40; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); if (U.popup() == ui::Popup::Photos) { U.tick(S, t += 16); CHECK(S.frame() == at); } if (i == 1) break; }
-        CHECK(U.touch(S, app::Down, 1, 800, 700, t) && U.popup() == ui::Popup::Photos);  // a meio, a folha não se toca
+        CHECK(U.touch(S, app::Down, 1, 800, 700, t));  // a folha não se toca
         U.touch(S, app::Up, 1, 800, 700, t + 20);
+        const uint64_t revision = S.revision();
+        for (int i = 0; i < 20; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); U.tick(S, t += 1); if (i == 2) CHECK(S.layerCount() == layers && S.revision() == revision); }  // nada aparece até ao fim
         finish();
-        const std::vector<int64_t> f = S.project()->doc.layers[l].frames;
-        CHECK(S.frame() == at && f.size() >= static_cast<size_t>(at) + 6);
-        if (f.size() >= static_cast<size_t>(at) + 6) {
-            const int64_t* d = &f[static_cast<size_t>(at)];
-            CHECK(d[0] != d[1] && d[1] == d[2] && d[2] != d[3] && d[3] != d[4] && d[4] != d[5]);
-            for (const int i : {0, 1, 3, 4, 5}) CHECK(S.project()->doc.drawings.at(d[i]).strokes.size() == 1);
-        }
-        CHECK(S.undo() && S.project()->doc.layers[l].frames == was);
+        CHECK(U.popup() == ui::Popup::None && S.layerCount() == layers + 1 && S.frame() == at && S.project()->doc.layers[l + 1].id == mine && S.layer() == static_cast<int>(l) + 1);
+        const pdoc::Layer film = S.project()->doc.layers[l];
+        const size_t frames12 = static_cast<size_t>(3 * S.fps());
+        CHECK(film.name == "Praia" && film.frames.size() == static_cast<size_t>(at) + frames12 && film.drawingAt(at + static_cast<int64_t>(frames12)) < 0);
+        for (size_t i = 0; i < film.frames.size(); ++i) CHECK(i < static_cast<size_t>(at) ? film.frames[i] < 0 : film.frames[i] >= 0);
+        CHECK(S.undo() && S.layerCount() == layers && S.redo() && S.layerCount() == layers + 1 && S.undo());
+        // parar a meio não deixa nada
+        tap(U, S, Btn::Reference); tap(U, S, Btn::Photo, -1, 4); U.offer(U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
+        for (int i = 0; i < 5; ++i) U.tick(S, t += 1);
+        CHECK(tap(U, S, Btn::PhotoStop) && !U.waitingImport() && S.layerCount() == layers && S.images() == 0);
+        // sem espaço diz-se antes de começar; um ficheiro que não presta também se diz; e quem fecha a meio da leitura já não o recebe
+        U.room = [] { return int64_t{1} << 20; };
+        tap(U, S, Btn::Reference); tap(U, S, Btn::Photo, -1, 4); U.offer(U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
+        CHECK(!U.waitingImport() && U.popup() == ui::Popup::None);
+        U.room = nullptr;
+        U.reading(S); U.offer(nullptr, t); CHECK(U.popup() == ui::Popup::None);
+        U.reading(S); U.back(S); U.tick(S, t += 16); U.offer(std::make_shared<Clip>(), t); CHECK(U.popup() == ui::Popup::None);
+        while (S.layer() > static_cast<int>(l)) S.setLayer(S.layer() - 1);
+        CHECK(S.project()->doc.layers[l].id == mine);
         // uma que não se abre: entram as outras; e voltar atrás a meio pára
         phone.broken = 101;
         tap(U, S, Btn::Reference);
-        for (const int i : {0, 1, 7}) CHECK(tap(U, S, Btn::Photo, -1, i));
+        for (const int i : {0, 1, 3}) CHECK(tap(U, S, Btn::Photo, -1, i));
         tap(U, S, Btn::PhotoDone);
         finish();
         int with = 0;
@@ -749,7 +774,7 @@ int main(int argc, char** argv) {
         CHECK(with == 2);
         CHECK(S.undo() && S.project()->doc.layers[l].frames == was);
         tap(U, S, Btn::Reference);
-        for (int i = 0; i < 10; ++i) tap(U, S, Btn::Photo, -1, i);
+        for (int i = 5; i < 15; ++i) tap(U, S, Btn::Photo, -1, i);
         tap(U, S, Btn::PhotoDone);
         CHECK(U.back(S) && U.popup() == ui::Popup::None && S.isOpen());
         CHECK(!U.back(S));

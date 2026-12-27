@@ -3,8 +3,10 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <utime.h>
 
 #include "studio_desk.hpp"
@@ -45,7 +47,8 @@ static void type(home::Home& h, const std::string& text, bool done = true) {
     f->receive(text, text.size(), false);
     if (done) h.endTyping();
 }
-static void run(desk::Desk& d, app::Session& S, int n = 6) { for (int i = 0; i < n; ++i) { t += 16; S.tick(t); d.tick(t); } }
+static ui::Ui U;
+static void run(desk::Desk& d, app::Session& S, int n = 6) { for (int i = 0; i < n; ++i) { t += 16; S.tick(t); if (S.isOpen()) U.tick(S, t); d.tick(t); } }
 static void line(app::Session& S, float x0, float y0, float x1, float y1) {
     t += 500;
     S.pointer(app::Down, 1, x0, y0, 1.f, t);
@@ -60,7 +63,6 @@ int main(int argc, char** argv) {
     const std::string root = "/tmp/studio_desk_" + std::to_string(::getpid());
     ::mkdir(root.c_str(), 0700);
     app::Session S;
-    ui::Ui U;
     U.density = 2.f;
     U.loadFont(argc > 1 ? argv[1] : "/system/fonts/Roboto-Regular.ttf");
     S.setViewport(W, H);
@@ -272,6 +274,33 @@ int main(int argc, char** argv) {
     std::printf("a deslizar: a imagem mais lenta demorou %.1f ms\n", slowest);
     CHECK(!h.moving() && (h.boxOf(Btn::Card, 0).w <= 0 || h.boxOf(Btn::Card, 0).y < y0 - 250));
     CHECK(D->atHome() && h.take().kind == home::Want::None);
+
+    // um vídeo que chega de outra app, na lista: faz um projeto com a folha, a velocidade e o tempo dele
+    struct Clip : media::Reel {
+        Clip() { name = "Praia"; w = 1080; h = 1920; for (int i = 0; i < 60; ++i) times.push_back(i * 100000 / 3); }
+        bool load(size_t i, media::Loaded* o) override { o->file = {'V', static_cast<uint8_t>(i)}; o->img.w = 2; o->img.h = 2; o->img.rgba.assign(16, 200); o->w = 1080; o->h = 1920; return true; }
+    };
+    const auto settle = [&](const std::function<bool()>& done) { for (int i = 0; i < 2000 && !done(); ++i) { run(*D, S, 1); std::this_thread::sleep_for(std::chrono::milliseconds(1)); } CHECK(done()); };
+    D->receive([] { return std::make_shared<Clip>(); }, t);
+    CHECK(D->waiting());
+    settle([&] { return !D->atHome() && !U.waitingImport(); });
+    CHECK(S.sheetW() == 1080 && S.sheetH() == 1920 && S.fps() == 30 && S.project()->doc.length() == 60);
+    bool film = false;
+    for (const pdoc::Layer& l : S.project()->doc.layers) film = film || (l.name == "Praia" && l.frames.size() == 60);
+    CHECK(film);
+    // dentro de um projeto pergunta-se; "Projeto novo" grava e fecha este, e faz outro
+    D->receive([] { return std::make_shared<Clip>(); }, t);
+    settle([&] { return U.popup() == ui::Popup::Film && U.boxOf(S, ui::Btn::FilmProject).w > 0; });
+    const ui::Box b = U.boxOf(S, ui::Btn::FilmProject);
+    U.touch(S, app::Down, 1, b.x + b.w * 0.5f, b.y + b.h * 0.5f, t += 300);
+    U.touch(S, app::Up, 1, b.x + b.w * 0.5f, b.y + b.h * 0.5f, t += 30);
+    const std::string before = S.project()->path();
+    run(*D, S, 1);
+    settle([&] { return !D->atHome() && !U.waitingImport(); });
+    CHECK(S.project()->path() != before && S.project()->doc.length() == 60);
+    D->receive([] { return std::shared_ptr<media::Reel>(); }, t);  // um que não presta
+    settle([&] { return !D->waiting(); });
+    CHECK(U.popup() == ui::Popup::None && !D->atHome());
 
     D.reset();
     S.close();

@@ -50,14 +50,6 @@ int main() {
     CHECK(std::fabs(in.scale - 0.5625f) < 1e-4f && std::fabs(in.y) < 1e-3f && std::fabs(in.x - 656.25f) < 0.01f);
     CHECK(over.x == 0.f && over.y < 0.f && std::fabs(over.scale - 1920.f / 1080.f) < 1e-4f);
 
-    // por número e não por ordem do alfabeto; o que falta segura o anterior; o resto fica à parte
-    const auto s = intake::sequences({"cena_10.png", "cena_9.PNG", "gato.png", "cena_12.png", "cena_8.png"});
-    CHECK(s.size() == 2 && s[0].name == "cena" && s[0].missing == 1 && s[0].files == std::vector<int>({4, 1, 0, 3}));
-    CHECK(s[0].frames == std::vector<int>({4, 1, 0, 0, 3}) && s[1].name == "gato" && s[1].frames == std::vector<int>({2}));
-    // fotografias da câmara: os números saltam muito e não são frames em falta
-    const auto photos = intake::sequences({"IMG_20260101.jpg", "IMG_20260301.jpg"});
-    CHECK(photos.size() == 1 && photos[0].missing == 0 && photos[0].frames.size() == 2);
-    CHECK(intake::sequences({}).empty() && intake::sequences({"7.png", "8.png"})[0].frames.size() == 2);
 
     if (!fails) std::puts("studio_intake_test OK");
     return fails != 0;

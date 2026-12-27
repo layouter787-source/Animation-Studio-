@@ -15,7 +15,7 @@ namespace studio::desk {
 class Desk {
 public:
     /** [root]: a pasta da aplicação. A [ui] já tem as letras e a densidade. */
-    Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()) { home_.density = u.density; }
+    Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()) { home_.density = u.density; u.room = [this] { return shelf_.room(); }; }
 
     bool atHome() const { return !session_.isOpen(); }
     home::Home& home() { return home_; }
@@ -25,6 +25,12 @@ public:
     /** Uma vez por volta. true = é preciso voltar a desenhar. */
     bool tick(int64_t t) {
         bool redraw = false;
+        if (std::shared_ptr<media::Reel> reel; (!atHome() || job_.kind == home::Want::None) && finder_.take(&reel)) {
+            redraw = true;
+            if (!atHome() && toHome_) { toHome_ = false; ui_.reading(session_); }  // entretanto abriu-se um projeto: pergunta-se
+            if (!atHome()) { if (!ui_.seeking()) ui_.offer(std::move(reel), t); }  // já se quer outro: este não conta
+            else if (toHome_) { home_.busy(""); if (reel) make(std::move(reel), t); else home_.say("Não se conseguiu ler este ficheiro", t, 5000); }
+        }
         if (atHome()) {
             if (covers_.finished()) { home_.recover(); redraw = true; }
             redraw = home_.tick(t) || redraw;
@@ -37,11 +43,20 @@ public:
             redraw = true;
         }
         if (ui_.takeLeaving()) { leave(t); redraw = true; }
+        if (ui_.seeking() && !finder_.busy()) { toHome_ = false; finder_.start(ui_.takeSeek()); }
+        if (std::shared_ptr<media::Reel> reel = ui_.takeProject()) { if (leave(t)) make(std::move(reel), t); redraw = true; }
         return redraw;
+    }
+    /** Chegou um vídeo ou um ZIP de fora da app: abre-se noutro fio, e depois ou se pergunta para onde vai ou, na lista, faz-se um projeto. */
+    void receive(media::Finder::Open how, int64_t t) {
+        if (finder_.busy() || ui_.waitingImport()) { say("Espera que acabe esta importação", t); return; }
+        finder_.start(std::move(how));
+        toHome_ = atHome();
+        if (atHome()) home_.busy("A ler o ficheiro…"); else ui_.reading(session_);
     }
     /** Falta fazer algo já na próxima volta? */
     bool pressing() const { return atHome() && (job_.kind != home::Want::None || home_.moving()); }
-    bool waiting() const { return covers_.working() || (atHome() && home_.waiting()); }
+    bool waiting() const { return finder_.busy() || covers_.working() || (atHome() && home_.waiting()); }
 
     // ---------- escrever ----------
     /** O campo onde se está a escrever, ou nulo. */
@@ -119,6 +134,18 @@ private:
         }
         enter(id);
     }
+    /** Um projeto feito para isto: a folha, a velocidade e o nome são os dele. */
+    void make(std::shared_ptr<media::Reel> reel, int64_t t) {
+        const auto sheet = intake::sheetFor(reel->w, reel->h, 2560);
+        const std::string id = shelf_.reserve();
+        if (id.empty() || !session_.create(shelf_.file(id), sheet.first, sheet.second, reel->fps(), shelf::Shelf::birth(id, reel->name))) {
+            home_.say("Não foi possível criar o projeto: liberta espaço no telemóvel", t, 6000);
+            return;
+        }
+        enter(id);
+        ui_.bring(session_, std::move(reel), t, shelf_.room());
+    }
+    void say(const std::string& text, int64_t t) { if (atHome()) home_.say(text, t, 4000); else ui_.announce(text, t, 4000); }
     void enter(const std::string& id) {
         id_ = id;
         shot_ = session_.revision();
@@ -128,6 +155,8 @@ private:
 
     app::Session& session_;
     ui::Ui& ui_;
+    media::Finder finder_;
+    bool toHome_ = false;  // o que se está a ler é para um projeto novo, pedido na lista
     shelf::Shelf shelf_;
     home::Home home_;
     cover::Studio covers_;

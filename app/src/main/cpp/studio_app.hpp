@@ -141,6 +141,7 @@ public:
         rend_.reset();
         vrend_.reset();
         ed_.reset();
+        film_.clear();
         P_.reset();
         strokeActive_ = false;
         liveOn_ = false;
@@ -527,50 +528,67 @@ public:
     }
     /** Põe uma imagem ([w] x [h], o ficheiro tal como é) no frame atual, inteira e ao centro, já escolhida com o laço para se ajustar. */
     bool placeImage(const std::vector<uint8_t>& file, int w, int h) {
-        if (!beginImages()) return false;
-        const bool ok = addImage(file, w, h, 1);
-        endImages();
-        return ok;
+        beginImages();
+        return addImage(file, w, h) && endImages();
     }
-    /** Várias imagens, uma por frame a partir do atual: tudo junto é um só passo de desfazer. */
-    bool beginImages() {
-        if (!idle() || hidden()) return false;
-        ed_->beginGroup();
-        images_ = 0;
-        return true;
-    }
-    /** [hold]: quantos frames dura; [opened]: a imagem, se já está aberta (assim não se abre outra vez). */
-    bool addImage(const std::vector<uint8_t>& file, int w, int h, int hold, png::Image* opened = nullptr) {
-        if (!idle() || file.empty() || w < 1 || h < 1) return false;
-        // o ecrã fica no frame onde se começou: não anda atrás das imagens que entram
-        const struct Stay { int& at; int home; ~Stay() { at = home; } } stay{frame_, frame_};
-        if (images_ > 0) { frame_ = last_; if (!addFrame()) return false; }
-        const int64_t d = currentDrawing();
-        if (d < 0) return false;
+    /**
+     * Importar: [beginImages], uma [addImage] por imagem, e no fim [endImages] ou [endFilm]. Até lá o projeto não muda (só se vai pondo no
+     * disco o que chega, para não encher a memória), e tudo junto é um só passo de desfazer. [cancelImages] deita tudo fora.
+     */
+    void beginImages() { film_.clear(); staged_ = 0; }
+    void cancelImages() { film_.clear(); }
+    /** [hold]: quantos frames dura; [opened]: a imagem, se já está aberta (assim não se abre outra vez). false = falta espaço ou não presta. */
+    bool addImage(const std::vector<uint8_t>& file, int w, int h, int hold = 1, png::Image* opened = nullptr) {
+        if (!P_ || file.empty() || w < 1 || h < 1) return false;
         const intake::Spot at = intake::spotFor(w, h, W_, H_);
         const float img[8] = {static_cast<float>(w), static_cast<float>(h), at.scale, 0.f, 0.f, at.scale, at.x, at.y};
         pstore::StrokeIn in;
         in.png = file.data(); in.pngLen = file.size(); in.img = img;
-        pdoc::Stroke s;
-        P_->makeStroke(in, &s);
-        const int64_t blob = s.imageBlob;
-        if (blob < 0 || !ed_->addStroke(d, std::move(s))) return false;
-        if (gpu_ && opened && images_ < 3 && !opened->rgba.empty()) photo::opener().put({projectSerial_, blob}, std::move(*opened));
-        for (int k = 1; k < hold; ++k) holdStep(1);
-        last_ = holdEnd();
-        ++images_;
-        touched();
-        return true;
+        dedit::Editor::Film f;
+        f.hold = std::max(1, hold);
+        f.strokes.resize(1);
+        P_->makeStroke(in, &f.strokes[0]);
+        if (gpu_ && opened && film_.size() < 3 && !opened->rgba.empty()) photo::opener().put({projectSerial_, f.strokes[0].imageBlob}, std::move(*opened));
+        film_.push_back(std::move(f));
+        staged_ += file.size();
+        if (staged_ < kStage) return true;
+        staged_ = 0;
+        return save(false);
     }
-    void endImages() {
+    /** Quantas já entraram. */
+    size_t images() const { return film_.size(); }
+    /** A última dura mais [n] frames (no lugar de uma que não se conseguiu ler). */
+    void extendImage(int n) { if (!film_.empty()) film_.back().hold += n; }
+    /** Na camada atual: a primeira no frame atual, as outras em frames novos a seguir. Uma só fica escolhida com o laço, para se ajustar. */
+    bool endImages() {
+        std::vector<dedit::Editor::Film> film = std::move(film_);
+        film_.clear();
+        if (!idle() || hidden() || film.empty()) return false;
+        ed_->beginGroup();
+        const int64_t d = currentDrawing();
+        const bool one = film.size() == 1, ok = d >= 0 && ed_->addStroke(d, std::move(film[0].strokes[0]));
+        if (ok && !one) {
+            film.erase(film.begin());
+            ed_->insertFilm(static_cast<size_t>(layer_), static_cast<size_t>(holdEnd()) + 1, std::move(film));
+        }
         ed_->endGroup();
-        if (images_ != 1) return;
+        touched();
+        if (!ok || !one) return ok;
         tool = Tool::Lasso;
         lassoJoin = dlasso::Join::New;
-        const int64_t d = drawingHere();
         dlasso::Picked what;
         dlasso::tap(&what, P_->doc.drawings.at(d).strokes.size() - 1, true);
         take(d, what, dlasso::seenBox(*P_, d, what));
+        return true;
+    }
+    /** Numa camada só delas, a partir do frame atual e por baixo da camada em que se está: desenha-se logo por cima. */
+    bool endFilm(const std::string& name) {
+        std::vector<dedit::Editor::Film> film = std::move(film_);
+        film_.clear();
+        if (!idle() || film.empty() || !ed_->addFilm(static_cast<size_t>(layer_), freeName(name), static_cast<size_t>(frame_), std::move(film))) return false;
+        ++layer_;
+        touched();
+        return true;
     }
     /** Cola no mesmo sítio (noutro frame ou noutra camada) ou ao lado (no desenho de onde se copiou). */
     bool paste() {
@@ -900,6 +918,7 @@ private:
         };
         P_->keepBlobs = [this](std::set<uint64_t>& used) {
             if (ed_) ed_->blobs(used);
+            for (const auto& f : film_) used.insert(static_cast<uint64_t>(f.strokes[0].imageBlob));
             for (const pdoc::Stroke& s : clip_.strokes) {
                 if (s.fillBlob >= 0) used.insert(static_cast<uint64_t>(s.fillBlob));
                 if (s.imageBlob >= 0) used.insert(static_cast<uint64_t>(s.imageBlob));
@@ -1385,7 +1404,9 @@ private:
     std::map<uint64_t, Pick> picks_;   // o que estava escolhido em cada ponto do histórico
     Lifted lifted_;
     dlasso::Loose clip_;               // o que se copiou
-    int images_ = 0, last_ = 0;        // as que já entraram nesta importação, e o último frame que ocupam
+    std::vector<dedit::Editor::Film> film_;  // as imagens que se estão a importar
+    static constexpr size_t kStage = size_t{4} << 20;  // de quantos em quantos bytes se põem no disco
+    size_t staged_ = 0;
     pick::Frame clipFrame_;
     int64_t clipFrom_ = -1;
     pick::Grab grab_ = pick::None;

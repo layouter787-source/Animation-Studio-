@@ -27,6 +27,8 @@ struct Disk : media::Source {
     bool allowed() override { return true; }
     void ask() override {}
     void refresh() override {}
+    void browse() override {}
+    std::shared_ptr<media::Reel> video(const media::Entry&) override { return nullptr; }
     media::List list() override { return nullptr; }
     std::shared_ptr<const media::Thumb> thumb(int64_t) override { return nullptr; }
     bool news() override { return false; }
@@ -54,19 +56,14 @@ int main() {
     CHECK(turn(1) == "3:012345" && turn(2) == "3:210543" && turn(3) == "3:543210" && turn(4) == "3:345012");
     CHECK(turn(5) == "2:031425" && turn(6) == "2:304152" && turn(7) == "2:524130" && turn(8) == "2:251403");
 
-    // a sequência: só da mesma pasta, por ordem, e o número que falta segura a anterior
-    const std::vector<media::Entry> all = {{1, "a_3.png", "x"}, {2, "a_1.png", "x"}, {3, "a_4.png", "x"}, {4, "a_2.png", "y"}, {5, "praia.jpg", "x"}, {6, "b_1.png", "x"}, {7, "b_2.png", "x"}};
-    const auto s = media::sequenceOf(all, 3);
-    CHECK(s.size() == 3 && s[0].id == 2 && s[0].hold == 2 && s[1].id == 1 && s[1].hold == 1 && s[2].id == 3);
-    CHECK(media::sequenceOf(all, 5).empty() && media::sequenceOf(all, 6).empty() && media::sequenceOf(all, 99).empty());
-
     // lê por ordem, com poucas à espera
     photo::others() = [](const uint8_t* d, size_t, png::Image* m) { m->w = d[0]; m->h = 1; m->rgba.resize(static_cast<size_t>(d[0]) * 4); return true; };
     Disk disk;
     media::Loader l;
+    const media::Loader::Make from = [&](int64_t id, media::Loaded* o) { return disk.read(id, &o->file) && o->open(); };
     std::vector<media::Loader::Want> want;
     for (int i = 1; i <= 30; ++i) want.push_back({i, 1 + i % 2});
-    l.start(disk, want);
+    l.start(from, want);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(disk.reads <= static_cast<int>(media::Loader::kAhead) + 1);
     int n = 0;
@@ -77,7 +74,7 @@ int main() {
         CHECK(one.ok == (n != 13) && one.hold == 1 + n % 2 && (!one.ok || one.w == n));
     }
     CHECK(n == 30 && l.finished());
-    l.start(disk, want);
+    l.start(from, want);
     l.stop();  // a meio
     CHECK(!l.active());
     // reduzir não mistura a cor do que é transparente

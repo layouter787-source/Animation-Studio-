@@ -430,7 +430,49 @@ extern "C" __attribute__((visibility("default"))) void studio_onCreate(ANativeAc
     ANativeActivity_onCreate(activity, saved, size);
 }
 
+/**
+ * A app só corre numa janela: duas mexeriam no mesmo projeto. O Android pode abrir uma segunda quando a primeira nasceu de um ficheiro
+ * partilhado; essa fecha-se logo e aparece a que já lá estava. Uma que já se está a fechar não conta.
+ */
+class Only {
+public:
+    explicit Only(ANativeActivity* a) : me_(a) {
+        std::lock_guard<std::mutex> g(lock());
+        if (now()) {
+            java::Frame frame(java::here(), 8);
+            if (frame.ok) { java::Java j{frame.e}; second_ = !j.yes(now()->clazz, "isFinishing", "()Z") && j.ok; }
+        }
+        if (!second_) now() = a;
+    }
+    ~Only() { std::lock_guard<std::mutex> g(lock()); if (now() == me_) now() = nullptr; }
+    bool second() const { return second_; }
+
+private:
+    static std::mutex& lock() { static std::mutex m; return m; }
+    static ANativeActivity*& now() { static ANativeActivity* a = nullptr; return a; }
+    ANativeActivity* me_;
+    bool second_ = false;
+};
+
+/** Atende o Android até a janela se fechar, sem desenhar nada. */
+void idleUntilClosed(android_app* a) {
+    while (!a->destroyRequested) {
+        android_poll_source* source = nullptr;
+        if (ALooper_pollOnce(200, nullptr, nullptr, reinterpret_cast<void**>(&source)) >= 0 && source) source->process(a, source);
+    }
+}
+
+/** A janela que só recebe um ficheiro de outra app: copia-o, chama a app e fecha-se. */
+void receive(android_app* a) {
+    std::thread copying([a] { gallery::Receiver::work(a->activity); });
+    idleUntilClosed(a);
+    copying.join();
+}
+
 void android_main(android_app* a) {
+    if (gallery::Receiver::is(a->activity)) { receive(a); return; }
+    const Only only(a->activity);
+    if (only.second()) { ANativeActivity_finish(a->activity); idleUntilClosed(a); return; }
     State s;
     // os papéis dos pincéis fazem-se à parte, enquanto a app abre: o primeiro traço de lápis já não espera por eles
     std::thread papers([] { for (int k = 0; k < grain::kKinds; ++k) grain::texture(k); face::hairs(); face::moon(); });
@@ -447,6 +489,7 @@ void android_main(android_app* a) {
     s.keyboard.start(a->activity, a->looper);
     s.gallery.start(a->activity);
     s.ui.photos = &s.gallery;
+    gallery::Receiver::tidy(a->activity->internalDataPath, {});
     const std::string mode = startGpu(a, s);
     __android_log_print(ANDROID_LOG_INFO, "animstudio", "%s", mode.c_str());
     s.ui.announce("Versão C++ " STUDIO_BUILD " · " + mode, nowMs(), 15000);
@@ -467,6 +510,7 @@ void android_main(android_app* a) {
             timeout = 0;
         }
         if (a->destroyRequested) break;
+        if (gallery::Parcel p; gallery::Inbox::get().take(&p)) { s.desk->receive([p] { return gallery::open(p); }, nowMs()); s.redraw = true; }
         s.session.tick(nowMs());
         if (s.session.isOpen() && s.ui.tick(s.session, nowMs())) s.redraw = true;
         if (s.desk->tick(nowMs())) s.redraw = true;
