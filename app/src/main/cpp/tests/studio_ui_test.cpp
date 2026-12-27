@@ -744,7 +744,7 @@ int main(int argc, char** argv) {
         U.back(S);
         bring();
         CHECK(tap(U, S, Btn::Photo, -1, 4) && U.popup() == ui::Popup::Film && U.seeking() && U.boxOf(S, Btn::FilmLayer).w == 0);
-        U.offer(U.takeSeek()(), t);
+        U.offer(S, U.takeSeek()(), t);
         shot("video");
         CHECK(tap(U, S, Btn::FilmLayer) && U.waitingImport());
         shot("a_importar");
@@ -760,16 +760,16 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < film.frames.size(); ++i) CHECK(i < static_cast<size_t>(at) ? film.frames[i] < 0 : film.frames[i] >= 0);
         CHECK(S.undo() && S.layerCount() == layers && S.redo() && S.layerCount() == layers + 1 && S.undo());
         // parar a meio não deixa nada
-        bring(); tap(U, S, Btn::Photo, -1, 4); U.offer(U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
+        bring(); tap(U, S, Btn::Photo, -1, 4); U.offer(S, U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
         for (int i = 0; i < 5; ++i) U.tick(S, t += 1);
         CHECK(tap(U, S, Btn::PhotoStop) && !U.waitingImport() && S.layerCount() == layers && S.images() == 0);
         // sem espaço diz-se antes de começar; um ficheiro que não presta também se diz; e quem fecha a meio da leitura já não o recebe
         U.room = [] { return int64_t{1} << 20; };
-        bring(); tap(U, S, Btn::Photo, -1, 4); U.offer(U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
+        bring(); tap(U, S, Btn::Photo, -1, 4); U.offer(S, U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);
         CHECK(!U.waitingImport() && U.popup() == ui::Popup::None);
         U.room = nullptr;
-        U.reading(S); U.offer(nullptr, t); CHECK(U.popup() == ui::Popup::None);
-        U.reading(S); U.back(S); U.tick(S, t += 16); U.offer(std::make_shared<Clip>(), t); CHECK(U.popup() == ui::Popup::None);
+        U.reading(S); U.offer(S, nullptr, t); CHECK(U.popup() == ui::Popup::None);
+        U.reading(S); U.back(S); U.tick(S, t += 16); U.offer(S, std::make_shared<Clip>(), t); CHECK(U.popup() == ui::Popup::None);
         while (S.layer() > static_cast<int>(l)) S.setLayer(S.layer() - 1);
         CHECK(S.project()->doc.layers[l].id == mine);
         // uma que não se abre: entram as outras; e voltar atrás a meio pára
@@ -848,7 +848,7 @@ int main(int argc, char** argv) {
         U.enter(S);
         std::remove(reference::beside(S.project()->path()).c_str());
         // o resto do menu
-        const auto arrangeIt = [&] { return tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 3) && U.popup() == ui::Popup::Organize; };
+        const auto arrangeIt = [&] { return tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 4) && U.popup() == ui::Popup::Organize; };
         const auto rest = [&] { for (int i = 0; i < 60; ++i) U.tick(S, t += 16); };
         const organize::Look was_ = U.look();
         CHECK(arrangeIt());
@@ -929,7 +929,7 @@ int main(int argc, char** argv) {
         CHECK(arrangeIt() && U.back(S) && U.look() == chosen);
         CHECK(arrangeIt() && tap(U, S, Btn::Choice, -1, 0) && tap(U, S, Btn::Choice, -1, 2) && tap(U, S, Btn::LookReset) && tap(U, S, Btn::LookDone) && U.look() == organize::Look{});
         { organize::Look bad; int twice[organize::kSlots] = {}; CHECK(!bad.arrange(twice) && bad == organize::Look{}); }
-        CHECK(!U.takeLeaving() && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 4) && U.takeLeaving());
+        CHECK(!U.takeLeaving() && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 5) && U.takeLeaving());
         // uma camada mais curta segura o último frame até ao fim: esses também se veem e se escolhem, e a pega fica no fim do que é dela
         {
             S.addLayer();

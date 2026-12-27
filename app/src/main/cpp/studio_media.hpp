@@ -49,6 +49,16 @@ public:
     virtual bool news() = 0;
     /** O ficheiro, tal como é. Espera por ele: chama-se noutro fio. */
     virtual bool read(int64_t id, std::vector<uint8_t>* file) = 0;
+    // ---------- sons ----------
+    /** Pode ver os sons do telemóvel? */
+    virtual bool soundsAllowed() { return false; }
+    virtual void askSounds() {}
+    /** Volta a ler a lista dos sons, noutro fio; [news] avisa. */
+    virtual void refreshSounds() {}
+    /** Do mais novo para o mais velho; nula enquanto não há. [Entry::ms]: quanto dura. */
+    virtual List sounds() { return nullptr; }
+    /** O ficheiro de um som, tal como é. Espera por ele. */
+    virtual bool readSound(int64_t id, std::vector<uint8_t>* file) { (void)id; (void)file; return false; }
     /** Abre um vídeo para se lerem as imagens dele; nulo se não se consegue. Também espera. */
     virtual std::shared_ptr<class Reel> video(const Entry& e) = 0;
 };
@@ -134,6 +144,10 @@ public:
     std::string project;         // ZIP que é um projeto exportado: o ficheiro dele, já cá fora
     /** Lê a imagem [i]; pedem-se por ordem, saltando algumas. */
     virtual bool load(size_t i, Loaded* out) = 0;
+    /** O som, num ficheiro só dele. [late]: quantos microssegundos começa depois da primeira imagem. false = não tem. */
+    virtual bool sound(std::vector<uint8_t>* file, int64_t* late) { (void)file; (void)late; return false; }
+    /** É só um som? */
+    virtual bool tune() const { return false; }
 
     bool video() const { return !times.empty(); }
     /** A velocidade de um projeto feito só para isto. */
@@ -190,6 +204,30 @@ private:
     std::string path_;
     zip::Archive zip_;
     std::vector<zip::Entry> all_;
+};
+
+/** Um som que outra app mandou. O ficheiro é uma cópia nossa: apaga-se no fim. */
+class Tune : public Reel {
+public:
+    static constexpr int64_t kMost = int64_t{150} << 20;
+    Tune(std::string path, std::string called) : path_(std::move(path)) { name = std::move(called); }
+    ~Tune() override { std::remove(path_.c_str()); }
+    bool tune() const override { return true; }
+    bool load(size_t, Loaded*) override { return false; }
+    bool sound(std::vector<uint8_t>* file, int64_t* late) override {
+        *late = 0;
+        std::FILE* f = std::fopen(path_.c_str(), "rb");
+        if (!f) return false;
+        std::fseek(f, 0, SEEK_END);
+        const long n = std::ftell(f);
+        std::rewind(f);
+        const bool ok = n > 0 && n <= kMost && (file->resize(static_cast<size_t>(n)), std::fread(file->data(), 1, file->size(), f) == file->size());
+        std::fclose(f);
+        return ok;
+    }
+
+private:
+    std::string path_;
 };
 
 /** Abre um [Reel] noutro fio: um vídeo comprido leva tempo a percorrer. */

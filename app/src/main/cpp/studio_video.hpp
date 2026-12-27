@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "studio_ear.hpp"
 #include "studio_java.hpp"
 #include "studio_media.hpp"
 #include "studio_yuv.hpp"
@@ -100,6 +101,14 @@ public:
         return r->times.empty() ? nullptr : r;
     }
 
+    /** Onde se podem pôr ficheiros temporários. */
+    static std::string& folder() { static std::string f = "/data/local/tmp"; return f; }
+    bool sound(std::vector<uint8_t>* file, int64_t* late) override {
+        int64_t begin = 0;
+        const bool ok = ear::lift(fd_, folder(), file, &begin);
+        *late = begin - times[0];
+        return ok;
+    }
     bool load(size_t i, media::Loaded* out) override {
         if (i >= times.size() || broken_ || (!codec_ && !start())) { broken_ = true; return false; }
         const int64_t want = times[i];

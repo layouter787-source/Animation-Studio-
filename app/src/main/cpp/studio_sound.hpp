@@ -473,6 +473,8 @@ public:
         }
     }
     bool empty() const { return pieces_.empty(); }
+    /** Ainda há sons a abrir? */
+    bool waiting() const { return std::any_of(pieces_.begin(), pieces_.end(), [](const Piece& p) { return p.pcm->state() == Pcm::Opening; }); }
     /** Soma em [out] (dois canais, de -1 a 1) as [n] amostras a partir de [at]. */
     void add(int64_t at, int n, float* out) const {
         for (const Piece& p : pieces_) {
@@ -512,6 +514,8 @@ struct Speaker {
     virtual void stop() = 0;
     /** Quantas das amostras pedidas desde [start] já se ouviram; -1 se não se sabe. */
     virtual int64_t heard() = 0;
+    /** Deixou de funcionar a meio (mudou-se de altifalante). */
+    virtual bool lost() { return false; }
 };
 
 /** Toca a mistura em roda, com a duração da animação, e diz em que ponto se está. O altifalante liga-se e desliga-se noutro fio. */
@@ -545,6 +549,7 @@ public:
         if (failed_) return -1;
         return running_ == serial_ ? std::max<int64_t>(0, speaker_->heard()) : 0;
     }
+    bool lost() const { std::lock_guard<std::mutex> g(m_); return want_ && !failed_ && running_ == serial_ && speaker_->lost(); }
 
 private:
     struct Order { int64_t at = 0, round = 0, most = 0; uint64_t serial = 0; };

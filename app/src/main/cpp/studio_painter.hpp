@@ -127,6 +127,13 @@ public:
             out.push_back(pts[2 * j + 1]);
         }
     }
+    /** Retângulo direito, ao píxel mais próximo: para muitos e pequenos (as ondas do som). */
+    void rect(const Box& b, uint32_t argb) {
+        const int x0 = std::max(cx0_, static_cast<int>(std::lround(b.x))), x1 = std::min(cx1_, std::max(static_cast<int>(std::lround(b.x)) + 1, static_cast<int>(std::lround(b.x + b.w))));
+        const int y0 = std::max(cy0_, static_cast<int>(std::lround(b.y))), y1 = std::min(cy1_, std::max(static_cast<int>(std::lround(b.y)) + 1, static_cast<int>(std::lround(b.y + b.h))));
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x) blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, argb, 255);
+    }
     void rrect(const Box& b, float r, uint32_t argb) {
         std::vector<float> p;
         rrectPoly(p, b, r);

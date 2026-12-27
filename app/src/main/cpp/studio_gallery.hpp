@@ -152,6 +152,7 @@ inline std::shared_ptr<media::Reel> open(const Parcel& p) {
     std::shared_ptr<media::Reel> r;
     if (zip) { close(fd); r = media::ZipReel::open(p.path, p.name); }
     else r = video::Reel::open(fd, p.name);
+    if (!zip && !r && ear::hears(p.path)) return std::make_shared<media::Tune>(p.path, p.name);  // só som: o ficheiro apaga-se quando acabar
     if (!zip || !r) std::remove(p.path.c_str());  // o vídeo continua aberto; o ZIP apaga-se quando acabar
     return r;
 }
@@ -301,6 +302,21 @@ public:
         { std::lock_guard<std::mutex> g(m_); look_ = true; }
         wake_.notify_all();
     }
+    // ---------- sons ----------
+    bool soundsAllowed() override {
+        const int64_t t = now();
+        if (heard_ || (heardAt_ && t - heardAt_ < 300)) return heard_;
+        heardAt_ = t;
+        JNIEnv* e = java::here();
+        java::Frame frame(e, 8);
+        if (!frame.ok) return false;
+        java::Java j{e};
+        return heard_ = j.num(activity_->clazz, "checkSelfPermission", "(Ljava/lang/String;)I", e->NewStringUTF(permissions(true)[0])) == 0 && j.ok;
+    }
+    void askSounds() override { sounding_ = true; ask(); }
+    void refreshSounds() override { { std::lock_guard<std::mutex> g(m_); sounds_ = nullptr; listen_ = true; } wake_.notify_all(); }
+    media::List sounds() override { std::lock_guard<std::mutex> g(m_); return sounds_; }
+    bool readSound(int64_t id, std::vector<uint8_t>* file) override { return pull(id, true, media::Tune::kMost, file); }
     void ask() override { if (fd_ >= 0) { const uint64_t one = 1; (void)!write(fd_, &one, sizeof one); } }
     void refresh() override { { std::lock_guard<std::mutex> g(m_); stale_ = true; } wake_.notify_all(); }
     media::List list() override { std::lock_guard<std::mutex> g(m_); return list_; }
@@ -312,13 +328,16 @@ public:
         return k.thumb;
     }
     bool news() override { std::lock_guard<std::mutex> g(m_); const bool n = news_; news_ = false; return n; }
-    bool read(int64_t id, std::vector<uint8_t>* file) override {
-        static constexpr int64_t kMost = 256 << 20;
+    bool read(int64_t id, std::vector<uint8_t>* file) override { return pull(id, false, 256 << 20, file); }
+
+private:
+    /** O ficheiro inteiro, tal como é. */
+    bool pull(int64_t id, bool audio, int64_t kMost, std::vector<uint8_t>* file) {
         JNIEnv* e = java::here();
         java::Frame frame(e, 16);
         if (!frame.ok) return false;
         java::Java j{e};
-        const int fd = descriptor(j, activity_->clazz, uri(j, id));
+        const int fd = descriptor(j, activity_->clazz, audio ? parse(j, "content://media/external/audio/media/" + std::to_string(id)) : uri(j, id));
         if (fd < 0) return false;
         file->clear();
         struct stat st{};
@@ -337,7 +356,8 @@ private:
 
     static int64_t now() { timespec t{}; clock_gettime(CLOCK_MONOTONIC, &t); return int64_t{t.tv_sec} * 1000 + t.tv_nsec / 1000000; }
     int sdk() const { return activity_->sdkVersion; }
-    std::vector<const char*> permissions() const {
+    std::vector<const char*> permissions(bool audio = false) const {
+        if (audio && sdk() >= 33) return {"android.permission.READ_MEDIA_AUDIO"};
         if (sdk() >= 33) return {"android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO"};
         if (sdk() >= 29) return {"android.permission.READ_EXTERNAL_STORAGE"};
         return {"android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE"};
@@ -361,9 +381,11 @@ private:
         java::Java j{e};
         if (browse_.exchange(false)) { files(j); return; }
         if (const int what = pick_.exchange(0)) { launch(j, what == 2); return; }
+        const bool audio = sounding_.exchange(false);
+        bool& asked = audio ? askedSound_ : asked_;
         bool again = false;
-        for (const char* p : permissions()) again = again || j.yes(activity_->clazz, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", e->NewStringUTF(p));
-        if (asked_ && !again) {
+        for (const char* p : permissions(audio)) again = again || j.yes(activity_->clazz, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", e->NewStringUTF(p));
+        if (asked && !again) {
             jstring package = static_cast<jstring>(j.get(activity_->clazz, "getPackageName", "()Ljava/lang/String;"));
             if (!package) return;
             const char* p = e->GetStringUTFChars(package, nullptr);
@@ -373,9 +395,9 @@ private:
             if (intent) j.run(activity_->clazz, "startActivity", "(Landroid/content/Intent;)V", intent);
             return;
         }
-        asked_ = true;
+        asked = true;
         jclass text = j.cls("java/lang/String");
-        const std::vector<const char*> all = permissions();
+        const std::vector<const char*> all = permissions(audio);
         jobjectArray names = text ? e->NewObjectArray(static_cast<jsize>(all.size()), text, nullptr) : nullptr;
         for (size_t i = 0; names && i < all.size(); ++i) e->SetObjectArrayElement(names, static_cast<jsize>(i), e->NewStringUTF(all[i]));
         if (j.good() && names) j.run(activity_->clazz, "requestPermissions", "([Ljava/lang/String;I)V", names, 1);
@@ -447,8 +469,8 @@ private:
                 stale_ = false;
                 g.unlock();
                 auto l = std::make_shared<std::vector<media::Entry>>();
-                const bool ok = query(false, l.get());
-                if (std::vector<media::Entry> films; query(true, &films)) l->insert(l->end(), films.begin(), films.end());
+                const bool ok = query("images", false, l.get());
+                if (std::vector<media::Entry> films; query("video", true, &films)) l->insert(l->end(), films.begin(), films.end());
                 std::stable_sort(l->begin(), l->end(), [](const media::Entry& a, const media::Entry& b) { return a.date > b.date; });
                 std::vector<media::Entry> picks;
                 if (looking) picks = look(*l);
@@ -458,6 +480,13 @@ private:
                 films_.swap(films);
                 if (looking) { picks_.swap(picks); choice_ = Choice::Made; }
                 if (ok || !list_) { list_ = l; news_ = true; }
+            } else if (listen_) {
+                listen_ = false;
+                g.unlock();
+                auto l = std::make_shared<std::vector<media::Entry>>();
+                query("audio", true, l.get());
+                g.lock();
+                if (!listen_) sounds_ = l;
             } else if (!wanted_.empty()) {
                 // o último a ser pedido é o que se está a ver; o que ficou muito para trás volta a pedir-se se for preciso
                 const int64_t id = wanted_.back();
@@ -485,16 +514,17 @@ private:
             thumbs_.erase(old);
         }
     }
-    bool query(bool video, std::vector<media::Entry>* out) {
+    /** [timed]: também quanto dura. */
+    bool query(const char* kind, bool timed, std::vector<media::Entry>* out) {
         JNIEnv* e = java::here();
         java::Frame frame(e, 32);
         if (!frame.ok) return false;
         java::Java j{e};
-        jobject r = resolver(j), u = parse(j, video ? "content://media/external/video/media" : "content://media/external/images/media");
+        jobject r = resolver(j), u = parse(j, std::string("content://media/external/") + kind + "/media");
         jclass text = j.cls("java/lang/String");
         if (!j.ok) return false;
         const char* const names[4] = {"_id", "_display_name", "date_added", "duration"};
-        const int count = video ? 4 : 3;
+        const int count = timed ? 4 : 3;
         jobjectArray columns = e->NewObjectArray(count, text, nullptr);
         if (!j.good()) return false;
         for (int i = 0; i < count; ++i) e->SetObjectArrayElement(columns, i, e->NewStringUTF(names[i]));
@@ -518,7 +548,7 @@ private:
             if (!j.good()) break;
             one.name = string(1);
             one.date = e->CallLongMethod(c, number, 2);
-            if (j.good() && video) { one.ms = std::max<int64_t>(0, e->CallLongMethod(c, number, 3)); j.good(); }
+            if (j.good() && timed) { one.ms = std::max<int64_t>(0, e->CallLongMethod(c, number, 3)); j.good(); }
             if (j.ok) out->push_back(std::move(one));
         }
         const bool ok = j.ok;
@@ -561,8 +591,11 @@ private:
     std::atomic<bool> browse_{false}, broken_{false};
     std::atomic<int> pick_{0};  // abrir a galeria: 1 = o que se quiser, 2 = uma imagem
     std::atomic<int> out_{0};   // a galeria: 1 = pedida, 2 = por cima da app
-    bool allowed_ = false, asked_ = false;
-    int64_t checked_ = 0;
+    std::atomic<bool> sounding_{false};  // o pedido é para os sons
+    bool allowed_ = false, heard_ = false, asked_ = false, askedSound_ = false;
+    int64_t checked_ = 0, heardAt_ = 0;
+    media::List sounds_;
+    bool listen_ = false;
     std::thread worker_;
     std::mutex m_;
     std::condition_variable wake_;

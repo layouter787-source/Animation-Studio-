@@ -23,6 +23,7 @@
 #include "studio_app.hpp"
 #include "studio_desk.hpp"
 #include "studio_gallery.hpp"
+#include "studio_speaker.hpp"
 #include "studio_keyboard.hpp"
 #include "studio_egl.hpp"
 #include "studio_gpu.hpp"
@@ -503,6 +504,9 @@ void android_main(android_app* a) {
     loadPrefs(a, s);
     s.desk = std::make_unique<desk::Desk>(a->activity->internalDataPath, s.session, s.ui);
     s.keyboard.start(a->activity, a->looper);
+    sound::others() = &ear::open;
+    video::Reel::folder() = s.session.sound().folder() = a->activity->internalDataPath;
+    s.session.sound().speaker(std::make_unique<sound::Phone>());
     s.gallery.start(a->activity);
     s.ui.photos = &s.gallery;
     s.desk->home().photos = &s.gallery;
@@ -560,6 +564,7 @@ void android_main(android_app* a) {
     s.keyboard.stop();
     s.desk->pause(nowMs());
     s.session.close();
+    s.session.sound().silence();
     s.desk.reset();
     if (s.gpu) {
         s.gpu->release();

@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_ear.hpp"
 #include "studio_export.hpp"
 #include "studio_gallery.hpp"
 #include "studio_java.hpp"
@@ -34,6 +35,11 @@ public:
     enum Order : int32_t { Mixed = 21, Planes = 19 };
 
     ~Encoder() { drop(); }
+    /** O som que vai com as imagens. Antes de [open]. */
+    bool voice(std::shared_ptr<const sound::Mix> mix, int64_t length) {
+        voice_ = std::make_unique<ear::Voice>();
+        return voice_->open(std::move(mix), length);
+    }
     bool open(const std::string& path, int w, int h, int fps, Order order) {
         w_ = w; h_ = h; fps_ = std::max(1, fps); order_ = order;
         fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -76,19 +82,30 @@ public:
         else { t.colourRow = row_ / 2; t.u = t.y + light; t.v = t.u + static_cast<size_t>(row_ / 2) * (rows_ / 2); t.pixel = 1; }
         yuv::fromRgba(rgba.data(), w_, h_, bt(), t);
         for (int i = 0; i < hold; ++i) if (!feed(picture_.data(), picture_.size(), 0)) return false;
-        return true;
+        return speak(false);
     }
     bool finish() {
         if (!feed(nullptr, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM)) return false;
         const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
         while (!ended_ && std::chrono::steady_clock::now() < limit) if (!drain(10000)) return false;
-        const bool ok = ended_ && track_ >= 0 && AMediaMuxer_stop(muxer_) == AMEDIA_OK;
+        const bool ok = ended_ && track_ >= 0 && speak(true) && AMediaMuxer_stop(muxer_) == AMEDIA_OK;
         track_ = -1;
         drop();
         return ok;
     }
 
 private:
+    /** Junta ao ficheiro o som que acompanha as imagens já feitas (ou o que falta). */
+    bool speak(bool end) {
+        if (!voice_) return true;
+        if (!voice_->upTo(end ? INT64_MAX : sound::atFrame(sent_, fps_))) return false;
+        for (; track_ >= 0 && !voice_->ready.empty(); voice_->ready.pop_front()) {
+            const ear::Voice::Packet& p = voice_->ready.front();
+            const AMediaCodecBufferInfo info{0, static_cast<int32_t>(p.bytes.size()), p.when, p.flags};
+            if (AMediaMuxer_writeSampleData(muxer_, static_cast<size_t>(heard_), p.bytes.data(), &info) != AMEDIA_OK) return false;
+        }
+        return true;
+    }
     int bt() const { return std::min(w_, h_) >= 720 ? 709 : 601; }
     bool feed(const uint8_t* data, size_t n, uint32_t flags) {
         const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -117,6 +134,7 @@ private:
                 AMediaFormat* f = AMediaCodec_getOutputFormat(codec_);
                 track_ = AMediaMuxer_addTrack(muxer_, f);
                 AMediaFormat_delete(f);
+                if (voice_ && (heard_ = AMediaMuxer_addTrack(muxer_, voice_->format)) < 0) return false;
                 if (track_ < 0 || AMediaMuxer_start(muxer_) != AMEDIA_OK) return false;
                 continue;
             }
@@ -139,7 +157,8 @@ private:
     int w_ = 0, h_ = 0, fps_ = 12, row_ = 0, rows_ = 0, fd_ = -1;
     Order order_ = Mixed;
     int64_t sent_ = 0;
-    ssize_t track_ = -1;
+    ssize_t track_ = -1, heard_ = -1;
+    std::unique_ptr<ear::Voice> voice_;
     bool ended_ = false;
     std::vector<uint8_t> picture_;
     AMediaCodec* codec_ = nullptr;
@@ -153,11 +172,12 @@ public:
     ~Film() override { encoder_.reset(); std::remove(path_.c_str()); }
 
     /** Os telemóveis não se entendem na ordem das cores: faz-se um vídeo pequeno de prova, lê-se, e fica a ordem que deu certo. */
+    void sound(std::shared_ptr<const sound::Mix> mix, int64_t length) override { mix_ = std::move(mix); length_ = length; }
     bool start(int w, int h, int fps) override {
         for (const Encoder::Order order : {Encoder::Mixed, Encoder::Planes}) {
             if (!proves(w, h, order)) continue;
             encoder_ = std::make_unique<Encoder>();
-            return encoder_->open(path_, w, h, fps, order);
+            return (!mix_ || encoder_->voice(mix_, length_)) && encoder_->open(path_, w, h, fps, order);
         }
         return false;
     }
@@ -194,6 +214,8 @@ private:
     std::string path_;
     std::function<bool()> done_;
     std::unique_ptr<Encoder> encoder_;
+    std::shared_ptr<const sound::Mix> mix_;
+    int64_t length_ = 0;
 };
 
 class Outbox : public out::Device {

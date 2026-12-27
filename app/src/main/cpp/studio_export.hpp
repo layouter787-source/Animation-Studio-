@@ -5,6 +5,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -26,6 +27,8 @@ namespace studio::out {
 class Sink {
 public:
     virtual ~Sink() = default;
+    /** O que se ouve, e durante quantas amostras. Antes de [start]; não se chama se não houver som. */
+    virtual void sound(std::shared_ptr<const sound::Mix> mix, int64_t length) { (void)mix; (void)length; }
     virtual bool start(int w, int h, int fps) = 0;
     /** Uma imagem opaca que dura [hold] frames. */
     virtual bool frame(const std::vector<uint8_t>& rgba, int hold) = 0;
@@ -103,7 +106,12 @@ public:
         next_ = 0; written_ = 0;
         quit_ = full_ = cpu_ = false;
         end_ = End::None;
-        worker_ = std::thread([this, fps = S.fps(), sink = std::shared_ptr<Sink>(std::move(to))]() mutable {
+        worker_ = std::thread([this, fps = S.fps(), mix = S.sound().mix(), length = sound::atFrame(S.length(), S.fps()), sink = std::shared_ptr<Sink>(std::move(to))]() mutable {
+            if (mix) sink->sound(mix, length);
+            for (; mix && mix->waiting(); std::this_thread::sleep_for(std::chrono::milliseconds(20))) {  // um projeto acabado de abrir ainda pode estar a abrir os sons
+                std::lock_guard<std::mutex> g(m_);
+                if (quit_) break;
+            }
             const bool ok = write(*sink, fps);
             sink.reset();
             end_ = ok ? End::Done : End::Failed;

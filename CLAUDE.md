@@ -166,8 +166,8 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
   `insertFilm`). Parar deita tudo fora. O que chega vai-se pondo no disco (`Session::kStage`).
 - `studio_video.hpp`: lê com o descodificador do telemóvel (AMediaExtractor, AMediaCodec, AImageReader); cada frame fica como JPEG no
   projeto, para andar nos frames ser imediato e o laço funcionar. Acima de 2560 reduz para metade. As cores e a rotação são nossas
-  (`studio_yuv.hpp`, com teste). O som ainda não se importa.
-- Receber um ZIP: o Android não deixa listar ficheiros que não são fotografias nem vídeos, por isso chega por Partilhar ou Abrir com. O
+  (`studio_yuv.hpp`, com teste).
+- Receber um ZIP: o Android não deixa listar ficheiros que não são fotografias, vídeos nem sons, por isso chega por Partilhar ou Abrir com. O
   `activity-alias` Receber abre uma janela que só copia o ficheiro (`gallery::Receiver`), chama a app e fecha-se. `Only`, em
   `studio_android.cpp`, garante que a app nunca corre em duas janelas.
 - `studio_media.hpp`: o que a interface vê (`Source`) e o fio que lê (`Loader`, no máximo 3 imagens à espera). `studio_gallery.hpp`: a parte
@@ -195,10 +195,18 @@ Uma camada mais curta do que a animação segura o último frame: na fita veem-s
 **Ícones em vez de palavras** onde o desenho se percebe (pedido do dono): `studio_signs.hpp`. Segurar num ícone diz o nome dele (`Ui::nameOf`). O menu principal
 tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes escritos** (o dono não quer ícones aí).
 
-## Som (em curso)
+## Som
 
-`studio_sound.hpp`: faixas (mover, aparar, partir), abrir a 48 kHz, misturar e tocar, com teste; guardado em `Doc::tracks` (registo Extra) e com desfazer. **Ainda
-não está ligado à app**: falta importar, as linhas na timeline, o altifalante (AAudio), os formatos comprimidos e o som no vídeo.
+- `studio_sound.hpp`: faixas (mover, aparar, partir), abrir a 48 kHz, misturar e tocar; guardado em `Doc::tracks` (registo Extra) e com desfazer. Guarda-se o
+  ficheiro original; mexer num pedaço nunca o altera.
+- `studio_stage.hpp`: o som do projeto aberto (`Stage`) e importar noutro fio (`Listener`). **Na reprodução quem manda é o som que se ouve** (`Speaker::heard`):
+  a imagem segue-o. Sem som, ou se o altifalante não arranca em 0,9 s, vai pelo relógio.
+- `studio_tracks.hpp`: as faixas na timeline, por baixo das camadas (2 à vista, 4 com a barra aberta). Tocar escolhe; só o pedaço escolhido se mexe e
+  se apara (senão desliza-se a fita); tocar outra vez abre o menu (volume, entrada e saída suaves, animar até ao fim do som, partir, duplicar, apagar).
+- Importar: Som, no menu principal (`Popup::Sounds`), ou Partilhar/Abrir com um som. Cada um entra numa faixa nova, no frame atual. Num projeto ainda com um só
+  frame a animação passa a durar o que dura o som (`Session::followSound`). Um vídeo importado traz o som dele no mesmo passo de desfazer.
+- Só no telemóvel, **sem teste no computador**: `studio_speaker.hpp` (AAudio), `studio_ear.hpp` (abrir MP3/AAC/OGG, tirar o som de um vídeo, AAC do vídeo
+  exportado), a lista em `studio_gallery.hpp`.
 
 ## Janela de referência
 
@@ -208,7 +216,7 @@ aumenta-se pelo canto, dois dedos ampliam a imagem, três opacidades. Fica em `r
 ## Exportar
 
 - Menu do projeto, ou ⋮ da lista: painel pequeno com 720p ou 1080p, **Vídeo** (MP4 em Filmes) e **Projeto** (ZIP em Transferências). No fim o
-  painel fecha-se sozinho e fica uma mensagem pequena 3 s (pedido do dono: sem Fechar nem Partilhar). Durante a exportação só se vê o cartão do progresso; Parar não deixa nada para trás. Falta: som, GIF, imagens soltas.
+  painel fecha-se sozinho e fica uma mensagem pequena 3 s (pedido do dono: sem Fechar nem Partilhar). Durante a exportação só se vê o cartão do progresso; Parar não deixa nada para trás. Falta: GIF, imagens soltas.
 - `studio_export.hpp` (`Exporter`): o fio principal pinta uma imagem por volta e outro fio escreve. Frames seguidos com os mesmos desenhos
   pintam-se uma vez (`takesOf`). Sem GPU pinta-se na CPU. `Desk::deliver` liga-o à interface; `out::Device` é o que só o telemóvel faz.
 - Pinta-se com `Renderer::film`, num segundo Renderer, para o do ecrã não perder nada: o mesmo código do ecrã, ao tamanho do vídeo (nunca
@@ -235,6 +243,6 @@ O dono achou o laço incompleto e estranho (só pegava em traços inteiros) e pe
 
 ## Por fazer
 
+**Sistema de camadas avançado** (pedido do dono em 27/12/2026): manipular e editar tudo sem sair da app, "uma suíte completa". Primeiro acertar com ele a arquitetura.
 Cor da interface: temas prontos e cor própria (painéis e destaque) no painel de arrumação, com letras e contornos calculados; o fundo da folha fica neutro.
-Medir abertura, muitas camadas, reprodução, importar e exportar; câmara;
-faixas de som (importar, ouvir e juntar ao vídeo); ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
+Medir abertura, muitas camadas, reprodução, importar e exportar; câmara; ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

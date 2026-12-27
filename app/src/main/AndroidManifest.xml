@@ -1,7 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Importar: a app mostra as imagens e os vídeos do telemóvel. -->
+    <!-- Importar: a app mostra as imagens, os vídeos e os sons do telemóvel. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <!-- Sem isto, no Android 14 uma autorização só para algumas passava por ser para todas. -->
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
@@ -29,7 +30,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Receber um ZIP (uma sequência de imagens) ou um vídeo de outra app: copia-o e chama a app (studio_gallery.hpp). -->
+        <!-- Receber um ZIP (uma sequência de imagens) um vídeo ou um som de outra app: copia-o e chama a app (studio_gallery.hpp). -->
         <activity-alias
             android:name="com.animationstudio.Receber"
             android:targetActivity="android.app.NativeActivity"
@@ -45,6 +46,8 @@
                 <data android:mimeType="application/x-zip" />
                 <data android:mimeType="application/x-zip-compressed" />
                 <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
             </intent-filter>
         </activity-alias>
     </application>

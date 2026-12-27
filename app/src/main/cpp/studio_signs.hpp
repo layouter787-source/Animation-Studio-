@@ -10,7 +10,8 @@ namespace studio::ui {
 
 enum class Sign : int {
     Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
-    Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check, Opacity, Size
+    Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check, Opacity, Size,
+    Music, Speaker, Muted, Split
 };
 
 namespace path {  // ícones Material (Apache 2.0)
@@ -23,6 +24,9 @@ constexpr const char* kTune = "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2
 constexpr const char* kGrid = "M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z";
 constexpr const char* kCheck = "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
 constexpr const char* kReset = "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z";
+constexpr const char* kMusic = "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z";
+constexpr const char* kSpeaker = "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z";
+constexpr const char* kMuted = "M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z";
 }  // namespace path
 
 inline void dashed(Painter& g, const std::vector<float>& xy, float on, float off, float width, uint32_t c) {
@@ -50,6 +54,14 @@ inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
     switch (what) {
         case Sign::Copy: g.icon(path::kCopy, b, s, c); break;
         case Sign::Paste: g.icon(path::kPaste, b, s, c); break;
+        case Sign::Music: g.icon(path::kMusic, b, s, c); break;
+        case Sign::Speaker: g.icon(path::kSpeaker, b, s, c); break;
+        case Sign::Muted: g.icon(path::kMuted, b, s, c); break;
+        case Sign::Split:  // um pedaço que passa a dois
+            g.rrect(Box{x, y + s * 0.26f, s * 0.36f, s * 0.48f}, s * 0.1f, c);
+            g.rrect(Box{x + s * 0.64f, y + s * 0.26f, s * 0.36f, s * 0.48f}, s * 0.1f, c);
+            g.line(x + s * 0.5f, y + s * 0.06f, x + s * 0.5f, y + s * 0.94f, t, c);
+            break;
         case Sign::Trash: g.icon(path::kTrash, b, s, c); break;
         case Sign::Picture: g.icon(path::kImage, b, s, c); break;
         case Sign::Out: g.icon(path::kOut, b, s, c); break;

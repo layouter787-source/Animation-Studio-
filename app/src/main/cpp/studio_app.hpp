@@ -30,6 +30,7 @@
 #include "studio_pstore.hpp"
 #include "studio_rescue.hpp"
 #include "studio_smooth.hpp"
+#include "studio_stage.hpp"
 #include "studio_xform.hpp"
 
 namespace studio::app {
@@ -142,6 +143,8 @@ public:
         vrend_.reset();
         ed_.reset();
         film_.clear();
+        stage_.close();
+        soundFrom_.reset();
         P_.reset();
         strokeActive_ = false;
         liveOn_ = false;
@@ -208,8 +211,13 @@ public:
     /** Novo frame vazio na camada atual, logo depois do frame atual; passa a ele. */
     bool addFrame() {
         if (!P_ || strokeActive_) return false;
-        const size_t at = std::min(static_cast<size_t>(frame_) + 1, P_->doc.layers[static_cast<size_t>(layer_)].frames.size());
-        if (ed_->insertFrame(static_cast<size_t>(layer_), at) < 0) return false;
+        const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
+        ed_->beginGroup();
+        if (l.tail == pdoc::TailHold && !l.frames.empty()) ed_->stretchLayer(static_cast<size_t>(layer_), static_cast<size_t>(frame_) + 1);  // o que durava até aqui fica, e o novo vem a seguir
+        const size_t at = std::min(static_cast<size_t>(frame_) + 1, l.frames.size());
+        const bool ok = ed_->insertFrame(static_cast<size_t>(layer_), at) >= 0;
+        ed_->endGroup();
+        if (!ok) return false;
         frame_ = static_cast<int>(at);
         touched();
         return true;
@@ -377,8 +385,77 @@ public:
         playing_ = on;
         playStartMs_ = nowMs;
         playStartFrame_ = frame_;
+        playLength_ = length();
+        if (on) endTracks(true);
+        byEar_ = on && stage_.play(sound::atFrame(frame_, fps_), sound::atFrame(playLength_, fps_), nowMs);
+        if (!on) stage_.stop();
     }
     bool playing() const { return playing_; }
+
+    // ---------- som ----------
+    sound::Stage& sound() { return stage_; }
+    const sound::Stage& sound() const { return stage_; }
+    const sound::Tracks& tracks() const { static const sound::Tracks none; return P_ ? P_->doc.tracks : none; }
+    /** Ouve-se o frame atual. */
+    void hear() { if (P_ && !playing_ && !tracks().empty()) stage_.snip(sound::atFrame(frame_, fps_), std::max<int64_t>(sound::kRate / fps_, sound::kRate / 12)); }
+    /** Um som acabado de abrir fica numa faixa nova, a começar em [start]. Devolve o pedaço; -1 = não dá. */
+    int64_t addSound(sound::Heard& h, int64_t start) {
+        if (!idle() || h.file.empty() || h.pcm->ready() < sound::kShortest) return -1;
+        endTracks(true);
+        pdoc::Track t;
+        t.id = P_->doc.nextId++;
+        t.name = h.name;
+        pdoc::Clip c;
+        c.id = P_->doc.nextId++;
+        c.blob = P_->keepFile(std::move(h.file));
+        c.name = h.name;
+        c.start = std::max<int64_t>(0, start);
+        c.length = c.total = h.pcm->ready();
+        stage_.put(c.blob, h.pcm);
+        t.clips.push_back(c);
+        sound::Tracks all = tracks();
+        all.push_back(std::move(t));
+        setTracks(std::move(all));
+        return c.id;
+    }
+    /** Enquanto se arrasta: vê-se e ouve-se logo, e só conta como um passo em [endTracks]. */
+    void previewTracks(sound::Tracks now) {
+        if (!P_ || strokeActive_) return;
+        if (!soundFrom_) soundFrom_ = std::make_unique<sound::Tracks>(tracks());
+        P_->doc.tracks = std::move(now);
+        stage_.changed(*P_);
+    }
+    /** Como estavam quando se pegou nelas. */
+    const sound::Tracks& tracksBefore() const { return soundFrom_ ? *soundFrom_ : tracks(); }
+    /** [keep] = false: volta tudo ao que era. */
+    void endTracks(bool keep) {
+        if (!soundFrom_ || !P_) return;
+        sound::Tracks now = std::move(P_->doc.tracks);
+        P_->doc.tracks = std::move(*soundFrom_);
+        soundFrom_.reset();
+        if (keep) setTracks(std::move(now));
+        else { stage_.changed(*P_); touched(); }
+    }
+    /** Muda as faixas com [how], num passo de desfazer. */
+    bool editTracks(const std::function<bool(sound::Tracks&)>& how) {
+        if (!P_ || strokeActive_) return false;
+        endTracks(true);
+        sound::Tracks now = tracks();
+        if (!how(now)) return false;
+        setTracks(std::move(now));
+        return true;
+    }
+    int64_t freshId() { return P_->doc.nextId++; }
+    /** Em quantos frames cabe o som todo. */
+    int soundLength() const { return static_cast<int>((sound::endOf(tracks()) * fps_ + sound::kRate - 1) / sound::kRate); }
+    bool followsSound() const { return P_ && !tracks().empty() && P_->doc.sceneLength > 0 && P_->doc.sceneLength == soundLength(); }
+    /** A animação passa a durar até ao fim do som, ou volta a durar o que duram os desenhos. */
+    void followSound(bool on) {
+        if (!P_ || strokeActive_) return;
+        ed_->setSceneLength(on ? soundLength() : 0);
+        frame_ = std::min(frame_, length() - 1);
+        touched();
+    }
 
     // ---------- histórico ----------
     bool undo() { return step(&dedit::Editor::undo); }
@@ -404,8 +481,14 @@ public:
         holdStill(tMs);
         if (playing_) {
             const int n = length();
-            const int64_t f = playStartFrame_ + (tMs - playStartMs_) * fps_ / 1000;
-            frame_ = static_cast<int>(f % n);
+            if (n != playLength_) { frame_ = std::min(frame_, n - 1); play(true, tMs); }
+            const int64_t heard = byEar_ ? stage_.heard(tMs) : -1;
+            if (heard >= 0) {  // quem manda é o som: a imagem mostra o que se está a ouvir
+                frame_ = static_cast<int>(std::min<int64_t>(n - 1, sound::frameAt((sound::atFrame(playStartFrame_, fps_) + heard) % sound::atFrame(n, fps_), fps_)));
+            } else {
+                if (byEar_) { byEar_ = false; playStartMs_ = tMs; playStartFrame_ = frame_; }
+                frame_ = static_cast<int>((playStartFrame_ + (tMs - playStartMs_) * fps_ / 1000) % n);
+            }
         }
         // grava-se quando a mão pára um bocadinho; a desenhar sem parar, entre dois traços, de poucos em poucos segundos
         if (seenRevision_ != revision_) { seenRevision_ = revision_; changedMs_ = tMs; }
@@ -582,10 +665,16 @@ public:
         return true;
     }
     /** Numa camada só delas, a partir do frame atual e por baixo da camada em que se está: desenha-se logo por cima. */
-    bool endFilm(const std::string& name) {
+    /** [heard]: o som que vinha com as imagens (ou nulo). */
+    bool endFilm(const std::string& name, sound::Heard* heard = nullptr) {
         std::vector<dedit::Editor::Film> film = std::move(film_);
         film_.clear();
-        if (!idle() || film.empty() || !ed_->addFilm(static_cast<size_t>(layer_), freeName(name), static_cast<size_t>(frame_), std::move(film))) return false;
+        if (!idle() || film.empty()) return false;
+        ed_->beginGroup();
+        const bool ok = ed_->addFilm(static_cast<size_t>(layer_), freeName(name), static_cast<size_t>(frame_), std::move(film));
+        if (ok && heard) addSound(*heard, sound::atFrame(frame_, fps_) + heard->late * sound::kRate / 1000000);
+        ed_->endGroup();
+        if (!ok) return false;
         ++layer_;
         touched();
         return true;
@@ -875,6 +964,7 @@ private:
         playing_ = false;
         strokeActive_ = false;
         dirty_ = false;
+        stage_.changed(*P_);
         makeViewRenderer();
         screenInvalid_ = true;
         if (vw_ > 0) fitView();
@@ -918,6 +1008,7 @@ private:
         };
         P_->keepBlobs = [this](std::set<uint64_t>& used) {
             if (ed_) ed_->blobs(used);
+            if (soundFrom_) pdoc::blobsOf(*soundFrom_, &used);
             for (const auto& f : film_) used.insert(static_cast<uint64_t>(f.strokes[0].imageBlob));
             for (const pdoc::Stroke& s : clip_.strokes) {
                 if (s.fillBlob >= 0) used.insert(static_cast<uint64_t>(s.fillBlob));
@@ -950,6 +1041,7 @@ private:
     bool step(bool (dedit::Editor::*fn)()) {
         if (!ed_ || strokeActive_) return false;
         endOpacity(true);
+        endTracks(true);
         const int64_t active = layerId();
         std::vector<int64_t> were;
         for (const pdoc::Layer& l : P_->doc.layers) were.push_back(l.id);
@@ -964,9 +1056,21 @@ private:
             if (at < 0) at = indexOfLayer(origin_.count(active) ? origin_[active] : -1);
             layer_ = std::max(0, std::min(at >= 0 ? at : layer_, layerCount() - 1));
             recall();
+            stage_.changed(*P_);
             touched();
         }
         return ok;
+    }
+    void setTracks(sound::Tracks now) {
+        now.erase(std::remove_if(now.begin(), now.end(), [](const pdoc::Track& t) { return t.clips.empty(); }), now.end());
+        ed_->beginGroup();
+        const bool followed = followsSound();
+        ed_->setTracks(std::move(now));
+        if (followed && P_->doc.sceneLength != soundLength()) ed_->setSceneLength(soundLength());  // continua a durar o que dura o som
+        ed_->endGroup();
+        frame_ = std::min(frame_, length() - 1);
+        stage_.changed(*P_);
+        touched();
     }
 
     /** Desenho do frame atual na camada atual (cria o frame se a camada é mais curta). -1 se não dá. */
@@ -1407,6 +1511,10 @@ private:
     Lifted lifted_;
     dlasso::Loose clip_;               // o que se copiou
     std::vector<dedit::Editor::Film> film_;  // as imagens que se estão a importar
+    sound::Stage stage_;
+    std::unique_ptr<sound::Tracks> soundFrom_;  // as faixas antes do gesto em curso
+    bool byEar_ = false;                        // a reprodução segue o som
+    int playLength_ = 1;
     static constexpr size_t kStage = size_t{4} << 20;  // de quantos em quantos bytes se põem no disco
     size_t staged_ = 0;
     pick::Frame clipFrame_;
