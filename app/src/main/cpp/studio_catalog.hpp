@@ -1,8 +1,11 @@
-// Catálogo de pincéis no motor C++ (gerado a partir da biblioteca do app; só dados de desenho, os nomes e categorias de
-// apresentação ficam na interface). Cada linha define como o motor pinta o pincel: textura (grão), toques suaves, cerdas,
+// Pincéis dos desenhos antigos: ficam para que um traço já feito tenha sempre o mesmo aspeto. Os que se escolhem na app estão em
+// studio_library.hpp. (Gerado a partir da biblioteca do app; só dados de desenho, os nomes e categorias de
+// apresentação ficam na interface.) Cada linha define como o motor pinta o pincel: textura (grão), toques suaves, cerdas,
 // lápis realista, linhas paralelas ou carimbo procedural. Ver studio_brushspec.hpp.
 #pragma once
 #include <cstring>
+
+#include "studio_tip.hpp"
 
 namespace studio::catalog {
 
@@ -24,6 +27,7 @@ struct Preset {
     bool follow;
     int nature;        // 0 nenhuma, 1 árvore, 2 galho, 3 relva
     float spacing, sizeJitter, scatter;  // carimbos procedurais: espaçamento (fração do tamanho), variação de tamanho, dispersão
+    tip::Tip tip = {};                   // pincéis da biblioteca (studio_library.hpp)
 };
 
 inline constexpr Preset kPresets[] = {

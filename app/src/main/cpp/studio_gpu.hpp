@@ -4,7 +4,8 @@
 //  - Traços lisos: só vértices e matriz (o zoom não recalcula nada); cada amostra pinta-se uma só vez.
 //  - Baldes: a grelha do preenchimento vai uma vez para a GPU e cada píxel faz lá a mesma conta da CPU.
 //  - Pincéis com textura (lápis, óleo, aerógrafo, carvão): os toques e o papel pintam-se na GPU (studio_gldabs.hpp).
-//  - Carimbos procedurais, borracha de cerdas e imagens: calculam-se como na CPU e vão para a GPU numa textura.
+//  - Pincéis de geometria (aparos, folhas, relva): polígonos em leque, como os traços lisos.
+//  - Carimbos antigos, borracha de cerdas e imagens: calculam-se como na CPU e vão para a GPU numa textura.
 //  - Traço em curso: a textura do desenho mais o traço, exatamente como ao levantar o dedo.
 // Não depende do Android nem do EGL: recebe um contexto já ativo (testa-se no computador).
 #pragma once
@@ -246,6 +247,7 @@ private:
         float strength[4] = {1.f, 1.f, 1.f, 1.f};
         int parts = 0;
         stroke::DabRecipe dabs;
+        std::vector<float> polys;  // geometria (studio_shapes.hpp)
     };
 
     /** Os itens de um desenho (lidos uma vez) e a sua geometria. */
@@ -268,9 +270,9 @@ private:
     };
 
     static bool ink(const dpaint::Item& it) { return !it.isImage && it.el.kind == render::Element::INK; }
-    /** Tinta de contorno (lisa, com grão ou de borda suave): vai pela malha. */
+    /** Tinta de contorno (lisa, com grão ou de borda suave) e geometria: vai pela malha. */
     static bool meshed(const dpaint::Item& it) {
-        return ink(it) && (it.el.spec.kind == stroke::SOLID || it.el.spec.kind == stroke::SOFT_STACK);
+        return ink(it) && (it.el.spec.kind == stroke::SOLID || it.el.spec.kind == stroke::SOFT_STACK || it.el.spec.kind == stroke::SHAPES);
     }
     static bool dabbed(const dpaint::Item& it) { return ink(it) && stroke::isDabs(it.el.spec); }
     /**
@@ -283,10 +285,11 @@ private:
         if (dabbed(it)) { out.dabs = gl::sheetDabs(it.el.spec, it.el.pts); return out; }
         if (!meshed(it) || it.el.pts.empty()) return out;
         const stroke::Spec& S = it.el.spec;
+        if (S.kind == stroke::SHAPES) { out.polys = stroke::shapePolys(S, it.el.pts); return out; }
         const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
         auto add = [&](float width, float strength) {
             std::vector<studio::ink::Sample> in;
-            const studio::ink::Params P = stroke::detail::inkParams(it.el.pts, width, S.taper, endT, kMeshScale, S.pen, in);
+            const studio::ink::Params P = stroke::detail::inkParams(it.el.pts, width, S.taper, endT, kMeshScale, S.pen, in, S.speedWidth);
             out.spine[out.parts] = studio::ink::spine(in, P);
             out.strength[out.parts++] = strength;
         };
@@ -301,6 +304,7 @@ private:
     static Shape join(const Raw& r, Cel& c) {
         Shape s;
         s.parts = r.parts;
+        if (!r.polys.empty()) { s.part[0] = gl::append(c.geo, r.polys); s.parts = 1; }
         for (int i = 0; i < r.parts; ++i) { s.part[i] = gl::append(c.geo, r.spine[i], 0.12f / kMeshScale); s.strength[i] = r.strength[i]; }
         if (!r.dabs.dabs.empty()) s.dabs = gl::append(c.dabs, r.dabs);
         return s;

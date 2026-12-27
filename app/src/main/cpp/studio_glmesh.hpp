@@ -167,4 +167,30 @@ inline Stroke append(Mesh& m, const ink::Spine& sp, float tol) {
     return s;
 }
 
+/** Junta à malha polígonos convexos [n, x0, y0, ...] (studio_shapes.hpp): cada um é um leque a partir do primeiro ponto. */
+inline Stroke append(Mesh& m, const std::vector<float>& polys) {
+    Stroke s;
+    s.first = static_cast<int>(m.idx.size());
+    if (polys.empty()) return s;
+    s.x0 = s.y0 = 1e30f;
+    s.x1 = s.y1 = -1e30f;
+    m.verts.reserve(m.verts.size() + polys.size());
+    m.idx.reserve(m.idx.size() + polys.size() * 3 / 2);
+    detail::Builder b{m, s};
+    for (size_t k = 0; k < polys.size();) {
+        const size_t n = static_cast<size_t>(polys[k]);
+        if (n < 3 || k + 1 + 2 * n > polys.size()) break;
+        const uint32_t first = b.vertex({polys[k + 1], polys[k + 2]});
+        uint32_t last = b.vertex({polys[k + 3], polys[k + 4]});
+        for (size_t i = 2; i < n; ++i) {
+            const uint32_t v = b.vertex({polys[k + 1 + 2 * i], polys[k + 2 + 2 * i]});
+            b.triangle(first, last, v);
+            last = v;
+        }
+        k += 1 + 2 * n;
+    }
+    s.count = static_cast<int>(m.idx.size()) - s.first;
+    return s;
+}
+
 }  // namespace studio::gl

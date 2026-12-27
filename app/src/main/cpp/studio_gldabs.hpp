@@ -29,6 +29,7 @@ struct DabStroke {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     int kind = 0, variant = 0;
     float hardness = 1.f, flow = 1.f, bristle = 0.f;
+    dabs::detail::TipShape tip;
 };
 
 /** Os toques de um traço, nas unidades da folha. */
@@ -48,13 +49,15 @@ inline DabStroke append(std::vector<float>& all, const stroke::DabRecipe& r) {
     s.hardness = std::min(1.f, std::max(0.f, std::round(r.hardness * 20.f) / 20.f));  // os mesmos degraus da CPU
     s.bristle = std::min(1.f, std::max(0.f, std::round(r.bristle * 20.f) / 20.f));
     s.flow = r.flow;
+    s.tip = r.tip;
+    const float reach = 0.5f * (r.tip.square ? std::sqrt(1.f + r.tip.round * r.tip.round) : 1.f);
     s.x0 = s.y0 = 1e30f;
     s.x1 = s.y1 = -1e30f;
     for (size_t i = 0; i + dabs::kStride <= r.dabs.size(); i += dabs::kStride) {
         const float* d = &r.dabs[i];
         if (!std::isfinite(d[0]) || !std::isfinite(d[1]) || !std::isfinite(d[2]) || d[2] <= 0.f) continue;
         all.insert(all.end(), d, d + dabs::kStride);
-        const float h = d[2] * 0.5f;
+        const float h = d[2] * reach;
         s.x0 = std::min(s.x0, d[0] - h); s.x1 = std::max(s.x1, d[0] + h);
         s.y0 = std::min(s.y0, d[1] - h); s.y1 = std::max(s.y1, d[1] + h);
         ++s.count;
@@ -140,7 +143,7 @@ public:
     }
     GLuint tooth(int kind) {
         kind = clampKind(kind);
-        if (!tooth_[kind]) tooth_[kind] = make(dabs::detail::tooth(grain::texture(kind).data()));
+        if (!tooth_[kind]) tooth_[kind] = make(dabs::detail::tooth(grain::texture(kind).data(), stroke::gritOf(kind)));
         return tooth_[kind];
     }
     void release() {
@@ -184,12 +187,12 @@ public:
         const char* vs =
             "#version 300 es\nprecision highp float;\n"
             "layout(location=0) in vec3 dab; layout(location=1) in vec2 turn;\n"
-            "uniform vec4 m; uniform vec2 o, size; uniform float scale, angle;\n"
+            "uniform vec4 m; uniform vec2 o, size, tip; uniform float scale, angle;\n"
             "out vec2 at; flat out float r, alpha;\n"
             "void main(){\n"
             "  r = dab.z * 0.5 * scale; alpha = clamp(turn.y, 0.0, 1.0);\n"
             "  vec2 k = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;\n"
-            "  at = k * (r + 0.5);\n"
+            "  at = k * (vec2(max(0.25, r * tip.x), r) + 0.5);\n"
             "  float a = turn.x + angle, c = cos(a), s = sin(a);\n"
             "  vec2 q = vec2(m.x*dab.x + m.z*dab.y, m.y*dab.x + m.w*dab.y) + o + vec2(c*at.x - s*at.y, s*at.x + c*at.y);\n"
             "  if (r < 0.05) q = vec2(-10.0) * size;\n"
@@ -197,18 +200,23 @@ public:
         const char* fs =
             "#version 300 es\nprecision highp float;\n"
             "in vec2 at; flat in float r, alpha;\n"
-            "uniform sampler2D strands; uniform vec4 channel; uniform float hard, flow, bristle, row; uniform int kind;\n"
+            "uniform sampler2D strands; uniform vec4 channel; uniform float hard, flow, bristle, row; uniform int kind; uniform vec2 tip; uniform float exact;\n"
             "out vec4 c;\n"
             "float soft(float x){ x = clamp(x, 0.0, 1.0); return x*x*(3.0 - 2.0*x); }\n"
             "void main(){\n"
-            "  float d = length(at), u = d / r, a = 0.0;\n"
-            "  if (kind == 1) {\n"
+            // quanto da ponta cobre este ponto (dabs::detail::tipAt): u vai de 0 no centro a 1 na beira; inside em píxeis
+            "  float u, inside, rx = max(0.25, r * tip.x), a = 0.0;\n"
+            "  if (tip.y > 0.0) { vec2 q = abs(at); u = max(q.x / rx, q.y / r); inside = min(rx - q.x, r - q.y); }\n"
+            "  else { vec2 q = vec2(at.x * r / rx, at.y); float d = length(q); u = d / r;\n"
+            "    inside = (r - d) / max(1e-4, d > 1e-4 ? length(vec2(q.x * r / rx, q.y)) / d : 1.0); }\n"
+            "  if (kind != 0) {\n"
             "    float v = clamp(at.y / (2.0*r) * 64.0 + 31.5, 0.0, 62.999);\n"
             "    float s = texture(strands, vec2((v + 0.5) / 64.0, row)).r;\n"
-            "    if (u < 1.0) a = flow * soft((1.0 - u) / 0.3) * (1.0 - bristle * (1.0 - s));\n"
+            "    if (kind == 2) s = soft((s - 0.62*bristle - 0.75*(1.0 - alpha) + 0.14) / 0.28); else s = 1.0 - bristle * (1.0 - s);\n"
+            "    if (u < 1.0) a = flow * soft((1.0 - u) / (kind == 2 ? 0.12 : 0.3)) * s;\n"
             "  } else {\n"
-            "    float mask = u >= 1.0 ? 0.0 : u <= hard ? 1.0 : soft((1.0 - u) / (1.0 - hard));\n"
-            "    a = flow * alpha * mask * clamp(r - d + 0.5, 0.0, 1.0);\n"
+            "    float mask = u >= 1.0 ? (exact > 0.0 && hard >= 1.0 ? 1.0 : 0.0) : u <= hard ? 1.0 : soft((1.0 - u) / (1.0 - hard));\n"
+            "    a = flow * alpha * mask * clamp(inside + 0.5, 0.0, 1.0);\n"
             "  }\n"
             "  c = channel * a; }";
         // a cobertura acumulada, cortada pelos dentes do papel (dabs::detail::deposit), com a cor do traço
@@ -217,13 +225,13 @@ public:
             "  gl_Position = vec4(p*2.0-1.0, 0.0, 1.0); }";
         const char* ink =
             "#version 300 es\nprecision highp float; precision highp int;\n"
-            "uniform highp sampler2D page; uniform sampler2D tooth; uniform vec4 channel, color, inv; uniform vec2 o; uniform vec2 fine; uniform float grain; uniform int n;\n"
+            "uniform highp sampler2D page; uniform sampler2D tooth; uniform vec4 channel, color, inv; uniform vec2 o; uniform vec2 fine; uniform float grain, wet, rubbed; uniform int n; uniform sampler2D cloud;\n"
             "out vec4 c;\n"
             "float soft(float x){ x = clamp(x, 0.0, 1.0); return x*x*(3.0 - 2.0*x); }\n"
             "void main(){\n"
             "  float a = dot(texelFetch(page, ivec2(gl_FragCoord.xy), 0), channel);\n"
             "  if (a <= 0.0) discard;\n"
-            "  if (grain > 0.0) {\n"
+            "  if (grain > 0.0 || wet > 0.0) {\n"
             "    float sum = 0.0, cut = grain * (0.2 + 0.8*(1.0 - a));\n"
             "    for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {\n"
             "      vec2 d = floor(gl_FragCoord.xy) + (vec2(i, j) + 0.5) / float(n) - o;\n"
@@ -231,6 +239,14 @@ public:
             "      float t = 1.0 - texture(tooth, s / 256.0).r;\n"
             "      if (fine.x > 0.0) t += fine.x * (0.5 - texture(tooth, s * 4.37 / 256.0 + 0.31).r);\n"
             "      if (fine.y > 0.0) t += fine.y * (0.5 - texture(tooth, s * 17.3 / 256.0 + 0.67).r);\n"
+            "      if (wet > 0.0) {\n"  // dabs::detail::wetEdge
+            "        float k = texture(cloud, s * 0.45 / 256.0).r, w = clamp(a + wet*1.6*(k - 0.5)*a*(1.0 - a), 0.0, 1.0);\n"
+            "        sum += min(1.0, soft(w / 0.3) * (1.0 - 0.62*wet*soft((w - 0.3) / 0.6)) * (1.0 - wet*0.35*(1.0 - k)) * (1.0 - grain*0.5*(1.0 - clamp(t, 0.0, 1.0))));\n"
+            "        continue; }\n"
+            "      if (rubbed > 0.0) {\n"  // dabs::detail::rub
+            "        float h = grain*(1.0 - clamp(t, 0.0, 1.0));\n"
+            "        sum += a*(1.0 - 0.5*h)*soft((1.15*a - 0.9*h + 0.2) / 0.7);\n"
+            "        continue; }\n"
             "      sum += min(1.0, (0.35 + 0.65*a) * soft((0.8*a + t - 0.45 - 0.55*cut) / 0.45));\n"
             "    }\n"
             "    a = sum / float(n * n);\n"
@@ -242,11 +258,12 @@ public:
         auto D = [&](const char* n) { return glGetUniformLocation(dab_, n); };
         auto I = [&](const char* n) { return glGetUniformLocation(ink_, n); };
         dM_ = D("m"); dO_ = D("o"); dSize_ = D("size"); dScale_ = D("scale"); dAngle_ = D("angle"); dChannel_ = D("channel");
-        dHard_ = D("hard"); dFlow_ = D("flow"); dBristle_ = D("bristle"); dRow_ = D("row"); dKind_ = D("kind");
-        iChannel_ = I("channel"); iColor_ = I("color"); iInv_ = I("inv"); iO_ = I("o"); iGrain_ = I("grain"); iN_ = I("n"); iFine_ = I("fine");
+        dHard_ = D("hard"); dFlow_ = D("flow"); dBristle_ = D("bristle"); dRow_ = D("row"); dKind_ = D("kind"); dTip_ = D("tip"); dExact_ = D("exact");
+        iChannel_ = I("channel"); iColor_ = I("color"); iInv_ = I("inv"); iO_ = I("o"); iGrain_ = I("grain"); iN_ = I("n"); iFine_ = I("fine"); iWet_ = I("wet"); iRubbed_ = I("rubbed");
         glUseProgram(ink_);
         glUniform1i(I("page"), 0);
         glUniform1i(I("tooth"), 1);
+        glUniform1i(I("cloud"), 2);
         glGenVertexArrays(1, &empty_);
         glGenFramebuffers(1, &fbo_);
         // as seis disposições de cerdas, uma por linha
@@ -332,6 +349,8 @@ public:
         glUniform1f(dBristle_, s.bristle);
         glUniform1f(dRow_, (static_cast<float>(s.variant % kVariants) + 0.5f) / kVariants);
         glUniform1i(dKind_, s.kind);
+        glUniform2f(dTip_, s.tip.round, s.tip.square ? 1.f : 0.f);
+        glUniform1f(dExact_, s.tip.exact ? 1.f : 0.f);
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, s.count);
         glBindVertexArray(0);
     }
@@ -343,6 +362,12 @@ public:
         glEnable(GL_SCISSOR_TEST);
         glScissor(at.box.x0, at.box.y0, at.box.x1 - at.box.x0, at.box.y1 - at.box.y0);
         blendFor(op);
+        const float wet = S.kind == stroke::DABS_TIP ? S.tip.wet : 0.f;
+        if (wet > 0.f) {
+            const GLuint t = papers.raw(4);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, t);
+        }
         if (g > 0.f) {
             const GLuint t = papers.tooth(S.grainKind);
             glActiveTexture(GL_TEXTURE1);
@@ -357,6 +382,8 @@ public:
         glUniform4f(iInv_, c, -n, n, c);
         glUniform2f(iO_, X.ox, X.oy);
         glUniform1f(iGrain_, g);
+        glUniform1f(iWet_, wet);
+        glUniform1f(iRubbed_, S.kind == stroke::DABS_TIP ? 1.f : 0.f);
         glUniform1i(iN_, grainSamples(X.scale));
         glUniform2f(iFine_, grainDetail(X.scale, 1.5f, 5.f), grainDetail(X.scale, 6.f, 20.f));
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -371,8 +398,8 @@ private:
     GLuint dab_ = 0, ink_ = 0, empty_ = 0, fbo_ = 0, strands_ = 0, pages_[Slots::kPages] = {};
     int w_ = 0, h_ = 0;
     GLint dM_ = -1, dO_ = -1, dSize_ = -1, dScale_ = -1, dAngle_ = -1, dChannel_ = -1, dHard_ = -1, dFlow_ = -1, dBristle_ = -1, dRow_ = -1,
-          dKind_ = -1;
-    GLint iChannel_ = -1, iColor_ = -1, iInv_ = -1, iO_ = -1, iGrain_ = -1, iN_ = -1, iFine_ = -1;
+          dKind_ = -1, dTip_ = -1, dExact_ = -1;
+    GLint iChannel_ = -1, iColor_ = -1, iInv_ = -1, iO_ = -1, iGrain_ = -1, iN_ = -1, iFine_ = -1, iWet_ = -1, iRubbed_ = -1;
 };
 
 }  // namespace studio::gl

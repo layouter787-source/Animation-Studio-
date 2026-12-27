@@ -12,7 +12,8 @@
 namespace studio::grain {
 
 constexpr int kSize = 256;
-constexpr int kKinds = 10;  // PAPER, CANVAS, WOOD, STONE, CLOUD, LEATHER, SAND, GRUNGE, METAL, CONCRETE
+constexpr int kKinds = 14;  // PAPER, CANVAS, WOOD, STONE, CLOUD, LEATHER, SAND, GRUNGE, METAL, CONCRETE | papéis da biblioteca: DRAWING, ROUGH, WEAVE, MIST
+constexpr int kFinePapers = 10;  // a partir daqui a textura já é o relevo certo: não leva ruído por píxel
 
 /** java.util.Random. */
 class JRand {
@@ -103,7 +104,39 @@ inline std::pair<F, F> worley(int n, int cells, JRand& rnd) {
 
 }  // namespace detail
 
-/** Textura [kind] (0..9) de n x n valores em 0..1. */
+namespace detail {
+/** Média à volta (gaussiana), com a textura a repetir-se. */
+inline F blur(const F& a, int n, float sx, float sy) {
+    F cur = a;
+    for (int axis = 0; axis < 2; ++axis) {
+        const float s = axis ? sy : sx;
+        if (s <= 0.f) continue;
+        const int r = static_cast<int>(std::ceil(s * 3.f));
+        std::vector<float> k(static_cast<size_t>(2 * r + 1));
+        float sum = 0.f;
+        for (int i = -r; i <= r; ++i) sum += k[static_cast<size_t>(i + r)] = std::exp(-0.5f * static_cast<float>(i * i) / (s * s));
+        F out(cur.size());
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x) {
+                float v = 0.f;
+                for (int i = -r; i <= r; ++i) v += k[static_cast<size_t>(i + r)] * (axis ? cur[static_cast<size_t>((y + i + n) % n) * n + x] : cur[static_cast<size_t>(y) * n + (x + i + n) % n]);
+                out[static_cast<size_t>(y) * n + x] = v / sum;
+            }
+        cur = std::move(out);
+    }
+    return cur;
+}
+/** Relevo sem manchas largas: o ruído à escala [s] menos a sua média a [wide]. */
+inline F relief(int n, float s, float wide, JRand& rnd) {
+    F w(static_cast<size_t>(n) * n);
+    for (auto& v : w) v = rnd.nextFloat();
+    const F a = blur(w, n, s, s), b = blur(w, n, wide, wide);
+    for (size_t i = 0; i < w.size(); ++i) w[i] = a[i] - b[i];
+    return normalized(w);
+}
+}  // namespace detail
+
+/** Textura [kind] de n x n valores em 0..1. */
 inline std::vector<float> generate(int kind, int n = kSize) {
     using namespace detail;
     JRand rnd(7 + kind);
@@ -163,6 +196,30 @@ inline std::vector<float> generate(int kind, int n = kSize) {
         case 8: {
             F a = valueNoise(n, 2, 160, rnd), b = valueNoise(n, 4, 200, rnd);
             return blendNoise(n, {{a, 0.7f}, {b, 0.3f}});
+        }
+        case 10: {  // papel de desenho: dente fino e regular, com um pouco de fibra
+            F fine = relief(n, 0.55f, 2.5f, rnd), mid = relief(n, 1.1f, 4.f, rnd), fiber(N);
+            for (auto& v : fiber) v = rnd.nextFloat();
+            fiber = normalized(blur(fiber, n, 3.f, 0.6f));
+            return blendNoise(n, {{fine, 0.45f}, {mid, 0.4f}, {fiber, 0.15f}});
+        }
+        case 11: {  // papel rugoso de aquarela: covas redondas
+            F big = relief(n, 1.7f, 6.f, rnd), fine = relief(n, 0.7f, 3.f, rnd);
+            return blendNoise(n, {{big, 0.72f}, {fine, 0.28f}});
+        }
+        case 12: {  // tela fina: fio por cima, fio por baixo
+            F weave(N);
+            for (size_t i = 0; i < N; ++i) {
+                const int x = static_cast<int>(i % n), y = static_cast<int>(i / n);
+                const float u = std::fabs(std::sin(twoPi * x / 8.f)), v = std::fabs(std::sin(twoPi * y / 8.f));
+                weave[i] = ((x / 4 + y / 4) & 1) ? u * (0.75f + 0.25f * v) : v * (0.75f + 0.25f * u);
+            }
+            F a = relief(n, 0.8f, 4.f, rnd);
+            return blendNoise(n, {{weave, 0.35f}, {a, 0.65f}});
+        }
+        case 13: {  // névoa: manchas redondas de vários tamanhos, sem grelha nem grão
+            F big = relief(n, 15.f, 40.f, rnd), mid = relief(n, 7.f, 22.f, rnd), fine = relief(n, 3.f, 11.f, rnd);
+            return blendNoise(n, {{big, 0.5f}, {mid, 0.33f}, {fine, 0.17f}});
         }
         default: {
             F a = valueNoise(n, 8, 8, rnd), b = valueNoise(n, 16, 16, rnd), c = valueNoise(n, 32, 32, rnd), d = valueNoise(n, 64, 64, rnd);

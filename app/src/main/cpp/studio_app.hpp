@@ -527,7 +527,7 @@ private:
                 follow(x, y, p, t);
                 // a corda junta-se ao dedo por uma curva
                 const std::vector<float> tail = ink::rope::finish(rope_, x, y, ropePx());
-                if (cur_.brush == brushspec::kPen) addPenTail(tail, p, t);
+                if (brushspec::isPen(cur_.brush.c_str())) addPenTail(tail, p, t);
                 else for (size_t i = 0; i + 1 < tail.size(); i += 2) addScreenPoint(tail[i], tail[i + 1], p, t);
             }
             endTool(x, y);

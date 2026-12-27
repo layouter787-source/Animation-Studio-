@@ -8,14 +8,22 @@
 #include <vector>
 
 #include "studio_catalog.hpp"
+#include "studio_library.hpp"
 #include "studio_stroke.hpp"
 
 namespace studio::brushspec {
 
-/** O que o traço gravado guarda (sem os pontos). */
 /** Id dos traços feitos com a caneta natural. Os desenhos antigos têm o id vazio e ficam com o aspeto de sempre. */
 inline constexpr const char* kPen = "caneta-b";
 
+/** Tinta com o contorno da caneta natural (a caneta da app e as canetas da biblioteca). */
+inline bool isPen(const char* brush) {
+    if (std::strcmp(brush, kPen) == 0) return true;
+    const catalog::Preset* p = library::preset(brush);
+    return p && p->tip.mode == tip::PEN;
+}
+
+/** O que o traço gravado guarda (sem os pontos). */
 struct StrokeInfo {
     uint32_t colorArgb = 0xFF000000u;
     float width = 4.f;
@@ -38,7 +46,7 @@ inline int seedOf(const std::vector<stroke::Pt>& pts) {
  *  Devolve false se o pincel não é desenhável (formas de carimbo antigas, que já não existem no catálogo). */
 inline bool make(const StrokeInfo& s, const std::vector<stroke::Pt>& pts, bool taperEnds, bool live, stroke::Spec* out) {
     stroke::Spec S;
-    const catalog::Preset* p = catalog::find(s.brush);
+    const catalog::Preset* p = library::preset(s.brush);
     if (p && p->stamp != 0) return false;  // formas de carimbo antigas: não existem no catálogo
     S.rgb[0] = static_cast<uint8_t>((s.colorArgb >> 16) & 255);
     S.rgb[1] = static_cast<uint8_t>((s.colorArgb >> 8) & 255);
@@ -65,6 +73,14 @@ inline bool make(const StrokeInfo& s, const std::vector<stroke::Pt>& pts, bool t
     if (p) {
         S.grain = p->grain;
         S.grainKind = p->texture;
+        if (p->tip.mode == tip::DABS || p->tip.mode == tip::SHAPES) {
+            S.kind = p->tip.mode == tip::DABS ? stroke::DABS_TIP : stroke::SHAPES;
+            S.tip = p->tip;
+            S.taper = taperEnds ? std::min(1.f, std::max(0.f, s.taper)) : 0.f;
+            S.variant = ((S.seed % 6) + 6) % 6;
+            *out = S;
+            return true;
+        }
         if (p->bristle > 0.f) {
             S.kind = stroke::DABS_BRISTLE;
             S.bristle = p->bristle;
@@ -100,7 +116,8 @@ inline bool make(const StrokeInfo& s, const std::vector<stroke::Pt>& pts, bool t
         }
     }
     const float inkTaper = taperEnds ? std::min(1.5f, std::max(0.f, s.taper / 0.6f)) : 0.f;
-    S.pen = std::strcmp(s.brush, kPen) == 0;
+    S.pen = isPen(s.brush);
+    if (p && p->tip.mode == tip::PEN) S.speedWidth = p->tip.speed;
     S.taper = S.pen ? inkTaper * 0.5f : inkTaper;
     S.endTaper = live ? 0.f : (S.pen ? inkTaper * 0.6f : inkTaper);
     S.kind = S.hardness > 0.95f ? stroke::SOLID : stroke::SOFT_STACK;
