@@ -222,6 +222,22 @@ int main() {
         const std::vector<uint8_t> rest = shown();
         CHECK(!ink(rest, 55, 100) && ink(rest, 80, 100) && !ink(rest, 105, 100) && ink(rest, 160, 100) && !ink(rest, 230, 100));
         CHECK(s.undo() && shown() == before);
+        // nunca o risco e a caixa ao mesmo tempo: a desenhar só o fio, ao largar só a caixa (4 lados, haste e 5 pegas, cada um com contorno)
+        s.unpick();
+        s.lassoRect = true;
+        s.pointer(app::Down, 1, 120, 140, 1.f, t += 400);
+        for (int k = 1; k <= 10; ++k) s.pointer(app::Move, 1, 120 - 10.f * k, 140 - 8.f * k, 1.f, t += 8);
+        CHECK(s.marks().size() == 8);  // o retângulo
+        s.pointer(app::Up, 1, 20, 60, 1.f, t += 8);
+        CHECK(s.pickedCount() == 1 && s.marks().size() == 20);
+        CHECK(s.erasePicked());
+        const std::vector<uint8_t> square = shown();
+        CHECK(!ink(square, 100, 100) && ink(square, 140, 100));
+        CHECK(s.undo() && shown() == before);
+        s.lassoRect = false;
+        s.unpick();
+        s.tool = app::Tool::Pen;
+        CHECK(s.pickAll() && s.pickedCount() == 1 && s.tool == app::Tool::Lasso);
         // traços inteiros: meia linha não chega
         s.lassoWhole = true;
         s.unpick();

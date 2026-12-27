@@ -78,7 +78,7 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - `studio_snap.hpp`: desenhar e segurar (550 ms parado) vira reta, arco, círculo, elipse, triângulo, quadrilátero ou retângulo;
   arrastar sem levantar ajusta. Só com a caneta, e não nos pincéis com física. Um rabisco ou uma letra ficam como estão.
 - `studio_brushlist.hpp`: pesquisa sem acentos, usados há pouco e guardados (pincel com tamanho e opacidade), gravados em
-  `pinceis.txt`. O teclado da pesquisa é desenhado pela app: o do sistema, sem Java, não é de fiar.
+  `pinceis.txt`.
 - Teste da GPU no computador (não está no Gradle porque precisa de EGL), a partir de `app/src/main/cpp`:
   `g++ -std=c++17 -O1 -pthread -I. -Itests tests/studio_gpu_test.cpp -lEGL -lGLESv2 -o /tmp/g && EGL_PLATFORM=surfaceless /tmp/g`
 
@@ -108,8 +108,11 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   vezes, cada um com o seu recorte (`pdoc::Cut`, em `Stroke::cuts`), o contrário um do outro. Nunca partir os pontos nem recortar uma
   imagem: o recorte calcula-se da forma em cada zoom. `studio_cut.hpp` (contas e CPU), `studio_glcut.hpp` (GPU: marca `kHidden` no stencil
   antes de pintar; traços seguidos com o mesmo recorte partilham-na). Na GPU, partir sem mexer dá a mesma imagem, amostra a amostra.
-- `studio_dlasso.hpp`: escolher olha para a tinta que se vê (`look`), não para os pontos. Somar e tirar (`Join`) fazem uma zona com vários riscos
-  (`pdoc::Region`). "Inteiros" é o outro modo: leva os traços com metade dentro, sem cortar.
+- `studio_dlasso.hpp`: escolher olha para a tinta que se vê (`look`), não para os pontos. Somar, tirar (`Join`) e "inteiros" existem no
+  motor mas não na interface: o dono mandou tirá-los, com Duplicar, Espelhar, Copiar e Apagar.
+- Interface do laço, pelo modelo do Kotlin antigo (`SelectionPanel.kt`): antes de escolher, Laço / Retângulo / Tudo; depois, só Fixar. Sem
+  elipse. Risco fino, e **uma marca de cada vez**: o fio enquanto se desenha, a caixa depois de largar, nunca os dois. Do modelo faltam
+  Perspetiva, Malha e as pegas a meio dos lados (esticar): pedem um lugar que não seja só mover, rodar e aumentar.
 - Quem lê os pontos de um traço (balde, borracha de traços, toque) tem de usar `cut::pieces`: o que está escondido não conta.
 - Na CPU, num píxel cortado a meio onde há linha por cima de tinta, a mistura não é exata (1 píxel de borda); na GPU é.
 - Borrachas: o que está apagado fica apagado. Um traço com borrachas por cima vai com cópias delas num conjunto (`Stroke::set`), que se

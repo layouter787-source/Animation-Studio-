@@ -461,17 +461,16 @@ private:
         L.panelTab = Box{P.x + (P.w - dp(32)) * 0.5f, P.y - dp(13), dp(32), dp(14)};
         add(L.panelTab, Btn::PanelTab);
 
-        // o que se pode fazer com o que o laço apanhou: ao lado do painel, só enquanto há alguma coisa para fazer
+        // como o laço escolhe (risco, retângulo, tudo); com alguma coisa escolhida, só Fixar
         if (S.tool == app::Tool::Lasso && !S.playing()) {
-            const bool some = S.picked();
-            const auto there = [&](int i) { return i == kWhole || (i == kPaste ? S.canPaste() : some); };
+            const auto there = [&](int i) { return (i == kFix) == S.picked(); };
             int n = 0;
-            for (const int i : kPickedOrder) n += there(i);
+            for (int i = 0; i < kPickedCount; ++i) n += there(i);
             const float w = dp(76), h = dp(5) + n * dp(33);
             L.picked = Box{toolsRight ? P.x - dp(6) - w : P.x + P.w + dp(6), P.y + (P.h - h) * 0.5f, w, h};
             add(L.picked, Btn::Blank);
             float y = L.picked.y + dp(4);
-            for (const int i : kPickedOrder) {
+            for (int i = 0; i < kPickedCount; ++i) {
                 if (!there(i)) continue;
                 add(Box{L.picked.x + dp(4), y, w - dp(8), dp(30)}, Btn::Picked, -1, i);
                 y += dp(33);
@@ -652,18 +651,9 @@ private:
                 if (twice) S.unpick();
                 break;
             case Btn::Picked:
-                if (h.frame == 0) S.duplicatePicked();
-                else if (h.frame == 1) S.mirrorPicked();
-                else if (h.frame == 2) { if (S.copyPicked()) say("Copiado: muda de frame e toca em Colar", t); }
-                else if (h.frame == kPaste) S.paste();
-                else if (h.frame == kAdd || h.frame == kTake) {
-                    const dlasso::Join j = h.frame == kAdd ? dlasso::Join::Add : dlasso::Join::Take;
-                    S.lassoJoin = S.lassoJoin == j ? dlasso::Join::New : j;
-                } else if (h.frame == kWhole) {
-                    S.lassoWhole = !S.lassoWhole;
-                    say(S.lassoWhole ? "O laço leva os traços inteiros" : "O laço corta pelo risco", t);
-                }
-                else S.erasePicked();
+                if (h.frame == kFix) S.unpick();
+                else if (h.frame == kAll) { if (!S.pickAll()) say("Não há nada para escolher neste frame", t); }
+                else S.lassoRect = h.frame == kRect;
                 break;
             case Btn::Fit: fit(S); break;
             case Btn::More: popup_ = Popup::LayerMenu; break;
@@ -1498,11 +1488,10 @@ private:
         moveTab(g, L.panelTab, false);
     }
 
-    static constexpr int kPickedCount = 8, kPaste = 3, kAdd = 5, kTake = 6, kWhole = 7;
-    static constexpr int kPickedOrder[kPickedCount] = {kWhole, kAdd, kTake, 0, 1, 2, kPaste, 4};
+    static constexpr int kFree = 0, kRect = 1, kAll = 2, kFix = 3, kPickedCount = 4;
     void drawPicked(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.picked.w <= 0.f) return;
-        static constexpr const char* kNames[kPickedCount] = {"Duplicar", "Espelhar", "Copiar", "Colar", "Apagar", "Somar", "Tirar", "Recorta"};
+        static constexpr const char* kNames[kPickedCount] = {"Laço", "Retângulo", "Tudo", "Fixar"};
         card(g, L.picked, dp(12));
         const float ts = dp(12);
         for (const Zone& z : L.zones) {
@@ -1511,8 +1500,8 @@ private:
             g.rrect(b, dp(8), theme::kCell);
             g.border(b, dp(8), dp(1), theme::kOutline);
             if (down_ == z.hit && !dragging_) g.rrect(b, dp(8), 0x28FFFFFFu);
-            const char* name = z.hit.frame == kWhole && S.lassoWhole ? "Inteiros" : kNames[z.hit.frame];
-            const bool on = (z.hit.frame == kAdd && S.lassoJoin == dlasso::Join::Add) || (z.hit.frame == kTake && S.lassoJoin == dlasso::Join::Take);
+            const char* name = kNames[z.hit.frame];
+            const bool on = z.hit.frame == (S.lassoRect ? kRect : kFree);
             if (on) g.border(b, dp(8), dp(2), theme::kAccent);
             g.text(font_, name, b.x + (b.w - font_.width(name, ts)) * 0.5f, b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
         }

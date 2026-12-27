@@ -520,7 +520,6 @@ public:
         if (!idle() || !picked()) return false;
         clip_ = dlasso::loosen(*P_, pick_.drawing, pick_.what, 1);
         clipFrame_ = pick_.frame;
-        clipLine_ = pick_.line;
         clipFrom_ = pick_.drawing;
         return !clip_.empty();
     }
@@ -537,7 +536,6 @@ public:
         pick_.drawing = d;
         pick_.what = std::move(what);
         pick_.frame = clipFrame_;
-        pick_.line = clipLine_;
         return placedPick(by);
     }
     bool erasePicked() {
@@ -547,21 +545,38 @@ public:
         touched();
         return true;
     }
-    /** O que o laço mostra por cima da folha, no ecrã: o risco do dedo, ou a caixa com as pegas. */
+    /** O que o laço mostra por cima da folha, no ecrã. Uma coisa de cada vez: o risco enquanto se desenha, a caixa depois de largar. */
     std::vector<marks::Mark> marks() const {
         std::vector<marks::Mark> out;
         if (!P_ || tool != Tool::Lasso) return out;
         if (strokeActive_ && grab_ == pick::None) {
-            if (picked()) pickMarks(out, pick_.frame, true);  // a juntar ou a tirar: continua a ver-se o que já está escolhido
-            lineMarks(out, lassoLine(), Xform{});  // fechada, como vai cortar
+            std::vector<float> xy = lassoLine();
+            for (size_t i = 0; i + 1 < xy.size(); i += 2) view_.apply(xy[i], xy[i + 1], &xy[i], &xy[i + 1]);
+            marks::thread(out, xy, dp, lassoRect, static_cast<float>(vw_), static_cast<float>(vh_));
         } else if (dragging_) {
             pick::Frame f = pick_.frame;
             f.pose = lifted_.move.after(f.pose);
-            pickMarks(out, f, true);
+            pick::show(out, f, view_, dp, true);
         } else if (picked()) {
-            pickMarks(out, pick_.frame, false);
+            pick::show(out, pick_.frame, view_, dp, false);
         }
         return out;
+    }
+    /** Em vez do risco livre, um retângulo de canto a canto. */
+    bool lassoRect = false;
+    /** Escolhe tudo o que se vê no desenho atual. */
+    bool pickAll() {
+        if (!idle() || hidden()) return false;
+        tool = Tool::Lasso;
+        lassoJoin = dlasso::Join::New;
+        const int64_t d = drawingHere();
+        const float x0 = -8.f * W_, y0 = -8.f * H_, x1 = 9.f * W_, y1 = 9.f * H_, all[8] = {x0, y0, x1, y0, x1, y1, x0, y1};
+        dlasso::Box box;
+        dlasso::Picked in;
+        if (d >= 0) in = dlasso::select(*P_, d, all, 4, {}, dlasso::Join::New, false, &box);
+        missed_ = in.seen.empty();
+        take(d, std::move(in), box);
+        return picked();
     }
 
     bool strokeActive() const { return strokeActive_; }
@@ -616,19 +631,16 @@ private:
         uint32_t version = 0;
         dlasso::Picked what;
         pick::Frame frame;
-        std::vector<std::vector<float>> line;  // os riscos com que se escolheu, antes de [frame.pose]
     };
-    /** O risco do laço, em curva: o que se vê é por onde se corta. */
-    std::vector<float> lassoLine() const { return cut::smooth(path_, 0.2f / view_.scale); }
-    void lineMarks(std::vector<marks::Mark>& out, const std::vector<float>& line, const Xform& pose) const {
-        const Xform X = view_.after(pose);
-        std::vector<float> xy(line.size());
-        for (size_t i = 0; i + 1 < line.size(); i += 2) X.apply(line[i], line[i + 1], &xy[i], &xy[i + 1]);
-        marks::line(out, xy, 1.f * dp, 0.75f * dp, 6.f * dp, true, static_cast<float>(vw_), static_cast<float>(vh_));
-    }
-    void pickMarks(std::vector<marks::Mark>& out, const pick::Frame& f, bool busy) const {
-        for (const std::vector<float>& l : pick_.line) lineMarks(out, l, f.pose);
-        pick::show(out, f, view_, dp, busy);
+    /** Por onde se corta (na folha): o risco em curva, ou o retângulo direito no ecrã. O que se vê é isto. */
+    std::vector<float> lassoLine() const {
+        if (!lassoRect || path_.size() < 4) return cut::smooth(path_, 0.2f / view_.scale);
+        float ax, ay, bx, by;
+        view_.apply(path_[0], path_[1], &ax, &ay);
+        view_.apply(path_[path_.size() - 2], path_.back(), &bx, &by);
+        std::vector<float> r = {ax, ay, bx, ay, bx, by, ax, by};
+        for (size_t i = 0; i < 8; i += 2) screenToSheet(r[i], r[i + 1], &r[i], &r[i + 1]);
+        return r;
     }
     bool idle() const { return P_ && !strokeActive_ && !playing_; }
     /** O desenho do frame atual na camada atual, sem criar nada. -1 se não há. */
@@ -662,25 +674,16 @@ private:
         pick_ = it == picks_.end() ? Pick{} : it->second;
         pick_.version = drawingVersion(pick_.drawing);
     }
-    void take(int64_t drawing, dlasso::Picked what, const dlasso::Box& box, std::vector<std::vector<float>> line = {}) {
+    void take(int64_t drawing, dlasso::Picked what, const dlasso::Box& box) {
         pick_ = {};
         if (!what.seen.empty() && !box.empty()) {
             pick_.drawing = drawing;
             pick_.version = drawingVersion(drawing);
             pick_.what = std::move(what);
             pick_.frame.x0 = box.x0; pick_.frame.y0 = box.y0; pick_.frame.x1 = box.x1; pick_.frame.y1 = box.y1;
-            pick_.line = std::move(line);
         } else lassoJoin = dlasso::Join::New;
         remember();
         screenInvalid_ = true;
-    }
-
-    /** Os riscos do que está escolhido, onde estão agora. */
-    std::vector<std::vector<float>> pickedLines() const {
-        if (!picked() || lassoJoin == dlasso::Join::New) return {};
-        std::vector<std::vector<float>> out = pick_.line;
-        for (std::vector<float>& l : out) for (size_t i = 0; i + 1 < l.size(); i += 2) pick_.frame.pose.apply(l[i], l[i + 1], &l[i], &l[i + 1]);
-        return out;
     }
 
     void beginLasso(int id, float x, float y) {
@@ -755,13 +758,11 @@ private:
         } else if (roamed_) {
             const std::vector<float> line = lassoLine();
             dlasso::Box box;
-            std::vector<std::vector<float>> lines = pickedLines();
             const dlasso::Join join = lassoJoin;
             dlasso::Picked in;
             if (drawing_ >= 0) in = dlasso::select(*P_, drawing_, line.data(), line.size() / 2, pick_.what, join, lassoWhole, &box);
             missed_ = in.seen.empty();
-            if (!lassoWhole) lines.push_back(line);
-            take(drawing_, std::move(in), box, std::move(lines));
+            take(drawing_, std::move(in), box);
         } else if (drawing_ >= 0 && (grab_ == pick::None || grab_ == pick::Body)) {
             // um toque escolhe o que está debaixo do dedo; no vazio, fora da caixa, larga o que estava escolhido
             float cx, cy;
@@ -770,10 +771,9 @@ private:
             const bool inside = grab_ == pick::Body;
             if (!inside || (!at.empty() && !std::binary_search(pick_.what.seen.begin(), pick_.what.seen.end(), at[0]))) {
                 dlasso::Picked what;
-                std::vector<std::vector<float>> lines;
-                if (picked() && lassoJoin != dlasso::Join::New) { what = pick_.what; lines = pickedLines(); }
+                if (picked() && lassoJoin != dlasso::Join::New) what = pick_.what;
                 if (!at.empty()) dlasso::tap(&what, at[0], lassoJoin != dlasso::Join::Take);
-                if (!at.empty() || lassoJoin == dlasso::Join::New) take(drawing_, what, dlasso::seenBox(*P_, drawing_, what), std::move(lines));
+                if (!at.empty() || lassoJoin == dlasso::Join::New) take(drawing_, what, dlasso::seenBox(*P_, drawing_, what));
             }
         }
         strokeActive_ = false;
@@ -1328,7 +1328,6 @@ private:
     std::map<uint64_t, Pick> picks_;   // o que estava escolhido em cada ponto do histórico
     Lifted lifted_;
     dlasso::Loose clip_;               // o que se copiou
-    std::vector<std::vector<float>> clipLine_;
     pick::Frame clipFrame_;
     int64_t clipFrom_ = -1;
     pick::Grab grab_ = pick::None;

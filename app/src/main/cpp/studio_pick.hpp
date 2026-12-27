@@ -20,7 +20,7 @@ struct Frame {
 enum Grab : int { None = -1, Corner0 = 0, Corner1, Corner2, Corner3, Body, Turn };
 
 /** Tamanhos em píxeis do ecrã, por dp. */
-constexpr float kPad = 8.f, kLeast = 26.f, kStem = 30.f, kKnob = 6.f, kTouch = 22.f;
+constexpr float kPad = 8.f, kLeast = 26.f, kStem = 30.f, kKnob = 5.f, kTouch = 22.f;
 
 /** A caixa no ecrã, com folga e nunca pequena demais para o dedo: 4 cantos e a pega de rodar (x, y seguidos). */
 struct OnScreen { float p[10]; };
@@ -85,11 +85,11 @@ inline Xform moveFor(const Frame& f, Grab g, float ax, float ay, float bx, float
 /** O que se vê da caixa. [busy]: com o dedo a mexer, só o contorno (as pegas não tapam o desenho). */
 inline void show(std::vector<marks::Mark>& out, const Frame& f, const Xform& view, float dp, bool busy) {
     const OnScreen o = onScreen(f, view, dp);
-    const float r = 0.75f * dp, edge = 0.75f * dp;
+    const float r = 0.5f * dp, edge = 0.4f * dp;
     marks::line(out, std::vector<float>(o.p, o.p + 8), r, edge, 0.f, true);
     if (busy) return;
     marks::line(out, {(o.p[0] + o.p[2]) * 0.5f, (o.p[1] + o.p[3]) * 0.5f, o.p[8], o.p[9]}, r, edge);
-    for (int i = 0; i < 5; ++i) marks::dot(out, o.p[2 * i], o.p[2 * i + 1], (i == 4 ? kKnob + 1.f : kKnob) * dp, 1.25f * dp);
+    for (int i = 0; i < 5; ++i) marks::dot(out, o.p[2 * i], o.p[2 * i + 1], (i == 4 ? kKnob + 1.f : kKnob) * dp, 0.9f * dp);
 }
 
 }  // namespace studio::pick

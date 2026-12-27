@@ -623,23 +623,17 @@ int main(int argc, char** argv) {
         S.pointer(app::Down, 1, x, y, 1.f, t);
         for (int i = 1; i <= 10; ++i) S.pointer(app::Move, 1, x + 8 * i, y, 1.f, t += 8);
         S.pointer(app::Up, 1, x + 80, y, 1.f, t += 8);
-        CHECK(tap(U, S, Btn::Lasso) && S.tool == app::Tool::Lasso && U.boxOf(S, Btn::Picked, -1, 0).w == 0);
-        // sem nada escolhido só há o modo: cortar pelo risco ou levar os traços inteiros
-        CHECK(!S.lassoWhole && tap(U, S, Btn::Picked, -1, 7) && S.lassoWhole && tap(U, S, Btn::Picked, -1, 7) && !S.lassoWhole);
+        CHECK(tap(U, S, Btn::Lasso) && S.tool == app::Tool::Lasso && U.boxOf(S, Btn::Picked, -1, 0).w > 0);
+        // sem nada escolhido: a forma e "Tudo"; com alguma coisa escolhida só há Fixar
+        CHECK(U.boxOf(S, Btn::Picked, -1, 3).w == 0);
+        CHECK(!S.lassoRect && tap(U, S, Btn::Picked, -1, 1) && S.lassoRect && tap(U, S, Btn::Picked, -1, 0) && !S.lassoRect);
+        CHECK(tap(U, S, Btn::Picked, -1, 2) && S.pickedCount() == 1);
+        CHECK(U.boxOf(S, Btn::Picked, -1, 0).w == 0 && tap(U, S, Btn::Picked, -1, 3) && !S.picked());
         U.tick(S, t);
         S.pointer(app::Down, 1, x + 40, y, 1.f, t += 500);
         S.pointer(app::Up, 1, x + 40, y, 1.f, t += 8);
         CHECK(S.pickedCount() == 1);
-        const auto strokes = [&]() { return S.project()->doc.drawings.at(S.project()->doc.layers[static_cast<size_t>(S.layer())].drawingAt(S.frame())).strokes.size(); };
-        const size_t had = strokes();
-        CHECK(tap(U, S, Btn::Picked, -1, 5) && S.lassoJoin == dlasso::Join::Add && tap(U, S, Btn::Picked, -1, 6) && S.lassoJoin == dlasso::Join::Take);
-        CHECK(tap(U, S, Btn::Picked, -1, 6) && S.lassoJoin == dlasso::Join::New);
-        CHECK(U.boxOf(S, Btn::Picked, -1, 3).w == 0);  // ainda não há nada copiado: não há Colar
-        CHECK(tap(U, S, Btn::Picked, -1, 0) && strokes() == had + 1);
-        CHECK(tap(U, S, Btn::Picked, -1, 1));
-        CHECK(tap(U, S, Btn::Picked, -1, 2) && U.boxOf(S, Btn::Picked, -1, 3).w > 0);
-        CHECK(tap(U, S, Btn::Picked, -1, 4) && strokes() == had && !S.picked());
-        CHECK(tap(U, S, Btn::Picked, -1, 3) && strokes() == had + 1 && S.pickedCount() == 1);
+        S.unpick();
         // os botões não saem do ecrã, e com o painel à direita ficam do outro lado dele
         const ui::Box l = U.boxOf(S, Btn::Picked, -1, 0);
         U.toolsRight = true;
