@@ -70,6 +70,8 @@ public:
             for (const Step& step : *steps)
                 for (const Change& c : step.changes) {
                     for (const auto& it : c.items) add(it.second);
+                    pdoc::blobsOf(c.tracksBefore, &used);
+                    pdoc::blobsOf(c.tracksAfter, &used);
                     for (const auto* list : {&c.drawingsBefore, &c.drawingsAfter})
                         for (const auto& kv : *list)
                             if (kv.second) for (const pdoc::Stroke& s : kv.second->strokes) add(s);
@@ -391,6 +393,25 @@ public:
         return true;
     }
 
+    /** As faixas de som passam a ser estas. */
+    void setTracks(std::vector<pdoc::Track> tracks) {
+        Change c;
+        c.kind = Change::Sound;
+        c.tracksBefore = std::move(P_->doc.tracks);
+        P_->doc.tracks = std::move(tracks);
+        c.tracksAfter = P_->doc.tracks;
+        record(std::move(c));
+    }
+    /** A última exposição da camada passa a ir até ao frame [n] (exclusive). */
+    bool stretchLayer(size_t index, size_t n) {
+        if (index >= P_->doc.layers.size() || P_->doc.layers[index].frames.size() >= n) return false;
+        Snap before = snap();
+        std::vector<int64_t>& f = P_->doc.layers[index].frames;
+        f.resize(n, f.empty() ? -1 : f.back());
+        finishStructure(std::move(before), {});
+        return true;
+    }
+
     /** Duração fixa da animação (0 = a da camada mais longa). */
     bool setSceneLength(int32_t n) {
         Snap before = snap();
@@ -406,13 +427,14 @@ private:
         std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawings;  // só os desenhos que a operação vai tocar
     };
     struct Change {
-        enum Kind { StrokeDelta, Structure, Place } kind = StrokeDelta;
+        enum Kind { StrokeDelta, Structure, Place, Sound } kind = StrokeDelta;
         // traços
         int64_t drawing = -1;
         bool added = true;
         std::vector<std::pair<size_t, pdoc::Stroke>> items;
         struct Moved { size_t stroke; Xform before, after; };
         std::vector<Moved> places;  // Place
+        std::vector<pdoc::Track> tracksBefore, tracksAfter;  // Sound
         // estrutura
         std::vector<pdoc::Layer> layersBefore, layersAfter;
         int32_t sceneBefore = 0, sceneAfter = 0;
@@ -544,6 +566,7 @@ private:
             touchPlaced(c.drawing);
             return;
         }
+        if (c.kind == Change::Sound) { P_->doc.tracks = forward ? c.tracksAfter : c.tracksBefore; return; }
         P_->doc.layers = forward ? c.layersAfter : c.layersBefore;
         P_->doc.sceneLength = forward ? c.sceneAfter : c.sceneBefore;
         // desenhos: ao ir para a frente, os "depois" aparecem e os que só existiam "antes" desaparecem; ao voltar, o contrário

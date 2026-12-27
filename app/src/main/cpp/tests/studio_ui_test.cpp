@@ -848,9 +848,108 @@ int main(int argc, char** argv) {
         U.enter(S);
         std::remove(reference::beside(S.project()->path()).c_str());
         // o resto do menu
-        CHECK(tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 4) && U.toolsRight && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 4) && !U.toolsRight);
-        CHECK(tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 3) && U.timelineBottom && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 3) && !U.timelineBottom);
-        CHECK(!U.takeLeaving() && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 5) && U.takeLeaving());
+        const auto arrangeIt = [&] { return tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 3) && U.popup() == ui::Popup::Organize; };
+        const auto rest = [&] { for (int i = 0; i < 60; ++i) U.tick(S, t += 16); };
+        const organize::Look was_ = U.look();
+        CHECK(arrangeIt());
+        rest();
+        shot("organizar");
+        const ui::Box ck = U.boxOf(S, Btn::LookDone);  // segurar diz o nome e não carrega
+        U.touch(S, app::Down, 1, ck.x + 9, ck.y + 9, t += 500);
+        U.tick(S, t += 600);
+        U.touch(S, app::Up, 1, ck.x + 9, ck.y + 9, t += 10);
+        CHECK(U.popup() == ui::Popup::Organize && U.message() == "Confirmar");
+        const auto slot = [&](int i) { return U.board().homes()[static_cast<size_t>(i)]; };
+        const auto carry = [&](int from, int to) { const ui::Box a = slot(from), b = slot(to); drag(U, S, a.x + a.w / 2, a.y + a.h / 2, b.x + b.w / 2, b.y + b.h / 2); };
+        {  // a borracha por cima do pincel: antes de largar, o pincel já foi para o lugar dela; largar fora desfaz
+            const ui::Box a = slot(7), b = slot(6);
+            const auto mid = [](const ui::Box& q) { return std::pair<float, float>(q.x + q.w / 2, q.y + q.h / 2); };
+            U.touch(S, app::Down, 1, mid(a).first, mid(a).second, t += 500);
+            U.touch(S, app::Move, 1, mid(b).first + 3, mid(b).second, t += 16);
+            U.touch(S, app::Move, 1, mid(b).first, mid(b).second, t += 16);
+            rest();
+            shot("troca");
+            CHECK(std::fabs(U.board().shown(6).x - a.x) < 1 && U.board().look == was_);
+            const ui::Box sc = U.board().screen();
+            U.touch(S, app::Move, 1, sc.x + sc.w / 2, sc.y + sc.h / 2, t += 16);
+            U.touch(S, app::Up, 1, sc.x + sc.w / 2, sc.y + sc.h / 2, t += 16);
+            rest();
+            CHECK(U.board().look == was_ && std::fabs(U.board().shown(6).x - b.x) < 1);
+            carry(7, 6);
+            CHECK(U.board().look.places[6] == 7 && U.board().look.places[7] == 6);
+            carry(7, 6);
+            CHECK(U.board().look == was_);
+            carry(15, 3);  // a cor também muda de sítio
+            CHECK(U.board().look.places[3] == 15 && U.board().look.places[15] == 3);
+            carry(15, 3);
+        }
+        carry(6, 4);   // o pincel vai para a timeline, no lugar do modo Studio
+        carry(12, 0);  // e o menu para o botão largo
+        CHECK(U.look() == was_);  // sem confirmar nada muda
+        const ui::Box mb = U.board().bar(), ms = U.board().screen();
+        drag(U, S, mb.x + mb.w / 2, mb.y + mb.h / 2, mb.x + mb.w / 2, ms.y + ms.h - 10);
+        const ui::Box mp = U.board().panel();
+        drag(U, S, mp.x + mp.w / 2, mp.y + 4, ms.x + ms.w - 30, mp.y + 4);
+        rest();
+        shot("organizado");
+        CHECK(U.board().look.bottom && U.board().look.right);
+        const ui::Box os_ = U.boxOf(S, Btn::Slider, 5);
+        drag(U, S, os_.x + 30, os_.y + 20, os_.x + os_.w + 50, os_.y + 20);
+        CHECK(U.board().look.opacity == organize::kLeast);
+        // o ecrã a sério fica igual à pré-visualização, botão a botão
+        const ui::Box scr = U.board().screen();
+        const float kk = U.board().k();
+        const ui::Box seen = slot(6);
+        CHECK(tap(U, S, Btn::LookDone) && U.popup() == ui::Popup::None && U.timelineBottom && U.toolsRight && U.panelOpacity == organize::kLeast);
+        const ui::Box real = U.boxOf(S, Btn::Studio);
+        CHECK(std::fabs((seen.x - scr.x) / kk - real.x) < 4 && std::fabs((seen.y - scr.y) / kk - real.y) < 4);
+        CHECK(U.boxOf(S, Btn::Menu).w == 126);
+        shot("arrumado");
+        tap(U, S, Btn::Layer, -1); if (U.popup() == ui::Popup::None) tap(U, S, Btn::Layer, S.layer());
+        shot("camada");
+        U.back(S);
+        const ui::Box pb = U.boxOf(S, Btn::Brush);  // o tamanho abre junto do pincel, agora na timeline
+        U.touch(S, app::Down, 1, pb.x + 9, pb.y + 9, t += 500);
+        U.tick(S, t += 600);
+        U.touch(S, app::Up, 1, pb.x + 9, pb.y + 9, t += 10);
+        CHECK(U.popup() == ui::Popup::Size);
+        shot("tamanho");
+        U.back(S);
+        tap(U, S, Btn::More);
+        shot("camadas");
+        U.back(S);
+        tap(U, S, Btn::Lasso);
+        // tudo continua a funcionar no sítio novo, e o que se abre abre junto do botão
+        CHECK(tap(U, S, Btn::Brush) && S.tool == app::Tool::Pen && tap(U, S, Btn::Menu) && U.popup() == ui::Popup::Main);
+        U.back(S);
+        // cancelar, voltar e repor
+        CHECK(arrangeIt());
+        const organize::Look chosen = U.look();
+        CHECK(tap(U, S, Btn::LookReset) && U.board().look == organize::Look{} && tap(U, S, Btn::LookCancel) && U.look() == chosen);
+        CHECK(arrangeIt() && U.back(S) && U.look() == chosen);
+        CHECK(arrangeIt() && tap(U, S, Btn::Choice, -1, 0) && tap(U, S, Btn::Choice, -1, 2) && tap(U, S, Btn::LookReset) && tap(U, S, Btn::LookDone) && U.look() == organize::Look{});
+        { organize::Look bad; int twice[organize::kSlots] = {}; CHECK(!bad.arrange(twice) && bad == organize::Look{}); }
+        CHECK(!U.takeLeaving() && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 4) && U.takeLeaving());
+        // uma camada mais curta segura o último frame até ao fim: esses também se veem e se escolhem, e a pega fica no fim do que é dela
+        {
+            S.addLayer();
+            const int mine_ = S.layer();
+            for (int i = 0; i < 3; ++i) S.addFrame();
+            S.setLayer(mine_ - 1);
+            S.addLayer();
+            const int top = S.layer();
+            CHECK(S.length() >= 4 && tap(U, S, Btn::Frame, top, 3) && S.frame() == 3 && S.holdEnd() == 0);
+            const ui::Box own = U.boxOf(S, Btn::Frame, top, 0), hold = U.boxOf(S, Btn::Hold);
+            CHECK(hold.x < own.x + own.w + 20 && hold.x + hold.w > own.x + own.w - 4);
+            CHECK(tap(U, S, Btn::Frame, top, 3) && U.popup() == ui::Popup::None);
+            CHECK(S.holdStep(1) && S.holdEnd() == 1 && S.project()->doc.layers[static_cast<size_t>(top)].frames.size() == 2);
+            S.setFrame(0);
+            CHECK(S.bucketAt(1640 / 2.f, 360));
+            S.setFrame(3);
+            CHECK(S.bucketAt(1640 / 2.f, 360));  // desenhar mais à frente não apaga o que durava até lá
+            const auto& fr = S.project()->doc.layers[static_cast<size_t>(top)].frames;
+            CHECK(fr.size() == 4 && fr[2] == fr[0] && fr[3] != fr[0]);
+        }
         U.photos = nullptr;
         S.tool = app::Tool::Pen;
     }

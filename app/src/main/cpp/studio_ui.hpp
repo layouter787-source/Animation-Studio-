@@ -23,7 +23,9 @@
 #include "studio_colors.hpp"
 #include "studio_library.hpp"
 #include "studio_media.hpp"
+#include "studio_organize.hpp"
 #include "studio_reference.hpp"
+#include "studio_signs.hpp"
 #include "studio_thumbs.hpp"
 
 namespace studio::ui {
@@ -33,13 +35,13 @@ enum class Btn : int {
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
     Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, FilmLayer, FilmProject, ExportSide, ExportFilm, ExportProject, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
-    ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked
+    ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked, Board, Choice, LookReset, LookCancel, LookDone
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
 enum class ColorTab : int { Wheel, Hsb, Rgb, Palettes };
-enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting };
+enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Organize };
 
 struct Hit {
     Btn b = Btn::None;
@@ -52,6 +54,10 @@ public:
     float density = 2.f;        // píxeis por dp
     bool timelineBottom = false;  // barra em baixo (arrasta-se pela pega)
     bool toolsRight = false;      // painel à direita
+    int panelOpacity = 90;        // dos painéis, em %
+    std::array<int, organize::kSlots> places = organize::Look{}.places;  // que botão está em cada lugar
+    organize::Look look() const { organize::Look l; l.bottom = timelineBottom; l.right = toolsRight; l.opacity = panelOpacity; l.places = places; return l; }
+    void setLook(const organize::Look& l) { timelineBottom = l.bottom; toolsRight = l.right; panelOpacity = std::max(organize::kLeast, std::min(100, l.opacity)); places = l.places; }
     static constexpr float kMinSize = 0.3f, kMaxSize = 100.f;
     static constexpr int64_t kLongPressMs = 420, kToastMs = 1600;
     /** Largura (dp) de cada frame na linha do tempo: dois dedos na barra esticam ou comprimem. Não muda o número de frames. */
@@ -74,6 +80,8 @@ public:
     bool busy() const { return !toast_.empty() || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
+    const std::string& message() const { return toast_; }
+    const organize::Board& board() const { return board_; }
     const reference::Window& reference() const { return ref_; }
     const font::Font& letters() const { return font_; }
     /** Abriu-se outro projeto: nada do que estava a meio passa para ele. */
@@ -209,6 +217,7 @@ public:
             longDone_ = true;
             S.tool = down_.b == Btn::Brush ? app::Tool::Pen : app::Tool::Eraser;
             popup_ = Popup::Size;
+            sizeFrom_ = down_.b;
             redraw = true;
         }
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && down_.b == Btn::Reference) {  // segurar: escolher outra
@@ -220,6 +229,10 @@ public:
             if (l == reference::Window::Loaded::Failed) say("Não se conseguiu abrir a imagem", tMs);
             redraw = true;
         }
+        if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs) {
+            if (const char* const n = nameOf(S, down_)) { longDone_ = true; announce(n, tMs, kToastMs); redraw = true; }  // segurar num desenho diz o que ele é
+        }
+        if (popup_ == Popup::Organize) redraw = board_.tick(dt) || redraw;
         if (popup_ == Popup::Photos || album_.waiting()) redraw = tickPhotos(S, tMs) || redraw;
         if (popup_ != Popup::Film) reading_ = false;
         if (pending()) redraw = true;
@@ -252,7 +265,7 @@ public:
             const Layout L = arrange(S);
             const Hit h = hitAt(L, x, y);
             if ((loader_.active() && h.b != Btn::PhotoStop) || (popup_ == Popup::Exporting && h.b != Btn::ExportStop)) { ptr_ = id; down_ = Hit{Btn::Swallow}; downT_ = tMs; dragging_ = false; return true; }  // a folha é da importação
-            if (popup_ != Popup::None && !L.popup.has(x, y)) {  // tocar fora fecha, sem desenhar
+            if (popup_ != Popup::None && popup_ != Popup::Organize && !L.popup.has(x, y)) {  // tocar fora fecha, sem desenhar
                 if (popup_ == Popup::Rename) applyName(S);
                 popup_ = Popup::None;
                 endPick(S);
@@ -266,11 +279,13 @@ public:
             if (h.b == Btn::Slider) slide(S, L, h, x);
             if (h.b == Btn::Wheel) { onRing_ = ringAt(L, x, y); pick(S, L, x, y); }
             if (h.b == Btn::Hold) holdBarX_ = L.bar.x;
+            if (h.b == Btn::Board) { board_.down(x, y); tried_ = board_.holding(); }
             return true;
         }
         if (id != ptr_ && id != ptr2_) return false;
         if (action == app::Cancel) {
             if (popup_ == Popup::Colors && (down_.b == Btn::Wheel || down_.b == Btn::Slider)) S.color = pickFrom_;
+            if (down_.b == Btn::Board) board_.up(false);
             S.endOpacity(false); seenLayer_ = -1; release(); return true; }
         if (ptr2_ >= 0) { pinch(S, action, id, x, y); return true; }
         if (!dragging_ && std::hypot(x - dx0_, y - dy0_) > dp(8)) dragging_ = true;
@@ -281,6 +296,7 @@ public:
         Hit d = down_;
         const bool dragged = dragging_, longDone = longDone_;
         if (dragged) drop(S, x, y, tMs);
+        if (d.b == Btn::Board) board_.up(dragged);
         if (d.b == Btn::Slider) S.endOpacity(true);
         if (lifted_ >= 0) seenLayer_ = -1;  // a lista fecha-se: volta a mostrar a camada que se moveu
         release();
@@ -320,12 +336,14 @@ public:
         const Layout L = arrange(S);
         Painter g(dst, stride, w_, h_, &masks_);
         if (loader_.active() || popup_ == Popup::Exporting) { drawPopup(g, S, L); return; }  // a importar ou a exportar: só o progresso
-        drawExpandTab(g, L);
-        drawBar(g, S, L);
-        drawPanel(g, S, L);
-        drawPicked(g, S, L);
         ref_.layout(w_, h_, topReserve());
-        ref_.draw(g);
+        if (popup_ != Popup::Organize) {  // a arrumar, a barra e os painéis são os da pré-visualização
+            drawExpandTab(g, L);
+            drawBar(g, S, L);
+            drawPanel(g, S, L);
+            drawPicked(g, S, L);
+            ref_.draw(g);
+        }
         if (dragging_ && down_.b == Btn::Hold) drawHoldBubble(g, S, L);
         if (popup_ != Popup::None) drawPopup(g, S, L);
         if (dragging_ && down_.b == Btn::Swatch) {
@@ -347,6 +365,9 @@ private:
     int outDone_ = 0, outTotal_ = 0;
     album::Album album_{density, font_};  // a galeria
     reference::Window ref_{density, font_};
+    organize::Board board_;
+    Btn sizeFrom_ = Btn::Brush;           // o pincel ou a borracha: quem abriu o tamanho
+    bool tried_ = false;                  // já se arrastou qualquer coisa: a dica pode sair
     bool forRef_ = false;                 // o que se está a escolher é a referência
     std::shared_ptr<media::Reel> film_;        // o vídeo ou ZIP de que se está a perguntar o destino
     media::Finder::Open seek_;
@@ -481,13 +502,10 @@ private:
         L.bar = Box{held ? holdBarX_ : (w_ - barW) * 0.5f, (timelineBottom ? h_ - insetBottom_ - dp(4) - barH : insetTop_ + dp(4)) + off, barW, barH};
         const Box& B = L.bar;
         auto add = [&](const Box& b, Btn t, int layer = -1, int frame = -1) { L.zones.push_back(Zone{b, Hit{t, layer, frame}}); };
-        auto cell = [&](float x, float y) { return Box{x, y, dp(30), dp(30)}; };
 
         L.expand = Box{(w_ - dp(50)) * 0.5f, timelineBottom ? B.y - dp(13) : B.y + B.h - dp(1), dp(50), dp(14)};
         add(L.expand, Btn::Expand);
         add(B, Btn::Blank);
-        add(cell(B.x + dp(4), B.y + dp(4)), Btn::Menu);
-        add(cell(B.x + dp(4), B.y + dp(37)), Btn::More);
         L.names = Box{B.x + dp(37), B.y + dp(4), dp(92), L.rows * dp(33) - dp(3)};
         L.strip = Box{B.x + dp(132), B.y + dp(4), stripW, L.names.h};
         const int held_ = lifted_ >= 0 ? S.indexOfLayer(lifted_) : -1;
@@ -504,8 +522,7 @@ private:
             if (b.h <= 0) return;
             add(b, Btn::Layer, layer);
             if (n > 1) add(Box{b.x + b.w - dp(24), b.y, dp(24), b.h}, Btn::LayerGrip, layer);
-            const int len = static_cast<int>(const_cast<app::Session&>(S).project()->doc.layers[static_cast<size_t>(layer)].frames.size());
-            for (int i = 0; i < len; ++i) {
+            for (int i = 0; i < L.frames; ++i) {  // também os que a camada só segura até ao fim da animação
                 const float left = L.strip.x + i * cellW() + dp(1.5f) - scroll_;
                 const float x0 = std::max(left, L.strip.x), x1 = std::min(left + cellW() - dp(3), L.strip.x + L.strip.w);
                 if (x1 > x0) add(Box{x0, b.y, x1 - x0, b.h}, Btn::Frame, layer, i);
@@ -513,11 +530,9 @@ private:
         };
         for (int i = n - 1; i >= 0; --i) if (i != held_) line(i);
         if (held_ >= 0) line(held_);  // por cima das outras
-        const float rx = L.strip.x + stripW + dp(3);
-        add(cell(rx, B.y + dp(4)), Btn::Camera);
-        add(cell(rx + dp(33), B.y + dp(4)), Btn::Fit);
-        add(cell(rx, B.y + dp(37)), Btn::Studio);
-        add(cell(rx + dp(33), B.y + dp(37)), Btn::Reference);
+        const auto button = [&](size_t slot, const Box& b) { add(b, kMovable[static_cast<size_t>(places[slot])]); };
+        const auto barSlots = organize::slots(B, Box{}, density);
+        for (size_t i = 0; i < organize::kBarSlots; ++i) button(i, barSlots[i]);
         // pega do fim da exposição, na linha da camada ativa
         const float mine = S.layer() < n ? L.y[static_cast<size_t>(S.layer())] : 0.f;
         if (!S.playing() && lifted_ < 0 && mine > L.names.y - dp(4) && mine < L.names.y + L.names.h - dp(26)) {
@@ -540,14 +555,8 @@ private:
         L.panel = Box{(toolsRight ? w_ - dp(6) - pw : dp(6)) + poff, std::max(areaTop + dp(13), areaTop + (areaBot - areaTop - ph) * 0.5f), pw, ph};
         const Box& P = L.panel;
         add(P, Btn::Blank);
-        auto row_ = [&](int i) { return P.y + dp(4) + i * dp(33); };
-        add(cell(P.x + dp(20.5f), row_(0)), Btn::Swatch);
-        const Btn left[5] = {Btn::Brush, Btn::Lasso, Btn::Undo, Btn::Play, Btn::Prev}, right[5] = {Btn::Eraser, Btn::AddFrame, Btn::Redo, Btn::None, Btn::Next};
-        for (int i = 0; i < 5; ++i) {
-            if (right[i] == Btn::None) { add(Box{P.x + dp(4), row_(i + 1), dp(63), dp(30)}, left[i]); continue; }
-            add(cell(P.x + dp(4), row_(i + 1)), left[i]);
-            add(cell(P.x + dp(37), row_(i + 1)), right[i]);
-        }
+        const auto all = organize::slots(B, P, density);
+        for (size_t i = organize::kBarSlots; i < all.size(); ++i) button(i, all[i]);
         L.panelTab = Box{P.x + (P.w - dp(32)) * 0.5f, P.y - dp(13), dp(32), dp(14)};
         add(L.panelTab, Btn::PanelTab);
 
@@ -556,7 +565,7 @@ private:
             const auto there = [&](int i) { return i == kAll || (i == kPaste ? S.canPaste() : (i == kCopy || i == kNone || i == kLean) == S.picked()); };
             int n = 0;
             for (int i = 0; i < kPickedCount; ++i) n += there(i);
-            const float w = dp(84), h = dp(5) + n * dp(33);
+            const float w = dp(38), h = dp(5) + n * dp(33);
             L.picked = Box{toolsRight ? P.x - dp(6) - w : P.x + P.w + dp(6), P.y + (P.h - h) * 0.5f, w, h};
             add(L.picked, Btn::Blank);
             float y = L.picked.y + dp(4);
@@ -570,11 +579,12 @@ private:
         if (popup_ != Popup::None) {
             const Box M = popupBox(L);
             L.popup = M;
-            add(M, Btn::Blank);
+            if (popup_ == Popup::Organize) add(Box{0, 0, static_cast<float>(w_), static_cast<float>(h_)}, Btn::Swallow);
+            add(M, popup_ == Popup::Organize ? Btn::Swallow : Btn::Blank);
             if (popup_ == Popup::Onion) {
-                add(Box{M.x + dp(8), M.y + dp(36), M.w - dp(16), dp(36)}, Btn::Item, -1, 0);                    // ligar/desligar
-                add(Box{M.x + dp(8), M.y + dp(96), M.w - dp(16), dp(32)}, Btn::Slider, 0);                      // anteriores
-                add(Box{M.x + dp(8), M.y + dp(152), M.w - dp(16), dp(32)}, Btn::Slider, 1);                     // seguintes
+                add(Box{M.x + dp(8), M.y + dp(6), M.w - dp(16), dp(36)}, Btn::Item, -1, 0);                    // ligar/desligar
+                add(Box{M.x + dp(8), M.y + dp(66), M.w - dp(16), dp(32)}, Btn::Slider, 0);                      // anteriores
+                add(Box{M.x + dp(8), M.y + dp(120), M.w - dp(16), dp(32)}, Btn::Slider, 1);                     // seguintes
                 add(Box{M.x + M.w - dp(76), M.y + M.h - dp(44), dp(64), dp(34)}, Btn::Item, -1, 1);             // OK
             } else if (popup_ == Popup::LayerProps) {
                 for (int i = 0; i < 5; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36) + (i > 1 ? dp(46) : 0.f), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
@@ -583,8 +593,18 @@ private:
                 add(nameField(M), Btn::Search);
                 if (!name_.text.empty()) add(typing::Field::clearBox(nameField(M), density), Btn::SearchClear);
                 add(nameDone(M), Btn::Done);
-            } else if (popup_ == Popup::Main || popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu)
-                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : popup_ == Popup::LayerMenu ? 3 : 2); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
+            } else if (popup_ == Popup::FrameMenu) {
+                for (int i = 0; i < 2; ++i) add(Box{M.x + dp(4) + i * dp(44), M.y + dp(4), dp(44), dp(40)}, Btn::Item, -1, i);
+            } else if (popup_ == Popup::Main || popup_ == Popup::LayerMenu)
+                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : 3); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
+            else if (popup_ == Popup::Organize) {
+                add(lookRoom(M), Btn::Board);
+                for (int i = 0; i < 4; ++i) add(lookChoice(M, i), Btn::Choice, -1, i);
+                add(lookSlider(M), Btn::Slider, 5);
+                add(lookButton(M, 0), Btn::LookReset);
+                add(lookButton(M, 1), Btn::LookCancel);
+                add(lookButton(M, 2), Btn::LookDone);
+            }
             else if (popup_ == Popup::Colors)
                 colorZones(M, add);
             else if (popup_ == Popup::Library)
@@ -615,10 +635,11 @@ private:
     Box popupBox(const Layout& L) const {
         float w = dp(190), h = dp(80);
         if (popup_ == Popup::Colors) { w = dp(214); h = dp(inks.recent.empty() ? 240 : 272); }
-        if (popup_ == Popup::Main) { w = dp(204); h = dp(8 + 36 * kMainCount); }
+        if (popup_ == Popup::Main) { w = dp(156); h = dp(8 + 36 * kMainCount); }
         if (popup_ == Popup::LayerMenu) h = dp(116);
+        if (popup_ == Popup::FrameMenu) { w = dp(96); h = dp(48); }
         if (popup_ == Popup::Onion) {  // diálogo ao centro
-            w = dp(300); h = dp(236);
+            w = dp(240); h = dp(200);
             return Box{(w_ - w) * 0.5f, std::max(dp(4), (h_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Size) h = dp(160);
@@ -635,6 +656,12 @@ private:
             w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(244)); h = popup_ == Popup::Export ? dp(144) : dp(98);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
+        if (popup_ == Popup::Organize) {  // a pré-visualização é o que manda: tão grande quanto couber
+            const float tall = h_ - insetTop_ - insetBottom_ - dp(12);
+            w = std::min(w_ - dp(12), (tall - dp(16)) * static_cast<float>(w_) / static_cast<float>(h_) + dp(24 + kLookSide));
+            h = std::min(tall, std::max(dp(240), (w - dp(24 + kLookSide)) * static_cast<float>(h_) / static_cast<float>(w_) + dp(16)));
+            return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(6) + (tall - h) * 0.5f), w, h};
+        }
         if (popup_ == Popup::Photos) {  // pequeno, ao centro
             const float tall = h_ - insetTop_ - insetBottom_;
             if (!loader_.active()) return album_.sheet(0, insetTop_, static_cast<float>(w_), tall, false);
@@ -646,6 +673,14 @@ private:
             w = std::min(w_ - dp(12), dp(356)); h = std::min(tall - dp(12), dp(296));
             if (keys_) return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(4)), w, h_ - insetTop_ - typing::covered(keyboard_, static_cast<float>(h_)) - dp(8)};
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
+        }
+        // o que um botão abre, abre junto dele, esteja onde estiver
+        const Btn opener = popup_ == Popup::Main ? Btn::Menu : popup_ == Popup::LayerMenu ? Btn::More : popup_ == Popup::Size ? sizeFrom_ : popup_ == Popup::Colors ? Btn::Swatch : Btn::None;
+        if (const Box o = zone(L, opener); opener != Btn::None && o.w > 0) {
+            const bool inBar = L.bar.has(o.x + o.w * 0.5f, o.y + o.h * 0.5f);
+            const float px = inBar ? o.x - dp(4) : toolsRight ? L.panel.x - w - dp(6) : L.panel.x + L.panel.w + dp(6);
+            const float py = !inBar ? o.y : timelineBottom ? L.bar.y - h - dp(6) : L.bar.y + L.bar.h + dp(16);
+            return Box{std::max(dp(4), std::min(px, w_ - w - dp(4))), std::max(dp(4), std::min(py, h_ - h - dp(4))), w, h};
         }
         const bool fromBar = popup_ == Popup::Main || popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu || popup_ == Popup::LayerProps;
         float x, y;
@@ -695,6 +730,7 @@ private:
                 break;
             case Btn::Slider: slide(S, arrange(S), down_, x); break;
             case Btn::Wheel: pick(S, arrange(S), x, y); break;
+            case Btn::Board: board_.drag(x, y); break;
             case Btn::Category: case Btn::BrushItem: case Btn::MyBrush: case Btn::KeepBrush: case Btn::ForgetBrush: case Btn::Blank: case Btn::Photo:
                 if (popup_ == Popup::Library) scrollLibrary(S, down_.b == Btn::Category, ly_ - y);
                 if (popup_ == Popup::Photos) album_.pan(photos, popupBox(arrange(S)), ly_ - y);
@@ -737,6 +773,12 @@ private:
     }
 
     void slide(app::Session& S, const Layout& L, const Hit& h, float x) {
+        if (popup_ == Popup::Organize) {
+            const Box b = lookSlider(L.popup);
+            const float u = std::max(0.f, std::min(1.f, (x - b.x - dp(8)) / (b.w - dp(16))));
+            board_.look.opacity = 100 - static_cast<int>(std::lround(u * static_cast<float>(100 - organize::kLeast)));
+            return;
+        }
         if (popup_ == Popup::Onion) {  // h.layer: 0 = anteriores, 1 = seguintes; h.frame não se usa
             const float x0 = L.popup.x + dp(24), x1 = L.popup.x + L.popup.w - dp(24);
             const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
@@ -804,8 +846,9 @@ private:
                 else S.setLayer(h.layer);
                 break;
             case Btn::Frame:
-                if (S.layer() == h.layer && S.frame() == h.frame) popup_ = Popup::FrameMenu;
-                else S.selectCell(h.layer, h.frame);
+                if (S.layer() == h.layer && S.frame() == h.frame) {
+                    if (h.frame < static_cast<int>(S.project()->doc.layers[static_cast<size_t>(h.layer)].frames.size())) popup_ = Popup::FrameMenu;
+                } else S.selectCell(h.layer, h.frame);
                 break;
             case Btn::Swatch:
                 popup_ = Popup::Colors;
@@ -819,11 +862,11 @@ private:
             case Btn::MyColor: takeColor(S, inks.mine, h.frame); break;
             case Btn::Brush:
                 S.tool = app::Tool::Pen;
-                if (twice) popup_ = Popup::Size;
+                if (twice) { popup_ = Popup::Size; sizeFrom_ = h.b; }
                 break;
             case Btn::Eraser:
                 S.tool = app::Tool::Eraser;
-                if (twice) popup_ = Popup::Size;
+                if (twice) { popup_ = Popup::Size; sizeFrom_ = h.b; }
                 break;
             case Btn::OpenLibrary: openLibrary(S); break;
             case Btn::Category: category_ = h.frame; listScroll_ = 0.f; break;
@@ -862,6 +905,21 @@ private:
                 break;
             }
             case Btn::AddFrame: S.addFrame(); break;
+            case Btn::Choice: {
+                organize::Look l = board_.look;
+                if (h.frame < 2) l.bottom = h.frame == 1; else l.right = h.frame == 3;
+                board_.change(l);
+                break;
+            }
+            case Btn::LookReset: board_.change(organize::Look{}); break;
+            case Btn::LookCancel: popup_ = Popup::None; break;
+            case Btn::LookDone: {
+                const bool turned = timelineBottom != board_.look.bottom;
+                setLook(board_.look);
+                popup_ = Popup::None;
+                if (turned) fit(S);
+                break;
+            }
             case Btn::Undo: S.undo(); break;
             case Btn::Redo: S.redo(); break;
             case Btn::Play: S.play(!S.playing(), t); break;
@@ -874,9 +932,8 @@ private:
                     if (h.frame == 0) { openPhotos(S, t, false); break; }
                     if (h.frame == 1) { popup_ = Popup::Zip; break; }
                     if (h.frame == 2) { askExport(S); break; }
-                    if (h.frame == 3) { timelineBottom = !timelineBottom; fit(S); }
-                    if (h.frame == 4) toolsRight = !toolsRight;
-                    if (h.frame == 5) leaving_ = true;
+                    if (h.frame == 3) { board_.open(look()); tried_ = false; popup_ = Popup::Organize; break; }
+                    if (h.frame == 4) leaving_ = true;
                 } else if (popup_ == Popup::LayerMenu) {
                     if (h.frame == 2) { popup_ = Popup::Onion; break; }
                     if (h.frame == 0) S.addLayer(); else S.addScenery();
@@ -1092,7 +1149,7 @@ private:
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
         };
         const auto button = [&](const char* text, const Box& b, bool strong) {
-            g.rrect(b, dp(10), strong ? theme::kBlue : theme::kCell);
+            g.rrect(b, dp(10), strong ? theme::kBlue : theme::kTint);
             middle(text, b, dp(13), strong ? theme::kWhite : theme::kInk);
         };
         if (popup_ == Popup::Exporting) {
@@ -1145,7 +1202,7 @@ private:
                Box{M.x, M.y + dp(48), M.w, dp(20)}, dp(12.5f), theme::kInk);
         for (int i = 0; i < 2; ++i) {
             const Box b = filmButton(M, i);
-            g.rrect(b, dp(10), i ? theme::kBlue : theme::kCell);
+            g.rrect(b, dp(10), i ? theme::kBlue : theme::kTint);
             middle(i ? "Projeto novo" : "Camada nova", b, dp(13), i ? theme::kWhite : theme::kInk);
         }
     }
@@ -1158,7 +1215,7 @@ private:
             middle("A importar " + std::to_string(std::min(loader_.taken() + 1, loader_.total())) + " de " + std::to_string(loader_.total()), Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(13.5f), theme::kInk);
             g.rrect(bar, dp(3), theme::kDark);
             g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(loader_.taken()) / static_cast<float>(loader_.total())), bar.h}, dp(3), theme::kBlue);
-            g.rrect(stopImportBox(M), dp(10), theme::kCell);
+            g.rrect(stopImportBox(M), dp(10), theme::kTint);
             middle("Parar", stopImportBox(M), dp(14), theme::kInk);
             return;
         }
@@ -1266,7 +1323,7 @@ private:
         };
         // separadores
         static constexpr const char* kTabs[3] = {"Todos", "Recentes", "Personalizados"};
-        if (!keys_) g.rrect(s.tabs, dp(9), theme::kCell);
+        if (!keys_) g.rrect(s.tabs, dp(9), theme::kTint);
         for (int i = 0; i < 3 && !keys_; ++i) {
             const Box b = tabBox(s, i);
             const bool on = static_cast<int>(tab_) == i;
@@ -1306,7 +1363,7 @@ private:
             const brushlist::Mine* mine = v[i].kind == Cell::Mine ? &lists(S).mine[static_cast<size_t>(v[i].index)] : nullptr;
             const int index = mine ? indexOf(mine->id) : v[i].index;
             const bool on = (index < 0 ? id.empty() : id == library::kBrushes[index].preset.id) && (!mine || (mine->width == width && mine->opacity == strength));
-            g.rrect(b, dp(8), on ? theme::kActive : theme::kCell);
+            g.rrect(b, dp(8), on ? theme::kTintOn : theme::kTint);
             g.border(b, dp(8), on ? dp(2) : dp(1), on ? theme::kAccent : theme::kOutline);
             const int w = static_cast<int>(b.w - dp(8)), h = static_cast<int>(b.h - dp(20));
             if (raster::Mask* m = sample(index, w, h)) {
@@ -1516,13 +1573,13 @@ private:
         };
         auto inkOn = [](uint32_t color) { return colors::light(color) > 0.55f ? theme::kDark : theme::kWhite; };
         auto keep = [&](const Box& b) {  // + guarda a cor; - tira-a
-            g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, dp(12), theme::kCell);
+            g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, dp(12), theme::kTint);
             const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f, k = dp(5);
             g.line(x - k, y, x + k, y, dp(1.8f), theme::kInk);
             if (!inks.has(now)) g.line(x, y - k, x, y + k, dp(1.8f), theme::kInk);
         };
         static constexpr const char* kTabs[4] = {"Roda", "HSB", "RGB", "Paletas"};
-        g.rrect(p.tabs, dp(9), theme::kCell);
+        g.rrect(p.tabs, dp(9), theme::kTint);
         for (int i = 0; i < 4; ++i) {
             const Box b = colorTabBox(p, i);
             const bool on = static_cast<int>(colorTab_) == i;
@@ -1585,6 +1642,11 @@ private:
     }
 
     // ---------- pintura ----------
+    /** A cor de um painel, com a transparência escolhida. */
+    uint32_t veil(uint32_t c) const { return (c & 0xFFFFFFu) | static_cast<uint32_t>(panelOpacity * 255 / 100) << 24; }
+    static constexpr std::array<Btn, organize::kSlots> kMovable{{Btn::Menu, Btn::More, Btn::Camera, Btn::Fit, Btn::Studio, Btn::Reference, Btn::Brush, Btn::Eraser, Btn::Lasso, Btn::AddFrame, Btn::Undo, Btn::Redo, Btn::Play, Btn::Prev, Btn::Next, Btn::Swatch}};
+    static bool movable(Btn b) { return std::find(kMovable.begin(), kMovable.end(), b) != kMovable.end(); }
+
     /** Cartão do estúdio: sombra suave, fundo e contorno em degradê. */
     void card(Painter& g, const Box& b, float r) const {
         for (int i = 4; i >= 1; --i) {
@@ -1594,19 +1656,15 @@ private:
             Painter::rrectPoly(p, b.inset(dp(4)), r - dp(4), true);  // o miolo fica tapado pelo cartão
             g.polys(p, 0x05000000u);
         }
-        g.rrect(b, r, theme::kBar);
+        g.rrect(b, r, veil(theme::kBar));
         g.border(b, r, dp(1), 0xFF90949Cu, theme::kOutline);
     }
     /** Célula de botão; devolve a cor do ícone. */
-    uint32_t cellBg(Painter& g, const Box& b, Btn id, bool selected = false, bool enabled = true) const {
-        g.rrect(b, dp(8), selected ? theme::kAccent : theme::kCell);
-        if (!selected) g.border(b, dp(8), dp(1), theme::kOutline);
-        if (down_.b == id && !dragging_) g.rrect(b, dp(8), 0x28FFFFFFu);
-        return selected ? theme::kWhite : enabled ? theme::kInk : theme::kDim;
-    }
-    void iconCell(Painter& g, const Layout& L, Btn id, const char* d, bool selected = false, bool enabled = true) const {
-        for (const Zone& z : L.zones)
-            if (z.hit.b == id) g.icon(d, z.box, dp(15), cellBg(g, z.box, id, selected, enabled));
+    uint32_t cellBg(Painter& g, const Box& b, Btn id, bool selected = false, bool enabled = true, float k = 1.f) const {
+        g.rrect(b, dp(8) * k, selected ? theme::kAccent : theme::kTint);
+        if (!selected) g.border(b, dp(8) * k, std::max(1.f, dp(1) * k), theme::kOutline);
+        if (id != Btn::None && down_.b == id && !dragging_) g.rrect(b, dp(8) * k, 0x28FFFFFFu);
+        return selected ? theme::kDark : enabled ? theme::kInk : theme::kDim;
     }
     static Box zone(const Layout& L, Btn id) {
         for (const Zone& z : L.zones) if (z.hit.b == id) return z.box;
@@ -1614,7 +1672,7 @@ private:
     }
 
     void moveTab(Painter& g, const Box& b, bool vertical) const {
-        g.rrect(b, dp(7), theme::kBar);
+        g.rrect(b, dp(7), veil(theme::kBar));
         g.border(b, dp(7), dp(1), theme::kOutline);
         for (int i = -1; i <= 1; ++i) {
             const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
@@ -1628,7 +1686,7 @@ private:
         // lado da barra reto, os outros cantos redondos (o resto do retângulo redondo fica fora do recorte)
         const Box r{t.x, timelineBottom ? t.y : t.y - dp(8), t.w, t.h + dp(8)};
         g.clip(t);
-        g.rrect(r, dp(8), theme::kBar);
+        g.rrect(r, dp(8), veil(theme::kBar));
         g.border(r, dp(8), dp(1), theme::kOutline);
         g.unclip();
         g.rrect(Box{t.x + (t.w - dp(20)) * 0.5f, t.y + (t.h - dp(3)) * 0.5f, dp(20), dp(3)}, dp(1.5f), theme::kBlue);
@@ -1642,20 +1700,7 @@ private:
 
     void drawBar(Painter& g, app::Session& S, const Layout& L) {
         card(g, L.bar, dp(14));
-        {
-            // um painel lateral: a moldura e a divisória
-            const Box m = zone(L, Btn::Menu);
-            const uint32_t c = cellBg(g, m, Btn::Menu);
-            const float t = std::max(1.f, std::round(dp(1.8f))), w = std::round(dp(18)), h = std::round(dp(14.5f));
-            const Box b{std::round(m.x + (m.w - w) * 0.5f), std::round(m.y + (m.h - h) * 0.5f), w, h};
-            g.border(b, dp(4), t, c);
-            g.rrect(Box{std::round(b.x + w * 0.3f), b.y + t * 0.5f, t, h - t}, 0.f, c);
-        }
-        iconCell(g, L, Btn::More, path::kMore);
-        iconCell(g, L, Btn::Camera, path::kVideocam);
-        iconCell(g, L, Btn::Fit, path::kFit);
-        iconCell(g, L, Btn::Studio, path::kMovie);
-        iconCell(g, L, Btn::Reference, path::kImage);
+        for (const Zone& z : L.zones) if (movable(z.hit.b) && L.bar.has(z.box.x + z.box.w * 0.5f, z.box.y + z.box.h * 0.5f)) glyph(g, S, z.hit.b, z.box);
         const pdoc::Doc& doc = S.project()->doc;
         const float ts = dp(11);
         if (S.layerCount() > L.rows) {  // risco: que parte da lista se vê
@@ -1669,7 +1714,7 @@ private:
             const pdoc::Layer& l = doc.layers[static_cast<size_t>(z.hit.layer)];
             const bool on = z.hit.layer == S.layer(), up = l.id == lifted_, grip = S.layerCount() > 1;
             const Box b{z.box.x, L.y[static_cast<size_t>(z.hit.layer)], z.box.w, dp(30)};
-            g.rrect(b, dp(8), up ? theme::kOutline : on ? theme::kActive : theme::kCell);
+            g.rrect(b, dp(8), up ? theme::kOutline : on ? theme::kTintOn : theme::kTint);
             g.border(b, dp(8), up ? dp(2) : dp(1), up ? theme::kBlue : on ? theme::kAccent : theme::kOutline);
             g.text(font_, ellipsize(l.name, ts, b.w - dp(grip ? 26 : 16)), b.x + dp(8), b.y + b.h * 0.5f + ts * 0.36f, ts, l.visible ? theme::kWhite : 0xFF8B9098u);
             if (grip)  // pega: seis pontos
@@ -1688,17 +1733,19 @@ private:
                 g.rrect(Box{L.strip.x, b.y, L.strip.w, b.h}, dp(8), theme::kBar);
             }
             const float radius = std::min(dp(8), b.w * 0.3f);
-            const int64_t id = l.frames[static_cast<size_t>(i)];
+            const bool own = i < static_cast<int>(l.frames.size());
+            const int64_t id = l.drawingAt(i);
             const thumbs::Thumb* t = id >= 0 ? &thumb(S, id) : nullptr;
             const bool drawn = t && !t->empty, current = i == S.frame();
             if (drawn) g.thumbnail(t->px, t->w, t->h, b, radius);
-            else g.rrect(b, radius, theme::kCell);
+            else g.rrect(b, radius, theme::kTint);
+            if (!own) g.rrect(b, radius, drawn ? 0x963C4149u : 0x503C4149u);  // a camada já acabou: é o último a durar
             g.border(b, radius, current ? dp(2) : dp(1), current ? theme::kAccent : theme::kOutline);
             // comprimidos, numera-se só de tantos em tantos frames (e o atual, se couber)
             const int every = std::max(1, static_cast<int>(std::ceil(dp(22) / cellW())));
             if (i % every != 0) continue;
             const float ns = dp(8.5f);  // pequeno, no canto de cima: não tapa o desenho
-            g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, drawn ? theme::kDark : theme::kWhite);
+            g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, drawn && own ? theme::kDark : own ? theme::kWhite : 0xFFA9ADB4u);
         }
         const Box h = zone(L, Btn::Hold);
         if (h.w > 0) {
@@ -1732,98 +1779,231 @@ private:
         return s + "…";
     }
 
+    /** Um botão que se pode arrumar: a célula e o desenho dele. [k]: escala (na pré-visualização é mais pequeno). */
+    void glyph(Painter& g, const app::Session& S, Btn id, const Box& b, float k = 1.f, bool live = true) const {
+        if (id == Btn::Swatch) {  // a cor atual
+            const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
+            g.circle(cx, cy, dp(15) * k, theme::kInk);
+            g.circle(cx, cy, dp(13) * k, S.color | 0xFF000000u);
+            return;
+        }
+        const bool idle = !S.playing();
+        const bool on = live && ((id == Btn::Brush && S.tool == app::Tool::Pen) || (id == Btn::Eraser && S.tool == app::Tool::Eraser) || (id == Btn::Lasso && S.tool == app::Tool::Lasso) ||
+                                 (id == Btn::Play && !idle) || (id == Btn::Reference && ref_.shown()));
+        const bool can = !live || (id == Btn::Undo ? S.canUndo() && idle : id == Btn::Redo ? S.canRedo() && idle : id == Btn::Prev ? idle && S.frame() > 0 :
+                                   id == Btn::Next ? idle && S.frame() < S.length() - 1 : true);
+        const uint32_t col = cellBg(g, b, live ? id : Btn::None, on, can, k);
+        const float s = dp(15) * k;
+        const char* d = nullptr;
+        switch (id) {
+            case Btn::More: d = path::kMore; break;
+            case Btn::Camera: d = path::kVideocam; break;
+            case Btn::Fit: d = path::kFit; break;
+            case Btn::Studio: d = path::kMovie; break;
+            case Btn::Reference: d = path::kImage; break;
+            case Btn::Brush: d = path::kBrush; break;
+            case Btn::AddFrame: d = path::kAdd; break;
+            case Btn::Undo: d = path::kUndo; break;
+            case Btn::Redo: d = path::kRedo; break;
+            case Btn::Play: d = live && !idle ? path::kPause : path::kPlay; break;
+            case Btn::Menu: {  // um painel lateral: a moldura e a divisória
+                const float t = std::max(1.f, std::round(dp(1.8f) * k)), w = std::round(dp(18) * k), h = std::round(dp(14.5f) * k);
+                const Box m{std::round(b.x + (b.w - w) * 0.5f), std::round(b.y + (b.h - h) * 0.5f), w, h};
+                g.border(m, dp(4) * k, t, col);
+                g.rrect(Box{std::round(m.x + w * 0.3f), m.y + t * 0.5f, t, h - t}, 0.f, col);
+                break;
+            }
+            case Btn::Eraser: {
+                const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f, cx = x + s * 0.5f, cy = y + s * 0.5f;
+                auto turned = [&](std::vector<float>& p, size_t from) {  // roda -45° à volta do centro
+                    for (size_t k = from; k < p.size();) {
+                        const size_t n = static_cast<size_t>(p[k]);
+                        for (size_t i = 0; i < n; ++i) {
+                            const float dx = p[k + 1 + 2 * i] - cx, dy = p[k + 2 + 2 * i] - cy, q = 0.70710678f;
+                            p[k + 1 + 2 * i] = cx + q * (dx + dy);
+                            p[k + 2 + 2 * i] = cy + q * (dy - dx);
+                        }
+                        k += 1 + 2 * n;
+                    }
+                };
+                const Box body{x + s * 0.08f, y + s * 0.30f, s * 0.84f, s * 0.38f};
+                std::vector<float> ring, fill;
+                Painter::rrectPoly(ring, body.inset(-s * 0.04f), s * 0.12f);
+                Painter::rrectPoly(ring, body.inset(s * 0.04f), s * 0.04f, true);
+                turned(ring, 0);
+                g.polys(ring, col);
+                Painter::rrectPoly(fill, Box{body.x + body.w * 0.55f, body.y, body.w * 0.45f, body.h}, s * 0.08f);
+                turned(fill, 0);
+                g.polys(fill, col);
+                g.line(x + s * 0.14f, y + s * 0.9f, x + s * 0.86f, y + s * 0.9f, s * 0.07f, col);
+                break;
+            }
+            case Btn::Lasso: sign(g, Sign::Lasso, b, s, col); break;
+            case Btn::Prev: case Btn::Next: {
+                const bool left = id == Btn::Prev;
+                const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f;
+                const float back = left ? 0.72f : 0.28f, tip = left ? 0.24f : 0.76f;
+                g.polys({3.f, x + s * back, y + s * 0.15f, x + s * tip, y + s * 0.5f, x + s * back, y + s * 0.85f}, col);
+                break;
+            }
+            default: break;
+        }
+        if (d) g.icon(d, b, s, col);
+    }
+
     void drawPanel(Painter& g, app::Session& S, const Layout& L) const {
         card(g, L.panel, dp(14));
-        {
-            const Box c = zone(L, Btn::Swatch);
-            g.circle(c.x + c.w * 0.5f, c.y + c.h * 0.5f, dp(15), theme::kInk);
-            g.circle(c.x + c.w * 0.5f, c.y + c.h * 0.5f, dp(13), S.color | 0xFF000000u);
-        }
-        iconCell(g, L, Btn::Brush, path::kBrush, S.tool == app::Tool::Pen);
-        iconCell(g, L, Btn::AddFrame, path::kAdd);
-        iconCell(g, L, Btn::Undo, path::kUndo, false, S.canUndo() && !S.playing());
-        iconCell(g, L, Btn::Redo, path::kRedo, false, S.canRedo() && !S.playing());
-        iconCell(g, L, Btn::Play, S.playing() ? path::kPause : path::kPlay, S.playing());
-        const float s = dp(15);
-        {  // borracha
-            const Box b = zone(L, Btn::Eraser);
-            const uint32_t col = cellBg(g, b, Btn::Eraser, S.tool == app::Tool::Eraser);
-            const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f, cx = x + s * 0.5f, cy = y + s * 0.5f;
-            auto turned = [&](std::vector<float>& p, size_t from) {  // roda -45° à volta do centro
-                for (size_t k = from; k < p.size();) {
-                    const size_t n = static_cast<size_t>(p[k]);
-                    for (size_t i = 0; i < n; ++i) {
-                        const float dx = p[k + 1 + 2 * i] - cx, dy = p[k + 2 + 2 * i] - cy, q = 0.70710678f;
-                        p[k + 1 + 2 * i] = cx + q * (dx + dy);
-                        p[k + 2 + 2 * i] = cy + q * (dy - dx);
-                    }
-                    k += 1 + 2 * n;
-                }
-            };
-            const Box body{x + s * 0.08f, y + s * 0.30f, s * 0.84f, s * 0.38f};
-            std::vector<float> ring, fill;
-            Painter::rrectPoly(ring, body.inset(-s * 0.04f), s * 0.12f);
-            Painter::rrectPoly(ring, body.inset(s * 0.04f), s * 0.04f, true);
-            turned(ring, 0);
-            g.polys(ring, col);
-            Painter::rrectPoly(fill, Box{body.x + body.w * 0.55f, body.y, body.w * 0.45f, body.h}, s * 0.08f);
-            turned(fill, 0);
-            g.polys(fill, col);
-            g.line(x + s * 0.14f, y + s * 0.9f, x + s * 0.86f, y + s * 0.9f, s * 0.07f, col);
-        }
-        {  // laço: oval tracejada, nó e ponta
-            const Box b = zone(L, Btn::Lasso);
-            const uint32_t col = cellBg(g, b, Btn::Lasso, S.tool == app::Tool::Lasso);
-            const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f;
-            const float ox = x + s * 0.5f, oy = y + s * 0.375f, rx = s * 0.42f, ry = s * 0.275f;
-            float walked = 0.f, px = ox + rx, py = oy;
-            for (int i = 1; i <= 64; ++i) {
-                const float a = i * 6.2831853f / 64, nx = ox + rx * std::cos(a), ny = oy + ry * std::sin(a);
-                if (std::fmod(walked, s * 0.23f) < s * 0.14f) g.line(px, py, nx, ny, s * 0.08f, col);
-                walked += std::hypot(nx - px, ny - py);
-                px = nx; py = ny;
-            }
-            for (int i = 0; i < 16; ++i) {
-                const float a = i * 6.2831853f / 16, c = (i + 1) * 6.2831853f / 16, r = s * 0.08f, kx = x + s * 0.30f, ky = y + s * 0.84f;
-                g.line(kx + r * std::cos(a), ky + r * std::sin(a), kx + r * std::cos(c), ky + r * std::sin(c), s * 0.06f, col);
-            }
-            g.line(x + s * 0.36f, y + s * 0.77f, x + s * 0.46f, y + s * 0.64f, s * 0.06f, col);
-        }
-        for (const Btn id : {Btn::Prev, Btn::Next}) {
-            const Box b = zone(L, id);
-            const bool left = id == Btn::Prev;
-            const bool can = !S.playing() && (left ? S.frame() > 0 : S.frame() < S.length() - 1);
-            const uint32_t col = cellBg(g, b, id, false, can);
-            const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f;
-            const float back = left ? 0.72f : 0.28f, tip = left ? 0.24f : 0.76f;
-            g.polys({3.f, x + s * back, y + s * 0.15f, x + s * tip, y + s * 0.5f, x + s * back, y + s * 0.85f}, col);
-        }
+        for (const Zone& z : L.zones) if (movable(z.hit.b) && L.panel.has(z.box.x + z.box.w * 0.5f, z.box.y + z.box.h * 0.5f)) glyph(g, S, z.hit.b, z.box);
         moveTab(g, L.panelTab, false);
+    }
+
+    /** O desenho e o nome de cada linha do menu aberto. */
+    Sign itemSign(int i) const {
+        static constexpr Sign kMain[kMainCount] = {Sign::Picture, Sign::Zip, Sign::Out, Sign::Arrange, Sign::Projects};
+        return popup_ == Popup::Main ? kMain[i] : i ? Sign::Trash : Sign::Copy;
+    }
+    const char* itemName(app::Session& S, int i) const {
+        static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Exportar", "Interface", "Projetos"};
+        static constexpr const char* kLayer[3] = {"Adicionar camada", "Adicionar cenário", "Configurar onion"};
+        const char* const props[5] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar"};
+        return popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : i ? "Apagar o frame" : "Duplicar o frame";
+    }
+    /** O nome do que se está a segurar; nulo se segurar serve para outra coisa ou se já está escrito. */
+    const char* nameOf(app::Session& S, const Hit& h) const {
+        static constexpr const char* kPickedNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selecionar tudo", "Largar a seleção", "Perspetiva"};
+        static constexpr const char* kSides[4] = {"Timeline em cima", "Timeline em baixo", "Ferramentas à esquerda", "Ferramentas à direita"};
+        switch (h.b) {
+            case Btn::Picked: return kPickedNames[h.frame];
+            case Btn::Choice: return kSides[h.frame];
+            case Btn::LookReset: return "Repor como veio";
+            case Btn::LookCancel: return "Cancelar";
+            case Btn::LookDone: return "Confirmar";
+            case Btn::Item: return popup_ == Popup::FrameMenu ? itemName(S, h.frame) : nullptr;
+            case Btn::Menu: return "Menu";
+            case Btn::More: return "Camadas";
+            case Btn::Camera: return "Câmara";
+            case Btn::Fit: return "Ver a folha inteira";
+            case Btn::Studio: return "Modo Studio";
+            case Btn::Brush: return "Pincel";
+            case Btn::Eraser: return "Borracha";
+            case Btn::Lasso: return "Laço";
+            case Btn::AddFrame: return "Frame novo";
+            case Btn::Undo: return "Desfazer";
+            case Btn::Redo: return "Refazer";
+            case Btn::Play: return "Reproduzir";
+            case Btn::Prev: return "Frame anterior";
+            case Btn::Next: return "Frame seguinte";
+            default: return nullptr;
+        }
     }
 
     static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kLean = 6, kPickedCount = 7;
     void drawPicked(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.picked.w <= 0.f) return;
-        static constexpr const char* kNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selec. tudo", "Selec. nada", "Perspetiva"};
         card(g, L.picked, dp(12));
-        const float ts = dp(12);
         for (const Zone& z : L.zones) {
             if (z.hit.b != Btn::Picked) continue;
             const Box& b = z.box;
-            g.rrect(b, dp(8), theme::kCell);
+            g.rrect(b, dp(8), theme::kTint);
             g.border(b, dp(8), dp(1), theme::kOutline);
             if (down_ == z.hit && !dragging_) g.rrect(b, dp(8), 0x28FFFFFFu);
-            const char* name = kNames[z.hit.frame];
             const bool on = z.hit.frame == (S.lassoRect ? kRect : kFree) || (z.hit.frame == kLean && S.lassoLean);
             if (on) g.border(b, dp(8), dp(2), theme::kAccent);
-            g.text(font_, name, b.x + (b.w - font_.width(name, ts)) * 0.5f, b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
+            static constexpr Sign kSigns[kPickedCount] = {Sign::Lasso, Sign::Rect, Sign::Copy, Sign::Paste, Sign::All, Sign::None_, Sign::Lean};
+            sign(g, kSigns[z.hit.frame], b, dp(16), theme::kInk);
         }
+    }
+
+    // ---------- organizar a interface ----------
+    static constexpr float kLookSide = 112.f;
+    Box lookRoom(const Box& M) const { return Box{M.x + dp(8), M.y + dp(8), M.w - dp(24 + kLookSide), M.h - dp(16)}; }
+    Box lookColumn(const Box& M) const { return Box{M.x + M.w - dp(8 + kLookSide), M.y + dp(8), dp(kLookSide), M.h - dp(16)}; }
+    Box lookChoice(const Box& M, int i) const {
+        const Box c = lookColumn(M);
+        const float w = (c.w - dp(6)) * 0.5f;
+        return Box{c.x + static_cast<float>(i % 2) * (w + dp(6)), c.y + static_cast<float>(i / 2) * dp(42), w, dp(36)};
+    }
+    Box lookSlider(const Box& M) const { const Box c = lookColumn(M); return Box{c.x, c.y + dp(112), c.w, dp(30)}; }
+    /** 0 repor, 1 cancelar, 2 confirmar. */
+    Box lookButton(const Box& M, int i) const {
+        const Box c = lookColumn(M);
+        const float w = (c.w - dp(6)) * 0.5f, y = c.y + c.h - dp(34);
+        return i == 2 ? Box{c.x, y, c.w, dp(34)} : Box{c.x + static_cast<float>(i) * (w + dp(6)), y - dp(38), w, dp(32)};
+    }
+    void drawOrganize(Painter& g, const app::Session& S, const Box& M) {
+        organize::Board& b = board_;
+        b.layout(lookRoom(M), static_cast<float>(w_), static_cast<float>(h_), density);
+        const float k = b.k();
+        // um ecrã em ponto pequeno: a folha e o que está desenhado, para se ver a transparência
+        const Box& s = b.screen();
+        g.clip(s);
+        g.rrect(s, 0.f, 0xFF5A5A5Au);
+        const float ph = s.h * 0.92f, pw = std::min(s.w * 0.86f, ph * static_cast<float>(S.sheetW()) / static_cast<float>(std::max(1, S.sheetH())));
+        g.rrect(Box{s.x + (s.w - pw) * 0.5f, s.y + (s.h - ph) * 0.5f, pw, ph}, 0.f, theme::kWhite);
+        float px = 0, py = 0;
+        for (int i = 0; i <= 60; ++i) {
+            const float u = static_cast<float>(i) / 60.f, x = s.x + s.w * (0.02f + 0.96f * u), y = s.y + s.h * (0.5f + 0.42f * std::sin(u * 12.6f));
+            if (i) g.line(px, py, x, y, dp(5) * k, theme::kBlue);
+            px = x; py = y;
+        }
+        const uint32_t back = (theme::kBar & 0xFFFFFFu) | static_cast<uint32_t>(b.look.opacity * 255 / 100) << 24;
+        for (const Box& c : {b.bar(), b.panel()}) { g.rrect(c, dp(14) * k, back); g.border(c, dp(14) * k, std::max(1.f, dp(1) * k), 0xFF90949Cu, theme::kOutline); }
+        const Box B = b.bar();
+        for (int row = 0; row < 2; ++row) {
+            const float y = B.y + (dp(4) + static_cast<float>(row) * dp(33)) * k, right = B.x + B.w - dp(70) * k;
+            const Box n{B.x + dp(37) * k, y, dp(92) * k, dp(30) * k};
+            g.rrect(n, dp(8) * k, row ? theme::kTint : theme::kTintOn);
+            g.text(font_, row ? "Camada 1" : "Camada 2", n.x + dp(8) * k, n.y + n.h * 0.5f + dp(4) * k, dp(11) * k, theme::kWhite);
+            for (float x = B.x + dp(133.5f) * k; x + dp(38) * k <= right; x += dp(41) * k) g.rrect(Box{x, y, dp(38) * k, dp(30) * k}, dp(8) * k, theme::kTint);
+        }
+        const int to = b.target();
+        if (to >= 0) { const Box t = b.homes()[static_cast<size_t>(to)]; g.rrect(t.inset(-dp(2) * k), dp(9) * k, theme::kBlue); }
+        const auto button = [&](int i) { return kMovable[static_cast<size_t>(b.look.places[static_cast<size_t>(i)])]; };
+        for (int i = 0; i < organize::kSlots; ++i) if (!b.carried(i)) glyph(g, S, button(i), b.shown(i), k, false);
+        for (int i = 0; i < organize::kSlots; ++i) {
+            if (!b.carried(i)) continue;
+            Box c = b.shown(i);
+            c = Box{c.x + c.w * 0.5f - dp(18) * k, c.y - dp(3) * k, dp(36) * k, dp(36) * k};  // na mão fica um pouco maior
+            g.rrect(c, dp(9) * k, theme::kBar);
+            glyph(g, S, button(i), c, k * 1.2f, false);
+            g.border(c, dp(9) * k, dp(1.5f), theme::kBlue);
+        }
+        g.unclip();
+        g.border(s, dp(2), dp(1), theme::kOutline);
+        const char* const hint = "Arrasta os botões, a timeline ou as ferramentas";
+        const float hs = dp(10.5f), hw = font_.width(hint, hs) + dp(16);
+        if (!tried_) {
+            const Box h{s.x + (s.w - hw) * 0.5f, s.y + (s.h - dp(22)) * 0.5f, hw, dp(22)};
+            g.rrect(h, dp(11), 0xD01B1E24u);
+            g.text(font_, hint, h.x + dp(8), h.y + h.h * 0.5f + hs * 0.36f, hs, theme::kInk);
+        }
+
+        const Box c = lookColumn(M);
+        const auto press = [&](const Box& z, Sign t, bool strong, Hit h) {
+            g.rrect(z, dp(9), strong ? theme::kBlue : theme::kTint);
+            if (!strong) g.border(z, dp(9), dp(1), theme::kOutline);
+            if (down_ == h && !dragging_) g.rrect(z, dp(9), 0x28FFFFFFu);
+            sign(g, t, z, dp(18), theme::kWhite);
+        };
+        static constexpr Sign names[4] = {Sign::BarTop, Sign::BarBottom, Sign::ToolsLeft, Sign::ToolsRight};
+        for (int i = 0; i < 4; ++i) press(lookChoice(M, i), names[i], i < 2 ? b.look.bottom == (i == 1) : b.look.right == (i == 3), Hit{Btn::Choice, -1, i});
+        sign(g, Sign::Opacity, Box{c.x + dp(4), c.y + dp(96), dp(15), dp(15)}, dp(14), theme::kInk);
+        g.text(font_, std::to_string(100 - b.look.opacity) + "%", c.x + dp(25), c.y + dp(108), dp(12), theme::kInk);
+        const Box z = lookSlider(M);
+        const float x0 = z.x + dp(8), x1 = z.x + z.w - dp(8), y = z.y + z.h * 0.5f, at = x0 + (x1 - x0) * static_cast<float>(100 - b.look.opacity) / static_cast<float>(100 - organize::kLeast);
+        g.line(x0, y, x1, y, dp(3), theme::kOutline);
+        g.line(x0, y, at, y, dp(3), theme::kBlue);
+        g.circle(at, y, dp(8), theme::kWhite);
+        press(lookButton(M, 0), Sign::Reset, false, Hit{Btn::LookReset});
+        press(lookButton(M, 1), Sign::Close, false, Hit{Btn::LookCancel});
+        press(lookButton(M, 2), Sign::Check, true, Hit{Btn::LookDone});
     }
 
     void drawPopup(Painter& g, app::Session& S, const Layout& L) {
         const Box& M = L.popup;
         card(g, M, dp(14));
         if (popup_ == Popup::Library) { drawLibrary(g, S, M); return; }
+        if (popup_ == Popup::Organize) { drawOrganize(g, S, M); return; }
         if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
         if (popup_ == Popup::Zip) { album_.drawHelp(g, M); return; }
         if (popup_ == Popup::Film) { drawFilm(g, M); return; }
@@ -1835,20 +2015,19 @@ private:
             if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
                 if (z.hit.frame == 0) {  // interruptor
                     const float cy = z.box.y + z.box.h * 0.5f, x = z.box.x + dp(6);
-                    g.text(font_, "Onion skin", M.x + dp(14), M.y + dp(25), dp(15), theme::kInk);
                     g.rrect(Box{x, cy - dp(10), dp(38), dp(20)}, dp(10), S.onion ? theme::kBlue : theme::kOutline);
                     g.circle(x + (S.onion ? dp(28) : dp(10)), cy, dp(8), theme::kInk);
-                    g.text(font_, "Mostrar frames vizinhos", x + dp(48), cy + ts * 0.36f, ts, theme::kInk);
+                    g.text(font_, "Onion skin", x + dp(48), cy + ts * 0.36f, ts, theme::kInk);
                 } else {
                     g.rrect(z.box, dp(8), theme::kAccent);
-                    g.text(font_, "OK", z.box.x + (z.box.w - font_.width("OK", ts)) * 0.5f, z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, theme::kBar);
+                    sign(g, Sign::Check, z.box, dp(18), theme::kBar);
                 }
             } else if (popup_ == Popup::Onion && z.hit.b == Btn::Slider) {
                 const int v = z.hit.layer == 0 ? S.onionBefore : S.onionAfter;
                 const uint32_t tint = z.hit.layer == 0 ? 0xFFFF5C7Au : 0xFF3DD9A0u;
                 char num[8];
                 std::snprintf(num, sizeof num, "%d", v);
-                g.text(font_, z.hit.layer == 0 ? "Frames anteriores (vermelho)" : "Frames seguintes (verde)", M.x + dp(14), z.box.y - dp(4), dp(11), theme::kInk);
+                g.text(font_, z.hit.layer == 0 ? "Antes" : "Depois", M.x + dp(14), z.box.y - dp(4), dp(11), tint);
                 g.text(font_, num, M.x + M.w - dp(20), z.box.y - dp(4), dp(12), theme::kInk);
                 const float x0 = M.x + dp(24), x1 = M.x + M.w - dp(24), cy = z.box.y + z.box.h * 0.5f;
                 const float kx = x0 + (x1 - x0) * v / 3.f;
@@ -1857,14 +2036,14 @@ private:
                 for (int i = 0; i <= 3; ++i) g.circle(x0 + (x1 - x0) * i / 3.f, cy, dp(2.5f), theme::kInk);
                 g.circle(kx, cy, dp(9), theme::kInk);
             } else if (z.hit.b == Btn::Item) {
-                static const char* const layers[3] = {"Adicionar camada", "Adicionar cenário", "Configurar onion"};
-                const char* const main[kMainCount] = {"Importar imagem ou vídeo", "Importar sequência (ZIP)", "Exportar", timelineBottom ? "Timeline em cima" : "Timeline em baixo",
-                                                      toolsRight ? "Ferramentas à esquerda" : "Ferramentas à direita", "Voltar aos projetos"};
-                static const char* const frames[2] = {"Duplicar frame", "Apagar frame"};
-                const bool shown = S.project()->doc.layers[static_cast<size_t>(S.layer())].visible;
-                const char* const layer[5] = {"Mudar o nome", shown ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar"};
-                const bool props = popup_ == Popup::LayerProps, dead = props && z.hit.frame == 4 && S.layerCount() < 2;
-                g.text(font_, props ? layer[z.hit.frame] : popup_ == Popup::Main ? main[z.hit.frame] : popup_ == Popup::LayerMenu ? layers[z.hit.frame] : frames[z.hit.frame], z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, dead ? theme::kDim : theme::kInk);
+                const bool layers = popup_ == Popup::LayerMenu || popup_ == Popup::LayerProps;  // só nomes, por pedido do dono
+                const bool words = popup_ == Popup::Main, dead = popup_ == Popup::LayerProps && z.hit.frame == 4 && S.layerCount() < 2;
+                const uint32_t c = dead ? theme::kDim : theme::kInk;
+                if (down_ == z.hit && !dragging_) g.rrect(z.box, dp(9), theme::kTintOn);
+                if (layers) { g.text(font_, itemName(S, z.hit.frame), z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, c); continue; }
+                const Box at = words ? Box{z.box.x + dp(4), z.box.y, dp(28), z.box.h} : z.box;
+                sign(g, itemSign(z.hit.frame), at, dp(words ? 16 : 18), c);
+                if (words) g.text(font_, itemName(S, z.hit.frame), z.box.x + dp(38), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, c);
             } else if (z.hit.b == Btn::OpenLibrary) {  // o pincel escolhido: tocar abre a biblioteca
                 cellBg(g, z.box, Btn::OpenLibrary);
                 const float cx = z.box.x + z.box.w - dp(14), cy = z.box.y + z.box.h * 0.5f;
@@ -1877,9 +2056,11 @@ private:
                 const bool ofLayer = z.hit.layer == 2;
                 const float v = ofLayer ? static_cast<float>(S.project()->doc.layers[static_cast<size_t>(S.layer())].opacity) / 100.f : size ? (er ? S.eraserWidth : S.width) : (er ? S.eraserOpacity : S.opacity);
                 char buf[48];
-                if (size) std::snprintf(buf, sizeof buf, "Espessura %.1f", static_cast<double>(v));
-                else std::snprintf(buf, sizeof buf, "Opacidade %d%%", static_cast<int>(std::lround(v * 100.f)));
-                g.text(font_, buf, M.x + dp(12), z.box.y - dp(5), dp(12), theme::kInk);
+                if (size) std::snprintf(buf, sizeof buf, "%.1f", static_cast<double>(v));
+                else std::snprintf(buf, sizeof buf, "%d%%", static_cast<int>(std::lround(v * 100.f)));
+                if (ofLayer) g.text(font_, (std::string("Opacidade ") + buf).c_str(), M.x + dp(12), z.box.y - dp(5), dp(12), theme::kInk);
+                else sign(g, size ? Sign::Size : Sign::Opacity, Box{M.x + dp(12), z.box.y - dp(16), dp(15), dp(15)}, dp(14), theme::kInk);
+                if (!ofLayer) g.text(font_, buf, M.x + dp(33), z.box.y - dp(4), dp(12), theme::kInk);
                 const float x0 = M.x + dp(20), x1 = M.x + M.w - dp(20), cy = z.box.y + z.box.h * 0.5f;
                 const float u = std::max(0.f, std::min(1.f, size ? std::log(v / kMinSize) / std::log(kMaxSize / kMinSize) : v));
                 g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
@@ -1912,7 +2093,7 @@ private:
     std::vector<uint32_t> ring_;
     int ringN_ = 0;
     std::vector<uint8_t> shade_;
-    static constexpr int kMainCount = 6;
+    static constexpr int kMainCount = 5;
     bool leaving_ = false;
     typing::Field name_;             // o nome que se está a escrever
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;

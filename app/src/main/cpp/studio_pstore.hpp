@@ -223,6 +223,22 @@ public:
         return true;
     }
 
+    /** Guarda um ficheiro (um som) e devolve o número por que se pede. */
+    int64_t keepFile(std::vector<uint8_t> bytes) { return static_cast<int64_t>(stageBlob(std::move(bytes))); }
+    /** Onde está no ficheiro do projeto, para outro fio o ler; ou, se ainda não se gravou, os próprios bytes. */
+    bool whereIs(int64_t blob, uint64_t* off, uint32_t* len, const std::vector<uint8_t>** staged) const {
+        const uint64_t key = static_cast<uint64_t>(blob);
+        const auto s = staged_.find(key);
+        *staged = s != staged_.end() ? &s->second : nullptr;
+        if (*staged) return true;
+        const auto& live = j_.index().live;
+        const auto it = live.find(pfile::Key{pfile::Blob, key});
+        if (it == live.end()) return false;
+        *off = it->second.off;
+        *len = it->second.len;
+        return true;
+    }
+
     // ---------- gravação ----------
 
     /** A partir daqui mantém-se a cópia de segurança (<ficheiro>.copia) sempre igual ao ficheiro. */
@@ -321,11 +337,7 @@ private:
         if (ix.fileSize < compactMinBytes || ix.fileSize < live * compactFactor) return false;
         // Blobs que já nenhum traço usa.
         std::set<uint64_t> used;
-        for (const auto& d : doc.drawings)
-            for (const pdoc::Stroke& s : d.second.strokes) {
-                if (s.fillBlob >= 0) used.insert(static_cast<uint64_t>(s.fillBlob));
-                if (s.imageBlob >= 0) used.insert(static_cast<uint64_t>(s.imageBlob));
-            }
+        pdoc::blobsOf(doc, &used);
         if (keepBlobs) keepBlobs(used);
         for (uint64_t k : j_.keys(pfile::Blob)) if (!used.count(k)) j_.remove(pfile::Blob, k);
         std::string e;

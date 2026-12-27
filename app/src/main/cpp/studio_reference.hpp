@@ -235,10 +235,9 @@ private:
         }
         ui::MaskCache masks;
         Painter g(px.data(), w * 4, w, h, &masks);
-        const float W = static_cast<float>(w), T = static_cast<float>(top), cy = T * 0.5f, ts = dp(10);
+        const float W = static_cast<float>(w), T = static_cast<float>(top), cy = T * 0.5f;
         g.rrect(Box{0, 0, W, T}, 0.f, theme::kCell);
         for (int i = 0; i < 6; ++i) g.circle(dp(10) + dp(5) * static_cast<float>(i % 2), cy + dp(5) * static_cast<float>(i / 2 - 1), dp(1.4f), theme::kAccent);
-        if (W > dp(176)) g.text(font_, "REFERÊNCIA", dp(23), cy + ts * 0.36f, ts, theme::kInk);
         const std::string pc = std::to_string(opacity_) + "%";
         g.text(font_, pc, W - dp(36 + 22) - font_.width(pc, dp(11)) * 0.5f, cy + dp(11) * 0.36f, dp(11), theme::kInk);
         g.icon(ui::path::kClose, Box{W - dp(36), 0, dp(36), T}, dp(16), theme::kInk);

@@ -184,6 +184,8 @@ inline int assemble(const State& s, pdoc::Doc* d, bool* scene) {
     *scene = f != s.end() && pdoc::decodeFrames(bytes(f->second), d, &order);
     const auto m = s.find({pfile::Meta, 0});
     if (m != s.end() && !pdoc::decodeMeta(bytes(m->second), d)) d->meta.clear();
+    const auto snd = s.find({pfile::Extra, pdoc::kSoundKey});
+    if (snd != s.end() && !pdoc::decodeSound(bytes(snd->second), d)) ++bad;
     std::map<int64_t, pdoc::Layer> layers;
     for (auto it = s.lower_bound({pfile::LayerRec, 0}); it != s.end() && it->first.first == pfile::LayerRec; ++it) {
         pdoc::Layer l;
@@ -273,7 +275,7 @@ inline Report recover(const std::string& path, const std::map<std::string, std::
         return {};
     };
     bool patched = false;
-    for (const pfile::Key& k : {pfile::Key{pfile::Meta, 0}, pfile::Key{pfile::Frames, 0}})
+    for (const pfile::Key& k : {pfile::Key{pfile::Meta, 0}, pfile::Key{pfile::Frames, 0}, pfile::Key{pfile::Extra, pdoc::kSoundKey}})
         if (!state.count(k)) if (const Piece p = elsewhere(k); p.p) { state[k] = p; patched = true; ++rep.older; }
     if (const auto f = state.find({pfile::Frames, 0}); f != state.end()) {
         pdoc::Doc t;
@@ -303,6 +305,7 @@ inline Report recover(const std::string& path, const std::map<std::string, std::
     pdoc::Layer extra;
     int64_t top = 0;
     for (const pdoc::Layer& l : doc.layers) top = std::max(top, l.id);
+    for (const pdoc::Track& t : doc.tracks) { top = std::max(top, t.id); for (const pdoc::Clip& c : t.clips) top = std::max(top, c.id); }
     for (const auto& kv : doc.drawings) {
         top = std::max(top, kv.first);
         if (!used.count(kv.first) && !kv.second.strokes.empty()) { extra.frames.push_back(kv.first); extra.drawingIds.push_back(kv.first); }
@@ -324,9 +327,7 @@ inline Report recover(const std::string& path, const std::map<std::string, std::
         pfile::Journal j;
         if (!j.open(tmp, true, &rep.err)) return rep;
         std::set<uint64_t> blobs;
-        for (const auto& d : doc.drawings)
-            for (const pdoc::Stroke& s : d.second.strokes)
-                for (const int64_t b : {s.fillBlob, s.imageBlob}) if (b >= 0) blobs.insert(static_cast<uint64_t>(b));
+        pdoc::blobsOf(doc, &blobs);
         for (uint64_t b : blobs) {
             const pfile::Key k{pfile::Blob, b};
             const auto it = state.find(k);

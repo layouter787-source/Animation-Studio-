@@ -103,6 +103,11 @@ void loadPrefs(android_app* a, State& s) {
     char pen[64] = "", rubber[64] = "";
     float w = 0, o = 0, ew = 0, eo = 0;
     if (n == 6 && std::fscanf(f, "%63s %f %f %63s %f %f", pen, &w, &o, rubber, &ew, &eo) == 6) s.ui.restoreBrushes(s.session, pen, w, o, rubber, ew, eo);
+    organize::Look look = s.ui.look();
+    int order[organize::kSlots];
+    bool whole = std::fscanf(f, "%d", &look.opacity) == 1;
+    for (int& v : order) whole = whole && std::fscanf(f, "%d", &v) == 1;
+    if (whole && look.arrange(order)) s.ui.setLook(look);
     std::fclose(f);
 }
 
@@ -117,6 +122,9 @@ void savePrefs(android_app* a, const State& s) {
     const app::Session& S = s.session;
     std::fprintf(f, "%s %.1f %.2f %s %.1f %.2f\n", S.brush.empty() ? "-" : S.brush.c_str(), static_cast<double>(S.width), static_cast<double>(S.opacity),
                  S.eraserBrush.empty() ? "-" : S.eraserBrush.c_str(), static_cast<double>(S.eraserWidth), static_cast<double>(S.eraserOpacity));
+    std::fprintf(f, "%d", s.ui.panelOpacity);
+    for (const int v : s.ui.places) std::fprintf(f, " %d", v);
+    std::fprintf(f, "\n");
     std::fclose(f);
 }
 

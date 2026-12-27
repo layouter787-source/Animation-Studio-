@@ -132,10 +132,30 @@ struct Layer {
     }
 };
 
+// Som: faixas com pedaços. O tempo é em amostras a 48 kHz.
+constexpr int kSoundRate = 48000;
+struct Clip {
+    int64_t id = 0;
+    int64_t blob = -1;                     // o ficheiro tal como veio (registo Blob)
+    std::string name;
+    int64_t start = 0, from = 0, length = 0;  // onde começa na animação, de que ponto do som, e quanto dura
+    int64_t total = 0;                     // o som inteiro
+    int64_t fadeIn = 0, fadeOut = 0;
+    int32_t volume = 100;
+};
+struct Track {
+    int64_t id = 0;
+    std::string name;
+    int32_t volume = 100;
+    bool muted = false;
+    std::vector<Clip> clips;               // por ordem de início, nunca uns por cima dos outros
+};
+
 struct Doc {
     std::map<std::string, std::string> meta;
     std::vector<Layer> layers;             // de baixo para cima
     std::map<int64_t, Drawing> drawings;   // por id (ids únicos no projeto)
+    std::vector<Track> tracks;             // de cima para baixo
     int32_t currentFrame = 0;
     int32_t sceneLength = 0;               // 0 = automático (a camada mais longa)
     int64_t nextId = 1;
@@ -230,6 +250,52 @@ inline bool decodeFrames(const std::vector<uint8_t>& v, Doc* d, std::vector<int6
     layerOrder->clear();
     for (uint32_t i = 0; i < nl && in.ok(); ++i) layerOrder->push_back(in.i64());
     return in.ok();
+}
+
+inline std::vector<uint8_t> encodeSound(const Doc& d) {
+    Out o;
+    o.u32(1);  // versão
+    o.u32(static_cast<uint32_t>(d.tracks.size()));
+    for (const Track& t : d.tracks) {
+        o.i64(t.id); o.str(t.name); o.i32(t.volume); o.u8(t.muted ? 1 : 0);
+        o.u32(static_cast<uint32_t>(t.clips.size()));
+        for (const Clip& c : t.clips) {
+            o.i64(c.id); o.i64(c.blob); o.str(c.name);
+            for (const int64_t v : {c.start, c.from, c.length, c.total, c.fadeIn, c.fadeOut}) o.i64(v);
+            o.i32(c.volume);
+        }
+    }
+    return o.b;
+}
+inline bool decodeSound(const std::vector<uint8_t>& v, Doc* d) {
+    In in(v.data(), v.size());
+    if (in.u32() != 1) return false;
+    std::vector<Track> all(in.count(21));
+    for (Track& t : all) {
+        t.id = in.i64(); t.name = in.str(); t.volume = in.i32(); t.muted = in.u8() != 0;
+        t.clips.resize(in.count(72));
+        for (Clip& c : t.clips) {
+            c.id = in.i64(); c.blob = in.i64(); c.name = in.str();
+            for (int64_t* p : {&c.start, &c.from, &c.length, &c.total, &c.fadeIn, &c.fadeOut}) *p = in.i64();
+            c.volume = in.i32();
+            constexpr int64_t kMost = int64_t{1} << 40;
+            for (const int64_t p : {c.start, c.from, c.length, c.total, c.fadeIn, c.fadeOut}) if (p < 0 || p > kMost) return false;
+        }
+    }
+    if (!in.ok()) return false;
+    d->tracks = std::move(all);
+    return true;
+}
+constexpr uint64_t kSoundKey = 1;          // o registo Extra das faixas
+/** Os registos de dados (preenchimentos, imagens, sons) que o documento usa. */
+inline void blobsOf(const std::vector<Track>& tracks, std::set<uint64_t>* used) {
+    for (const Track& t : tracks) for (const Clip& c : t.clips) if (c.blob >= 0) used->insert(static_cast<uint64_t>(c.blob));
+}
+inline void blobsOf(const Doc& d, std::set<uint64_t>* used) {
+    for (const auto& kv : d.drawings)
+        for (const Stroke& s : kv.second.strokes)
+            for (const int64_t b : {s.fillBlob, s.imageBlob}) if (b >= 0) used->insert(static_cast<uint64_t>(b));
+    blobsOf(d.tracks, used);
 }
 
 inline std::vector<uint8_t> encodeLayer(const Layer& l) {
@@ -448,6 +514,7 @@ inline std::vector<uint8_t> canonical(const Doc& d) {
     std::vector<uint8_t> all = encodeMeta(d);
     auto add = [&](const std::vector<uint8_t>& v) { all.insert(all.end(), v.begin(), v.end()); };
     add(encodeFrames(d));
+    if (!d.tracks.empty()) add(encodeSound(d));
     for (const Layer& l : d.layers) add(encodeLayer(l));
     for (const auto& kv : d.drawings) add(encodeDrawing(kv.second));
     return all;
@@ -485,6 +552,7 @@ public:
         };
         stage(pfile::Meta, 0, encodeMeta(d));
         stage(pfile::Frames, 0, encodeFrames(d));
+        if (!d.tracks.empty() || j.has(pfile::Extra, kSoundKey)) stage(pfile::Extra, kSoundKey, encodeSound(d));
         std::set<uint64_t> layerIds, drawingIds;
         for (const Layer& l : d.layers) { layerIds.insert(static_cast<uint64_t>(l.id)); stage(pfile::LayerRec, static_cast<uint64_t>(l.id), encodeLayer(l)); }
         for (const auto& kv : d.drawings) {
@@ -512,7 +580,7 @@ public:
         std::vector<uint8_t> v;
         for (const auto& kv : j.index().live) {
             const uint32_t t = kv.first.first;
-            if (t != pfile::Meta && t != pfile::Frames && t != pfile::LayerRec && t != pfile::DrawingRec) continue;
+            if (t != pfile::Meta && t != pfile::Frames && t != pfile::LayerRec && t != pfile::DrawingRec && t != pfile::Extra) continue;
             if (j.read(t, kv.first.second, &v)) known_[kv.first] = pfile::crc32(0, v.data(), v.size());
         }
         all_ = false;
@@ -541,6 +609,7 @@ inline LoadReport load(const pfile::Journal& j, Doc* d, Saver* saver = nullptr) 
     std::vector<int64_t> order;
     if (!j.read(pfile::Frames, 0, &v) || !decodeFrames(v, d, &order)) { r.err = "o ficheiro não tem a cena"; return r; }
     if (j.read(pfile::Meta, 0, &v) && !decodeMeta(v, d)) ++r.badRecords;
+    if (j.read(pfile::Extra, kSoundKey, &v) && !decodeSound(v, d)) ++r.badRecords;
     for (int64_t id : order) {
         Layer l;
         if (j.read(pfile::LayerRec, static_cast<uint64_t>(id), &v) && decodeLayer(v, &l)) d->layers.push_back(std::move(l)); else ++r.badRecords;

@@ -113,7 +113,7 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   traço. As pontas de quem passa do ponto de partida não contam (`withoutTails`).
 - `studio_dlasso.hpp`: escolher olha para a tinta que se vê (`look`), não para os pontos. Somar, tirar (`Join`) e "inteiros" existem no
   motor mas não na interface: o dono mandou tirá-los, com Duplicar, Espelhar, Copiar e Apagar.
-- Interface do laço, pelo modelo do Kotlin antigo (`SelectionPanel.kt`). Botões: Laço, Retângulo, Copiar, Colar, Selec. tudo, Selec. nada
+- Interface do laço, pelo modelo do Kotlin antigo (`SelectionPanel.kt`). Botões (só ícones): Laço, Retângulo, Copiar, Colar, Selec. tudo, Selec. nada
   e Perspetiva. Sem elipse. As pegas a meio dos lados da caixa esticam e comprimem (não têm botão, por pedido do dono). Risco
   tracejado e fino (não quer fio liso), e **uma marca de cada vez**: o risco enquanto se desenha, a caixa depois de largar.
 - Esticar e perspetiva: `Xform::bend` (`studio_xform.hpp`), uma projeção por cima do lugar, gravada num bloco à parte (`BEND`). `scale`,
@@ -183,6 +183,23 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
   um projeto novo: um vídeo, ou imagens uma por frame (`album::Picked`).
 - O painel é pequeno por pedido do dono; durante a importação só se vê o cartão do progresso e a folha não muda de frame.
 
+## Arrumação da interface
+
+`studio_organize.hpp`, aberta pelo menu: uma pré-visualização onde se arrastam os botões (trocam de lugar entre si, e a troca vê-se antes de largar; nenhum se perde; a cor também), a timeline e as
+ferramentas; transparência dos painéis (10% de base, até 40%); só vale com Confirmar. `organize::slots` dá os lugares ao ecrã e à pré-visualização: um botão
+novo na barra ou no painel entra em `Ui::kMovable` e desenha-se em `Ui::glyph`. Guarda-se em `interface.txt`.
+As células são `kTint` (branco muito leve por cima do painel), para a transparência passar.
+
+Uma camada mais curta do que a animação segura o último frame: na fita veem-se todos os frames, os segurados mais escuros. Nunca deixar um buraco.
+
+**Ícones em vez de palavras** onde o desenho se percebe (pedido do dono): `studio_signs.hpp`. Segurar num ícone diz o nome dele (`Ui::nameOf`). O menu principal
+tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes escritos** (o dono não quer ícones aí).
+
+## Som (em curso)
+
+`studio_sound.hpp`: faixas (mover, aparar, partir), abrir a 48 kHz, misturar e tocar, com teste; guardado em `Doc::tracks` (registo Extra) e com desfazer. **Ainda
+não está ligado à app**: falta importar, as linhas na timeline, o altifalante (AAudio), os formatos comprimidos e o som no vídeo.
+
 ## Janela de referência
 
 `studio_reference.hpp`: o botão da imagem na barra. Sem nenhuma, escolhe-se na galeria; depois mostra e esconde; segurar escolhe outra. Arrasta-se,
@@ -218,5 +235,6 @@ O dono achou o laço incompleto e estranho (só pegava em traços inteiros) e pe
 
 ## Por fazer
 
+Cor da interface: temas prontos e cor própria (painéis e destaque) no painel de arrumação, com letras e contornos calculados; o fundo da folha fica neutro.
 Medir abertura, muitas camadas, reprodução, importar e exportar; câmara;
 faixas de som (importar, ouvir e juntar ao vídeo); ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

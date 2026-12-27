@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
         const ui::Box m = U.boxOf(S, ui::Btn::Menu);
         U.touch(S, app::Down, 1, m.x + 9, m.y + 9, t += 500);
         U.touch(S, app::Up, 1, m.x + 9, m.y + 9, t += 30);
-        const ui::Box b = U.boxOf(S, ui::Btn::Item, -1, 5);
+        const ui::Box b = U.boxOf(S, ui::Btn::Item, -1, 4);
         U.touch(S, app::Down, 1, b.x + 9, b.y + 9, t += 500);
         U.touch(S, app::Up, 1, b.x + 9, b.y + 9, t += 30);
         run(*D, S, 1);

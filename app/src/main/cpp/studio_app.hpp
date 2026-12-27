@@ -333,7 +333,7 @@ public:
     int holdEnd() const {
         if (!P_ || layer_ >= layerCount()) return frame_;
         const std::vector<int64_t>& f = P_->doc.layers[static_cast<size_t>(layer_)].frames;
-        int e = frame_;
+        int e = std::min(frame_, std::max(0, static_cast<int>(f.size()) - 1));  // para lá do fim, o que se vê é o último a durar
         while (e + 1 < static_cast<int>(f.size()) && f[static_cast<size_t>(e)] >= 0 && f[static_cast<size_t>(e + 1)] == f[static_cast<size_t>(e)]) ++e;
         return e;
     }
@@ -976,6 +976,8 @@ private:
         if (frame_ >= static_cast<int>(l.frames.size())) {
             // A camada acaba antes: acrescenta frames vazios até ao atual (só esta camada cresce).
             ed_->beginGroup();
+            const auto last = l.frames.empty() || l.tail != pdoc::TailHold ? P_->doc.drawings.end() : P_->doc.drawings.find(l.frames.back());
+            if (last != P_->doc.drawings.end() && !last->second.strokes.empty()) ed_->stretchLayer(static_cast<size_t>(layer_), static_cast<size_t>(frame_));  // o que durava até aqui continua a ver-se
             while (static_cast<int>(P_->doc.layers[static_cast<size_t>(layer_)].frames.size()) <= frame_)
                 ed_->insertFrame(static_cast<size_t>(layer_), P_->doc.layers[static_cast<size_t>(layer_)].frames.size());
             ed_->endGroup();

@@ -1,0 +1,110 @@
+// Os sinais da interface: um desenho por ação, para não haver palavras onde um desenho chega. O nome aparece ao tocar e segurar.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+#include "studio_painter.hpp"
+
+namespace studio::ui {
+
+enum class Sign : int {
+    Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
+    Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check, Opacity, Size
+};
+
+namespace path {  // ícones Material (Apache 2.0)
+constexpr const char* kCopy = "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z";
+constexpr const char* kPaste = "M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z";
+constexpr const char* kTrash = "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+constexpr const char* kFolder = "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
+constexpr const char* kOut = "M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z";
+constexpr const char* kTune = "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z";
+constexpr const char* kGrid = "M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z";
+constexpr const char* kCheck = "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+constexpr const char* kReset = "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z";
+}  // namespace path
+
+inline void dashed(Painter& g, const std::vector<float>& xy, float on, float off, float width, uint32_t c) {
+    float at = 0.f;
+    for (size_t i = 0; i + 3 < xy.size(); i += 2) {
+        const float dx = xy[i + 2] - xy[i], dy = xy[i + 3] - xy[i + 1], len = std::hypot(dx, dy);
+        for (float s = 0.f; s < len - 1e-3f;) {
+            const float phase = std::fmod(at + s, on + off), left = phase < on ? on - phase : on + off - phase, e = std::min(len, s + std::max(0.05f, left));
+            if (phase < on) g.line(xy[i] + dx * s / len, xy[i + 1] + dy * s / len, xy[i] + dx * e / len, xy[i + 1] + dy * e / len, width, c);
+            s = e;
+        }
+        at += len;
+    }
+}
+
+/** Desenha [what] ao centro de [b], com [s] de lado. */
+inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
+    const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f, t = std::max(1.f, s * 0.09f);
+    const auto frame = [&](float l, float u, float r, float d) { return std::vector<float>{x + s * l, y + s * u, x + s * r, y + s * u, x + s * r, y + s * d, x + s * l, y + s * d, x + s * l, y + s * u}; };
+    const auto screen = [&](const Box& filled) {  // um ecrã com uma parte cheia
+        const Box o{x - s * 0.1f, y + s * 0.08f, s * 1.2f, s * 0.84f};
+        g.border(o, s * 0.16f, t, c);
+        g.rrect(Box{o.x + o.w * filled.x, o.y + o.h * filled.y, o.w * filled.w, o.h * filled.h}, s * 0.05f, c);
+    };
+    switch (what) {
+        case Sign::Copy: g.icon(path::kCopy, b, s, c); break;
+        case Sign::Paste: g.icon(path::kPaste, b, s, c); break;
+        case Sign::Trash: g.icon(path::kTrash, b, s, c); break;
+        case Sign::Picture: g.icon(path::kImage, b, s, c); break;
+        case Sign::Out: g.icon(path::kOut, b, s, c); break;
+        case Sign::Arrange: g.icon(path::kTune, b, s, c); break;
+        case Sign::Projects: g.icon(path::kGrid, b, s, c); break;
+        case Sign::Reset: g.icon(path::kReset, b, s, c); break;
+        case Sign::Close: g.icon(path::kClose, b, s, c); break;
+        case Sign::Check: g.icon(path::kCheck, b, s, c); break;
+        case Sign::Zip: {
+            g.icon(path::kFolder, b, s, c);
+            for (int i = 0; i < 4; ++i) g.rrect(Box{x + s * (i % 2 ? 0.66f : 0.58f), y + s * (0.36f + 0.1f * static_cast<float>(i)), s * 0.08f, s * 0.08f}, 0.f, theme::kBar);  // o fecho
+            break;
+        }
+        case Sign::Lasso: {  // oval tracejada, nó e ponta
+            const float ox = x + s * 0.5f, oy = y + s * 0.375f, rx = s * 0.42f, ry = s * 0.275f;
+            std::vector<float> oval;
+            for (int i = 0; i <= 64; ++i) { const float a = static_cast<float>(i) * 6.2831853f / 64; oval.push_back(ox + rx * std::cos(a)); oval.push_back(oy + ry * std::sin(a)); }
+            dashed(g, oval, s * 0.14f, s * 0.09f, s * 0.08f, c);
+            for (int i = 0; i < 16; ++i) {
+                const float a = static_cast<float>(i) * 6.2831853f / 16, e = static_cast<float>(i + 1) * 6.2831853f / 16, r = s * 0.08f, kx = x + s * 0.30f, ky = y + s * 0.84f;
+                g.line(kx + r * std::cos(a), ky + r * std::sin(a), kx + r * std::cos(e), ky + r * std::sin(e), s * 0.06f, c);
+            }
+            g.line(x + s * 0.36f, y + s * 0.77f, x + s * 0.46f, y + s * 0.64f, s * 0.06f, c);
+            break;
+        }
+        case Sign::Rect: dashed(g, frame(0.06f, 0.16f, 0.94f, 0.84f), s * 0.15f, s * 0.11f, t, c); break;
+        case Sign::All:  // tudo o que está dentro
+            dashed(g, frame(0.06f, 0.06f, 0.94f, 0.94f), s * 0.12f, s * 0.1f, t, c);
+            g.rrect(Box{x + s * 0.27f, y + s * 0.27f, s * 0.46f, s * 0.46f}, s * 0.06f, c);
+            break;
+        case Sign::None_:
+            dashed(g, frame(0.06f, 0.06f, 0.94f, 0.94f), s * 0.12f, s * 0.1f, t, c);
+            g.line(x + s * 0.32f, y + s * 0.32f, x + s * 0.68f, y + s * 0.68f, t, c);
+            g.line(x + s * 0.68f, y + s * 0.32f, x + s * 0.32f, y + s * 0.68f, t, c);
+            break;
+        case Sign::Lean: {  // um quadriculado a fugir
+            const float up = 0.28f;
+            for (int i = 0; i <= 2; ++i) { const float u = static_cast<float>(i) / 2.f; g.line(x + s * (up + (1 - 2 * up) * u), y + s * 0.14f, x + s * u, y + s * 0.86f, t, c); }
+            for (const float v : {0.f, 0.42f, 1.f}) { const float in = up * (1 - v); g.line(x + s * in, y + s * (0.14f + 0.72f * v), x + s * (1 - in), y + s * (0.14f + 0.72f * v), t, c); }
+            break;
+        }
+        case Sign::BarTop: screen(Box{0.16f, 0.17f, 0.68f, 0.2f}); break;
+        case Sign::BarBottom: screen(Box{0.16f, 0.63f, 0.68f, 0.2f}); break;
+        case Sign::ToolsLeft: screen(Box{0.13f, 0.2f, 0.18f, 0.6f}); break;
+        case Sign::ToolsRight: screen(Box{0.69f, 0.2f, 0.18f, 0.6f}); break;
+        case Sign::Opacity:  // meio cheio, meio vazio
+            for (int j = 0; j < 32; ++j) { const float a = static_cast<float>(j) * 0.19634954f, e = a + 0.19634954f, r = s * 0.4f; g.line(x + s * 0.5f + r * std::cos(a), y + s * 0.5f + r * std::sin(a), x + s * 0.5f + r * std::cos(e), y + s * 0.5f + r * std::sin(e), t, c); }
+            {
+                std::vector<float> h{17.f};
+                for (int j = 0; j <= 16; ++j) { const float a = 1.5707963f + static_cast<float>(j) * 0.19634954f; h.push_back(x + s * 0.5f + s * 0.4f * std::cos(a)); h.push_back(y + s * 0.5f + s * 0.4f * std::sin(a)); }
+                g.polys(h, c);
+            }
+            break;
+        case Sign::Size: g.circle(x + s * 0.2f, y + s * 0.5f, s * 0.12f, c); g.circle(x + s * 0.66f, y + s * 0.5f, s * 0.32f, c); break;
+    }
+}
+
+}  // namespace studio::ui
