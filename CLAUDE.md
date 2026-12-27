@@ -123,7 +123,8 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Na CPU, num píxel cortado a meio onde há linha por cima de tinta, a mistura não é exata (1 píxel de borda); na GPU é.
 - Borrachas: o que está apagado fica apagado. Um traço com borrachas por cima vai com cópias delas num conjunto (`Stroke::set`), que se
   pinta à parte; por isso passa para cima da última borracha solta.
-- `studio_pick.hpp`: a caixa, as pegas e o que o dedo faz com elas. `studio_marks.hpp` / `studio_glmarks.hpp`: desenham-nas (CPU / GPU).
+- `studio_pick.hpp`: a caixa, as pegas e o que o dedo faz com elas. O alvo a meio é o ponto à volta do qual roda
+  (`Frame::hinge`): arrasta-se, não muda o desenho, e perto do meio volta ao meio. `studio_marks.hpp` / `studio_glmarks.hpp`: desenham-nas (CPU / GPU).
 - Enquanto o dedo mexe, o documento não muda (`Session::lifted`); a GPU pinta uma vez o que está quieto (`Renderer::Hold`) e, em cada
   imagem, só o que se mexe. Ao largar não se repinta nada. Tudo o que se faz num gesto é um passo de desfazer, e a caixa volta com ele.
 - A GPU reaproveita a geometria dos traços pelo `uid`: desfazer não recalcula nada.

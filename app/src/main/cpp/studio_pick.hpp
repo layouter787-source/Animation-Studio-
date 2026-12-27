@@ -14,17 +14,22 @@ namespace studio::pick {
 struct Frame {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     Xform pose;
+    // o ponto à volta do qual roda, na caixa antes de [pose]; enquanto ninguém lhe mexe é o meio
+    bool hinged = false;
+    float hx = 0, hy = 0;
+    void hinge(float* x, float* y) const { *x = hinged ? hx : (x0 + x1) * 0.5f; *y = hinged ? hy : (y0 + y1) * 0.5f; }
 };
 
 /** O que o dedo agarra. Os cantos dão a volta: 0 em cima à esquerda, 1 em cima à direita, 2 em baixo à direita, 3 em baixo à esquerda. Os lados esticam. */
-enum Grab : int { None = -1, Corner0 = 0, Corner1, Corner2, Corner3, Body, Turn, Top, Right, Bottom, Left };
+enum Grab : int { None = -1, Corner0 = 0, Corner1, Corner2, Corner3, Body, Turn, Top, Right, Bottom, Left, Hinge };
 
 /** Tamanhos em píxeis do ecrã, por dp. */
 constexpr float kPad = 8.f, kLeast = 26.f, kStem = 30.f, kKnob = 5.f, kTouch = 22.f;
+constexpr float kHinge = 70.f, kHingeTouch = 12.f;  // numa caixa mais pequena do que isto (meio lado maior), o meio é só para mover
 constexpr float kBar = 6.f;    // meio comprimento das pegas dos lados, em dp
 
-/** A caixa no ecrã, com folga e nunca pequena demais para o dedo: 4 cantos, a pega de rodar e o meio dos 4 lados (x, y seguidos). */
-struct OnScreen { float p[18]; };
+/** A caixa no ecrã, com folga e nunca pequena demais para o dedo: 4 cantos, a pega de rodar, o meio dos 4 lados e o ponto à volta do qual roda. */
+struct OnScreen { float p[20]; bool hinge = false; };
 inline OnScreen onScreen(const Frame& f, const Xform& view, float dp) {
     const Xform X = view.after(f.pose), flat = X.straight();
     const float cx = (f.x0 + f.x1) * 0.5f, cy = (f.y0 + f.y1) * 0.5f;
@@ -46,6 +51,10 @@ inline OnScreen onScreen(const Frame& f, const Xform& view, float dp) {
         o.p[10 + 2 * i] = (o.p[2 * i] + o.p[2 * j]) * 0.5f;
         o.p[11 + 2 * i] = (o.p[2 * i + 1] + o.p[2 * j + 1]) * 0.5f;
     }
+    float hx, hy;
+    f.hinge(&hx, &hy);
+    X.apply(hx, hy, &o.p[18], &o.p[19]);
+    o.hinge = f.hinged || std::max(hw * kx, hh * ky) >= kHinge * dp;
     // a haste sai a direito do lado de cima, para fora
     float ux = o.p[3] - o.p[1], uy = o.p[0] - o.p[2];
     const float len = std::max(1e-3f, std::hypot(ux, uy)), side = flat.flip ? -1.f : 1.f;
@@ -66,6 +75,7 @@ inline Grab hit(const Frame& f, const Xform& view, float dp, float x, float y) {
         if (d < near) { near = d; best = kWhat[i]; }
     }
     if (best != None) return best;
+    if (o.hinge && std::hypot(x - o.p[18], y - o.p[19]) < kHingeTouch * dp) return Hinge;
     int pos = 0, neg = 0;
     for (int i = 0; i < 4; ++i) {
         const int j = (i + 1) % 4;
@@ -103,12 +113,21 @@ inline Xform leanFor(const Frame& f, Grab g, const Xform& view, float dp, float 
     return Xform::corners(from, to);
 }
 
+/** Leva o ponto de rodar para (x, y) da folha; perto do meio encaixa no meio. [near]: esse perto, na folha. */
+inline void setHinge(Frame* f, float x, float y, float near) {
+    float mx, my;
+    f->pose.apply((f->x0 + f->x1) * 0.5f, (f->y0 + f->y1) * 0.5f, &mx, &my);
+    f->hinged = std::hypot(x - mx, y - my) > near;
+    if (f->hinged) f->pose.invert(x, y, &f->hx, &f->hy);
+}
+
 /** O movimento, na folha, de levar o dedo de (ax, ay) a (bx, by) (folha) com [g] agarrado. */
 inline Xform moveFor(const Frame& f, Grab g, float ax, float ay, float bx, float by) {
     if (g == Body) return Xform::shift(bx - ax, by - ay);
     float cx, cy;
     if (g == Turn) {
-        f.pose.apply((f.x0 + f.x1) * 0.5f, (f.y0 + f.y1) * 0.5f, &cx, &cy);
+        f.hinge(&cx, &cy);
+        f.pose.apply(cx, cy, &cx, &cy);
         float turn = std::atan2(by - cy, bx - cx) - std::atan2(ay - cy, ax - cx);
         // direito, deitado ou de pernas para o ar: encaixa
         const float now = f.pose.angle + turn, straight = std::round(now / 1.5707963f) * 1.5707963f;
@@ -144,6 +163,10 @@ inline void show(std::vector<marks::Mark>& out, const Frame& f, const Xform& vie
     marks::line(out, std::vector<float>(o.p, o.p + 8), r, edge, 0.f, true);
     if (busy) return;
     marks::line(out, {(o.p[0] + o.p[2]) * 0.5f, (o.p[1] + o.p[3]) * 0.5f, o.p[8], o.p[9]}, r, edge);
+    if (o.hinge) {  // um alvo: não se confunde com as pegas
+        marks::dot(out, o.p[18], o.p[19], kKnob * dp, 0.9f * dp);
+        out.push_back({o.p[18], o.p[19], o.p[18], o.p[19], (kKnob - 2.5f) * dp, 0xFF6E96FFu});
+    }
     for (int i = 0; i < 4; ++i) {  // as dos lados são compridas, ao longo do lado: não se confundem com os cantos
         const int j = (i + 1) % 4;
         const float dx = o.p[2 * j] - o.p[2 * i], dy = o.p[2 * j + 1] - o.p[2 * i + 1], len = std::max(1e-3f, std::hypot(dx, dy));

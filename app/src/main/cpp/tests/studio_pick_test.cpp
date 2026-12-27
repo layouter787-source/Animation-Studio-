@@ -19,6 +19,8 @@ static void geometry() {
     CHECK(pick::hit(f, view, 2.f, o.p[8], o.p[9]) == pick::Turn);
     float mx, my;
     view.apply(200, 100, &mx, &my);
+    CHECK(o.hinge && pick::hit(f, view, 2.f, mx, my) == pick::Hinge);
+    view.apply(230, 100, &mx, &my);
     CHECK(pick::hit(f, view, 2.f, mx, my) == pick::Body);
     CHECK(pick::hit(f, view, 2.f, mx + 2000, my) == pick::None);
     // puxar um canto: o do outro lado não sai do sítio, e o puxado acompanha o dedo na diagonal
@@ -284,6 +286,33 @@ int main() {
         if (grewRight <= grewLeft + 0.1) std::printf("perspetiva: %.2f %.2f\n", grewLeft, grewRight);
         CHECK(grewLeft > 0.95 && grewLeft < 1.3 && grewRight > grewLeft + 0.1 && grewRight < 1.7);
         CHECK(s.undo() && shown() == before);
+        // o ponto de rodar: anda sem mexer no desenho, e depois roda-se à volta dele; perto do meio volta ao meio
+        s.lassoLean = false;
+        const auto hinge = [&](float x, float y) {
+            const pick::OnScreen o = pick::onScreen(s.pickedFrame(), s.view(), s.dp);
+            CHECK(o.hinge && pick::hit(s.pickedFrame(), s.view(), s.dp, o.p[18], o.p[19]) == pick::Hinge);
+            s.pointer(app::Down, 1, o.p[18], o.p[19], 1.f, t += 400);
+            for (int k = 1; k <= 10; ++k) s.pointer(app::Move, 1, o.p[18] + (x - o.p[18]) * k / 10, o.p[19] + (y - o.p[19]) * k / 10, 1.f, t += 8);
+            s.pointer(app::Up, 1, x, y, 1.f, t += 8);
+        };
+        const float dp0 = s.dp;
+        s.dp = 0.5f;  // uma caixa grande para o dedo
+        hinge(60.f, 100.f);
+        CHECK(s.pickedFrame().hinged && shown() == before);
+        {
+            const pick::OnScreen o = pick::onScreen(s.pickedFrame(), s.view(), s.dp);
+            const float dx = o.p[8] - 60.f, dy = o.p[9] - 100.f;  // um quarto de volta
+            s.pointer(app::Down, 1, o.p[8], o.p[9], 1.f, t += 400);
+            for (int k = 1; k <= 20; ++k) { const float a = 1.5707963f * k / 20; s.pointer(app::Move, 1, 60.f + dx * std::cos(a) - dy * std::sin(a), 100.f + dx * std::sin(a) + dy * std::cos(a), 1.f, t += 8); }
+            s.pointer(app::Up, 1, 60.f - dy, 100.f + dx, 1.f, t += 8);
+            const std::vector<uint8_t> turned = shown();
+            CHECK(ink(turned, 61, 101) && ink(turned, 64, 160) && !ink(turned, 120, 100));
+        }
+        CHECK(s.undo() && shown() == before && s.pickedFrame().hinged);
+        hinge(151.f, 101.f);
+        CHECK(!s.pickedFrame().hinged);
+        s.dp = dp0;
+        s.lassoLean = true;
         pull(2, -900.f, -900.f);  // para lá do que é possível: para antes de se dobrar
         CHECK(s.picked() && s.undo() && shown() == before);
         s.unpick();
@@ -312,7 +341,7 @@ int main() {
             const auto green = [&](int x, int y) { const uint8_t* q = &px[(static_cast<size_t>(y) * W + x) * 4]; return q[1] > q[0] + 40; };
             CHECK(green(150, 90) && green(76, 60) && green(76, 105) && green(214, 80) && !green(60, 100) && !green(240, 90) && !green(150, 40) && !green(150, 145));
         }
-        // nunca o risco e a caixa ao mesmo tempo: a desenhar só o fio, ao largar só a caixa (4 lados, haste e 9 pegas, cada um com contorno)
+        // nunca o risco e a caixa ao mesmo tempo: a desenhar só o fio, ao largar só a caixa (4 lados, haste e 9 pegas; pequena, não tem ponto de rodar; cada um com contorno)
         s.unpick();
         s.lassoRect = true;
         s.pointer(app::Down, 1, 120, 140, 1.f, t += 400);

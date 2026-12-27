@@ -273,7 +273,7 @@ int main(int argc, char** argv) {
                     CHECK(d.worst <= 1);
                     return kept;
                 };
-                const Image slid = pull(200, 130, 240, 170);
+                const Image slid = pull(230, 130, 270, 170);  // longe do ponto de rodar, que está ao meio
                 CHECK(slid != before);
                 if (gpu) CHECK(R.fullPaints == full);
                 CHECK(s->mirrorPicked());
@@ -290,8 +290,8 @@ int main(int argc, char** argv) {
                 CHECK(s->redo() && shown() == slid && s->redo() && shown() == last[gpu ? 0 : 1]);
                 // cancelar a meio (segundo dedo) deixa tudo como estava
                 const Image now = shown();
-                s->pointer(app::Down, 1, 240, 170, 1.f, t += 300);
-                s->pointer(app::Move, 1, 300, 200, 1.f, t += 16);
+                s->pointer(app::Down, 1, 270, 170, 1.f, t += 300);
+                s->pointer(app::Move, 1, 330, 200, 1.f, t += 16);
                 CHECK(s->lifted());
                 look();
                 s->pointer(app::Down, 2, 400, 250, 1.f, t += 16);

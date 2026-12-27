@@ -705,6 +705,7 @@ private:
         if (!roamed_ && std::hypot(x - downX_, y - downY_) > (grab_ == pick::None ? 8.f : 4.f) * dp) {
             roamed_ = true;
             if (grab_ == pick::None) { if (lassoJoin == dlasso::Join::New) pick_ = {}; }
+            else if (grab_ == pick::Hinge) held_ = pick_;
             else {  // daqui para a frente mexe-se: até aqui era o dedo a pousar
                 downX_ = x; downY_ = y;
                 held_ = pick_;
@@ -722,6 +723,7 @@ private:
             if (n < 2 || std::hypot(cx - path_[n - 2], cy - path_[n - 1]) * view_.scale >= 2.f) { path_.push_back(cx); path_.push_back(cy); }
             return;
         }
+        if (grab_ == pick::Hinge && roamed_) pick::setHinge(&pick_.frame, cx, cy, 8.f * dp / view_.scale);  // o desenho não muda: não é um passo de desfazer
         if (!dragging_) return;
         float ax, ay;
         screenToSheet(downX_, downY_, &ax, &ay);
@@ -743,7 +745,7 @@ private:
             if (vrend_) vrend_->strokesPlaced(lifted_.drawing);
             pick_ = held_;
             pick_.version = drawingVersion(pick_.drawing);
-        }
+        } else if (grab_ == pick::Hinge && roamed_) pick_ = held_;
         grab_ = pick::None;
         screenInvalid_ = true;
     }
@@ -758,6 +760,8 @@ private:
             dragging_ = false;
             ++placed_;
             placedPick(move);
+        } else if (grab_ == pick::Hinge && roamed_) {
+            remember();
         } else if (roamed_) {
             std::vector<float> line = lassoLine();
             if (lassoRect && line.size() == 8) { line.push_back(line[0]); line.push_back(line[1]); }
@@ -768,12 +772,12 @@ private:
             if (drawing_ >= 0) in = dlasso::select(*P_, drawing_, line.data(), line.size() / 2, pick_.what, join, lassoWhole, &box, true);
             missed_ = in.seen.empty();
             take(drawing_, std::move(in), box);
-        } else if (drawing_ >= 0 && (grab_ == pick::None || grab_ == pick::Body)) {
+        } else if (drawing_ >= 0 && (grab_ == pick::None || grab_ == pick::Body || grab_ == pick::Hinge)) {
             // um toque escolhe o que está debaixo do dedo; no vazio, fora da caixa, larga o que estava escolhido
             float cx, cy;
             screenToSheet(x, y, &cx, &cy);
             std::vector<size_t> at = dlasso::selectAt(*P_, drawing_, cx, cy, 10.f * dp / view_.scale);
-            const bool inside = grab_ == pick::Body;
+            const bool inside = grab_ != pick::None;
             if (!inside || (!at.empty() && !std::binary_search(pick_.what.seen.begin(), pick_.what.seen.end(), at[0]))) {
                 dlasso::Picked what;
                 if (picked() && lassoJoin != dlasso::Join::New) what = pick_.what;
