@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
 
     // cor: tocar abre a paleta; tocar fora fecha sem desenhar
     CHECK(tap(U, S, Btn::Swatch) && U.popup() == ui::Popup::Colors);
-    CHECK(tapAt(U, S, 900, 500) && !U.popoverOpen());
+    CHECK(tapAt(U, S, 1200, 690) && !U.popoverOpen());
     {
         auto now = [&] { return S.color & 0xFFFFFFu; };
         auto shot = [&](const char* name) {
@@ -240,6 +240,7 @@ int main(int argc, char** argv) {
         };
         const uint32_t first = now();
         CHECK(tap(U, S, Btn::Swatch) && now() == first);  // abrir não muda a cor
+        CHECK(tap(U, S, Btn::ColorTab, -1, 0));
         const ui::Box w = U.boxOf(S, Btn::Wheel);
         const float cx = w.x + w.w / 2, cy = w.y + w.h / 2, r = w.w / 2 - 16, q = w.w * 0.25f;
         // canto de cima à direita do quadrado: a cor pura da matiz
@@ -276,7 +277,7 @@ int main(int argc, char** argv) {
         CHECK(tap(U, S, Btn::ColorBack) && now() == first && U.popup() == ui::Popup::Colors);
 
         // HSB e RGB
-        CHECK(tap(U, S, Btn::ColorTab, -1, 2));
+        CHECK(tap(U, S, Btn::ColorTab, -1, 3));
         auto bar = [&](int i, float u) {
             const ui::Box b = U.boxOf(S, Btn::Slider, i);
             drag(U, S, b.x + b.w / 2, b.y + b.h / 2, u > 0.5f ? b.x + b.w + 50 : b.x - 50, b.y + b.h / 2);
@@ -284,7 +285,7 @@ int main(int argc, char** argv) {
         bar(0, 1); bar(1, 0); bar(2, 1);
         CHECK(now() == 0xFF00FF);
         shot("rgb");
-        CHECK(tap(U, S, Btn::ColorTab, -1, 1));
+        CHECK(tap(U, S, Btn::ColorTab, -1, 2));
         bar(2, 0);
         CHECK(now() == 0x000000);
         bar(2, 1);
@@ -295,8 +296,39 @@ int main(int argc, char** argv) {
         CHECK(now() == 0xFF00FF);
         shot("hsb");
 
+        // harmonia: o disco escolhe matiz e saturação, a faixa o brilho, e a bola pequena é a cor oposta
+        {
+            const uint32_t was = S.color;
+            CHECK(tap(U, S, Btn::ColorTab, -1, 1) && S.color == was);
+            const ui::Box d = U.boxOf(S, Btn::Wheel), v = U.boxOf(S, Btn::Slider, 0);
+            const float x = d.x + d.w / 2, y = d.y + d.h / 2, R = 152.f;  // raio de 76 dp a 2 píxeis por dp
+            auto on = [&](float u) { drag(U, S, v.x + v.w / 2, v.y + v.h / 2, u > 0.5f ? v.x + v.w + 50 : v.x - 50, v.y + v.h / 2); };
+            drag(U, S, x + 20, y + 20, x, y - R - 60);  // para lá da beira: saturação toda
+            CHECK(now() == 0xFF0000);
+            drag(U, S, x - 60, y + 40, x + R / 2, y);
+            CHECK(std::fabs(colors::hsv(now()).h - 0.25f) < 0.01f && std::fabs(colors::hsv(now()).s - 0.5f) < 0.02f);
+            const uint32_t one = now();
+            CHECK(tapAt(U, S, x + R / 2 + 9, y + 5) && now() == one);  // tocar na bola não a faz saltar
+            CHECK(tapAt(U, S, x - R / 2 + 5, y - 4) && std::fabs(colors::hsv(now()).h - 0.75f) < 0.01f);  // a cor que combina
+            CHECK(tapAt(U, S, x + R / 2, y) && std::fabs(colors::hsv(now()).h - 0.25f) < 0.01f);
+            shot("harmonia");
+            on(0);
+            CHECK(now() == 0x000000);
+            on(1);
+            CHECK(std::fabs(colors::hsv(now()).h - 0.25f) < 0.01f && std::fabs(colors::hsv(now()).s - 0.5f) < 0.02f && colors::hsv(now()).v > 0.99f);
+            on(0);
+            shot("harmonia-preto");
+            CHECK(tapAt(U, S, x, y + R - 6) && colors::hsv(now()).v > 0.99f && std::fabs(colors::hsv(now()).h - 0.5f) < 0.02f);  // a partir do preto acende
+            std::vector<uint8_t> o(S.screen());
+            const uint32_t c0 = S.color;
+            const auto from = std::chrono::steady_clock::now();
+            for (int i = 0; i < 20; ++i) { S.color = 0xFF000000u | colors::rgb({0.3f, 0.7f, 0.4f + i / 40.f}); U.draw(o.data(), W * 4, S); }
+            std::printf("harmonia: %.2f ms por imagem\n", std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - from).count() / 20);
+            S.color = 0xFFFF00FFu;
+            CHECK(c0 != S.color);
+        }
         // paletas: rolar não escolhe; tocar escolhe e fecha
-        CHECK(tap(U, S, Btn::ColorTab, -1, 3) && now() == 0xFF00FF);
+        CHECK(tap(U, S, Btn::ColorTab, -1, 4) && now() == 0xFF00FF);
         shot("paletas");
         const ui::Box p0 = U.boxOf(S, Btn::Item, -1, 14);
         drag(U, S, p0.x + p0.w / 2, p0.y + p0.h / 2, p0.x + p0.w / 2, p0.y + p0.h / 2 - 60);

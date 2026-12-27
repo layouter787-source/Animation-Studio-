@@ -110,11 +110,11 @@ public:
     /** [photo]: pinta a miniatura de um desenho numa caixa. */
     template <class Photo> void draw(Painter& g, const app::Session& S, const View& v, Photo&& photo) const {
         const Box r = range(S, v);
-        g.rrect(r, dp(8), mode_ == Mode::Carry && moving_ ? 0xA01B1E24u : 0x503B82F6u);
-        g.border(r, dp(8), dp(2.5f), theme::kBlue);
+        g.rrect(r, dp(theme::kCel), mode_ == Mode::Carry && moving_ ? 0xA01B1E24u : 0x505279F0u);
+        g.border(r, dp(theme::kCel), dp(2.5f), theme::kBlue);
         if (!armed_ && mode_ != Mode::Carry)
             for (const float x : {r.x, r.x + r.w - dp(8)}) {
-                g.rrect(Box{x, r.y, dp(8), r.h}, dp(4), theme::kBlue);
+                g.rrect(Box{x, r.y, dp(8), r.h}, dp(theme::kCel), theme::kBlue);
                 g.rrect(Box{x + dp(3.25f), r.y + r.h * 0.3f, dp(1.5f), r.h * 0.4f}, dp(0.75f), theme::kWhite);
             }
         if (mode_ != Mode::Carry) {  // quantos são
@@ -126,10 +126,10 @@ public:
         }
         const float mark = v.strip.x - v.scroll + static_cast<float>(base(S) + at_) * v.cell;
         const Box c = card(v);
-        g.rrect(Box{c.x - dp(2), c.y - dp(1), c.w + dp(4), c.h + dp(4)}, dp(9), 0x60000000u);
-        g.rrect(c, dp(8), theme::kBar);
+        g.rrect(Box{c.x - dp(2), c.y - dp(1), c.w + dp(4), c.h + dp(4)}, dp(4), 0x60000000u);
+        g.rrect(c, dp(theme::kCel), theme::kBar);
         photo(S.document().layers[static_cast<size_t>(S.layer())].frames[static_cast<size_t>(first_)], c);
-        g.border(c, dp(8), dp(2), theme::kBlue);
+        g.border(c, dp(theme::kCel), dp(2), theme::kBlue);
         pill(g, std::to_string(count()), c.x + c.w - dp(11), c.y + c.h - dp(9));
         // a marca por cima de tudo: é ali que cai
         g.rrect(Box{mark - dp(3), v.row.y - dp(2), dp(6), v.row.h + dp(4)}, dp(3), theme::kDark);

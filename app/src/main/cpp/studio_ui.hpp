@@ -44,7 +44,7 @@ enum class Btn : int {
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
-enum class ColorTab : int { Wheel, Hsb, Rgb, Palettes };
+enum class ColorTab : int { Wheel, Harmony, Hsb, Rgb, Palettes };
 enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Organize, Sound, Sounds, Hearing };
 
 struct Hit {
@@ -315,7 +315,11 @@ public:
             if (h.b == Btn::Layer || h.b == Btn::LayerGrip) { settling_ = false; vspeed_ = 0.f; moveT_ = tMs; }  // o dedo pára a lista
             pickFrom_ = S.color;
             if (h.b == Btn::Slider) slide(S, L, h, x);
-            if (h.b == Btn::Wheel) { onRing_ = ringAt(L, x, y); pick(S, L, x, y); }
+            if (h.b == Btn::Wheel) {
+                onRing_ = ringAt(L, x, y);
+                if (colorTab_ == ColorTab::Harmony) holdDisc(S, L, x, y);
+                pick(S, L, x, y);
+            }
             if (h.b == Btn::Hold) holdBarX_ = L.bar.x;
             if (h.b == Btn::Board) { board_.down(x, y); tried_ = board_.holding(); }
             return true;
@@ -393,7 +397,7 @@ public:
         if (!toast_.empty()) {
             const float ts = dp(12), tw = font_.width(toast_, ts) + dp(24);
             const Box b{(w_ - tw) * 0.5f, h_ - bottomReserve() - dp(48), tw, dp(32)};
-            card(g, b, dp(16));
+            card(g, b, dp(theme::kPanel));
             g.text(font_, toast_, b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
         }
     }
@@ -653,7 +657,7 @@ private:
             } else if (popup_ == Popup::FrameMenu) {
                 for (int i = 0; i < frames::kActs; ++i) add(Box{M.x + static_cast<float>(i) * M.w / frames::kActs, M.y, M.w / frames::kActs, M.h}, Btn::Item, -1, i);
             } else if (popup_ == Popup::Main || popup_ == Popup::LayerMenu)
-                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : 3); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
+                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : 3); ++i) add(popup_ == Popup::Main ? mainRow(M, i) : Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Organize) {
                 add(lookRoom(M), Btn::Board);
                 for (int i = 0; i < 4; ++i) add(lookChoice(M, i), Btn::Choice, -1, i);
@@ -722,6 +726,8 @@ private:
         if (l.timing == pdoc::TimeLoop) S.timeLayer(S.layer(), l.timing, i == 5 ? (l.repeats ? 0 : 1) : l.repeats ? std::max(1, l.repeats + step) : 1, l.start);
         else S.timeLayer(S.layer(), l.timing, l.repeats, i == 5 ? S.frame() : l.start + step);
     }
+    /** O menu principal, por grupos: o que entra, o que sai, a app. */
+    Box mainRow(const Box& M, int i) const { return Box{M.x + dp(4), M.y + dp(4) + static_cast<float>(i) * dp(34) + (i > 2 ? dp(9) : 0.f) + (i > 3 ? dp(9) : 0.f), M.w - dp(8), dp(34)}; }
     void drawTime(Painter& g, const app::Session& S, const Box& M) const {
         if (!timed(S)) return;
         const pdoc::Layer& l = S.document().layers[static_cast<size_t>(S.layer())];
@@ -729,17 +735,16 @@ private:
         g.line(x, M.y + dp(12), x, M.y + M.h - dp(12), dp(1), theme::kOutline);
         const auto word = [&](int i, const std::string& s, bool on, bool middle) {
             const Box b = timeBox(M, i), c{b.x + dp(1), b.y + dp(2), b.w - dp(2), b.h - dp(4)};
-            if (on || middle) g.rrect(c, dp(9), on ? theme::kBlue : theme::kTint);
-            if (!on && middle) g.border(c, dp(9), dp(1), theme::kOutline);
-            if (down_ == Hit{Btn::Time, -1, i} && !dragging_) g.rrect(c, dp(9), 0x28FFFFFFu);
-            g.text(font_, s, middle ? c.x + (c.w - font_.width(s, ts)) * 0.5f : c.x + dp(8), c.y + c.h * 0.5f + ts * 0.36f, ts, theme::kInk);
+            if (on || middle) g.rrect(c, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
+            if (down_ == Hit{Btn::Time, -1, i} && !dragging_) g.rrect(c, dp(theme::kKey), 0x28FFFFFFu);
+            g.text(font_, s, middle ? c.x + (c.w - font_.width(s, ts)) * 0.5f : c.x + dp(8), c.y + c.h * 0.5f + ts * 0.36f, ts, on ? theme::kDark : theme::kInk);
         };
         static constexpr const char* kKinds[3] = {"Normal", "Loop", "Independente"};
         for (int i = 0; i < 3; ++i) word(i, kKinds[i], l.timing == i, false);
         if (!counted(S)) return;
         const bool loop = l.timing == pdoc::TimeLoop;
         const Box less = timeBox(M, 3), more = timeBox(M, 4);
-        g.text(font_, loop ? "Repetições" : "Começa no frame", less.x + dp(9), less.y - dp(6), dp(12), theme::kInk);
+        g.text(font_, loop ? "Repetições" : "Começa no frame", less.x + dp(9), less.y - dp(6), dp(theme::kNote), theme::kAccent);
         word(3, "−", false, true);
         word(4, "+", false, true);
         const std::string n = !loop ? std::to_string(l.start + 1) : l.repeats ? std::to_string(l.repeats) : "–";
@@ -754,8 +759,11 @@ private:
 
     Box popupBox(const app::Session& S, const Layout& L) const {
         float w = dp(190), h = dp(80);
-        if (popup_ == Popup::Colors) { w = dp(214); h = dp(inks.recent.empty() ? 240 : 272); }
-        if (popup_ == Popup::Main) { w = dp(156); h = dp(8 + 36 * kMainCount); }
+        if (popup_ == Popup::Colors) {  // ao centro (pedido do dono)
+            w = dp(226); h = dp(inks.recent.empty() ? 240 : 272);
+            return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + std::max(dp(4), (h_ - insetTop_ - insetBottom_ - h) * 0.5f)), w, h};
+        }
+        if (popup_ == Popup::Main) { w = dp(156); h = dp(8 + 34 * kMainCount + 18); }
         if (popup_ == Popup::LayerMenu) h = dp(116);
         if (popup_ == Popup::FrameMenu) {  // ao meio do ecrã, com as medidas do Kotlin antigo, mas botões soltos, sem painel nem título (pedido do dono)
             w = std::min(w_ - dp(8), dp(52 * frames::kActs)); h = dp(45);
@@ -804,7 +812,7 @@ private:
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
         }
         // o que um botão abre, abre junto dele, esteja onde estiver
-        const Btn opener = popup_ == Popup::Main ? Btn::Menu : popup_ == Popup::LayerMenu ? Btn::More : popup_ == Popup::Size ? sizeFrom_ : popup_ == Popup::Colors ? Btn::Swatch : Btn::None;
+        const Btn opener = popup_ == Popup::Main ? Btn::Menu : popup_ == Popup::LayerMenu ? Btn::More : popup_ == Popup::Size ? sizeFrom_ : Btn::None;
         if (const Box o = zone(L, opener); opener != Btn::None && o.w > 0) {
             const bool inBar = L.bar.has(o.x + o.w * 0.5f, o.y + o.h * 0.5f);
             const float px = inBar ? o.x - dp(4) : toolsRight ? L.panel.x - w - dp(6) : L.panel.x + L.panel.w + dp(6);
@@ -818,7 +826,7 @@ private:
             y = timelineBottom ? L.bar.y - h - dp(6) : L.bar.y + L.bar.h + dp(16);
         } else {
             x = toolsRight ? L.panel.x - w - dp(6) : L.panel.x + L.panel.w + dp(6);
-            y = popup_ == Popup::Colors ? L.panel.y : L.panel.y + dp(37);
+            y = L.panel.y + dp(37);
         }
         return Box{std::max(dp(4), std::min(x, w_ - w - dp(4))), std::max(dp(4), std::min(y, h_ - h - dp(4))), w, h};
     }
@@ -1110,7 +1118,7 @@ private:
                     if (h.frame == 0) { name_.set(layer.name); popup_ = Popup::Rename; break; }
                     if (h.frame == 1) S.showLayer(l, !layer.visible);
                     if (h.frame == 2 || h.frame == 3) S.duplicateLayer(l, h.frame == 3);
-                    if (h.frame == 4) say(S.removeLayer(l) ? "Camada apagada · 2 dedos desfazem" : "A última camada não se apaga", t);
+                    if (h.frame == 4) say(S.removeLayer(l) ? "Camada apagada. Dois dedos desfazem" : "A última camada não se apaga", t);
                 }
                 else if (popup_ == Popup::FrameMenu) { if (!frameAct(S, h.frame, t)) break; }
                 else if (popup_ == Popup::Colors) S.color = 0xFF000000u | colors::kPalettes[h.frame / 12].c[h.frame % 12];
@@ -1188,7 +1196,7 @@ private:
             if (S.editTracks([&](sound::Tracks& all) { return sound::duplicate(all, id, fresh); })) rows_.chosen = fresh;
         } else {
             S.editTracks([&](sound::Tracks& all) { return sound::remove(all, id); });
-            say("Som apagado · 2 dedos desfazem", t);
+            say("Som apagado. Dois dedos desfazem", t);
         }
         popup_ = Popup::None;
     }
@@ -1219,7 +1227,7 @@ private:
         static constexpr Sign kActs[3] = {Sign::Split, Sign::Copy, Sign::Trash};
         for (int i = 0; i < 3; ++i) {
             const Hit h{Btn::SoundAct, -1, i};
-            if (down_ == h && !dragging_) g.rrect(m.act[i], dp(9), theme::kTintOn);
+            if (down_ == h && !dragging_) g.rrect(m.act[i], dp(theme::kKey), theme::kTintOn);
             sign(g, kActs[i], m.act[i], dp(18), i == 0 && !splits(S) ? theme::kDim : theme::kInk);
         }
     }
@@ -1288,29 +1296,29 @@ private:
     }
     void drawHearing(Painter& g, const Box& M) const {
         const sound::Heard* const h = listener_.heard();
-        const Box bar{M.x + dp(20), M.y + dp(40), M.w - dp(40), dp(6)};
-        middleText(g, "A importar o som", Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(13.5f));
+        const Box bar{M.x + dp(14), M.y + dp(38), M.w - dp(28), dp(6)};
+        middleText(g, "A importar o som", Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(theme::kText));
         g.rrect(bar, dp(3), theme::kDark);
         if (h && h->about > 0) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * std::min(1.f, static_cast<float>(h->pcm->ready()) / static_cast<float>(h->about))), bar.h}, dp(3), theme::kBlue);
-        g.rrect(stopImportBox(M), dp(10), theme::kTint);
+        g.rrect(stopImportBox(M), dp(theme::kKey), theme::kTint);
         middleText(g, "Parar", stopImportBox(M), dp(14));
     }
     void drawSongs(Painter& g, const Box& M) const {
         const Box list = songList(M);
         middleText(g, "Som", Box{M.x, M.y + dp(6), M.w, dp(26)}, dp(14));
         if (asked_) {
-            middleText(g, "Falta a autorização para os sons", Box{list.x, list.y + dp(20), list.w, dp(24)}, dp(12.5f));
-            g.rrect(songAsk(M), dp(10), theme::kBlue);
+            middleText(g, "Falta a autorização para os sons", Box{list.x, list.y + dp(20), list.w, dp(24)}, dp(theme::kText));
+            g.rrect(songAsk(M), dp(theme::kKey), theme::kBlue);
             middleText(g, "Autorizar", songAsk(M), dp(13));
             return;
         }
-        if (!songs_ || songs_->empty()) { middleText(g, songs_ ? "Não há sons no telemóvel" : "A ler…", list, dp(12.5f)); return; }
-        const float at = songScroll(M, songAt_), ts = dp(12.5f);
+        if (!songs_ || songs_->empty()) { middleText(g, songs_ ? "Não há sons no telemóvel" : "A ler…", list, dp(theme::kText)); return; }
+        const float at = songScroll(M, songAt_), ts = dp(theme::kText);
         g.clip(list);
         for (size_t i = static_cast<size_t>(at / dp(kSongRow)); i < songs_->size(); ++i) {
             const Box b{list.x, list.y + static_cast<float>(i) * dp(kSongRow) - at, list.w, dp(kSongRow)};
             if (b.y >= list.y + list.h) break;
-            if (down_.b == Btn::Song && down_.frame == static_cast<int>(i) && !dragging_) g.rrect(b, dp(9), theme::kTintOn);
+            if (down_.b == Btn::Song && down_.frame == static_cast<int>(i) && !dragging_) g.rrect(b, dp(theme::kKey), theme::kTintOn);
             const media::Entry& e = (*songs_)[i];
             const int64_t s = (std::max<int64_t>(0, e.ms) + 500) / 1000;
             char time[24];
@@ -1341,7 +1349,7 @@ private:
             case frames::Copy: if (S.keepFrames(a, b)) say(n == 1 ? "Frame copiado" : "Frames copiados", t); return true;
             case frames::Many: frames_.arm(S, static_cast<int>(S.document().startOf(S.document().layers[static_cast<size_t>(S.layer())])) + a); say("Arrasta sobre os frames desta camada", t); return true;
             case frames::Twice: S.copyFrames(a, b, b + 1); if (some) { frames_.choose(b + 1, n); return true; } break;
-            case frames::Erase: if (S.removeFrames(a, b)) say(n == 1 ? "Frame apagado · 2 dedos desfazem" : "Frames apagados · 2 dedos desfazem", t); break;
+            case frames::Erase: if (S.removeFrames(a, b)) say(n == 1 ? "Frame apagado. Dois dedos desfazem" : "Frames apagados. Dois dedos desfazem", t); break;
             default: break;
         }
         frames_.clear();
@@ -1467,7 +1475,7 @@ private:
 
     // ---------- imagens do telemóvel ----------
 
-    Box stopImportBox(const Box& M) const { return Box{M.x + (M.w - dp(104)) * 0.5f, M.y + dp(58), dp(104), dp(30)}; }
+    Box stopImportBox(const Box& M) const { return Box{M.x + M.w - dp(14 + 76), M.y + dp(58), dp(76), dp(30)}; }
     Box zipFiles(const Box& M) const { return album_.filesBox(M); }
     Box filmButton(const Box& M, int i) const {
         const float w = (M.w - dp(24)) * 0.5f;
@@ -1553,37 +1561,39 @@ private:
         popup_ = Popup::None;
     }
     Box sideBox(const Box& M, int i) const {
-        const float w = (M.w - dp(24)) * 0.5f;
-        return Box{M.x + dp(8) + static_cast<float>(i) * (w + dp(8)), M.y + dp(60), w, dp(30)};
+        const float w = (M.w - dp(16)) * 0.5f;  // as duas metades de um só botão
+        return Box{M.x + dp(8) + static_cast<float>(i) * w, M.y + dp(58), w, dp(30)};
     }
-    Box stopBox(const Box& M) const { return Box{M.x + (M.w - dp(104)) * 0.5f, M.y + dp(58), dp(104), dp(30)}; }
+    Box stopBox(const Box& M) const { return stopImportBox(M); }
     void drawExport(Painter& g, const app::Session& S, const Box& M) {
         const auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
         };
         const auto button = [&](const char* text, const Box& b, bool strong) {
-            g.rrect(b, dp(10), strong ? theme::kBlue : theme::kTint);
+            g.rrect(b, dp(theme::kKey), strong ? theme::kBlue : theme::kTint);
             middle(text, b, dp(13), strong ? theme::kWhite : theme::kInk);
         };
         if (popup_ == Popup::Exporting) {
-            const Box bar{M.x + dp(20), M.y + dp(40), M.w - dp(40), dp(6)};
+            const Box bar{M.x + dp(14), M.y + dp(38), M.w - dp(28), dp(6)};
             const bool counted = outTotal_ > 0 && outDone_ < outTotal_;
-            middle(counted ? "A exportar " + std::to_string(outDone_) + " de " + std::to_string(outTotal_) : "A guardar…", Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(13.5f), theme::kInk);
+            g.text(font_, counted ? "A exportar " + std::to_string(outDone_) + " de " + std::to_string(outTotal_) : "A guardar…", bar.x, M.y + dp(26), dp(theme::kText), theme::kInk);
             g.rrect(bar, dp(3), theme::kDark);
             if (outTotal_ > 0) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(std::min(outDone_, outTotal_)) / static_cast<float>(outTotal_)), bar.h}, dp(3), theme::kBlue);
             button("Parar", stopBox(M), false);
             return;
         }
-        middle("Exportar", Box{M.x, M.y + dp(6), M.w, dp(24)}, dp(14), theme::kInk);
+        g.text(font_, "Exportar", M.x + dp(14), M.y + dp(24), dp(theme::kTitle), theme::kInk);
         const int tenths = static_cast<int>(std::lround(S.length() * 10.0 / std::max(1, S.fps())));
         const std::string time = tenths < 600 ? std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s" : std::to_string(tenths / 600) + " min " + std::to_string(tenths % 600 / 10) + " s";
-        middle(std::to_string(S.length()) + " frames · " + std::to_string(S.fps()) + " por segundo · " + time, Box{M.x, M.y + dp(30), M.w, dp(22)}, dp(12.5f), theme::kInk);
+        g.text(font_, std::to_string(S.length()) + (S.length() == 1 ? " frame a " : " frames a ") + std::to_string(S.fps()) + " por segundo", M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
+        g.text(font_, time, M.x + M.w - dp(14) - font_.width(time, dp(theme::kNote)), M.y + dp(43), dp(theme::kNote), theme::kAccent);
+        const Box a = sideBox(M, 0), z = sideBox(M, 1);
+        g.rrect(Box{a.x, a.y, z.x + z.w - a.x, a.h}, dp(theme::kKey), theme::kTint);
         for (int i = 0; i < 2; ++i) {
             const Box b = sideBox(M, i);
             const bool on = exportSide == (i ? 1080 : 720);
-            g.rrect(b, dp(10), on ? theme::kActive : theme::kDark);
-            if (on) g.border(b, dp(10), dp(2), theme::kBlue);
-            middle(i ? "1080p" : "720p", b, dp(13), theme::kInk);
+            if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
+            middle(i ? "1080p" : "720p", b, dp(13), on ? theme::kDark : theme::kInk);
         }
         button("Projeto", filmButton(M, 0), false);
         button("Vídeo", filmButton(M, 1), true);
@@ -1599,23 +1609,23 @@ private:
             }
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
         };
+        const auto left = [&](const std::string& text, float y, float size, uint32_t color) { g.text(font_, ellipsize(text, size, M.w - dp(28)), M.x + dp(14), M.y + dp(y), size, color); };
         if (!film_) { middle("A ler…", M, dp(14), theme::kInk); return; }
         if (!film_->project.empty()) {
-            middle(film_->name, Box{M.x, M.y + dp(14), M.w, dp(24)}, dp(14), theme::kInk);
-            middle("Projeto do Animation Studio", Box{M.x, M.y + dp(40), M.w, dp(20)}, dp(12.5f), theme::kInk);
-            g.rrect(zipFiles(M), dp(10), theme::kBlue);
+            left(film_->name, 28, dp(theme::kTitle), theme::kInk);
+            left("Projeto do Animation Studio", 48, dp(theme::kNote), theme::kAccent);
+            g.rrect(zipFiles(M), dp(theme::kKey), theme::kBlue);
             middle("Abrir", zipFiles(M), dp(13), theme::kWhite);
             return;
         }
         const size_t frames = film_->video() ? intake::framesOf(film_->times, film_->fps()).size() : film_->count;
-        middle(film_->name, Box{M.x, M.y + dp(6), M.w, dp(24)}, dp(14), theme::kInk);
+        left(film_->name, 24, dp(theme::kTitle), theme::kInk);
         const std::string format = intake::formatName(film_->w, film_->h);
-        middle(std::to_string(film_->w) + " × " + std::to_string(film_->h) + (format == "Livre" ? "" : " · " + format), Box{M.x, M.y + dp(29), M.w, dp(20)}, dp(12.5f), theme::kInk);
-        middle(std::to_string(frames) + (film_->video() ? " frames · " + std::to_string(film_->fps()) + " por segundo" : frames == 1 ? " imagem" : " imagens, uma por frame"),
-               Box{M.x, M.y + dp(48), M.w, dp(20)}, dp(12.5f), theme::kInk);
+        left(std::to_string(film_->w) + " × " + std::to_string(film_->h) + (format == "Livre" ? "" : ", " + format), 43, dp(theme::kNote), theme::kAccent);
+        left(std::to_string(frames) + (film_->video() ? " frames a " + std::to_string(film_->fps()) + " por segundo" : frames == 1 ? " imagem" : " imagens, uma por frame"), 59, dp(theme::kNote), theme::kAccent);
         for (int i = 0; i < 2; ++i) {
             const Box b = filmButton(M, i);
-            g.rrect(b, dp(10), i ? theme::kBlue : theme::kTint);
+            g.rrect(b, dp(theme::kKey), i ? theme::kBlue : theme::kTint);
             middle(i ? "Projeto novo" : "Camada nova", b, dp(13), i ? theme::kWhite : theme::kInk);
         }
     }
@@ -1624,11 +1634,11 @@ private:
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
         };
         if (loader_.active()) {
-            const Box bar{M.x + dp(20), M.y + dp(40), M.w - dp(40), dp(6)};
-            middle("A importar " + std::to_string(std::min(loader_.taken() + 1, loader_.total())) + " de " + std::to_string(loader_.total()), Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(13.5f), theme::kInk);
+            const Box bar{M.x + dp(14), M.y + dp(38), M.w - dp(28), dp(6)};
+            g.text(font_, "A importar " + std::to_string(std::min(loader_.taken() + 1, loader_.total())) + " de " + std::to_string(loader_.total()), bar.x, M.y + dp(26), dp(theme::kText), theme::kInk);
             g.rrect(bar, dp(3), theme::kDark);
             g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(loader_.taken()) / static_cast<float>(loader_.total())), bar.h}, dp(3), theme::kBlue);
-            g.rrect(stopImportBox(M), dp(10), theme::kTint);
+            g.rrect(stopImportBox(M), dp(theme::kKey), theme::kTint);
             middle("Parar", stopImportBox(M), dp(14), theme::kInk);
             return;
         }
@@ -1736,16 +1746,16 @@ private:
         };
         // separadores
         static constexpr const char* kTabs[3] = {"Todos", "Recentes", "Personalizados"};
-        if (!keys_) g.rrect(s.tabs, dp(9), theme::kTint);
+        if (!keys_) g.rrect(s.tabs, dp(theme::kKey), theme::kTint);
         for (int i = 0; i < 3 && !keys_; ++i) {
             const Box b = tabBox(s, i);
             const bool on = static_cast<int>(tab_) == i;
-            if (on) g.rrect(b.inset(dp(2)), dp(7), theme::kAccent);
-            middle(kTabs[i], b, dp(12.5f), on ? theme::kDark : theme::kInk);
+            if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
+            middle(kTabs[i], b, dp(theme::kText), on ? theme::kDark : theme::kInk);
         }
         // pesquisa
-        g.rrect(s.search, dp(9), theme::kDark);
-        g.border(s.search, dp(9), dp(1), keys_ ? theme::kAccent : theme::kOutline);
+        g.rrect(s.search, dp(theme::kKey), theme::kDark);
+        if (keys_) g.border(s.search, dp(theme::kKey), dp(1), theme::kAccent);
         g.icon(path::kSearch, Box{s.search.x + dp(4), s.search.y, dp(26), s.search.h}, dp(17), theme::kInk);
         find_.drawText(g, font_, s.search, s.search.x + dp(34), dp(13), density, "Pesquisar pincéis", keys_);
         if (!find_.text.empty()) g.icon(path::kClose, clearBox(s), dp(16), theme::kInk);
@@ -1755,7 +1765,7 @@ private:
             for (int i = 0; i < library::ERASER; ++i) {
                 const Box b = catBox(s, i);
                 if (inside(b, s.cats).h <= 0) continue;
-                if (i == category_) g.rrect(Box{b.x, b.y + dp(1), b.w, b.h - dp(2)}, dp(8), theme::kAccent);
+                if (i == category_) g.rrect(Box{b.x, b.y + dp(1), b.w, b.h - dp(2)}, dp(theme::kKey), theme::kAccent);
                 g.text(font_, library::kCategoryNames[i], b.x + dp(8), b.y + b.h * 0.5f + dp(12) * 0.36f, dp(12), i == category_ ? theme::kDark : theme::kInk);
             }
         }
@@ -1767,8 +1777,7 @@ private:
             const Box b = brushBox(s, static_cast<int>(i));
             if (inside(b, s.list).h <= 0) continue;
             if (v[i].kind == Cell::Keep) {
-                g.rrect(b, dp(8), theme::kDark);
-                g.border(b, dp(8), dp(1), theme::kOutline);
+                g.rrect(b, dp(theme::kKey), theme::kDark);
                 g.icon(path::kAdd, Box{b.x, b.y + dp(3), b.w, dp(24)}, dp(18), theme::kInk);
                 middle("Guardar o atual", Box{b.x, b.y + dp(26), b.w, dp(16)}, dp(11), theme::kWhite);
                 continue;
@@ -1776,8 +1785,8 @@ private:
             const brushlist::Mine* mine = v[i].kind == Cell::Mine ? &lists(S).mine[static_cast<size_t>(v[i].index)] : nullptr;
             const int index = mine ? indexOf(mine->id) : v[i].index;
             const bool on = (index < 0 ? id.empty() : id == library::kBrushes[index].preset.id) && (!mine || (mine->width == width && mine->opacity == strength));
-            g.rrect(b, dp(8), on ? theme::kTintOn : theme::kTint);
-            g.border(b, dp(8), on ? dp(2) : dp(1), on ? theme::kAccent : theme::kOutline);
+            g.rrect(b, dp(theme::kKey), on ? theme::kTintOn : theme::kTint);
+            if (on) g.border(b, dp(theme::kKey), dp(2), theme::kAccent);
             const int w = static_cast<int>(b.w - dp(8)), h = static_cast<int>(b.h - dp(20));
             if (raster::Mask* m = sample(index, w, h)) {
                 const int x = static_cast<int>(b.x + dp(4)), y = static_cast<int>(b.y + dp(18)), x0 = m->x0, y0 = m->y0;
@@ -1793,7 +1802,7 @@ private:
             g.text(font_, ellipsize(titleOf(S, index), dp(11), b.w - dp(mine ? 34 : 14)), b.x + dp(8), b.y + dp(14), dp(11), theme::kWhite);
             if (mine) {
                 char note[32];
-                std::snprintf(note, sizeof note, "%.4g · %d%%", static_cast<double>(mine->width), static_cast<int>(std::lround(mine->opacity * 100.f)));
+                std::snprintf(note, sizeof note, "%.4g, %d%%", static_cast<double>(mine->width), static_cast<int>(std::lround(mine->opacity * 100.f)));
                 const float size = dp(9.5f), wide = font_.width(note, size) + dp(8);
                 g.rrect(Box{b.x + b.w - wide - dp(4), b.y + b.h - dp(16), wide, dp(13)}, dp(5), 0xC01B1E24u);
                 g.text(font_, note, b.x + b.w - wide, b.y + b.h - dp(6.3f), size, theme::kInk);
@@ -1811,8 +1820,8 @@ private:
     void drawRename(Painter& g, const Box& M) const {
         name_.draw(g, font_, nameField(M), density, "Nome da camada");
         const Box b = nameDone(M);
-        g.rrect(b, dp(9), theme::kAccent);
-        g.text(font_, "OK", b.x + (b.w - font_.width("OK", dp(14))) * 0.5f, b.y + b.h * 0.5f + dp(14) * 0.36f, dp(14), theme::kDark);
+        g.rrect(b, dp(theme::kKey), theme::kBlue);
+        g.text(font_, "OK", b.x + (b.w - font_.width("OK", dp(14))) * 0.5f, b.y + b.h * 0.5f + dp(14) * 0.36f, dp(14), theme::kWhite);
     }
 
     // ---------- cor ----------
@@ -1826,9 +1835,17 @@ private:
         p.recent = Box{p.tabs.x, p.body.y + p.body.h + dp(6), p.tabs.w, dp(26)};
         return p;
     }
-    Box colorTabBox(const Pots& p, int i) const {  // "Paletas" é a palavra maior: leva mais espaço
-        const float w = p.tabs.w * 0.23f;
-        return Box{p.tabs.x + w * static_cast<float>(i), p.tabs.y, i == 3 ? p.tabs.w - 3 * w : w, p.tabs.h};
+    static constexpr int kColorTabs = 5;
+    static constexpr const char* kColorNames[kColorTabs] = {"Roda", "Harmonia", "HSB", "RGB", "Paletas"};
+    Box colorTabBox(const Pots& p, int i) const {  // cada separador tem a largura da palavra, e o que sobra reparte-se
+        float all = 0, before = 0;
+        for (int k = 0; k < kColorTabs; ++k) {
+            const float w = font_.width(kColorNames[k], dp(theme::kNote));
+            all += w;
+            if (k < i) before += w;
+        }
+        const float gap = (p.tabs.w - all) / kColorTabs;
+        return Box{p.tabs.x + before + gap * static_cast<float>(i), p.tabs.y, font_.width(kColorNames[i], dp(theme::kNote)) + gap, p.tabs.h};
     }
     Box recentBox(const Pots& p, int i) const {
         const float w = p.recent.w / static_cast<float>(colors::kRecents);
@@ -1840,6 +1857,16 @@ private:
         const float side = std::round((W.w * 0.5f - dp(kRingDp + kHueGapDp)) * 1.41421356f);
         return Box{std::round(W.x + (W.w - side) * 0.5f), std::round(W.y + (W.h - side) * 0.5f), side, side};
     }
+    /** Harmonia: um disco cheio (matiz à volta, saturação do meio para fora) e, por baixo, a faixa do brilho. */
+    static constexpr float kDiscDp = 152.f, kDimmest = 0.3f, kTooDark = 0.12f;
+    Box discBox(const Pots& p) const { return Box{std::round(p.body.x + (p.body.w - dp(kDiscDp)) * 0.5f), std::round(p.body.y + dp(3)), std::round(dp(kDiscDp)), std::round(dp(kDiscDp))}; }
+    Box glowBox(const Pots& p) const { return Box{p.body.x, p.body.y + dp(162), p.body.w, dp(28)}; }
+    struct Spot { float x, y; };
+    static Spot discSpot(const Box& W, float h, float s) {
+        const float a = h * 6.2831853f, r = W.w * 0.5f * s;
+        return {W.x + W.w * 0.5f + r * std::sin(a), W.y + W.h * 0.5f - r * std::cos(a)};
+    }
+    static colors::Hsv partner(const colors::Hsv& c) { return {c.h < 0.5f ? c.h + 0.5f : c.h - 0.5f, c.s, c.v}; }
     Box nowBox(const Pots& p) const { return Box{p.body.x, p.body.y, p.body.w - dp(36), dp(34)}; }
     Box channelBox(const Pots& p, int i) const { return Box{p.body.x, p.body.y + dp(62) + static_cast<float>(i) * dp(44), p.body.w, dp(28)}; }
 
@@ -1874,6 +1901,11 @@ private:
             add(W, Btn::Wheel);
             add(Box{B.x, B.y, dp(32), dp(32)}, Btn::ColorBack);
             add(Box{B.x + B.w - dp(32), B.y, dp(32), dp(32)}, Btn::KeepColor);
+        } else if (colorTab_ == ColorTab::Harmony) {
+            add(discBox(p).inset(-dp(8)), Btn::Wheel);  // com as bolas que ficam na beira
+            add(Box{B.x, B.y, dp(32), dp(32)}, Btn::ColorBack);
+            add(Box{B.x + B.w - dp(32), B.y, dp(32), dp(32)}, Btn::KeepColor);
+            add(glowBox(p), Btn::Slider, 0);
         } else if (colorTab_ == ColorTab::Palettes) {
             eachDrop(B, [&](const char* name, int k, const Box& whole) {
                 const Box b = inside(whole, B);
@@ -1888,7 +1920,7 @@ private:
             add(Box{B.x + B.w - dp(32), n.y, dp(32), n.h}, Btn::KeepColor);
             for (int i = 0; i < 3; ++i) add(channelBox(p, i), Btn::Slider, i);
         }
-        for (int i = 0; i < 4; ++i) add(colorTabBox(p, i), Btn::ColorTab, -1, i);
+        for (int i = 0; i < kColorTabs; ++i) add(colorTabBox(p, i), Btn::ColorTab, -1, i);
         for (size_t i = 0; i < inks.recent.size(); ++i) add(recentBox(p, static_cast<int>(i)), Btn::RecentColor, -1, static_cast<int>(i));
     }
 
@@ -1899,8 +1931,31 @@ private:
         const Box W = wheelBox(pots(L.popup));
         return std::hypot(x - W.x - W.w * 0.5f, y - W.y - W.h * 0.5f) > W.w * 0.5f - dp(kRingDp + kHueGapDp * 0.6f);
     }
+    /** O dedo pousa no disco. Em cima de uma das bolas agarra-a sem ela saltar; na mais pequena, a cor passa a ser essa (a que combina). */
+    void holdDisc(app::Session& S, const Layout& L, float x, float y) {
+        const Box W = discBox(pots(L.popup));
+        colors::Hsv c = hsvOf(S);
+        const Spot a = discSpot(W, c.h, c.s), b = discSpot(W, partner(c).h, c.s);
+        const float da = std::hypot(x - a.x, y - a.y), db = std::hypot(x - b.x, y - b.y);
+        holdX_ = holdY_ = 0.f;
+        if (da <= dp(16) && da <= db) { holdX_ = a.x - x; holdY_ = a.y - y; }
+        else if (db <= dp(13)) { holdX_ = b.x - x; holdY_ = b.y - y; }
+        if (c.v < kTooDark) { c.v = 1.f; setHsv(S, c); }  // quase preto, todas as matizes seriam iguais: acende
+    }
+    void pickDisc(app::Session& S, const Layout& L, float x, float y) {
+        const Box W = discBox(pots(L.popup));
+        const float dx = x + holdX_ - W.x - W.w * 0.5f, dy = W.y + W.h * 0.5f - y - holdY_, r = std::hypot(dx, dy) / (W.w * 0.5f);
+        colors::Hsv c = hsvOf(S);
+        if (r > 0.01f) {  // mesmo no meio não há matiz: fica a que estava
+            const float a = std::atan2(dx, dy) / 6.2831853f;
+            c.h = a < 0 ? a + 1.f : a;
+        }
+        c.s = r < 0.03f ? 0.f : std::min(1.f, r);
+        setHsv(S, c);
+    }
     /** O dedo na roda: no anel escolhe a matiz; no quadrado, saturação e brilho. Fica preso à parte onde começou. */
     void pick(app::Session& S, const Layout& L, float x, float y) {
+        if (colorTab_ == ColorTab::Harmony) { pickDisc(S, L, x, y); return; }
         const Box W = wheelBox(pots(L.popup)), Q = shadeBox(W);
         colors::Hsv c = hsvOf(S);
         if (onRing_) {
@@ -1913,6 +1968,12 @@ private:
         setHsv(S, c);
     }
     void setChannel(app::Session& S, int i, float u) {
+        if (colorTab_ == ColorTab::Harmony) {
+            colors::Hsv c = hsvOf(S);
+            c.v = u;
+            setHsv(S, c);
+            return;
+        }
         if (colorTab_ == ColorTab::Hsb) {
             colors::Hsv c = hsvOf(S);
             (i == 0 ? c.h : i == 1 ? c.s : c.v) = i == 0 ? std::min(u, 0.9999f) : u;
@@ -1964,6 +2025,31 @@ private:
             }
         return ring_;
     }
+    /** O disco: a matiz e a saturação de cada ponto calculam-se uma vez; o brilho é só uma multiplicação. */
+    const std::vector<uint32_t>& disc(int n, float v) {
+        if (discN_ != n) {
+            discN_ = n; discV_ = -1;
+            disc_.assign(static_cast<size_t>(n) * n, 0);
+            const float c = static_cast<float>(n) * 0.5f;
+            for (int y = 0; y < n; ++y)
+                for (int x = 0; x < n; ++x) {
+                    const float dx = static_cast<float>(x) + 0.5f - c, dy = static_cast<float>(y) + 0.5f - c, d = std::hypot(dx, dy);
+                    const float cov = std::max(0.f, std::min(1.f, c - d));
+                    if (cov > 0.f) disc_[static_cast<size_t>(y) * n + x] = static_cast<uint32_t>(std::lround(cov * 255.f)) << 24 | colors::rgb({std::atan2(dx, -dy) / 6.2831853f, std::min(1.f, d / c), 1.f});
+                }
+        }
+        const int k = static_cast<int>(std::lround(v * 256.f));
+        if (discV_ != k) {
+            discV_ = k;
+            lit_.resize(disc_.size());
+            const uint32_t m = static_cast<uint32_t>(k);
+            for (size_t i = 0; i < disc_.size(); ++i) {
+                const uint32_t q = disc_[i];
+                lit_[i] = (q & 0xFF000000u) | (((q & 0xFF00FFu) * m >> 8) & 0xFF00FFu) | (((q & 0xFF00u) * m >> 8) & 0xFF00u);
+            }
+        }
+        return lit_;
+    }
     /** Marca do sítio escolhido: a cor, com um aro branco e outro escuro, para se ver sobre qualquer cor. */
     void knob(Painter& g, float x, float y, float r, uint32_t color) const {
         g.circle(x, y, r + dp(1), 0x90000000u);
@@ -1991,13 +2077,18 @@ private:
             g.line(x - k, y, x + k, y, dp(1.8f), theme::kInk);
             if (!inks.has(now)) g.line(x, y - k, x, y + k, dp(1.8f), theme::kInk);
         };
-        static constexpr const char* kTabs[4] = {"Roda", "HSB", "RGB", "Paletas"};
-        g.rrect(p.tabs, dp(9), theme::kTint);
-        for (int i = 0; i < 4; ++i) {
+        auto backAndKeep = [&] {  // a cor que estava antes (tocar volta a ela) e guardar a de agora
+            const Box back = zone(L, Btn::ColorBack);
+            drop(g, back, dp(12), before_ & 0xFFFFFFu, false);
+            g.icon(path::kUndo, back, dp(14), inkOn(before_ & 0xFFFFFFu));
+            keep(zone(L, Btn::KeepColor));
+        };
+        g.rrect(p.tabs, dp(theme::kKey), theme::kTint);
+        for (int i = 0; i < kColorTabs; ++i) {
             const Box b = colorTabBox(p, i);
             const bool on = static_cast<int>(colorTab_) == i;
-            if (on) g.rrect(b.inset(dp(2)), dp(7), theme::kAccent);
-            middle(kTabs[i], b, dp(12), on ? theme::kDark : theme::kInk);
+            if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
+            middle(kColorNames[i], b, dp(theme::kNote), on ? theme::kDark : theme::kInk);
         }
         if (colorTab_ == ColorTab::Wheel) {
             const Box W = wheelBox(p), Q = shadeBox(W);
@@ -2008,11 +2099,21 @@ private:
             const float a = c.h * 6.2831853f, r = W.w * 0.5f - dp(kRingDp * 0.5f);
             knob(g, W.x + W.w * 0.5f + r * std::sin(a), W.y + W.h * 0.5f - r * std::cos(a), dp(9.5f), colors::rgb({c.h, 1.f, 1.f}));
             knob(g, Q.x + Q.w * c.s, Q.y + Q.h * (1.f - c.v), dp(8), now);
-            // a cor que estava antes: tocar volta a ela
-            const Box back = zone(L, Btn::ColorBack);
-            drop(g, back, dp(12), before_ & 0xFFFFFFu, false);
-            g.icon(path::kUndo, back, dp(14), inkOn(before_ & 0xFFFFFFu));
-            keep(zone(L, Btn::KeepColor));
+            backAndKeep();
+        } else if (colorTab_ == ColorTab::Harmony) {
+            const Box W = discBox(p), b = glowBox(p);
+            const int n = static_cast<int>(W.w);
+            g.pixels(disc(n, std::max(kDimmest, c.v)), n, n, static_cast<int>(W.x), static_cast<int>(W.y));
+            const colors::Hsv o = partner(c);
+            const Spot at = discSpot(W, c.h, c.s), to = discSpot(W, o.h, o.s);
+            knob(g, to.x, to.y, dp(8), colors::rgb(o));
+            knob(g, at.x, at.y, dp(13), now);
+            const float x0 = L.popup.x + dp(20), x1 = L.popup.x + L.popup.w - dp(20), cy = b.y + b.h * 0.5f;
+            shade(g, Box{x0 - dp(10), std::round(cy - dp(10)), x1 - x0 + dp(20), std::round(dp(20))}, dp(10), true, [&](float e, float) {
+                return colors::rgb({c.h, c.s, std::max(0.f, std::min(1.f, (e * (x1 - x0 + dp(20)) - dp(10)) / (x1 - x0)))});
+            });
+            knob(g, x0 + (x1 - x0) * c.v, cy, dp(9), now);
+            backAndKeep();
         } else if (colorTab_ == ColorTab::Palettes) {
             g.clip(B);
             eachDrop(B, [&](const char* name, int k, const Box& b) {
@@ -2026,7 +2127,6 @@ private:
         } else {
             const Box n = nowBox(p), half{n.x, n.y, n.w * 0.5f, n.h}, old{n.x + n.w * 0.5f, n.y, n.w * 0.5f, n.h};
             shade(g, n, dp(9), true, [&](float u, float) { return u < 0.5f ? now : before_ & 0xFFFFFFu; });
-            g.border(n, dp(9), dp(1), theme::kOutline);
             middle("Agora", half, dp(11), inkOn(now));
             middle("Antes", old, dp(11), inkOn(before_ & 0xFFFFFFu));
             keep(zone(L, Btn::KeepColor));
@@ -2060,7 +2160,7 @@ private:
     static constexpr std::array<Btn, organize::kSlots> kMovable{{Btn::Menu, Btn::More, Btn::Camera, Btn::Fit, Btn::Studio, Btn::Reference, Btn::Brush, Btn::Eraser, Btn::Lasso, Btn::AddFrame, Btn::Undo, Btn::Redo, Btn::Play, Btn::Prev, Btn::Next, Btn::Swatch}};
     static bool movable(Btn b) { return std::find(kMovable.begin(), kMovable.end(), b) != kMovable.end(); }
 
-    /** Cartão do estúdio: sombra suave, fundo e contorno em degradê. */
+    /** Cartão do estúdio: sombra suave e fundo. */
     void card(Painter& g, const Box& b, float r) const {
         for (int i = 4; i >= 1; --i) {
             const Box o{b.x - dp(i * 2.f), b.y - dp(i * 2.f) + dp(3), b.w + dp(i * 4.f), b.h + dp(i * 4.f)};
@@ -2070,13 +2170,11 @@ private:
             g.polys(p, 0x05000000u);
         }
         g.rrect(b, r, veil(theme::kBar));
-        g.border(b, r, dp(1), 0xFF90949Cu, theme::kOutline);
     }
     /** Célula de botão; devolve a cor do ícone. */
     uint32_t cellBg(Painter& g, const Box& b, Btn id, bool selected = false, bool enabled = true, float k = 1.f) const {
-        g.rrect(b, dp(8) * k, selected ? theme::kAccent : theme::kTint);
-        if (!selected) g.border(b, dp(8) * k, std::max(1.f, dp(1) * k), theme::kOutline);
-        if (id != Btn::None && down_.b == id && !dragging_) g.rrect(b, dp(8) * k, 0x28FFFFFFu);
+        g.rrect(b, dp(theme::kKey) * k, selected ? theme::kAccent : theme::kTint);
+        if (id != Btn::None && down_.b == id && !dragging_) g.rrect(b, dp(theme::kKey) * k, 0x28FFFFFFu);
         return selected ? theme::kDark : enabled ? theme::kInk : theme::kDim;
     }
     static Box zone(const Layout& L, Btn id) {
@@ -2086,7 +2184,6 @@ private:
 
     void moveTab(Painter& g, const Box& b, bool vertical) const {
         g.rrect(b, dp(7), veil(theme::kBar));
-        g.border(b, dp(7), dp(1), theme::kOutline);
         for (int i = -1; i <= 1; ++i) {
             const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
             if (vertical) g.rrect(Box{cx + i * dp(4) - dp(1), cy - dp(7), dp(2), dp(14)}, dp(1), theme::kBlue);
@@ -2099,8 +2196,7 @@ private:
         // lado da barra reto, os outros cantos redondos (o resto do retângulo redondo fica fora do recorte)
         const Box r{t.x, timelineBottom ? t.y : t.y - dp(8), t.w, t.h + dp(8)};
         g.clip(t);
-        g.rrect(r, dp(8), veil(theme::kBar));
-        g.border(r, dp(8), dp(1), theme::kOutline);
+        g.rrect(r, dp(theme::kKey), veil(theme::kBar));
         g.unclip();
         g.rrect(Box{t.x + (t.w - dp(20)) * 0.5f, t.y + (t.h - dp(3)) * 0.5f, dp(20), dp(3)}, dp(1.5f), theme::kBlue);
     }
@@ -2127,8 +2223,8 @@ private:
             const pdoc::Layer& l = doc.layers[static_cast<size_t>(z.hit.layer)];
             const bool on = z.hit.layer == S.layer(), up = l.id == lifted_, grip = S.layerCount() > 1;
             const Box b{z.box.x, L.y[static_cast<size_t>(z.hit.layer)], z.box.w, dp(30)};
-            g.rrect(b, dp(8), up ? theme::kOutline : on ? theme::kTintOn : theme::kTint);
-            g.border(b, dp(8), up ? dp(2) : dp(1), up ? theme::kBlue : on ? theme::kAccent : theme::kOutline);
+            g.rrect(b, dp(theme::kKey), up ? theme::kOutline : on ? theme::kTintOn : theme::kTint);
+            if (up || on) g.border(b, dp(theme::kKey), up ? dp(2) : dp(1.5f), up ? theme::kBlue : theme::kAccent);
             const bool marked = l.kind == 0 && l.timing != pdoc::TimeNormal;  // selo: loop ou independente
             if (marked) g.icon(l.timing == pdoc::TimeLoop ? path::kLoop : path::kPin, Box{b.x + dp(4), b.y, dp(10), b.h}, dp(10), theme::kBlue);
             const float in = dp(marked ? 16 : 8);
@@ -2146,9 +2242,9 @@ private:
             const Box b{L.strip.x + i * cellW() + dp(1.5f) - scroll_, L.y[static_cast<size_t>(z.hit.layer)], cellW() - dp(3), dp(30)};
             if (l.id == lifted_ && backed != l.id) {  // a linha levantada tapa as que passam por baixo
                 backed = l.id;
-                g.rrect(Box{L.strip.x, b.y, L.strip.w, b.h}, dp(8), theme::kBar);
+                g.rrect(Box{L.strip.x, b.y, L.strip.w, b.h}, dp(theme::kKey), theme::kBar);
             }
-            const float radius = std::min(dp(8), b.w * 0.3f);
+            const float radius = dp(theme::kCel);
             const int64_t local = doc.localOf(l, i);
             const bool own = frames::Pick::real(S, z.hit.layer, i);
             const int64_t id = l.drawingAt(local);
@@ -2157,7 +2253,7 @@ private:
             if (drawn) g.thumbnail(t->px, t->w, t->h, b, radius);
             else if (local >= 0) g.rrect(b, radius, theme::kTint);
             if (!own && local >= 0) g.rrect(b, radius, drawn ? 0x963C4149u : 0x503C4149u);  // a camada já acabou (é o último a durar), ou é uma repetição do loop
-            g.border(b, radius, current ? dp(2) : dp(1), current ? theme::kAccent : local >= 0 ? theme::kOutline : 0x40FFFFFFu & theme::kOutline);
+            if (current || local < 0) g.border(b, radius, current ? dp(2) : dp(1), current ? theme::kAccent : 0x40FFFFFFu & theme::kOutline);  // fora do tempo da camada só se vê o lugar
             // comprimidos, numera-se só de tantos em tantos frames (e o atual, se couber)
             const int every = std::max(1, static_cast<int>(std::ceil(dp(22) / cellW())));
             if (i % every != 0) continue;
@@ -2167,7 +2263,7 @@ private:
         const bool some = frames_.on(S) && lifted_ < 0;
         if (some) {
             g.clip(inside(Box{L.strip.x - dp(3), L.strip.y - dp(2), L.strip.w + dp(6), L.strip.h + dp(4)}, L.names.inset(-dp(2))));
-            frames_.draw(g, S, framesView(S, L), [&](int64_t id, const Box& b) { if (id < 0) return; const thumbs::Thumb& t = thumb(S, id); if (!t.empty) g.thumbnail(t.px, t.w, t.h, b, dp(8)); });
+            frames_.draw(g, S, framesView(S, L), [&](int64_t id, const Box& b) { if (id < 0) return; const thumbs::Thumb& t = thumb(S, id); if (!t.empty) g.thumbnail(t.px, t.w, t.h, b, dp(theme::kCel)); });
         }
         const Box h = zone(L, Btn::Hold);
         if (h.w > 0) {
@@ -2325,17 +2421,15 @@ private:
     static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kLean = 6, kPickedCount = 7;
     void drawPicked(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.picked.w <= 0.f) return;
-        card(g, L.picked, dp(12));
+        card(g, L.picked, dp(theme::kPanel));
         for (const Zone& z : L.zones) {
             if (z.hit.b != Btn::Picked) continue;
             const Box& b = z.box;
-            g.rrect(b, dp(8), theme::kTint);
-            g.border(b, dp(8), dp(1), theme::kOutline);
-            if (down_ == z.hit && !dragging_) g.rrect(b, dp(8), 0x28FFFFFFu);
             const bool on = z.hit.frame == (S.lassoRect ? kRect : kFree) || (z.hit.frame == kLean && S.lassoLean);
-            if (on) g.border(b, dp(8), dp(2), theme::kAccent);
+            g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
+            if (down_ == z.hit && !dragging_) g.rrect(b, dp(theme::kKey), 0x28FFFFFFu);
             static constexpr Sign kSigns[kPickedCount] = {Sign::Lasso, Sign::Rect, Sign::Copy, Sign::Paste, Sign::All, Sign::None_, Sign::Lean};
-            sign(g, kSigns[z.hit.frame], b, dp(16), theme::kInk);
+            sign(g, kSigns[z.hit.frame], b, dp(16), on ? theme::kDark : theme::kInk);
         }
     }
 
@@ -2372,24 +2466,24 @@ private:
             px = x; py = y;
         }
         const uint32_t back = (theme::kBar & 0xFFFFFFu) | static_cast<uint32_t>(b.look.opacity * 255 / 100) << 24;
-        for (const Box& c : {b.bar(), b.panel()}) { g.rrect(c, dp(14) * k, back); g.border(c, dp(14) * k, std::max(1.f, dp(1) * k), 0xFF90949Cu, theme::kOutline); }
+        for (const Box& c : {b.bar(), b.panel()}) { g.rrect(c, dp(theme::kPanel) * k, back); }
         const Box B = b.bar();
         for (int row = 0; row < 2; ++row) {
             const float y = B.y + (dp(4) + static_cast<float>(row) * dp(33)) * k, right = B.x + B.w - dp(70) * k;
             const Box n{B.x + dp(37) * k, y, dp(92) * k, dp(30) * k};
-            g.rrect(n, dp(8) * k, row ? theme::kTint : theme::kTintOn);
+            g.rrect(n, dp(theme::kKey) * k, row ? theme::kTint : theme::kTintOn);
             g.text(font_, row ? "Camada 1" : "Camada 2", n.x + dp(8) * k, n.y + n.h * 0.5f + dp(4) * k, dp(11) * k, theme::kWhite);
-            for (float x = B.x + dp(133.5f) * k; x + dp(38) * k <= right; x += dp(41) * k) g.rrect(Box{x, y, dp(38) * k, dp(30) * k}, dp(8) * k, theme::kTint);
+            for (float x = B.x + dp(133.5f) * k; x + dp(38) * k <= right; x += dp(41) * k) g.rrect(Box{x, y, dp(38) * k, dp(30) * k}, dp(theme::kKey) * k, theme::kTint);
         }
         const int to = b.target();
-        if (to >= 0) { const Box t = b.homes()[static_cast<size_t>(to)]; g.rrect(t.inset(-dp(2) * k), dp(9) * k, theme::kBlue); }
+        if (to >= 0) { const Box t = b.homes()[static_cast<size_t>(to)]; g.rrect(t.inset(-dp(2) * k), dp(theme::kKey) * k, theme::kBlue); }
         const auto button = [&](int i) { return kMovable[static_cast<size_t>(b.look.places[static_cast<size_t>(i)])]; };
         for (int i = 0; i < organize::kSlots; ++i) if (!b.carried(i)) glyph(g, S, button(i), b.shown(i), k, false);
         for (int i = 0; i < organize::kSlots; ++i) {
             if (!b.carried(i)) continue;
             Box c = b.shown(i);
             c = Box{c.x + c.w * 0.5f - dp(18) * k, c.y - dp(3) * k, dp(36) * k, dp(36) * k};  // na mão fica um pouco maior
-            g.rrect(c, dp(9) * k, theme::kBar);
+            g.rrect(c, dp(theme::kKey) * k, theme::kBar);
             glyph(g, S, button(i), c, k * 1.2f, false);
             g.border(c, dp(9) * k, dp(1.5f), theme::kBlue);
         }
@@ -2404,14 +2498,13 @@ private:
         }
 
         const Box c = lookColumn(M);
-        const auto press = [&](const Box& z, Sign t, bool strong, Hit h) {
-            g.rrect(z, dp(9), strong ? theme::kBlue : theme::kTint);
-            if (!strong) g.border(z, dp(9), dp(1), theme::kOutline);
-            if (down_ == h && !dragging_) g.rrect(z, dp(9), 0x28FFFFFFu);
-            sign(g, t, z, dp(18), theme::kWhite);
+        const auto press = [&](const Box& z, Sign t, uint32_t fill, Hit h) {
+            g.rrect(z, dp(theme::kKey), fill);
+            if (down_ == h && !dragging_) g.rrect(z, dp(theme::kKey), 0x28FFFFFFu);
+            sign(g, t, z, dp(18), fill == theme::kAccent ? theme::kDark : theme::kWhite);
         };
         static constexpr Sign names[4] = {Sign::BarTop, Sign::BarBottom, Sign::ToolsLeft, Sign::ToolsRight};
-        for (int i = 0; i < 4; ++i) press(lookChoice(M, i), names[i], i < 2 ? b.look.bottom == (i == 1) : b.look.right == (i == 3), Hit{Btn::Choice, -1, i});
+        for (int i = 0; i < 4; ++i) press(lookChoice(M, i), names[i], (i < 2 ? b.look.bottom == (i == 1) : b.look.right == (i == 3)) ? theme::kAccent : theme::kTint, Hit{Btn::Choice, -1, i});
         sign(g, Sign::Opacity, Box{c.x + dp(4), c.y + dp(96), dp(15), dp(15)}, dp(14), theme::kInk);
         g.text(font_, std::to_string(100 - b.look.opacity) + "%", c.x + dp(25), c.y + dp(108), dp(12), theme::kInk);
         const Box z = lookSlider(M);
@@ -2419,9 +2512,9 @@ private:
         g.line(x0, y, x1, y, dp(3), theme::kOutline);
         g.line(x0, y, at, y, dp(3), theme::kBlue);
         g.circle(at, y, dp(8), theme::kWhite);
-        press(lookButton(M, 0), Sign::Reset, false, Hit{Btn::LookReset});
-        press(lookButton(M, 1), Sign::Close, false, Hit{Btn::LookCancel});
-        press(lookButton(M, 2), Sign::Check, true, Hit{Btn::LookDone});
+        press(lookButton(M, 0), Sign::Reset, theme::kTint, Hit{Btn::LookReset});
+        press(lookButton(M, 1), Sign::Close, theme::kTint, Hit{Btn::LookCancel});
+        press(lookButton(M, 2), Sign::Check, theme::kBlue, Hit{Btn::LookDone});
     }
 
     /** As ações dos frames: cada uma é um botão solto, com o desenho e o nome por baixo. */
@@ -2432,8 +2525,8 @@ private:
             const bool off = (z.hit.frame == frames::PasteLeft || z.hit.frame == frames::PasteRight) && !S.hasFrames();
             const uint32_t tint = off ? theme::kDim : theme::kInk;
             const char* const n = itemName(S, z.hit.frame);
-            card(g, b, dp(9));
-            if (down_ == z.hit && !dragging_) g.rrect(b, dp(9), theme::kTintOn);
+            card(g, b, dp(theme::kKey));
+            if (down_ == z.hit && !dragging_) g.rrect(b, dp(theme::kKey), theme::kTintOn);
             sign(g, itemSign(z.hit.frame), Box{b.x, b.y + dp(4), b.w, dp(22)}, dp(20), tint);
             g.text(font_, n, b.x + (b.w - font_.width(n, dp(9.5f))) * 0.5f, b.y + dp(37), dp(9.5f), tint);
         }
@@ -2442,7 +2535,7 @@ private:
     void drawPopup(Painter& g, app::Session& S, const Layout& L) {
         const Box& M = L.popup;
         if (popup_ == Popup::FrameMenu) { drawFrameActs(g, S, L); return; }
-        card(g, M, dp(14));
+        card(g, M, dp(theme::kPanel));
         if (popup_ == Popup::Library) { drawLibrary(g, S, M); return; }
         if (popup_ == Popup::Organize) { drawOrganize(g, S, M); return; }
         if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
@@ -2456,6 +2549,7 @@ private:
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         const float ts = dp(13);
         if (popup_ == Popup::LayerProps) drawTime(g, S, M);
+        if (popup_ == Popup::Main) for (const int i : {3, 4}) { const float y = std::round(mainRow(M, i).y - dp(4.5f)); g.rrect(Box{M.x + dp(12), y, M.w - dp(24), dp(1)}, 0.f, theme::kTintOn); }
         for (const Zone& z : L.zones) {
             if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
                 if (z.hit.frame == 0) {  // interruptor
@@ -2464,8 +2558,8 @@ private:
                     g.circle(x + (S.onion ? dp(28) : dp(10)), cy, dp(8), theme::kInk);
                     g.text(font_, "Onion skin", x + dp(48), cy + ts * 0.36f, ts, theme::kInk);
                 } else {
-                    g.rrect(z.box, dp(8), theme::kAccent);
-                    sign(g, Sign::Check, z.box, dp(18), theme::kBar);
+                    g.rrect(z.box, dp(theme::kKey), theme::kBlue);
+                    sign(g, Sign::Check, z.box, dp(18), theme::kWhite);
                 }
             } else if (popup_ == Popup::Onion && z.hit.b == Btn::Slider) {
                 const int v = z.hit.layer == 0 ? S.onionBefore : S.onionAfter;
@@ -2484,7 +2578,7 @@ private:
                 const bool layers = popup_ == Popup::LayerMenu || popup_ == Popup::LayerProps;  // só nomes, por pedido do dono
                 const bool words = popup_ == Popup::Main, dead = popup_ == Popup::LayerProps && z.hit.frame == 4 && S.layerCount() < 2;
                 const uint32_t c = dead ? theme::kDim : theme::kInk;
-                if (down_ == z.hit && !dragging_) g.rrect(z.box, dp(9), theme::kTintOn);
+                if (down_ == z.hit && !dragging_) g.rrect(z.box, dp(theme::kKey), theme::kTintOn);
                 if (layers) { g.text(font_, itemName(S, z.hit.frame), z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, c); continue; }
                 const Box at = words ? Box{z.box.x + dp(4), z.box.y, dp(28), z.box.h} : z.box;
                 sign(g, itemSign(z.hit.frame), at, dp(words ? 16 : 18), c);
@@ -2503,7 +2597,10 @@ private:
                 char buf[48];
                 if (size) std::snprintf(buf, sizeof buf, "%.1f", static_cast<double>(v));
                 else std::snprintf(buf, sizeof buf, "%d%%", static_cast<int>(std::lround(v * 100.f)));
-                if (ofLayer) g.text(font_, (std::string("Opacidade ") + buf).c_str(), M.x + dp(12), z.box.y - dp(2), dp(12), theme::kInk);
+                if (ofLayer) {
+                    g.text(font_, "Opacidade", M.x + dp(12), z.box.y - dp(2), dp(theme::kNote), theme::kAccent);
+                    g.text(font_, buf, z.box.x + z.box.w - dp(6) - font_.width(buf, dp(theme::kNote)), z.box.y - dp(2), dp(theme::kNote), theme::kAccent);
+                }
                 else sign(g, size ? Sign::Size : Sign::Opacity, Box{M.x + dp(12), z.box.y - dp(16), dp(15), dp(15)}, dp(14), theme::kInk);
                 if (!ofLayer) g.text(font_, buf, M.x + dp(33), z.box.y - dp(4), dp(12), theme::kInk);
                 const float x0 = M.x + dp(20), x1 = M.x + (ofLayer ? dp(kProps) : M.w) - dp(20), cy = z.box.y + z.box.h * 0.5f;
@@ -2530,7 +2627,10 @@ private:
     bool carried_ = false;         // já andou o bastante para mudar de lugar
     std::map<int64_t, float> glide_;  // linha de cada camada enquanto se arruma
     int64_t tickT_ = 0, moveT_ = 0;
-    ColorTab colorTab_ = ColorTab::Wheel;
+    ColorTab colorTab_ = ColorTab::Harmony;
+    float holdX_ = 0.f, holdY_ = 0.f;  // do dedo ao centro da bola que agarrou
+    int discN_ = 0, discV_ = -1;
+    std::vector<uint32_t> disc_, lit_;
     colors::Hsv hsv_;              // a cor da roda (um cinzento não guarda a matiz na cor)
     bool picking_ = false, onRing_ = false;
     uint32_t before_ = 0xFF111111u, pickFrom_ = 0xFF111111u;  // a cor ao abrir o painel; a do início do toque

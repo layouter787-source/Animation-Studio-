@@ -41,7 +41,7 @@ struct Field {
     }
     void draw(ui::Painter& g, const font::Font& f, const ui::Box& b, float density, const char* hint) const {
         g.rrect(b, 9.f * density, ui::theme::kDark);
-        g.border(b, 9.f * density, density, ui::theme::kAccent);
+        g.border(b, ui::theme::kKey * density, density, ui::theme::kAccent);
         drawText(g, f, b, b.x + 12.f * density, 14.f * density, density, hint, true);
         if (!text.empty()) g.icon(ui::path::kClose, clearBox(b, density), 16.f * density, ui::theme::kInk);
     }

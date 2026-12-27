@@ -35,7 +35,7 @@ public:
         const float mine = std::min(w - dp(12), dp(244)), tall = help ? dp(142) : std::min(h - dp(12), dp(184));
         return Box{std::round(x + (w - mine) * 0.5f), std::round(y + (h - tall) * 0.5f), mine, tall};
     }
-    Box filesBox(const Box& M) const { return Box{M.x + (M.w - dp(140)) * 0.5f, M.y + M.h - dp(38), dp(140), dp(30)}; }
+    Box filesBox(const Box& M) const { return Box{M.x + dp(8), M.y + M.h - dp(38), M.w - dp(16), dp(30)}; }
 
     /** Abre a galeria; [image]: só se quer uma imagem. Close: está aberta a do telemóvel. Show: é preciso o painel. */
     Step open(media::Source* from, bool image = false) {
@@ -109,19 +109,19 @@ public:
     void draw(media::Source* from, Painter& g, const Box& M) const {
         g.text(font_, "Galeria", M.x + dp(14), M.y + dp(27), dp(14), theme::kInk);
         if (!from || !from->allowed()) {
-            middle(g, "Para importar, a app precisa de ver", Box{M.x, M.y + M.h * 0.30f, M.w, dp(22)}, dp(13.5f), theme::kInk);
-            middle(g, "todas as imagens e vídeos do telemóvel.", Box{M.x, M.y + M.h * 0.30f + dp(22), M.w, dp(22)}, dp(13.5f), theme::kInk);
-            g.rrect(askBox(M), dp(10), theme::kBlue);
+            middle(g, "Para importar, a app precisa de ver", Box{M.x, M.y + M.h * 0.30f, M.w, dp(22)}, dp(theme::kText), theme::kInk);
+            middle(g, "todas as imagens e vídeos do telemóvel.", Box{M.x, M.y + M.h * 0.30f + dp(22), M.w, dp(22)}, dp(theme::kText), theme::kInk);
+            g.rrect(askBox(M), dp(theme::kKey), theme::kBlue);
             middle(g, "Autorizar", askBox(M), dp(14), theme::kWhite);
             return;
         }
         const media::List all = from->list();
         const Box a = area(M);
-        if (!all || all->empty()) { middle(g, all ? "Não há imagens nem vídeos" : "A procurar", a, dp(13.5f), theme::kInk); return; }
+        if (!all || all->empty()) { middle(g, all ? "Não há imagens nem vídeos" : "A procurar", a, dp(theme::kText), theme::kInk); return; }
         if (!chosen.empty()) {
             const Box b = doneBox(M);
-            g.rrect(b, dp(10), theme::kBlue);
-            middle(g, chosen.size() == 1 ? "Importar" : "Importar " + std::to_string(chosen.size()), b, dp(13.5f), theme::kWhite);
+            g.rrect(b, dp(theme::kKey), theme::kBlue);
+            middle(g, chosen.size() == 1 ? "Importar" : "Importar " + std::to_string(chosen.size()), b, dp(theme::kText), theme::kWhite);
         }
         g.clip(a);
         for (int i = 0; i < static_cast<int>(all->size()); ++i) {
@@ -130,7 +130,7 @@ public:
             if (seen(b, a).h <= 0) continue;
             const int64_t id = (*all)[static_cast<size_t>(i)].id;
             const std::shared_ptr<const media::Thumb> t = from->thumb(id);
-            if (t && t->w > 0) g.cover(t->rgba, t->w, t->h, b, dp(6)); else g.rrect(b, dp(6), theme::kCell);
+            if (t && t->w > 0) g.cover(t->rgba, t->w, t->h, b, dp(theme::kCel)); else g.rrect(b, dp(theme::kCel), theme::kCell);
             if (const int64_t ms = (*all)[static_cast<size_t>(i)].ms; ms >= 0) {  // um vídeo diz quanto dura
                 const int64_t s = (ms + 500) / 1000;
                 const std::string time = std::to_string(s / 60) + (s % 60 < 10 ? ":0" : ":") + std::to_string(s % 60);
@@ -142,7 +142,7 @@ public:
             }
             const auto at = place(id);
             if (at == chosen.end()) continue;
-            g.border(b, dp(6), dp(3), theme::kBlue);
+            g.border(b, dp(theme::kCel), dp(3), theme::kBlue);
             const std::string n = std::to_string(at - chosen.begin() + 1);  // a ordem em que entram
             const Box dot{b.x + b.w - dp(8) - std::max(dp(20), font_.width(n, dp(11)) + dp(10)) + dp(4), b.y + dp(4), std::max(dp(20), font_.width(n, dp(11)) + dp(10)), dp(20)};
             g.rrect(dot, dp(10), theme::kBlue);
@@ -151,9 +151,9 @@ public:
         g.unclip();
     }
     void drawHelp(Painter& g, const Box& M) const {
-        const char* const lines[] = {"Uma sequência importa-se num ZIP.", "Escolhe o ZIP nos ficheiros,", "toca em Partilhar ou Abrir com", "e depois em Animation Studio."};
-        for (int i = 0; i < 4; ++i) middle(g, lines[i], Box{M.x, M.y + dp(10) + static_cast<float>(i) * dp(19), M.w, dp(19)}, dp(12.5f), theme::kInk);
-        g.rrect(filesBox(M), dp(10), theme::kBlue);
+        const char* const lines[] = {"Junta as imagens num ZIP.", "Escolhe-o nos ficheiros,", "toca em Partilhar ou Abrir com", "e depois em Animation Studio."};
+        for (int i = 0; i < 4; ++i) g.text(font_, lines[i], M.x + dp(14), M.y + dp(24) + static_cast<float>(i) * dp(19), dp(theme::kText), theme::kInk);
+        g.rrect(filesBox(M), dp(theme::kKey), theme::kBlue);
         middle(g, "Abrir os ficheiros", filesBox(M), dp(13), theme::kWhite);
     }
 

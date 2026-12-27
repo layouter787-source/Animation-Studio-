@@ -28,10 +28,10 @@ namespace theme = ui::theme;
 struct Format { const char* name; const char* ratio; int w, h; };
 /** Os formatos mais usados; o último fica com as medidas que se escreverem. */
 constexpr Format kFormats[] = {
-    {"YouTube", "16:9 · deitado", 1920, 1080},
-    {"TikTok, Reels, Shorts", "9:16 · ao alto", 1080, 1920},
-    {"Quadrado", "1:1 · Instagram", 1080, 1080},
-    {"Retrato", "4:5 · Instagram", 1080, 1350},
+    {"YouTube", "16:9", 1920, 1080},
+    {"TikTok, Reels, Shorts", "9:16", 1080, 1920},
+    {"Quadrado", "1:1", 1080, 1080},
+    {"Retrato", "4:5", 1080, 1350},
     {"À medida", "largura e altura", 0, 0},
 };
 constexpr int kFormatCount = 5, kCustom = 4;
@@ -232,8 +232,7 @@ public:
         if (!toast_.empty()) {
             const float ts = dp(12), tw = font_.width(toast_, ts) + dp(28);
             const Box b{(w_ - tw) * 0.5f, h_ - dp(46), tw, dp(32)};
-            g.rrect(b, dp(16), 0xF01B1E24u);
-            g.border(b, dp(16), dp(1), theme::kOutline);
+            g.rrect(b, dp(theme::kPanel), theme::kBar);
             middle(g, toast_, b, ts, theme::kInk);
         }
     }
@@ -245,7 +244,7 @@ public:
     }
 
 private:
-    static constexpr uint32_t kBack = 0xFF25282Du, kPaper = 0xFF31353Bu, kSoft = 0xFFA9ADB4u, kGo = 0xFF3E63DDu, kRed = 0xFFD9534Fu;
+    static constexpr uint32_t kBack = 0xFF25282Du, kPaper = 0xFF31353Bu, kSoft = 0xFFA9ADB4u, kGo = theme::kBlue, kRed = 0xFFD9534Fu;
     static constexpr const char* kBinIcon = "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
     static constexpr const char* kBackIcon = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
 
@@ -288,13 +287,16 @@ private:
     }
     Box menuBox() const {
         const Box c = onFolder_ ? folderBox(chosen_) : cardBox(chosen_);
-        const float w = dp(176), h = dp(8) + static_cast<float>(items().size()) * dp(38);
+        const float w = dp(176), h = dp(8 + 9) + static_cast<float>(items().size()) * dp(36);
         const float x = std::max(dp(8), std::min(c.x + c.w - w, w_ - w - dp(8)));
         float y = c.y + coverH() - h + dp(10);
         y = std::max(topBar().h, std::min(y, h_ - h - dp(8)));
         return Box{x, y, w, h};
     }
-    Box itemBox(int i) const { const Box m = menuBox(); return Box{m.x + dp(4), m.y + dp(4) + static_cast<float>(i) * dp(38), m.w - dp(8), dp(38)}; }
+    Box itemBox(int i) const {
+        const Box m = menuBox();
+        return Box{m.x + dp(4), m.y + dp(4) + static_cast<float>(i) * dp(36) + (i + 1 == static_cast<int>(items().size()) ? dp(9) : 0.f), m.w - dp(8), dp(36)};
+    }
 
     Box albumBox() const { return album_.sheet(0, 0, static_cast<float>(w_), static_cast<float>(h_), sheet_ == Sheet::Zip); }
     Box fromBox() const { return Box{std::round((w_ - dp(216)) * 0.5f), std::round((h_ - dp(84)) * 0.5f), dp(216), dp(84)}; }
@@ -313,7 +315,7 @@ private:
     }
     float placeScroll(float v) const { return std::max(0.f, std::min(v, dp(8) + static_cast<float>(places().size()) * dp(38) - moveBox().h)); }
     Box placeBox(int i) const { const Box m = moveBox(); return Box{m.x + dp(4), m.y + dp(4) + static_cast<float>(i) * dp(38) - placeScroll(placeAt_), m.w - dp(8), dp(38)}; }
-    Box askBox() const { return Box{(w_ - dp(340)) * 0.5f, (h_ - dp(150)) * 0.5f, dp(340), dp(150)}; }
+    Box askBox() const { return Box{(w_ - dp(340)) * 0.5f, (h_ - dp(126)) * 0.5f, dp(340), dp(126)}; }
     Box noBox() const { const Box a = askBox(); return Box{a.x + dp(14), a.y + a.h - dp(50), (a.w - dp(38)) * 0.5f, dp(36)}; }
     Box yesBox() const { const Box n = noBox(); return Box{n.x + n.w + dp(10), n.y, n.w, n.h}; }
 
@@ -622,7 +624,7 @@ private:
         for (int y = 1; y < h; ++y) std::memcpy(dst + static_cast<size_t>(y) * stride, dst, static_cast<size_t>(w) * 4);
     }
     void shade(Painter& g) const { g.rrect(Box{0, 0, static_cast<float>(w_), static_cast<float>(h_)}, 0, 0x90101216u); }
-    void panel(Painter& g, const Box& b) const { g.rrect(b, dp(14), theme::kBar); g.border(b, dp(14), dp(1), theme::kOutline); }
+    void panel(Painter& g, const Box& b) const { g.rrect(b, dp(theme::kPanel), theme::kBar); }
     void middle(Painter& g, const std::string& s, const Box& b, float size, uint32_t argb) const {
         g.text(font_, s, b.x + (b.w - font_.width(s, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, argb);
     }
@@ -636,8 +638,7 @@ private:
     }
     bool pressed(Btn b, int i = -1) const { return ptr_ >= 0 && !dragging_ && down_ == Hit{b, i}; }
     void button(Painter& g, const Box& b, const std::string& text, Btn k, uint32_t color, const char* icon = nullptr) const {
-        g.rrect(b, dp(10), pressed(k) ? theme::kAccent : color);
-        if (color == theme::kCell) g.border(b, dp(10), dp(1), theme::kOutline);
+        g.rrect(b, dp(theme::kKey), pressed(k) ? theme::kAccent : color);
         const uint32_t ink = pressed(k) ? theme::kDark : theme::kWhite;
         const float ts = dp(13), wide = font_.width(text, ts) + (icon ? dp(22) : 0.f), x = b.x + (b.w - wide) * 0.5f;
         if (icon) g.icon(icon, Box{x - dp(2), b.y, dp(18), b.h}, dp(17), ink);
@@ -651,9 +652,8 @@ private:
         const bool bin = page_ == Page::Bin;
         const int left = bin ? std::max(0, shelf::kTrashDays - static_cast<int>((now_ - c.deleted) / 86400)) : 0;
         const std::string when = bin ? "apaga-se em " + std::to_string(left) + (left == 1 ? " dia" : " dias") : shelf::ago(c.touched, now_);
-        const std::string note = std::to_string(c.w) + "×" + std::to_string(c.h) + " · " + when;
-        const std::string length = std::to_string(c.frames) + (c.frames == 1 ? " frame" : " frames");
-        const std::string key = c.name + "|" + note + "|" + length;
+        const std::string note = std::to_string(c.frames) + (c.frames == 1 ? " frame, " : " frames, ") + when;
+        const std::string key = c.name + "|" + note;
         Painted& p = cards_[c.id];
         p.used = ++turn_;
         const int w = static_cast<int>(cardW()), h = static_cast<int>(cardH());
@@ -663,17 +663,9 @@ private:
         fill(p.rgba.data(), w * 4, w, h, kBack);
         Painter g(p.rgba.data(), w * 4, w, h, &cardMasks_);
         const Box all{0, 0, static_cast<float>(w), static_cast<float>(h)}, top{0, 0, all.w, coverH()};
-        g.rrect(all, dp(12), theme::kBar);
-        g.clip(top);
-        g.rrect(Box{0, 0, all.w, coverH() + dp(20)}, dp(12), kPaper);
+        g.rrect(top, dp(theme::kKey), kPaper);  // só a capa tem caixa: o nome assenta na página
         picture(g, c, bin, top, dp(6));
-        g.unclip();
-        // quanto dura, ao canto, como nos vídeos
-        const float cs = dp(9.5f), cw = font_.width(length, cs) + dp(12);
-        const Box tag{all.w - cw - dp(9), coverH() - dp(25), cw, dp(16)};
-        g.rrect(tag, dp(8), 0xD01B1E24u);
-        g.text(font_, length, tag.x + dp(6), tag.y + dp(8) + cs * 0.36f, cs, theme::kInk);
-        label(g, all, c.name, note, dp(12));
+        label(g, all, c.name, note, dp(3));
         trim();
         return p;
     }
@@ -692,27 +684,26 @@ private:
         fill(p.rgba.data(), w * 4, w, h, kBack);
         Painter g(p.rgba.data(), w * 4, w, h, &cardMasks_);
         const Box all{0, 0, static_cast<float>(w), static_cast<float>(h)};
-        g.rrect(all, dp(12), theme::kBar);
+        g.rrect(Box{0, 0, all.w, coverH()}, dp(theme::kKey), theme::kBar);
         if (f.first.empty()) g.icon(ui::path::kFolder, Box{0, 0, all.w, coverH() + dp(6)}, dp(46), theme::kOutline);
         const float gap = dp(6), cw = std::floor((all.w - 3 * gap) * 0.5f), ch = std::floor((coverH() - 2 * gap) * 0.5f);
         for (size_t k = 0; k < f.first.size(); ++k) {
             const Box b{gap + static_cast<float>(k % 2) * (cw + gap), gap + static_cast<float>(k / 2) * (ch + gap), cw, ch};
-            g.rrect(b, dp(6), kPaper);
+            g.rrect(b, dp(theme::kCel), kPaper);
             g.clip(b);
             picture(g, f.first[k], false, b, dp(3));
             g.unclip();
         }
-        g.icon(ui::path::kFolder, Box{dp(10), coverH() + dp(3), dp(20), dp(24)}, dp(17), theme::kBlue);
-        label(g, all, f.is.name, note, dp(34));
+        g.icon(ui::path::kFolder, Box{dp(1), coverH() + dp(3), dp(20), dp(24)}, dp(17), theme::kBlue);
+        label(g, all, f.is.name, note, dp(25));
         trim();
         return p;
     }
     /** O nome, a linha de baixo e os três pontos de um cartão. */
     void label(Painter& g, const Box& all, const std::string& name, const std::string& note, float x) const {
         g.text(font_, fitted(name, dp(13), all.w - x - dp(34)), x, coverH() + dp(20), dp(13), theme::kWhite);
-        g.text(font_, fitted(note, dp(10.5f), all.w - dp(12 + 34)), dp(12), coverH() + dp(36), dp(10.5f), kSoft);
+        g.text(font_, fitted(note, dp(theme::kNote), all.w - dp(3 + 30)), dp(3), coverH() + dp(37), dp(theme::kNote), kSoft);
         g.icon(ui::path::kMore, moreBox(all), dp(18), theme::kInk);
-        g.border(all, dp(12), dp(1), theme::kOutline);
     }
     /** Não guarda cartões sem fim. */
     void trim() {
@@ -733,9 +724,9 @@ private:
             const int sw = static_cast<int>(sheet.w), sh = static_cast<int>(sheet.h);
             std::vector<uint8_t> small(static_cast<size_t>(sw) * sh * 4);
             dthumb::downscale(pic.rgba.data(), pic.w, pic.h, small.data(), sw, sh);
-            g.image(small, sw, sh, sheet, dp(4));
+            g.image(small, sw, sh, sheet, dp(theme::kCel));
         } else {
-            g.rrect(sheet, dp(4), theme::kWhite);
+            g.rrect(sheet, dp(theme::kCel), theme::kWhite);
         }
     }
 
@@ -751,12 +742,12 @@ private:
     }
     void ring(Painter& g, const Box& b, int from) const {
         g.clip(Box{0, static_cast<float>(from), static_cast<float>(w_), static_cast<float>(h_ - from)});
-        g.border(b, dp(12), dp(2), theme::kBlue);
+        g.border(Box{b.x, b.y, b.w, coverH()}, dp(theme::kKey), dp(2), theme::kAccent);  // só a capa
         g.unclip();
     }
     void shadeCard(Painter& g, const Box& b, int from) const {
         g.clip(Box{0, static_cast<float>(from), static_cast<float>(w_), static_cast<float>(h_ - from)});
-        g.rrect(b, dp(12), 0xB025282Du);
+        g.rrect(b, dp(theme::kKey), 0xB025282Du);
         g.unclip();
     }
     /** O projeto que vai na mão, e o que acontece se se largar aqui. */
@@ -769,7 +760,7 @@ private:
             g.text(font_, "Larga aqui para tirar da pasta", dp(56), t.h * 0.5f + dp(5), dp(14), theme::kWhite);
         }
         paste(card(chosen_), b, dst, stride, 0);
-        g.border(b, dp(12), dp(2), theme::kBlue);
+        g.border(b, dp(theme::kKey), dp(2), theme::kAccent);
         if (over.b != Btn::Card && over.b != Btn::Folder) return;
         const std::string say = over.b == Btn::Card ? "Juntar os dois numa pasta" : "Pôr em “" + folders_[static_cast<size_t>(over.i)].is.name + "”";
         const float ts = dp(12), tw = font_.width(say, ts) + dp(28);
@@ -809,8 +800,7 @@ private:
             if (open) g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
             else {
                 const Box b = folderButton();
-                g.rrect(b, dp(10), pressed(Btn::NewFolder) ? theme::kAccent : theme::kCell);
-                g.border(b, dp(10), dp(1), theme::kOutline);
+                g.rrect(b, dp(theme::kKey), pressed(Btn::NewFolder) ? theme::kAccent : theme::kCell);
                 const uint32_t ink = pressed(Btn::NewFolder) ? theme::kDark : theme::kWhite;
                 g.icon(ui::path::kNewFolder, b, dp(21), ink);
             }
@@ -831,8 +821,8 @@ private:
 
     void title(Painter& g, const char* s, float x, float y) const { g.text(font_, s, x, y, dp(11), kSoft); }
     void value(Painter& g, const Box& b, const std::string& s, Btn k) const {
-        g.rrect(b, dp(9), theme::kDark);
-        g.border(b, dp(9), dp(1), pressed(k) ? theme::kAccent : theme::kOutline);
+        g.rrect(b, dp(theme::kKey), theme::kDark);
+        if (pressed(k)) g.border(b, dp(9), dp(1), theme::kAccent);
         g.text(font_, fitted(s, dp(14), b.w - dp(24)), b.x + dp(12), b.y + b.h * 0.5f + dp(14) * 0.36f, dp(14), theme::kWhite);
     }
     void drawNew(Painter& g) const {
@@ -843,8 +833,8 @@ private:
             const Box b = formatBox(i);
             const bool on = i == format_;
             const Format& f = kFormats[i];
-            g.rrect(b, dp(12), on ? theme::kActive : theme::kBar);
-            g.border(b, dp(12), on ? dp(2) : dp(1), on ? theme::kBlue : theme::kOutline);
+            g.rrect(b, dp(theme::kKey), on ? theme::kActive : theme::kBar);
+            if (on) g.border(b, dp(theme::kKey), dp(2), theme::kAccent);
             // a folha desenhada à escala
             const int fw = f.w ? f.w : customW_, fh = f.h ? f.h : customH_;
             const float room = b.h - dp(60), k = std::min((b.w - dp(40)) / static_cast<float>(fw), room / static_cast<float>(fh));
@@ -869,9 +859,8 @@ private:
         for (int i = 0; i < kRateCount; ++i) {
             const Box b = rateBox(i);
             const bool on = kRates[i] == rate_;
-            g.rrect(b, dp(9), on ? theme::kActive : theme::kBar);
-            g.border(b, dp(9), on ? dp(2) : dp(1), on ? theme::kBlue : theme::kOutline);
-            middle(g, std::to_string(kRates[i]), b, dp(14), theme::kWhite);
+            g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kBar);
+            middle(g, std::to_string(kRates[i]), b, dp(14), on ? theme::kDark : theme::kWhite);
         }
     }
 
@@ -882,8 +871,9 @@ private:
             const std::vector<const char*> v = items();
             for (int i = 0; i < static_cast<int>(v.size()); ++i) {
                 const Box b = itemBox(i);
-                if (pressed(Btn::Item, i)) g.rrect(b, dp(9), theme::kCell);
+                if (pressed(Btn::Item, i)) g.rrect(b, dp(theme::kKey), theme::kCell);
                 const bool danger = i + 1 == static_cast<int>(v.size());
+                if (danger) g.rrect(Box{b.x + dp(8), std::round(b.y - dp(5)), b.w - dp(16), dp(1)}, 0.f, theme::kTintOn);
                 g.text(font_, v[static_cast<size_t>(i)], b.x + dp(12), b.y + b.h * 0.5f + dp(13) * 0.36f, dp(13), danger ? 0xFFFF8A85u : theme::kWhite);
             }
             return;
@@ -896,7 +886,7 @@ private:
             const std::vector<Place> v = places();
             for (int i = 0; i < static_cast<int>(v.size()); ++i) {
                 const Box b = placeBox(i);
-                if (pressed(Btn::Place, i)) g.rrect(b, dp(9), theme::kCell);
+                if (pressed(Btn::Place, i)) g.rrect(b, dp(theme::kKey), theme::kCell);
                 g.icon(v[static_cast<size_t>(i)].icon, Box{b.x + dp(8), b.y, dp(22), b.h}, dp(18), v[static_cast<size_t>(i)].icon == ui::path::kFolder ? theme::kBlue : theme::kInk);
                 g.text(font_, fitted(v[static_cast<size_t>(i)].name, dp(13), b.w - dp(50)), b.x + dp(38), b.y + b.h * 0.5f + dp(13) * 0.36f, dp(13), theme::kWhite);
             }
@@ -907,7 +897,7 @@ private:
             panel(g, fromBox());
             for (int i = 0; i < 2; ++i) {
                 const Box b = fromItem(i);
-                if (pressed(Btn::From, i)) g.rrect(b, dp(9), theme::kCell);
+                if (pressed(Btn::From, i)) g.rrect(b, dp(theme::kKey), theme::kCell);
                 g.text(font_, i ? "Sequência de imagens (ZIP)" : "Imagens ou vídeo", b.x + dp(12), b.y + b.h * 0.5f + dp(13) * 0.36f, dp(13), theme::kWhite);
             }
             return;
@@ -930,8 +920,8 @@ private:
         const Box a = askBox();
         panel(g, a);
         const bool forever = sheet_ == Sheet::Destroy, folder = sheet_ == Sheet::Break;
-        middle(g, fitted(folder ? "Apagar a pasta “" + group().name + "”?" : forever ? "Apagar para sempre?" : "Apagar “" + chosen().name + "”?", dp(15), a.w - dp(24)), Box{a.x, a.y + dp(16), a.w, dp(24)}, dp(15), theme::kWhite);
-        middle(g, folder ? "Os projetos não se apagam: ficam fora da pasta." : forever ? "Depois disto já não há maneira de o recuperar." : "Fica 30 dias nos apagados, se mudares de ideias.", Box{a.x, a.y + dp(48), a.w, dp(24)}, dp(11.5f), kSoft);
+        g.text(font_, fitted(folder ? "Apagar a pasta “" + group().name + "”?" : forever ? "Apagar para sempre?" : "Apagar “" + chosen().name + "”?", dp(15), a.w - dp(28)), a.x + dp(14), a.y + dp(32), dp(15), theme::kWhite);
+        g.text(font_, folder ? "Os projetos não se apagam: ficam fora da pasta." : forever ? "Depois disto já não há maneira de o recuperar." : "Fica 30 dias nos apagados, se mudares de ideias.", a.x + dp(14), a.y + dp(56), dp(theme::kNote), kSoft);
         button(g, noBox(), "Cancelar", Btn::No, theme::kCell);
         button(g, yesBox(), "Apagar", Btn::Yes, kRed);
     }

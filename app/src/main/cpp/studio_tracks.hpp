@@ -111,12 +111,12 @@ public:
             const Box name{v.names.x, y, v.names.w, dp(kLine)};
             const bool on = std::any_of(one.clips.begin(), one.clips.end(), [&](const pdoc::Clip& c) { return c.id == chosen; });
             g.clip(v.names);
-            g.rrect(name, dp(7), on ? theme::kTintOn : theme::kTint);
-            g.border(name, dp(7), dp(1), on ? theme::kAccent : theme::kOutline);
+            g.rrect(name, dp(theme::kKey), on ? theme::kTintOn : theme::kTint);
+            if (on) g.border(name, dp(theme::kKey), dp(1.5f), theme::kAccent);
             g.text(font_, shorten(one.name, ts, name.w - dp(38)), name.x + dp(8), y + name.h * 0.5f + ts * 0.36f, ts, one.muted ? 0xFF8B9098u : theme::kWhite);
             sign(g, one.muted ? Sign::Muted : Sign::Speaker, Box{name.x + name.w - dp(26), y, dp(24), name.h}, dp(15), one.muted ? 0xFF8B9098u : theme::kInk);
             g.clip(Box{v.strip.x, v.names.y, v.strip.w, v.names.h});
-            g.rrect(Box{v.strip.x, y, v.strip.w, dp(kLine)}, dp(7), theme::kTint);
+            g.rrect(Box{v.strip.x, y, v.strip.w, dp(kLine)}, dp(theme::kCel), theme::kTint);
             for (const pdoc::Clip& c : one.clips) wave(g, S, v, one, c, y);
         }
         const float px = std::round(v.strip.x - v.scroll + static_cast<float>(S.frame()) * v.cell);  // o frame em que se está
@@ -153,8 +153,8 @@ private:
         // só um pouco para lá do que se vê: um som de minutos não faz uma forma enorme
         const float x0 = std::max(v.x(c.start), v.strip.x - dp(20)), x1 = std::min(v.x(c.start + c.length), v.strip.x + v.strip.w + dp(20));
         const Box body{x0, y, std::max(dp(2), x1 - x0), dp(kLine)};
-        const float r = std::min(dp(7), body.w * 0.4f);
-        g.rrect(body, r, t.muted ? 0x40A9ADB4u : on ? 0xB06E96FFu : 0x706E96FFu);
+        const float r = std::min(dp(theme::kCel), body.w * 0.4f);
+        g.rrect(body, r, t.muted ? 0x40A9ADB4u : on ? 0xC05279F0u : 0x805279F0u);
         if (const auto pcm = S.sound().pcm(c.blob); pcm && pcm->ready() > 0) {
             const float step = dp(2), first = v.x(c.start), mid = y + dp(kLine) * 0.5f, tall = dp(kLine) * 0.5f - dp(2.5f);
             const double per = static_cast<double>(sound::kRate) / S.fps() / v.cell;

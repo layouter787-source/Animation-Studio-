@@ -26,8 +26,12 @@ struct Box {
 /** Cores (0xAARRGGBB) do tema cinzento. */
 namespace theme {
 constexpr uint32_t kBar = 0xFF3C4149u, kCell = 0xFF4F545Bu, kOutline = 0xFF666A71u, kActive = 0xFF585D64u, kAccent = 0xFFC8CCD4u,
-                   kInk = 0xFFF1F2F5u, kWhite = 0xFFFFFFFFu, kDim = 0x80A9ADB4u, kBlue = 0xFF6E96FFu, kDark = 0xFF1B1E24u,
-                   kTint = 0x19FFFFFFu, kTintOn = 0x25FFFFFFu;  // células sobre um painel que deixa ver um pouco o que está por baixo
+                   kInk = 0xFFF1F2F5u, kWhite = 0xFFFFFFFFu, kDim = 0x80A9ADB4u, kBlue = 0xFF5279F0u, kDark = 0xFF1B1E24u,
+                   kTint = 0x19FFFFFFu, kTintOn = 0x2CFFFFFFu;  // células sobre um painel que deixa ver um pouco o que está por baixo
+// Uma só regra em toda a app. Cantos (dp): um painel, uma tecla, um frame (quase reto, como uma folha de animação). Letras: título, texto, nota.
+// Sem contornos nas teclas nem nos painéis. O que está escolhido é claro (kAccent): a tecla enche-se, um objeto (frame, camada, pincel, formato) leva um
+// contorno. O azul é só da ação principal, do que se arrasta e do que está ligado.
+constexpr float kPanel = 10.f, kKey = 6.f, kCel = 2.5f, kTitle = 14.f, kText = 13.f, kNote = 11.f;
 }
 
 /** Ícones Material (Apache 2.0), numa grelha 24 x 24, preenchidos com a regra não-zero. */

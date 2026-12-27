@@ -114,7 +114,9 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 ## Cor
 
 - `studio_colors.hpp`: contas (matiz, saturação, brilho), paletas prontas, cores usadas há pouco e guardadas (`cores.txt`, com a cor atual).
-- Painel (`studio_ui.hpp`): tocar na amostra abre Roda, HSB, RGB e Paletas; arrastar a amostra para uma zona fechada pinta-a.
+- Painel (`studio_ui.hpp`): tocar na amostra abre, ao centro, Roda, Harmonia, HSB, RGB e Paletas; arrastar a amostra para uma zona fechada pinta-a.
+- Harmonia (pedido do dono, visto no FlipaClip; é a que abre primeiro): disco cheio de matiz e saturação, a cor oposta marcada numa bola pequena que se toca para
+  a escolher, e a faixa do brilho. Com uma cor quase preta o disco não apaga, e tocar nele acende a cor.
 - O dedo fica preso à parte onde começou (anel ou quadrado). O cinzento e o preto não esquecem a matiz (`hsv_`).
 - As usadas há pouco só mudam quando o painel fecha (`endPick`), para não encherem enquanto se arrasta.
 
@@ -203,6 +205,16 @@ a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanh
 - `studio_album.hpp`: escolher na galeria, dentro de um projeto e na lista deles. Na lista ("Importar") o que se escolhe vai sempre para
   um projeto novo: um vídeo, ou imagens uma por frame (`album::Picked`).
 - O painel é pequeno por pedido do dono; durante a importação só se vê o cartão do progresso e a folha não muda de frame.
+
+## Aspeto: uma só regra
+
+O dono não quer "cara de app feito por IA". As medidas estão em `studio_painter.hpp` (`theme`) e valem para todos os painéis e para a lista de projetos:
+- Cantos: `kPanel` (painel), `kKey` (tecla), `kCel` (frame, folha: quase reto). Teclas e painéis **sem contorno**: distinguem-se pelo tom.
+- Escolhido é sempre claro (`kAccent`): uma tecla enche-se, um objeto (frame, camada, pincel, formato, projeto) leva um contorno. **Azul** (`kBlue`, um só) é da ação
+  principal de cada painel, do que se arrasta e do que está ligado.
+- Três letras: `kTitle`, `kText`, `kNote`. Nos painéis o texto fica à esquerda e os valores à direita; só o nome de um botão vai ao meio. Sem "·" a separar.
+- Menus compridos vão por grupos, com uma linha; apagar um projeto fica à parte. O painel das cores abre ao centro (pedido do dono).
+- Na lista de projetos só a capa tem caixa; por baixo, o nome e "12 frames, ontem".
 
 ## Arrumação da interface
 
