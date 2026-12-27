@@ -211,28 +211,52 @@ public:
     /** Novo frame vazio na camada atual, logo depois do frame atual; passa a ele. */
     bool addFrame() {
         if (!P_ || strokeActive_) return false;
+        if (blocked()) { refused_ = true; return false; }
         const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
+        const int64_t here = localFrame(), round = pdoc::Doc::roundOf(l, frame_);
         ed_->beginGroup();
-        if (l.tail == pdoc::TailHold && !l.frames.empty()) ed_->stretchLayer(static_cast<size_t>(layer_), static_cast<size_t>(frame_) + 1);  // o que durava até aqui fica, e o novo vem a seguir
-        const size_t at = std::min(static_cast<size_t>(frame_) + 1, l.frames.size());
+        if (l.tail == pdoc::TailHold && !l.frames.empty()) ed_->stretchLayer(static_cast<size_t>(layer_), static_cast<size_t>(here) + 1);  // o que durava até aqui fica, e o novo vem a seguir
+        const size_t at = std::min(static_cast<size_t>(here) + 1, l.frames.size());
         const bool ok = ed_->insertFrame(static_cast<size_t>(layer_), at) >= 0;
         ed_->endGroup();
         if (!ok) return false;
-        frame_ = static_cast<int>(at);
+        goTo(round, static_cast<int64_t>(at));
         touched();
         return true;
     }
     bool duplicateFrame() {
-        if (!P_ || strokeActive_) return false;
-        if (ed_->duplicateFrame(static_cast<size_t>(layer_), static_cast<size_t>(frame_)) < 0) return false;
-        ++frame_;
+        if (!P_ || strokeActive_ || localFrame() < 0) return false;
+        const int64_t here = localFrame(), round = pdoc::Doc::roundOf(P_->doc.layers[static_cast<size_t>(layer_)], frame_);
+        if (ed_->duplicateFrame(static_cast<size_t>(layer_), static_cast<size_t>(here)) < 0) return false;
+        goTo(round, here + 1);
         touched();
         return true;
     }
     bool removeFrame() {
-        if (!P_ || strokeActive_) return false;
-        if (!ed_->removeFrame(static_cast<size_t>(layer_), static_cast<size_t>(frame_))) return false;
-        frame_ = std::min(frame_, length() - 1);
+        if (!P_ || strokeActive_ || localFrame() < 0) return false;
+        const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
+        const int64_t here = localFrame(), round = pdoc::Doc::roundOf(l, frame_);
+        if (!ed_->removeFrame(static_cast<size_t>(layer_), static_cast<size_t>(here))) return false;
+        goTo(round, pdoc::Doc::loops(l) ? std::min(here, static_cast<int64_t>(l.frames.size()) - 1) : here);
+        touched();
+        return true;
+    }
+    /** Vários frames da camada ativa, de [from] a [to] (contados dentro dela): copiar ou levar para antes de [at], e apagar. As outras camadas não mudam. */
+    bool copyFrames(int from, int to, int at) {
+        if (!idle() || from < 0 || to < from || at < 0 || !ed_->copyFrames(static_cast<size_t>(layer_), static_cast<size_t>(from), static_cast<size_t>(to), static_cast<size_t>(at))) return false;
+        goTo(0, at);
+        touched();
+        return true;
+    }
+    bool moveFrames(int from, int to, int at) {
+        if (!idle() || from < 0 || to < from || at < 0 || !ed_->moveFrames(static_cast<size_t>(layer_), static_cast<size_t>(from), static_cast<size_t>(to), static_cast<size_t>(at))) return false;
+        goTo(0, at < from ? at : at - (to - from + 1));
+        touched();
+        return true;
+    }
+    bool removeFrames(int from, int to) {
+        if (!idle() || from < 0 || to < from || !ed_->removeFrames(static_cast<size_t>(layer_), static_cast<size_t>(from), static_cast<size_t>(to))) return false;
+        goTo(0, std::min<int64_t>(from, static_cast<int64_t>(P_->doc.layers[static_cast<size_t>(layer_)].frames.size()) - 1));
         touched();
         return true;
     }
@@ -294,6 +318,25 @@ public:
         p.visible = &visible;
         return ed_->setLayerProps(static_cast<size_t>(l), p) && (touched(), true);
     }
+    /** Como a camada entra no tempo (pdoc::Timing), quantas vezes se repete (0 = até ao fim) e em que frame começa, a contar do 0. O cenário começa sempre no primeiro. */
+    bool timeLayer(int l, int32_t timing, int32_t repeats, int32_t start) {
+        if (!editable(l)) return false;
+        const pdoc::Layer& y = P_->doc.layers[static_cast<size_t>(l)];
+        repeats = std::max(0, std::min(pdoc::kMostRepeats, repeats));
+        start = std::max(0, std::min(pdoc::kMostStart, start));
+        if (y.kind != 0 || (y.timing == timing && y.repeats == repeats && y.start == start)) return false;
+        dedit::Editor::Props p;
+        p.timing = &timing; p.repeats = &repeats; p.start = &start;
+        if (!ed_->setLayerProps(static_cast<size_t>(l), p)) return false;
+        frame_ = std::min(frame_, length() - 1);
+        touched();
+        return true;
+    }
+    const pdoc::Doc& document() const { return P_->doc; }
+    /** Pode-se desenhar no frame atual da camada ativa? */
+    bool drawable() const { return P_ && !blocked(); }
+    /** O frame atual visto de dentro da camada ativa; -1 = ela ainda não começou, ou o loop já acabou. */
+    int64_t localFrame() const { return P_ && layer_ >= 0 && layer_ < layerCount() ? P_->doc.localOf(P_->doc.layers[static_cast<size_t>(layer_)], frame_) : -1; }
     /** Opacidade enquanto se arrasta: vê-se logo e só conta como um passo quando se larga ([endOpacity]). */
     void previewOpacity(int l, int percent) {
         if (!editable(l)) return;
@@ -320,8 +363,14 @@ public:
         }
         touched();
     }
-    /** Houve um toque para desenhar numa camada escondida (nada se desenhou). Lê-se uma vez. */
+    /** Quis-se desenhar onde não se pode (camada escondida, ou fora do tempo dela) e nada se fez. Lê-se uma vez. */
     bool takeRefused() { const bool r = refused_; refused_ = false; return r; }
+    /** Porque não se pode desenhar aqui. */
+    std::string refusal() const {
+        if (!P_ || hidden()) return "A camada está escondida";
+        const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
+        return pdoc::Doc::loops(l) ? "O loop acaba no frame " + std::to_string(l.repeats * static_cast<int64_t>(l.frames.size())) : "A camada começa no frame " + std::to_string(P_->doc.startOf(l) + 1);
+    }
     int64_t layerId(int l = -1) const {
         if (l < 0) l = layer_;
         return l < layerCount() ? P_->doc.layers[static_cast<size_t>(l)].id : -1;
@@ -339,17 +388,17 @@ public:
     }
     /** Fim (inclusive) da exposição do desenho do frame atual na camada ativa. */
     int holdEnd() const {
-        if (!P_ || layer_ >= layerCount()) return frame_;
-        const std::vector<int64_t>& f = P_->doc.layers[static_cast<size_t>(layer_)].frames;
-        int e = std::min(frame_, std::max(0, static_cast<int>(f.size()) - 1));  // para lá do fim, o que se vê é o último a durar
-        while (e + 1 < static_cast<int>(f.size()) && f[static_cast<size_t>(e)] >= 0 && f[static_cast<size_t>(e + 1)] == f[static_cast<size_t>(e)]) ++e;
-        return e;
+        if (localFrame() < 0) return frame_;
+        const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
+        return static_cast<int>(P_->doc.startOf(l) + pdoc::Doc::roundOf(l, frame_) * static_cast<int64_t>(l.frames.size()) + holdLast());
     }
+    /** A pega do fim da exposição só existe onde a camada tem frames seus (não nas repetições nem fora do tempo dela). */
+    bool holdable() const { return localFrame() >= 0 && pdoc::Doc::roundOf(P_->doc.layers[static_cast<size_t>(layer_)], frame_) == 0; }
     /** Arrastar a pega do fim do frame: +1 alonga a exposição, -1 encurta (só na camada ativa). */
     bool holdStep(int step) {
-        if (!P_ || strokeActive_ || playing_) return false;
+        if (!P_ || strokeActive_ || playing_ || !holdable()) return false;
         const size_t l = static_cast<size_t>(layer_);
-        const int end = holdEnd();
+        const int end = holdLast();
         if (step > 0) {
             if (!ed_->exposeFrame(l, static_cast<size_t>(end))) return false;
         } else {
@@ -368,7 +417,7 @@ public:
         screenToSheet(x, y, &cx, &cy);
         const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
         if (sx < 0 || sy < 0 || sx >= W_ || sy >= H_) return false;
-        if (hidden()) { refused_ = true; return false; }
+        if (blocked()) { refused_ = true; return false; }
         const int64_t d = currentDrawing();
         if (d < 0 || !dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color)) return false;
         touched();
@@ -575,7 +624,7 @@ public:
     }
     size_t pickedCount() const { return picked() ? pick_.what.seen.size() : 0; }
     const pick::Frame& pickedFrame() const { return pick_.frame; }
-    bool canPaste() const { return P_ && !clip_.empty() && !hidden(); }
+    bool canPaste() const { return P_ && !clip_.empty() && !blocked(); }
     void unpick() { if (!P_ || strokeActive_) return; lassoLean = false; pick_ = {}; lassoJoin = dlasso::Join::New; remember(); screenInvalid_ = true; }
     /** O laço corta pelo risco, ou leva os traços inteiros que têm pelo menos metade dentro. */
     bool lassoWhole = false;
@@ -646,13 +695,13 @@ public:
     bool endImages() {
         std::vector<dedit::Editor::Film> film = std::move(film_);
         film_.clear();
-        if (!idle() || hidden() || film.empty()) return false;
+        if (!idle() || blocked() || film.empty()) return false;
         ed_->beginGroup();
         const int64_t d = currentDrawing();
         const bool one = film.size() == 1, ok = d >= 0 && ed_->addStroke(d, std::move(film[0].strokes[0]));
         if (ok && !one) {
             film.erase(film.begin());
-            ed_->insertFilm(static_cast<size_t>(layer_), static_cast<size_t>(holdEnd()) + 1, std::move(film));
+            ed_->insertFilm(static_cast<size_t>(layer_), static_cast<size_t>(holdLast()) + 1, std::move(film));
         }
         ed_->endGroup();
         touched();
@@ -664,14 +713,14 @@ public:
         take(d, what, dlasso::seenBox(*P_, d, what));
         return true;
     }
-    /** Numa camada só delas, a partir do frame atual e por baixo da camada em que se está: desenha-se logo por cima. */
+    /** Numa camada só delas (independente: fica onde está o som dela, sejam quais forem os loops), a partir do frame atual e por baixo da camada em que se está: desenha-se logo por cima. */
     /** [heard]: o som que vinha com as imagens (ou nulo). */
     bool endFilm(const std::string& name, sound::Heard* heard = nullptr) {
         std::vector<dedit::Editor::Film> film = std::move(film_);
         film_.clear();
         if (!idle() || film.empty()) return false;
         ed_->beginGroup();
-        const bool ok = ed_->addFilm(static_cast<size_t>(layer_), freeName(name), static_cast<size_t>(frame_), std::move(film));
+        const bool ok = ed_->addFilm(static_cast<size_t>(layer_), freeName(name), frame_, std::move(film));
         if (ok && heard) addSound(*heard, sound::atFrame(frame_, fps_) + heard->late * sound::kRate / 1000000);
         ed_->endGroup();
         if (!ok) return false;
@@ -724,7 +773,7 @@ public:
     bool lassoRect = false;
     /** Escolhe tudo o que se vê no desenho atual. */
     bool pickAll() {
-        if (!idle() || hidden()) return false;
+        if (!idle() || blocked()) return false;
         tool = Tool::Lasso;
         lassoJoin = dlasso::Join::New;
         const int64_t d = drawingHere();
@@ -803,7 +852,7 @@ private:
     bool idle() const { return P_ && !strokeActive_ && !playing_; }
     /** O desenho do frame atual na camada atual, sem criar nada. -1 se não há. */
     int64_t drawingHere() const {
-        return layer_ >= 0 && layer_ < layerCount() ? P_->doc.layers[static_cast<size_t>(layer_)].drawingAt(frame_) : -1;
+        return layer_ >= 0 && layer_ < layerCount() ? P_->doc.drawingAt(P_->doc.layers[static_cast<size_t>(layer_)], frame_) : -1;
     }
     /** Um bocado para o lado e para baixo, igual no ecrã com qualquer zoom. */
     Xform aside() const {
@@ -1018,6 +1067,20 @@ private:
     }
 
     bool editable(int l) const { return P_ && !strokeActive_ && l >= 0 && l < layerCount(); }
+    /** Não se desenha às cegas nem fora do tempo da camada. */
+    bool blocked() const { return hidden() || localFrame() < 0; }
+    /** O mesmo que [holdEnd], visto de dentro da camada. */
+    int holdLast() const {
+        const std::vector<int64_t>& f = P_->doc.layers[static_cast<size_t>(layer_)].frames;
+        int e = static_cast<int>(std::min<int64_t>(localFrame(), std::max(0, static_cast<int>(f.size()) - 1)));  // para lá do fim, o que se vê é o último a durar
+        while (e + 1 < static_cast<int>(f.size()) && f[static_cast<size_t>(e)] >= 0 && f[static_cast<size_t>(e + 1)] == f[static_cast<size_t>(e)]) ++e;
+        return e;
+    }
+    /** Passa ao frame [local] da camada ativa, na repetição [round] do ciclo (0 numa camada que não é loop). */
+    void goTo(int64_t round, int64_t local) {
+        const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
+        frame_ = static_cast<int>(std::max<int64_t>(0, std::min<int64_t>(P_->doc.startOf(l) + round * static_cast<int64_t>(l.frames.size()) + local, length() - 1)));
+    }
     bool hidden() const { return layer_ < layerCount() && layer_ >= 0 && !P_->doc.layers[static_cast<size_t>(layer_)].visible; }
     /** O próximo nome livre da mesma família: "Camada 1" dá "Camada 3" se já há a 2; "Linha" dá "Linha 2". Sem repetidos, fica o pedido. */
     std::string freeName(const std::string& like) const {
@@ -1075,19 +1138,20 @@ private:
 
     /** Desenho do frame atual na camada atual (cria o frame se a camada é mais curta). -1 se não dá. */
     int64_t currentDrawing() {
-        if (layer_ < 0 || layer_ >= layerCount()) return -1;
+        const int64_t here = localFrame();
+        if (here < 0) return -1;
         pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
-        if (frame_ >= static_cast<int>(l.frames.size())) {
+        if (here >= static_cast<int64_t>(l.frames.size())) {
             // A camada acaba antes: acrescenta frames vazios até ao atual (só esta camada cresce).
             ed_->beginGroup();
             const auto last = l.frames.empty() || l.tail != pdoc::TailHold ? P_->doc.drawings.end() : P_->doc.drawings.find(l.frames.back());
-            if (last != P_->doc.drawings.end() && !last->second.strokes.empty()) ed_->stretchLayer(static_cast<size_t>(layer_), static_cast<size_t>(frame_));  // o que durava até aqui continua a ver-se
-            while (static_cast<int>(P_->doc.layers[static_cast<size_t>(layer_)].frames.size()) <= frame_)
+            if (last != P_->doc.drawings.end() && !last->second.strokes.empty()) ed_->stretchLayer(static_cast<size_t>(layer_), static_cast<size_t>(here));  // o que durava até aqui continua a ver-se
+            while (static_cast<int64_t>(P_->doc.layers[static_cast<size_t>(layer_)].frames.size()) <= here)
                 ed_->insertFrame(static_cast<size_t>(layer_), P_->doc.layers[static_cast<size_t>(layer_)].frames.size());
             ed_->endGroup();
             touched();
         }
-        return P_->doc.layers[static_cast<size_t>(layer_)].frames[static_cast<size_t>(frame_)];
+        return P_->doc.layers[static_cast<size_t>(layer_)].frames[static_cast<size_t>(here)];
     }
 
     // ---------- toques ----------
@@ -1163,7 +1227,7 @@ private:
 
     // ---------- ferramentas ----------
     void beginTool(int id, float x, float y, float p, int64_t t) {
-        if (hidden()) { refusing_ = true; return; }  // não se desenha às cegas
+        if (blocked()) { refusing_ = true; return; }  // não se desenha às cegas
         used_ = tool;
         if (used_ == Tool::Lasso) { beginLasso(id, x, y); return; }
         drawing_ = currentDrawing();

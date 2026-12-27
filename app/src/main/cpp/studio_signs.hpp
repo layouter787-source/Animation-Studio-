@@ -11,11 +11,14 @@ namespace studio::ui {
 enum class Sign : int {
     Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
     Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check, Opacity, Size,
-    Music, Speaker, Muted, Split
+    Music, Speaker, Muted, Split, Twice
 };
 
 namespace path {  // ícones Material (Apache 2.0)
 constexpr const char* kCopy = "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z";
+constexpr const char* kTwice = "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z";
+constexpr const char* kLoop = "M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z";
+constexpr const char* kPin = "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z";
 constexpr const char* kPaste = "M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z";
 constexpr const char* kTrash = "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
 constexpr const char* kOut = "M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z";
@@ -52,6 +55,7 @@ inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
     };
     switch (what) {
         case Sign::Copy: g.icon(path::kCopy, b, s, c); break;
+        case Sign::Twice: g.icon(path::kTwice, b, s, c); break;
         case Sign::Paste: g.icon(path::kPaste, b, s, c); break;
         case Sign::Music: g.icon(path::kMusic, b, s, c); break;
         case Sign::Speaker: g.icon(path::kSpeaker, b, s, c); break;

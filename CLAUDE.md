@@ -93,6 +93,21 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Mudar a estrutura não copia desenhos (`Editor::discard` só guarda os apagados): manter assim, senão engasga em projetos grandes.
 - Desenho e plano: `docs/superpowers/`.
 
+## O tempo das camadas e vários frames
+
+- **`Doc::localOf(camada, t)` e `Doc::drawingAt` (`studio_pdoc.hpp`) são o único sítio que diz o que uma camada mostra no frame `t`.** O ecrã, a reprodução, as capas,
+  a casca e a exportação perguntam-lhe. Nunca indexar `Layer::frames` com o frame da animação: é o frame *da camada* (`Session::localFrame`).
+- Normal: espera pelo maior loop com número de repetições (`Doc::delay`, sempre calculado). Loop: o ciclo repete-se desde o frame 1; acabadas as repetições
+  a camada não mostra nada; com 0 repetições vai até ao fim e ninguém espera. Independente: começa em `Layer::start`. O cenário começa sempre no 1 e não
+  tem estas opções. Um loop escondido continua a contar: esconder nunca muda os tempos.
+- Desenhar numa repetição muda o frame do ciclo. Fora do tempo da camada não se desenha: um aviso diz onde começa ou acaba (`Session::refusal`).
+- No ficheiro é um bloco opcional (`TIME`) no fim do registo da camada: uma camada normal grava-se byte a byte como antes.
+- Um vídeo importado entra numa camada independente, para nunca se desencontrar do som dele.
+- Escolher vários frames: `studio_frames.hpp` (o dedo e o desenho) e `Editor::copyFrames`, `moveFrames`, `removeFrames` (um passo cada, só uma camada). Segurar num frame
+  e arrastar; o menu fica dentro da barra, na linha ao lado, para não tapar a folha; Copiar deixa um cartão que se arrasta e **insere** onde está a marca.
+  Só frames verdadeiros (`Pick::real`): nem repetições nem o último a durar.
+- Testes: `studio_timing_test` e `studio_frames_test`.
+
 ## Cor
 
 - `studio_colors.hpp`: contas (matiz, saturação, brilho), paletas prontas, cores usadas há pouco e guardadas (`cores.txt`, com a cor atual).

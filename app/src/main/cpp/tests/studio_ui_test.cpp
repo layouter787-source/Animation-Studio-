@@ -756,8 +756,8 @@ int main(int argc, char** argv) {
         CHECK(U.popup() == ui::Popup::None && S.layerCount() == layers + 1 && S.frame() == at && S.project()->doc.layers[l + 1].id == mine && S.layer() == static_cast<int>(l) + 1);
         const pdoc::Layer film = S.project()->doc.layers[l];
         const size_t frames12 = static_cast<size_t>(3 * S.fps());
-        CHECK(film.name == "Praia" && film.frames.size() == static_cast<size_t>(at) + frames12 && film.drawingAt(at + static_cast<int64_t>(frames12)) < 0);
-        for (size_t i = 0; i < film.frames.size(); ++i) CHECK(i < static_cast<size_t>(at) ? film.frames[i] < 0 : film.frames[i] >= 0);
+        CHECK(film.name == "Praia" && film.frames.size() == frames12 && film.timing == pdoc::TimeFree && film.start == at);  // independente, para nunca se desencontrar do som
+        for (int64_t i = 0; i <= at + static_cast<int64_t>(frames12); ++i) CHECK((S.document().drawingAt(film, i) >= 0) == (i >= at && i < at + static_cast<int64_t>(frames12)));
         CHECK(S.undo() && S.layerCount() == layers && S.redo() && S.layerCount() == layers + 1 && S.undo());
         // parar a meio não deixa nada
         bring(); tap(U, S, Btn::Photo, -1, 4); U.offer(S, U.takeSeek()(), t); tap(U, S, Btn::FilmLayer);

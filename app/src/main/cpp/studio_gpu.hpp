@@ -266,7 +266,7 @@ private:
         for (const pdoc::Layer& l : doc.layers) {
             if (!placed && l.kind == 0) place();
             const int op = std::max(0, std::min(100, static_cast<int>(l.opacity)));
-            const int64_t d = l.visible && op > 0 ? l.drawingAt(frame) : -1;
+            const int64_t d = l.visible && op > 0 ? doc.drawingAt(l, frame) : -1;
             if (d >= 0) list.push_back({d, op, 0, 0});
         }
 
@@ -508,7 +508,7 @@ private:
             if (S.playing() && f >= S.length()) f -= S.length();
             if (f < 0 || f >= S.length()) continue;
             for (const pdoc::Layer& l : doc.layers) {
-                const int64_t id = l.visible && l.opacity > 0 ? l.drawingAt(f) : -1;
+                const int64_t id = l.visible && l.opacity > 0 ? doc.drawingAt(l, f) : -1;
                 const auto d = doc.drawings.find(id);
                 if (id < 0 || d == doc.drawings.end() || std::none_of(d->second.strokes.begin(), d->second.strokes.end(), [](const pdoc::Stroke& s) { return s.imageBlob >= 0; })) continue;
                 const auto had = cels_.find(id);

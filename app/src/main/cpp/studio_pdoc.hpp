@@ -109,6 +109,13 @@ struct Drawing {
 // O que a camada mostra depois do seu último frame (quando a animação é mais longa do que ela).
 enum Tail : int32_t { TailHold = 0, TailEmpty = 1, TailLoop = 2 };
 
+// Como uma camada de desenho entra no tempo da animação.
+//  - Normal: começa quando acabam os loops com um número certo de repetições.
+//  - Loop: os seus frames são um ciclo que se repete a partir do primeiro frame da animação; acabadas as repetições não mostra nada.
+//  - Livre (independente): começa no frame escolhido e não espera por ninguém.
+enum Timing : int32_t { TimeNormal = 0, TimeLoop = 1, TimeFree = 2 };
+constexpr int32_t kMostRepeats = 99, kMostStart = 99999;
+
 // Cada camada tem a sua própria sequência de frames, independente das outras: acrescentar um frame numa camada não toca nas
 // restantes. A duração da animação é a da camada mais longa (ou a que o utilizador fixou em Doc::sceneLength).
 struct Layer {
@@ -118,6 +125,9 @@ struct Layer {
     int32_t opacity = 100;
     bool visible = true;
     int32_t tail = TailHold;
+    int32_t timing = TimeNormal;
+    int32_t repeats = 1;       // do loop; 0 = até ao fim da animação
+    int32_t start = 0;         // da camada independente: o frame em que começa
     std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
     std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários frames)
 
@@ -160,10 +170,33 @@ struct Doc {
     int32_t sceneLength = 0;               // 0 = automático (a camada mais longa)
     int64_t nextId = 1;
 
-    /** Número de frames da animação. */
+    // ---------- o tempo de cada camada: é daqui que o ecrã, a reprodução, as miniaturas e a exportação sabem o que se vê ----------
+
+    static bool loops(const Layer& l) { return l.kind == 0 && l.timing == TimeLoop && !l.frames.empty(); }
+    /** Quantos frames as camadas normais esperam: o loop que demora mais (um "até ao fim" não faz esperar ninguém). */
+    int64_t delay() const {
+        int64_t n = 0;
+        for (const Layer& l : layers) if (loops(l)) n = std::max(n, l.repeats * static_cast<int64_t>(l.frames.size()));
+        return n;
+    }
+    /** O frame da animação em que a camada começa. O cenário e os loops começam sempre no primeiro. */
+    int64_t startOf(const Layer& l) const { return l.kind != 0 || l.timing == TimeLoop ? 0 : l.timing == TimeFree ? l.start : delay(); }
+    /** O frame da animação [t] visto de dentro da camada (num loop, o frame do ciclo); -1 = a camada ainda não começou, ou o loop já acabou. */
+    int64_t localOf(const Layer& l, int64_t t) const {
+        if (t < 0) return -1;
+        if (!loops(l)) return std::max<int64_t>(-1, t - startOf(l));
+        const int64_t n = static_cast<int64_t>(l.frames.size());
+        return l.repeats == 0 || t < l.repeats * n ? t % n : -1;
+    }
+    /** Em que repetição do ciclo se está (0 = os frames originais). */
+    static int64_t roundOf(const Layer& l, int64_t t) { return loops(l) ? t / static_cast<int64_t>(l.frames.size()) : 0; }
+    /** O desenho que a camada mostra no frame [t] da animação; -1 = nenhum. */
+    int64_t drawingAt(const Layer& l, int64_t t) const { return l.drawingAt(localOf(l, t)); }
+
+    /** Número de frames da animação: até ao último de qualquer camada. */
     int32_t length() const {
         int64_t n = sceneLength;
-        for (const Layer& l : layers) n = std::max<int64_t>(n, static_cast<int64_t>(l.frames.size()));
+        for (const Layer& l : layers) n = std::max(n, loops(l) ? std::max(1, l.repeats) * static_cast<int64_t>(l.frames.size()) : startOf(l) + static_cast<int64_t>(l.frames.size()));
         return static_cast<int32_t>(std::max<int64_t>(n, 1));
     }
 };
@@ -298,6 +331,8 @@ inline void blobsOf(const Doc& d, std::set<uint64_t>* used) {
     blobsOf(d.tracks, used);
 }
 
+constexpr uint32_t kTimeMagic = 0x454D4954u;   // "TIME"
+
 inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     Out o;
     o.i64(l.id);
@@ -310,6 +345,8 @@ inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     for (int64_t f : l.frames) o.i64(f);
     o.u32(static_cast<uint32_t>(l.drawingIds.size()));
     for (int64_t id : l.drawingIds) o.i64(id);
+    // Bloco opcional: numa camada normal não se escreve nada, e o registo fica igual ao de sempre.
+    if (l.timing != TimeNormal || l.repeats != 1 || l.start != 0) { o.u32(kTimeMagic); o.i32(l.timing); o.i32(l.repeats); o.i32(l.start); }
     return o.b;
 }
 inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
@@ -326,6 +363,13 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     n = in.count(8);
     l->drawingIds.clear();
     for (uint32_t i = 0; i < n && in.ok(); ++i) l->drawingIds.push_back(in.i64());
+    l->timing = TimeNormal; l->repeats = 1; l->start = 0;
+    if (in.ok() && in.left() >= 16 && in.u32() == kTimeMagic) {
+        const int32_t timing = in.i32();
+        l->timing = timing == TimeLoop || timing == TimeFree ? timing : TimeNormal;
+        l->repeats = std::max(0, std::min(kMostRepeats, in.i32()));
+        l->start = std::max(0, std::min(kMostStart, in.i32()));
+    }
     return in.ok();
 }
 

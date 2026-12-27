@@ -79,7 +79,7 @@ inline std::vector<Take> takesOf(const pdoc::Doc& doc) {
         now.clear();
         for (size_t i = 0; i < doc.layers.size(); ++i) {
             const pdoc::Layer& l = doc.layers[i];
-            const int64_t d = l.visible && l.opacity > 0 ? l.drawingAt(f) : -1;
+            const int64_t d = l.visible && l.opacity > 0 ? doc.drawingAt(l, f) : -1;
             const auto it = doc.drawings.find(d);
             if (d >= 0 && it != doc.drawings.end() && !it->second.strokes.empty()) now.emplace_back(i, d);
         }

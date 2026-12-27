@@ -202,17 +202,18 @@ public:
         finishStructure(std::move(before), ids);
         return true;
     }
-    /** O mesmo numa camada nova na posição [index]; antes do frame [at] e depois do fim está vazia. */
-    bool addFilm(size_t index, const std::string& name, size_t at, std::vector<Film> film) {
+    /** O mesmo numa camada nova, independente, na posição [index]: começa no frame [at] da animação e depois do fim está vazia. */
+    bool addFilm(size_t index, const std::string& name, int32_t at, std::vector<Film> film) {
         if (film.empty()) return false;
         Snap before = snap();
         pdoc::Layer l;
         l.id = P_->doc.nextId++;
         l.name = name;
         l.tail = pdoc::TailEmpty;
-        l.frames.assign(at, -1);
+        l.timing = pdoc::TimeFree;
+        l.start = std::max(0, std::min(pdoc::kMostStart, at));
         std::vector<int64_t> ids;
-        pour(l, at, std::move(film), &ids);
+        pour(l, 0, std::move(film), &ids);
         P_->doc.layers.insert(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(std::min(index, P_->doc.layers.size())), std::move(l));
         finishStructure(std::move(before), ids);
         return true;
@@ -292,6 +293,66 @@ public:
         l.frames.erase(l.frames.begin() + static_cast<std::ptrdiff_t>(from));
         l.frames.insert(l.frames.begin() + static_cast<std::ptrdiff_t>(to), v);
         finishStructure(std::move(before), {});
+        return true;
+    }
+
+    // ---------- vários frames seguidos, [from] a [to] inclusive (sempre de UMA camada, cada um num só passo) ----------
+
+    /** Põe uma cópia deles antes do frame [at], empurrando os seguintes. Os desenhos são novos; um que dura vários frames continua a ser um só na cópia. */
+    bool copyFrames(size_t layer, size_t from, size_t to, size_t at) {
+        if (!ranged(layer, from, to) || at > P_->doc.layers[layer].frames.size()) return false;
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[layer];
+        std::vector<int64_t> some(l.frames.begin() + static_cast<std::ptrdiff_t>(from), l.frames.begin() + static_cast<std::ptrdiff_t>(to + 1)), made;
+        std::map<int64_t, int64_t> twin;
+        for (int64_t& f : some) {
+            const auto src = P_->doc.drawings.find(f);
+            if (src == P_->doc.drawings.end()) { f = -1; continue; }
+            const auto it = twin.find(f);
+            if (it != twin.end()) { f = it->second; continue; }
+            pdoc::Drawing d = src->second;
+            d.id = P_->doc.nextId++;
+            twin[f] = d.id;
+            f = d.id;
+            made.push_back(d.id);
+            l.drawingIds.push_back(d.id);
+            P_->doc.drawings[d.id] = std::move(d);
+        }
+        l.frames.insert(l.frames.begin() + static_cast<std::ptrdiff_t>(at), some.begin(), some.end());
+        finishStructure(std::move(before), made);
+        return true;
+    }
+    /** Leva-os para antes do frame [at] (contado como estavam); dentro deles próprios não muda nada. */
+    bool moveFrames(size_t layer, size_t from, size_t to, size_t at) {
+        if (!ranged(layer, from, to) || at > P_->doc.layers[layer].frames.size() || (at >= from && at <= to + 1)) return false;
+        Snap before = snap();
+        std::vector<int64_t>& f = P_->doc.layers[layer].frames;
+        const auto i = [&](size_t k) { return f.begin() + static_cast<std::ptrdiff_t>(k); };
+        if (at < from) std::rotate(i(at), i(from), i(to + 1)); else std::rotate(i(from), i(to + 1), i(at));
+        finishStructure(std::move(before), {});
+        return true;
+    }
+    /** Tira-os. Os desenhos que deixam de aparecer na camada apagam-se; se saírem todos fica um frame em branco. */
+    bool removeFrames(size_t layer, size_t from, size_t to) {
+        if (!ranged(layer, from, to)) return false;
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[layer];
+        const auto a = l.frames.begin() + static_cast<std::ptrdiff_t>(from), b = l.frames.begin() + static_cast<std::ptrdiff_t>(to + 1);
+        const std::set<int64_t> gone(a, b);
+        l.frames.erase(a, b);
+        const std::set<int64_t> left(l.frames.begin(), l.frames.end());
+        std::vector<int64_t> touched;
+        for (const int64_t id : gone) if (id >= 0 && !left.count(id)) { discard(before, id); touched.push_back(id); }
+        l.drawingIds.erase(std::remove_if(l.drawingIds.begin(), l.drawingIds.end(), [&](int64_t id) { return gone.count(id) && !left.count(id); }), l.drawingIds.end());
+        if (l.frames.empty()) {
+            pdoc::Drawing d;
+            d.id = P_->doc.nextId++;
+            l.frames.push_back(d.id);
+            l.drawingIds.push_back(d.id);
+            touched.push_back(d.id);
+            P_->doc.drawings[d.id] = std::move(d);
+        }
+        finishStructure(std::move(before), touched);
         return true;
     }
 
@@ -380,6 +441,9 @@ public:
         const int32_t* opacity = nullptr;
         const bool* visible = nullptr;
         const int32_t* tail = nullptr;
+        const int32_t* timing = nullptr;
+        const int32_t* repeats = nullptr;  // 0 = até ao fim
+        const int32_t* start = nullptr;
     };
     bool setLayerProps(size_t index, const Props& p) {
         if (index >= P_->doc.layers.size()) return false;
@@ -389,6 +453,9 @@ public:
         if (p.opacity) l.opacity = std::max<int32_t>(0, std::min<int32_t>(100, *p.opacity));
         if (p.visible) l.visible = *p.visible;
         if (p.tail) l.tail = std::max<int32_t>(0, std::min<int32_t>(2, *p.tail));
+        if (p.timing) l.timing = std::max<int32_t>(0, std::min<int32_t>(2, *p.timing));
+        if (p.repeats) l.repeats = std::max(0, std::min(pdoc::kMostRepeats, *p.repeats));
+        if (p.start) l.start = std::max(0, std::min(pdoc::kMostStart, *p.start));
         finishStructure(std::move(before), {});
         return true;
     }
@@ -421,6 +488,8 @@ public:
     }
 
 private:
+    bool ranged(size_t layer, size_t from, size_t to) const { return layer < P_->doc.layers.size() && from <= to && to < P_->doc.layers[layer].frames.size(); }
+
     struct Snap {
         std::vector<pdoc::Layer> layers;
         int32_t sceneLength = 0;

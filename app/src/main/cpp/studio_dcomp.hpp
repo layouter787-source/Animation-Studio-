@@ -233,7 +233,7 @@ public:
             State s;
             s.layerId = l.id;
             s.opacity = std::max(0, std::min(100, static_cast<int>(l.opacity)));
-            s.drawing = (l.visible && s.opacity > 0) ? l.drawingAt(frame) : -1;
+            s.drawing = (l.visible && s.opacity > 0) ? doc.drawingAt(l, frame) : -1;
             if (s.drawing >= 0) s.layer = cache.get(s.drawing, w_, h_, paint);
             now.push_back(std::move(s));
         }
@@ -273,12 +273,17 @@ public:
         const int64_t length = doc.length();
         for (const pdoc::Layer& l : doc.layers) {
             if (l.kind != 0 || !l.visible || l.opacity <= 0) continue;
-            const int64_t current = l.drawingAt(frame);
+            const int64_t current = doc.drawingAt(l, frame);
+            // dentro de um loop os vizinhos são os do ciclo: antes do primeiro vem o último
+            const int64_t cycle = static_cast<int64_t>(l.frames.size()), local = pdoc::Doc::loops(l) ? doc.localOf(l, frame) : -1;
             for (int side = 0; side < 2; ++side) {
                 const int want = side == 0 ? onionBefore : onionAfter;
                 std::vector<int64_t> found;
-                for (int64_t f = frame + (side == 0 ? -1 : 1); f >= 0 && f < length && static_cast<int>(found.size()) < want; f += side == 0 ? -1 : 1) {
-                    const int64_t d = l.drawingAt(f);
+                const int64_t way = side == 0 ? -1 : 1;
+                for (int64_t k = 1; static_cast<int>(found.size()) < want; ++k) {
+                    const int64_t f = frame + way * k;
+                    if (local >= 0 ? k >= cycle : f < 0 || f >= length) break;
+                    const int64_t d = local >= 0 ? l.drawingAt((local + way * k + cycle) % cycle) : doc.drawingAt(l, f);
                     if (d < 0 || d == current || std::find(found.begin(), found.end(), d) != found.end()) continue;
                     found.push_back(d);
                 }

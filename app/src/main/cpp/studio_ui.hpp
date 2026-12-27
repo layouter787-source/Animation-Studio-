@@ -21,6 +21,7 @@
 #include "studio_typing.hpp"
 #include "studio_brushlist.hpp"
 #include "studio_colors.hpp"
+#include "studio_frames.hpp"
 #include "studio_library.hpp"
 #include "studio_media.hpp"
 #include "studio_organize.hpp"
@@ -37,7 +38,8 @@ enum class Btn : int {
     Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, FilmLayer, FilmProject, ExportSide, ExportFilm, ExportProject, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked, Board, Choice, LookReset, LookCancel, LookDone,
-    Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop
+    Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop,
+    Time, Frames
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
@@ -228,12 +230,21 @@ public:
         else if (settling_) settle(dt);
         if (!S.strokeActive() && !S.navigating() && thumbs_.ready()) redraw = true;  // mostram-se quando a mão levanta
         if (S.takeMissed()) { say("O laço não apanhou nada", tMs); redraw = true; }
-        if (S.takeRefused()) { say("A camada está escondida", tMs); redraw = true; }
+        if (S.takeRefused()) { announce(S.refusal(), tMs, kToastMs); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Brush || down_.b == Btn::Eraser)) {
             longDone_ = true;
             S.tool = down_.b == Btn::Brush ? app::Tool::Pen : app::Tool::Eraser;
             popup_ = Popup::Size;
             sizeFrom_ = down_.b;
+            redraw = true;
+        }
+        if (ptr_ >= 0 && ptr2_ < 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Frame || down_.b == Btn::Hold) && !S.playing() && popup_ == Popup::None) {  // segurar num frame: escolher vários
+            if (const Hit under = hitAt(arrange(S), dx0_, dy0_, Btn::Hold); under.b == Btn::Frame) down_ = under;  // a pega está por cima do frame atual
+        }
+        if (ptr_ >= 0 && ptr2_ < 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && down_.b == Btn::Frame && !S.playing() && popup_ == Popup::None) {
+            longDone_ = true;
+            if (frames::Pick::real(S, down_.layer, down_.frame)) { S.setLayer(down_.layer); frames_.begin(S, down_.frame, dx0_); }
+            else { frames_.clear(); say(pdoc::Doc::loops(S.document().layers[static_cast<size_t>(down_.layer)]) ? "Só se selecionam os frames originais do loop" : "Esta camada não tem um frame aqui", tMs); }
             redraw = true;
         }
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && down_.b == Btn::Reference) {  // segurar: escolher outra
@@ -251,7 +262,7 @@ public:
         if (popup_ == Popup::Organize) redraw = board_.tick(dt) || redraw;
         if (popup_ == Popup::Photos || album_.waiting()) redraw = tickPhotos(S, tMs) || redraw;
         redraw = tickSound(S, tMs) || redraw;
-        if (rows_.holding()) redraw = pullSound(S, dt) || redraw;
+        if (rows_.holding() || (frames_.holding() && dragging_)) redraw = pull(S, dt) || redraw;
         if (popup_ != Popup::Film) reading_ = false;
         if (pending()) redraw = true;
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
@@ -289,6 +300,10 @@ public:
                 endPick(S);
                 if (h.b == Btn::None) { ptr_ = id; down_ = Hit{Btn::Blank}; downT_ = tMs; dragging_ = false; return true; }
             }
+            if (frames_.on(S) && h.b != Btn::Frames && h.b != Btn::Frame) {  // tocar fora larga os frames escolhidos, sem desenhar
+                frames_.clear();
+                if (h.b == Btn::None) { ptr_ = id; down_ = Hit{Btn::Blank}; downT_ = tMs; dragging_ = false; return true; }
+            }
             if (h.b == Btn::None) return false;
             ptr_ = id; down_ = h; downT_ = tMs; dragging_ = false; longDone_ = false;
             dx0_ = lx_ = x; dy0_ = ly_ = y; acc_ = 0.f;
@@ -304,7 +319,7 @@ public:
         if (action == app::Cancel) {
             if (popup_ == Popup::Colors && (down_.b == Btn::Wheel || down_.b == Btn::Slider)) S.color = pickFrom_;
             if (down_.b == Btn::Board) board_.up(false);
-            rows_.drop(S, false); S.endTracks(false);
+            rows_.drop(S, false); S.endTracks(false); frames_.drop(S, false);
             S.endOpacity(false); seenLayer_ = -1; release(); return true; }
         if (ptr2_ >= 0) { pinch(S, action, id, x, y); return true; }
         if (!dragging_ && std::hypot(x - dx0_, y - dy0_) > dp(8)) dragging_ = true;
@@ -315,6 +330,7 @@ public:
         Hit d = down_;
         const bool dragged = dragging_, longDone = longDone_;
         if (dragged) drop(S, x, y, tMs);
+        if (frames_.holding()) frames_.drop(S, true);
         if (d.b == Btn::Board) board_.up(dragged);
         if (d.b == Btn::Slider) { S.endOpacity(true); S.endTracks(true); }
         if (lifted_ >= 0) seenLayer_ = -1;  // a lista fecha-se: volta a mostrar a camada que se moveu
@@ -381,6 +397,8 @@ private:
     media::Loader loader_;
     sound::Listener listener_;            // o som que se está a importar
     tracks::Rows rows_{density, font_};
+    frames::Pick frames_{density, font_};  // vários frames escolhidos na timeline
+    float propsX_ = 0.f;                   // onde se abriu o menu da camada: fica quieto quando a barra muda de largura
     media::List songs_;                   // os sons do telemóvel
     float songAt_ = 0.f, heard_ = 0.f;    // [heard_]: a altura das faixas de som na barra
     bool asked_ = false, opening_ = false, tuning_ = false;  // [tuning_]: os ficheiros do telemóvel estão abertos, a escolher um som
@@ -416,12 +434,12 @@ private:
         if (gripPad() > 0 && S.holdEnd() + 1 < S.length()) return dp(6);
         return std::max(dp(10), std::min(dp(14), cellW() * 0.55f));
     }
-    float maxScroll(int frames, float stripW) const { return std::max(0.f, frames * cellW() + gripPad() - stripW); }
+    float maxScroll(const app::Session& S, const Layout& L) const { return std::max(0.f, L.frames * cellW() + gripPad() + frames_.room(S, cellW()) - L.strip.w); }
 
     // ---------- dois dedos na linha do tempo ----------
     bool startPinch(app::Session& S, int id, float x, float y) {
         if (ptr2_ >= 0 || id == ptr_) return false;
-        const bool onStrip = down_.b == Btn::Frame || down_.b == Btn::Blank || (down_.b == Btn::Hold && !dragging_) || (down_.b == Btn::Sound && !rows_.holding());
+        const bool onStrip = (down_.b == Btn::Frame && !frames_.holding()) || down_.b == Btn::Blank || (down_.b == Btn::Hold && !dragging_) || (down_.b == Btn::Sound && !rows_.holding());
         if (!onStrip) return false;
         const Layout L = arrange(S);
         const Box area{L.bar.x, L.bar.y - dp(24), L.bar.w, L.bar.h + dp(48)};
@@ -446,7 +464,7 @@ private:
         frameWidth = std::max(kCellMin, std::min(kCellMax, pinchCell_ * std::max(dp(24), std::fabs(x2_ - lx_)) / pinchSpan_));
         const Layout L = arrange(S);
         scroll_ = pinchFrame_ * cellW() - ((lx_ + x2_) * 0.5f - L.strip.x);
-        scroll_ = std::max(0.f, std::min(scroll_, maxScroll(L.frames, L.strip.w)));
+        scroll_ = std::max(0.f, std::min(scroll_, maxScroll(S, L)));
     }
 
     // ---------- lista de camadas ----------
@@ -520,7 +538,7 @@ private:
         // enquanto se arrasta a pega, a barra não se recentra (a pega fica debaixo do dedo) e cresce só para a direita
         const bool held = down_.b == Btn::Hold;
         const float room = held ? w_ - holdBarX_ - fixed - dp(8) : w_ - fixed - dp(16);
-        const float stripW = std::max(dp(41), std::min(L.frames * cellW() + gripPad(), room));
+        const float stripW = std::max(dp(41), std::min(L.frames * cellW() + gripPad() + frames_.room(S, cellW()), room));
         const float barW = fixed + stripW;
         const float off = dragging_ && down_.b == Btn::BarTab ? ly_ - dy0_ : 0.f;
         L.bar = Box{held ? holdBarX_ : (w_ - barW) * 0.5f, (timelineBottom ? h_ - insetBottom_ - dp(4) - barH : insetTop_ + dp(4)) + off, barW, barH};
@@ -560,7 +578,7 @@ private:
         for (size_t i = 0; i < organize::kBarSlots; ++i) button(i, barSlots[i]);
         // pega do fim da exposição, na linha da camada ativa
         const float mine = S.layer() < n ? L.y[static_cast<size_t>(S.layer())] : 0.f;
-        if (!S.playing() && lifted_ < 0 && mine > L.names.y - dp(4) && mine < L.names.y + L.names.h - dp(26)) {
+        if (!S.playing() && lifted_ < 0 && S.holdable() && !frames_.on(S) && mine > L.names.y - dp(4) && mine < L.names.y + L.names.h - dp(26)) {
             // a pega assenta no fim da exposição; vê-se pequena, mas apanha-se numa zona do tamanho de um dedo
             const float end = L.strip.x + (S.holdEnd() + 1) * cellW() - scroll_;
             const float grip = gripWidth(S);
@@ -569,6 +587,13 @@ private:
             const Box h{gx, mine, grip, dp(30)};
             if (end > L.strip.x + dp(4) && end <= L.strip.x + L.strip.w + dp(2))
                 add(Box{h.x + h.w * 0.5f - dp(20), h.y - dp(5), dp(40), dp(40)}, Btn::Hold, S.layer());
+        }
+        if (frames_.on(S) && lifted_ < 0) {
+            const frames::View v = framesView(S, L);
+            if (inside(v.row, L.names).h > 0) frames_.zones(S, v, [&](const Box& b, frames::Part p, int i) {
+                const Box c = p == frames::Part::Menu ? b : inside(b, L.names);
+                if (c.h > 0) add(c, Btn::Frames, static_cast<int>(p), i);
+            });
         }
         L.barTab = Box{B.x + B.w - dp(10), B.y + B.h * 0.5f - dp(16), dp(14), dp(32)};
         add(L.barTab, Btn::BarTab);
@@ -603,7 +628,7 @@ private:
         }
 
         if (popup_ != Popup::None) {
-            const Box M = popupBox(L);
+            const Box M = popupBox(S, L);
             L.popup = M;
             if (popup_ == Popup::Organize) add(Box{0, 0, static_cast<float>(w_), static_cast<float>(h_)}, Btn::Swallow);
             add(M, popup_ == Popup::Organize ? Btn::Swallow : Btn::Blank);
@@ -613,8 +638,9 @@ private:
                 add(Box{M.x + dp(8), M.y + dp(120), M.w - dp(16), dp(32)}, Btn::Slider, 1);                     // seguintes
                 add(Box{M.x + M.w - dp(76), M.y + M.h - dp(44), dp(64), dp(34)}, Btn::Item, -1, 1);             // OK
             } else if (popup_ == Popup::LayerProps) {
-                for (int i = 0; i < 5; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36) + (i > 1 ? dp(46) : 0.f), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
-                add(Box{M.x + dp(8), M.y + dp(94), M.w - dp(16), dp(30)}, Btn::Slider, 2);
+                for (int i = 0; i < 5; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36) + (i > 1 ? dp(46) : 0.f), dp(kProps - 8), dp(36)}, Btn::Item, -1, i);
+                add(Box{M.x + dp(8), M.y + dp(94), dp(kProps - 16), dp(30)}, Btn::Slider, 2);
+                for (int i = 0; i < (counted(S) ? 6 : timed(S) ? 3 : 0); ++i) add(timeBox(M, i), Btn::Time, -1, i);
             } else if (popup_ == Popup::Rename) {
                 add(nameField(M), Btn::Search);
                 if (!name_.text.empty()) add(typing::Field::clearBox(nameField(M), density), Btn::SearchClear);
@@ -672,7 +698,56 @@ private:
         return L;
     }
 
-    Box popupBox(const Layout& L) const {
+    // ---------- o tempo da camada (no menu dela) ----------
+    /** Uma coluna ao lado das outras opções; o cenário não a tem. */
+    static constexpr float kProps = 190.f, kTime = 150.f;
+    static bool timed(const app::Session& S) { return S.document().layers[static_cast<size_t>(S.layer())].kind == 0; }
+    static bool counted(const app::Session& S) { return timed(S) && S.document().layers[static_cast<size_t>(S.layer())].timing != pdoc::TimeNormal; }
+    /** 0 a 2: Normal, Loop, Independente; 3: menos; 4: mais; 5: "até ao fim" ou "no frame atual". */
+    Box timeBox(const Box& M, int i) const {
+        const float x = M.x + dp(kProps + 4), w = dp(kTime - 8);
+        if (i < 3) return Box{x, M.y + dp(4) + static_cast<float>(i) * dp(36), w, dp(36)};
+        if (i < 5) return Box{i == 3 ? x : x + w - dp(44), M.y + dp(150), dp(44), dp(36)};
+        return Box{x, M.y + dp(192), w, dp(36)};
+    }
+    void timeTap(app::Session& S, int i) {
+        const pdoc::Layer l = S.document().layers[static_cast<size_t>(S.layer())];
+        if (i < 3) { S.timeLayer(S.layer(), i, l.repeats, l.start); return; }
+        const int step = i == 3 ? -1 : 1;
+        if (l.timing == pdoc::TimeLoop) S.timeLayer(S.layer(), l.timing, i == 5 ? (l.repeats ? 0 : 1) : l.repeats ? std::max(1, l.repeats + step) : 1, l.start);
+        else S.timeLayer(S.layer(), l.timing, l.repeats, i == 5 ? S.frame() : l.start + step);
+    }
+    void drawTime(Painter& g, const app::Session& S, const Box& M) const {
+        if (!timed(S)) return;
+        const pdoc::Layer& l = S.document().layers[static_cast<size_t>(S.layer())];
+        const float ts = dp(13), x = M.x + dp(kProps);
+        g.line(x, M.y + dp(12), x, M.y + M.h - dp(12), dp(1), theme::kOutline);
+        const auto word = [&](int i, const std::string& s, bool on, bool middle) {
+            const Box b = timeBox(M, i), c{b.x + dp(1), b.y + dp(2), b.w - dp(2), b.h - dp(4)};
+            if (on || middle) g.rrect(c, dp(9), on ? theme::kBlue : theme::kTint);
+            if (!on && middle) g.border(c, dp(9), dp(1), theme::kOutline);
+            if (down_ == Hit{Btn::Time, -1, i} && !dragging_) g.rrect(c, dp(9), 0x28FFFFFFu);
+            g.text(font_, s, middle ? c.x + (c.w - font_.width(s, ts)) * 0.5f : c.x + dp(8), c.y + c.h * 0.5f + ts * 0.36f, ts, theme::kInk);
+        };
+        static constexpr const char* kKinds[3] = {"Normal", "Loop", "Independente"};
+        for (int i = 0; i < 3; ++i) word(i, kKinds[i], l.timing == i, false);
+        if (!counted(S)) return;
+        const bool loop = l.timing == pdoc::TimeLoop;
+        const Box less = timeBox(M, 3), more = timeBox(M, 4);
+        g.text(font_, loop ? "Repetições" : "Começa no frame", less.x + dp(9), less.y - dp(9), dp(12), theme::kInk);
+        word(3, "−", false, true);
+        word(4, "+", false, true);
+        const std::string n = !loop ? std::to_string(l.start + 1) : l.repeats ? std::to_string(l.repeats) : "–";
+        g.text(font_, n, (less.x + less.w + more.x - font_.width(n, ts)) * 0.5f, less.y + less.h * 0.5f + ts * 0.36f, ts, theme::kWhite);
+        word(5, loop ? "Até ao fim" : "No frame atual", loop && l.repeats == 0, true);
+    }
+
+    frames::View framesView(const app::Session& S, const Layout& L) const {
+        const float y = L.y[static_cast<size_t>(S.layer())];
+        return frames::View{L.bar, L.strip, Box{L.strip.x, y, L.strip.w, dp(30)}, cellW(), scroll_, y + dp(63) > L.names.y + static_cast<float>(std::max(2, L.rows)) * rowH() + dp(1)};
+    }
+
+    Box popupBox(const app::Session& S, const Layout& L) const {
         float w = dp(190), h = dp(80);
         if (popup_ == Popup::Colors) { w = dp(214); h = dp(inks.recent.empty() ? 240 : 272); }
         if (popup_ == Popup::Main) { w = dp(156); h = dp(8 + 36 * kMainCount); }
@@ -689,7 +764,7 @@ private:
             w = popup_ == Popup::Hearing ? dp(190) : std::min(w_ - dp(12), dp(260)); h = popup_ == Popup::Hearing ? dp(98) : std::min(tall - dp(12), dp(230));
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
         }
-        if (popup_ == Popup::LayerProps) h = dp(234);
+        if (popup_ == Popup::LayerProps) { w = dp(kProps + (timed(S) ? kTime : 0.f)); h = dp(234); }
         if (popup_ == Popup::Rename) {  // em cima: em baixo está o teclado
             w = std::min(w_ - dp(12), dp(356)); h = dp(50);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(6)), w, h};
@@ -731,7 +806,7 @@ private:
         const bool fromBar = popup_ == Popup::Main || popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu || popup_ == Popup::LayerProps || popup_ == Popup::Sound;
         float x, y;
         if (fromBar) {
-            x = popup_ == Popup::Main || popup_ == Popup::LayerMenu ? L.bar.x : popup_ == Popup::LayerProps ? L.names.x : L.strip.x;
+            x = popup_ == Popup::Main || popup_ == Popup::LayerMenu ? L.bar.x : popup_ == Popup::LayerProps ? propsX_ : L.strip.x;
             y = timelineBottom ? L.bar.y - h - dp(6) : L.bar.y + L.bar.h + dp(16);
         } else {
             x = toolsRight ? L.panel.x - w - dp(6) : L.panel.x + L.panel.w + dp(6);
@@ -751,9 +826,15 @@ private:
     void drag(app::Session& S, float x, float y, int64_t tMs) {
         if (std::fabs(y - dy0_) > rowH() * 0.5f) carried_ = true;
         switch (down_.b) {
-            case Btn::Frame: {  // arrastar os frames desliza a fita
+            case Btn::Frame: {  // arrastar os frames desliza a fita; depois de segurar, estende a escolha
                 const Layout L = arrange(S);
-                scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(L.frames, L.strip.w)));
+                if (frames_.holding()) frames_.drag(S, framesView(S, L), x, y);
+                else scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(S, L)));
+                break;
+            }
+            case Btn::Frames: {
+                if (!frames_.holding()) frames_.grab(static_cast<frames::Part>(down_.layer));
+                if (frames_.holding()) frames_.drag(S, framesView(S, arrange(S)), x, y);
                 break;
             }
             case Btn::Sound: {
@@ -762,7 +843,7 @@ private:
                 const auto part = static_cast<tracks::Part>(down_.layer);
                 if (rows_.holding() || rows_.grab(S, v, part, down_.frame, dx0_)) rows_.drag(S, v, x, y);
                 else if (part == tracks::Part::Name || part == tracks::Part::Mute) rows_.roll(S, v, ly_ - y);
-                else scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(L.frames, L.strip.w)));
+                else scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(S, L)));
                 break;
             }
             case Btn::LayerGrip:  // pela pega a camada levanta-se logo
@@ -787,9 +868,9 @@ private:
             case Btn::Wheel: pick(S, arrange(S), x, y); break;
             case Btn::Board: board_.drag(x, y); break;
             case Btn::Category: case Btn::BrushItem: case Btn::MyBrush: case Btn::KeepBrush: case Btn::ForgetBrush: case Btn::Blank: case Btn::Photo: case Btn::Song:
-                if (popup_ == Popup::Sounds) { const Box M = popupBox(arrange(S)); songAt_ = songScroll(M, songScroll(M, songAt_) + ly_ - y); }
+                if (popup_ == Popup::Sounds) { const Box M = popupBox(S, arrange(S)); songAt_ = songScroll(M, songScroll(M, songAt_) + ly_ - y); }
                 if (popup_ == Popup::Library) scrollLibrary(S, down_.b == Btn::Category, ly_ - y);
-                if (popup_ == Popup::Photos) album_.pan(photos, popupBox(arrange(S)), ly_ - y);
+                if (popup_ == Popup::Photos) album_.pan(photos, popupBox(S, arrange(S)), ly_ - y);
                 if (popup_ == Popup::Colors) scrollPalettes(ly_ - y);
                 break;
             case Btn::Item: case Btn::MyColor: case Btn::KeepColor:
@@ -842,7 +923,7 @@ private:
             (h.layer == 0 ? S.onionBefore : S.onionAfter) = static_cast<int>(std::lround(u * 3.f));
             return;
         }
-        const float x0 = L.popup.x + dp(20), x1 = L.popup.x + L.popup.w - dp(20);
+        const float x0 = L.popup.x + dp(20), x1 = L.popup.x + (popup_ == Popup::LayerProps ? dp(kProps) : L.popup.w) - dp(20);
         const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
         if (popup_ == Popup::Colors) { setChannel(S, h.layer, u); return; }
         if (h.layer >= 6) { slideSound(S, h.layer - 6, u); return; }
@@ -900,12 +981,24 @@ private:
             case Btn::More: popup_ = Popup::LayerMenu; break;
             case Btn::Expand: expanded_ = !expanded_; seenLayer_ = -1; break;
             case Btn::Layer: case Btn::LayerGrip:
-                if (S.layer() == h.layer) popup_ = Popup::LayerProps;
+                if (S.layer() == h.layer) { propsX_ = arrange(S).names.x; popup_ = Popup::LayerProps; }
                 else S.setLayer(h.layer);
                 break;
+            case Btn::Time: timeTap(S, h.frame); break;
+            case Btn::Frames:
+                if (static_cast<frames::Part>(h.layer) == frames::Part::Card) { frames_.land(S); break; }
+                if (static_cast<frames::Part>(h.layer) != frames::Part::Menu || h.frame < 0) break;
+                if (h.frame == frames::Copy) { frames_.copy(); showCard(S); }
+                else if (h.frame == frames::Twice) frames_.twice(S);
+                else if (h.frame == frames::Erase) { const int n = frames_.count(); if (frames_.erase(S)) say(n == 1 ? "Frame apagado · 2 dedos desfazem" : "Frames apagados · 2 dedos desfazem", t); }
+                else frames_.clear();
+                break;
             case Btn::Frame:
+                if (frames_.on(S)) { frames_.clear(); break; }
                 if (S.layer() == h.layer && S.frame() == h.frame) {
-                    if (h.frame < static_cast<int>(S.project()->doc.layers[static_cast<size_t>(h.layer)].frames.size())) popup_ = Popup::FrameMenu;
+                    const pdoc::Layer& l = S.document().layers[static_cast<size_t>(h.layer)];
+                    const int64_t k = S.document().localOf(l, h.frame);
+                    if (k >= 0 && k < static_cast<int64_t>(l.frames.size())) popup_ = Popup::FrameMenu;
                 } else { const int was = S.frame(); S.selectCell(h.layer, h.frame); if (S.frame() != was) S.hear(); }
                 break;
             case Btn::Swatch:
@@ -1228,15 +1321,21 @@ private:
     }
     Box songAsk(const Box& M) const { return Box{M.x + (M.w - dp(120)) * 0.5f, M.y + dp(90), dp(120), dp(32)}; }
 
-    /** Com um pedaço na mão junto à beira, a fita anda. */
-    bool pullSound(app::Session& S, float dt) {
+    /** A cópia que espera por ser arrastada fica à vista. */
+    void showCard(const app::Session& S) {
+        const Layout L = arrange(S);
+        const float end = static_cast<float>(S.document().startOf(S.document().layers[static_cast<size_t>(S.layer())]) + frames_.target()) * cellW() + frames_.room(S, cellW());
+        scroll_ = std::max(0.f, std::min(std::max(scroll_, end - L.strip.w), maxScroll(S, L)));
+    }
+    /** Com um pedaço de som ou frames na mão junto à beira, a fita anda. */
+    bool pull(app::Session& S, float dt) {
         const Layout L = arrange(S);
         const float edge = dp(22), left = L.strip.x + edge - lx_, right = lx_ - (L.strip.x + L.strip.w - edge);
         const float push = left > 0 ? -left : right > 0 ? right : 0.f;
-        const float to = std::max(0.f, std::min(scroll_ + std::max(-1.5f, std::min(1.5f, push / edge)) * dp(0.35f) * dt, maxScroll(L.frames, L.strip.w)));
+        const float to = std::max(0.f, std::min(scroll_ + std::max(-1.5f, std::min(1.5f, push / edge)) * dp(0.35f) * dt, maxScroll(S, L)));
         if (to == scroll_) return false;
         scroll_ = to;
-        rows_.drag(S, soundView(S, L), lx_, ly_);
+        if (frames_.holding()) frames_.drag(S, framesView(S, L), lx_, ly_); else rows_.drag(S, soundView(S, L), lx_, ly_);
         return true;
     }
 
@@ -1246,7 +1345,7 @@ private:
         const float end = (S.holdEnd() + 1) * cellW() + gripPad();
         if (end - scroll_ > L.strip.w) scroll_ = end - L.strip.w;
         if (end - scroll_ < cellW() + gripPad()) scroll_ = std::max(0.f, end - cellW() - gripPad());
-        scroll_ = std::max(0.f, std::min(scroll_, maxScroll(L.frames, L.strip.w)));
+        scroll_ = std::max(0.f, std::min(scroll_, maxScroll(S, L)));
     }
 
     /** A fita acompanha o frame atual e a lista a camada ativa, quando mudam. */
@@ -1261,7 +1360,7 @@ private:
             if (S.playing()) scroll_ = left - L.strip.w * 0.3f;
             else if (left < scroll_) scroll_ = left;
             else if (right > scroll_ + L.strip.w) scroll_ = right - L.strip.w;
-            scroll_ = std::max(0.f, std::min(scroll_, maxScroll(L.frames, L.strip.w)));
+            scroll_ = std::max(0.f, std::min(scroll_, maxScroll(S, L)));
         }
         if (lifted_ < 0 && (S.layer() != seenLayer_ || S.layerCount() != seenLayers_)) {
             seenLayer_ = S.layer();
@@ -1413,7 +1512,8 @@ private:
             const size_t got = S.images();
             loader_.stop();
             const bool ok = got > 0 && (layerName_.empty() ? S.endImages() : S.endFilm(layerName_, heard));
-            if (!ok) say("Não se conseguiu importar", t);
+            if (!ok && got > 0 && layerName_.empty() && !S.drawable()) announce(S.refusal(), t, kToastMs);
+            else if (!ok) say("Não se conseguiu importar", t);
             else if (unread_ > 0) say(unread_ == 1 ? "Não se conseguiu abrir uma das imagens" : "Não se conseguiram abrir algumas imagens", t);
             else if (mute) announce("O vídeo entrou, mas não se conseguiu ler o som dele", t, 4000);
             cancelImport(S);  // já nada está a meio: só arruma
@@ -1535,7 +1635,7 @@ private:
         }
     }
     void scrollLibrary(const app::Session& S, bool cats, float dy) {
-        const Shelf s = shelf(S, popupBox(arrange(S)));
+        const Shelf s = shelf(S, popupBox(S, arrange(S)));
         const int rows = (static_cast<int>(listed(S).size()) + s.cols - 1) / s.cols;
         float& at = cats ? catScroll_ : listScroll_;
         const float full = cats ? static_cast<float>(library::ERASER) * dp(kCatDp) : static_cast<float>(rows) * dp(kRowDp);
@@ -1551,7 +1651,7 @@ private:
         const int now = indexOf(er ? S.eraserBrush : S.brush);
         if (!er) category_ = now >= 0 && library::kBrushes[now].category != library::ERASER ? library::kBrushes[now].category : library::INK;
         catScroll_ = listScroll_ = 0.f;
-        const Shelf s = shelf(S, popupBox(arrange(S)));
+        const Shelf s = shelf(S, popupBox(S, arrange(S)));
         scrollLibrary(S, true, static_cast<float>(category_) * dp(kCatDp) - s.cats.h * 0.4f);
         const std::vector<Cell> v = listed(S);
         for (size_t i = 0; i < v.size(); ++i)
@@ -2009,7 +2109,10 @@ private:
             const Box b{z.box.x, L.y[static_cast<size_t>(z.hit.layer)], z.box.w, dp(30)};
             g.rrect(b, dp(8), up ? theme::kOutline : on ? theme::kTintOn : theme::kTint);
             g.border(b, dp(8), up ? dp(2) : dp(1), up ? theme::kBlue : on ? theme::kAccent : theme::kOutline);
-            g.text(font_, ellipsize(l.name, ts, b.w - dp(grip ? 26 : 16)), b.x + dp(8), b.y + b.h * 0.5f + ts * 0.36f, ts, l.visible ? theme::kWhite : 0xFF8B9098u);
+            const bool marked = l.kind == 0 && l.timing != pdoc::TimeNormal;  // selo: loop ou independente
+            if (marked) g.icon(l.timing == pdoc::TimeLoop ? path::kLoop : path::kPin, Box{b.x + dp(4), b.y, dp(10), b.h}, dp(10), theme::kBlue);
+            const float in = dp(marked ? 16 : 8);
+            g.text(font_, ellipsize(l.name, ts, b.w - in - dp(grip ? marked ? 15 : 18 : 8)), b.x + in, b.y + b.h * 0.5f + ts * 0.36f, ts, l.visible ? theme::kWhite : 0xFF8B9098u);
             if (grip)  // pega: seis pontos
                 for (int i = 0; i < 6; ++i)
                     g.circle(b.x + b.w - dp(i % 2 ? 7.f : 11.f), b.y + b.h * 0.5f + static_cast<float>(i / 2 - 1) * dp(4.5f), dp(1.1f), up ? theme::kWhite : 0xFFA9ADB4u);
@@ -2026,19 +2129,25 @@ private:
                 g.rrect(Box{L.strip.x, b.y, L.strip.w, b.h}, dp(8), theme::kBar);
             }
             const float radius = std::min(dp(8), b.w * 0.3f);
-            const bool own = i < static_cast<int>(l.frames.size());
-            const int64_t id = l.drawingAt(i);
+            const int64_t local = doc.localOf(l, i);
+            const bool own = frames::Pick::real(S, z.hit.layer, i);
+            const int64_t id = l.drawingAt(local);
             const thumbs::Thumb* t = id >= 0 ? &thumb(S, id) : nullptr;
             const bool drawn = t && !t->empty, current = i == S.frame();
             if (drawn) g.thumbnail(t->px, t->w, t->h, b, radius);
-            else g.rrect(b, radius, theme::kTint);
-            if (!own) g.rrect(b, radius, drawn ? 0x963C4149u : 0x503C4149u);  // a camada já acabou: é o último a durar
-            g.border(b, radius, current ? dp(2) : dp(1), current ? theme::kAccent : theme::kOutline);
+            else if (local >= 0) g.rrect(b, radius, theme::kTint);
+            if (!own && local >= 0) g.rrect(b, radius, drawn ? 0x963C4149u : 0x503C4149u);  // a camada já acabou (é o último a durar), ou é uma repetição do loop
+            g.border(b, radius, current ? dp(2) : dp(1), current ? theme::kAccent : local >= 0 ? theme::kOutline : 0x40FFFFFFu & theme::kOutline);
             // comprimidos, numera-se só de tantos em tantos frames (e o atual, se couber)
             const int every = std::max(1, static_cast<int>(std::ceil(dp(22) / cellW())));
             if (i % every != 0) continue;
             const float ns = dp(8.5f);  // pequeno, no canto de cima: não tapa o desenho
             g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, drawn && own ? theme::kDark : own ? theme::kWhite : 0xFFA9ADB4u);
+        }
+        const bool some = frames_.on(S) && lifted_ < 0;
+        if (some) {
+            g.clip(inside(Box{L.strip.x - dp(3), L.strip.y - dp(2), L.strip.w + dp(6), L.strip.h + dp(4)}, L.names.inset(-dp(2))));
+            frames_.draw(g, S, framesView(S, L), [&](int64_t id, const Box& b) { if (id < 0) return; const thumbs::Thumb& t = thumb(S, id); if (!t.empty) g.thumbnail(t.px, t.w, t.h, b, dp(8)); });
         }
         const Box h = zone(L, Btn::Hold);
         if (h.w > 0) {
@@ -2051,6 +2160,7 @@ private:
         }
         g.unclip();
         rows_.draw(g, S, soundView(S, L));
+        if (some && inside(framesView(S, L).row, L.names).h > 0) frames_.drawMenu(g, S, framesView(S, L), [&](int i) { return down_ == Hit{Btn::Frames, static_cast<int>(frames::Part::Menu), i} && !dragging_; });
         moveTab(g, L.barTab, true);
     }
 
@@ -2168,6 +2278,7 @@ private:
         static constexpr const char* kSides[4] = {"Timeline em cima", "Timeline em baixo", "Ferramentas à esquerda", "Ferramentas à direita"};
         switch (h.b) {
             case Btn::Picked: return kPickedNames[h.frame];
+            case Btn::Frames: { static constexpr const char* kActs[frames::kActs] = {"Copiar", "Duplicar", "Apagar", "Cancelar"}; return static_cast<frames::Part>(h.layer) == frames::Part::Menu && h.frame >= 0 ? kActs[h.frame] : nullptr; }
             case Btn::Choice: return kSides[h.frame];
             case Btn::LookReset: return "Repor como veio";
             case Btn::LookCancel: return "Cancelar";
@@ -2309,6 +2420,7 @@ private:
         if (popup_ == Popup::Hearing) { drawHearing(g, M); return; }
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         const float ts = dp(13);
+        if (popup_ == Popup::LayerProps) drawTime(g, S, M);
         for (const Zone& z : L.zones) {
             if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
                 if (z.hit.frame == 0) {  // interruptor
@@ -2359,7 +2471,7 @@ private:
                 if (ofLayer) g.text(font_, (std::string("Opacidade ") + buf).c_str(), M.x + dp(12), z.box.y - dp(5), dp(12), theme::kInk);
                 else sign(g, size ? Sign::Size : Sign::Opacity, Box{M.x + dp(12), z.box.y - dp(16), dp(15), dp(15)}, dp(14), theme::kInk);
                 if (!ofLayer) g.text(font_, buf, M.x + dp(33), z.box.y - dp(4), dp(12), theme::kInk);
-                const float x0 = M.x + dp(20), x1 = M.x + M.w - dp(20), cy = z.box.y + z.box.h * 0.5f;
+                const float x0 = M.x + dp(20), x1 = M.x + (ofLayer ? dp(kProps) : M.w) - dp(20), cy = z.box.y + z.box.h * 0.5f;
                 const float u = std::max(0.f, std::min(1.f, size ? std::log(v / kMinSize) / std::log(kMaxSize / kMinSize) : v));
                 g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
                 g.line(x0, cy, x0 + (x1 - x0) * u, cy, dp(4), theme::kBlue);

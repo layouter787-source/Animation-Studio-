@@ -74,7 +74,7 @@ struct Scene {
 
 /** O desenho da camada que se vê nesse frame; -1 = nenhum. */
 inline int64_t shownAt(const pdoc::Doc& doc, int64_t frame, const pdoc::Layer& l) {
-    const int64_t id = l.visible && l.opacity > 0 ? l.drawingAt(frame) : -1;
+    const int64_t id = l.visible && l.opacity > 0 ? doc.drawingAt(l, frame) : -1;
     const auto d = doc.drawings.find(id);
     return id >= 0 && d != doc.drawings.end() && !d->second.strokes.empty() ? id : -1;
 }
