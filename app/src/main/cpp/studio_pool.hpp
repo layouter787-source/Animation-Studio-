@@ -30,6 +30,9 @@ public:
     Pool(const Pool&) = delete;
     Pool& operator=(const Pool&) = delete;
 
+    /** Este fio passa a fazer sozinho o que pedir: não ocupa a equipa nem lhe tira a vez. */
+    static void solo() { inside() = true; }
+
     unsigned workers() const { return static_cast<unsigned>(threads_.size()); }
 
     /** Chama fn(i) para i em [0, count), em paralelo; só volta quando todas as fatias acabaram. */
@@ -99,5 +102,7 @@ inline Pool& shared() {
 }
 
 inline void parallelFor(size_t count, const std::function<void(size_t)>& fn) { shared().run(count, fn); }
+
+inline void solo() { Pool::solo(); }
 
 }  // namespace studio::pool

@@ -41,6 +41,13 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   Não voltar a contar voltas no stencil (8 bits dá a volta aos 256 e fazia um fio branco em traços grossos) nem a pintar a
   caixa à volta do traço (custava vários ecrãs por imagem).
 - A malha é uma só para todos os zooms (`kMeshScale = 8`): o zoom muda só a matriz.
+- Zoom: cada imagem volta a desenhar os traços (nunca se estica uma imagem pronta), por isso só se faz conta onde ela muda alguma
+  coisa. `studio_blocks.hpp` parte a folha em quadradinhos (`studio_glblocks.hpp` pinta-os): no balde, o meio é cor lisa e só a
+  borda se calcula; num pincel de toques, só os quadradinhos por onde passou; da interface, só os que têm alguma coisa.
+- Desenho com balde e sem borrachas: uma só passagem, baldes primeiro e tinta depois. Com borrachas são dois grupos. Um atalho novo
+  tem de dar a mesma imagem que o caminho comprido (`Renderer::shortcuts = false`): o teste da GPU compara-os em vários zooms.
+- Miniaturas dos frames (`studio_thumbs.hpp`): pintam-se noutro fio; a interface mostra a anterior até a nova estar pronta. Nada que
+  cresça com o número de traços pode correr no fio principal depois de um traço.
 - O balde pinta-se na GPU (`studio_gpu.hpp`). Só carimbos antigos, borracha de cerdas e imagens se calculam na CPU a cada
   mudança de vista.
 - `studio_gldabs.hpp`: pincéis de toques (lápis, tintas, luz, nuvem, fogo). A cobertura acumula-se num canal de uma página e
@@ -111,6 +118,10 @@ O dono mediu na versão f382e75 16 fps e 120 ms de GPU com 11 traços, e viu um 
 grosso muito ampliado. As versões seguintes reescrevem a forma como o traço vai para a GPU, passam os pincéis com textura para a
 GPU e trazem a biblioteca nova. Verificado só no computador, com OpenGL por programa. **Falta o dono testar no Redmi A5** e mandar
 o aviso do medidor.
+
+Numa versão seguinte mediu, com 18 traços lisos, 10 de pincel e um balde: 23 fps, pior 339 ms, 124 ms de GPU. Os quadradinhos, a
+passagem única e as miniaturas à parte respondem a isso; no computador o mesmo desenho passou de 52/75/83/52 ms por imagem para
+26/50/52/40 (zoom 0,35/0,6/1,2/3). Falta medir no telemóvel. A causa dos 339 ms não está provada: suspeita-se das miniaturas.
 
 ## Por fazer
 

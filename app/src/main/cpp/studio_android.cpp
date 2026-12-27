@@ -394,7 +394,7 @@ void android_main(android_app* a) {
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)
         const bool busy = s.fingers > 0 || s.session.playing();
-        int timeout = s.redraw ? 0 : (busy ? 8 : s.ui.pending() ? 1 : s.ui.busy() ? 100 : 500);
+        int timeout = s.redraw ? 0 : (busy ? 8 : s.ui.pending() ? 1 : s.ui.waiting() ? 8 : s.ui.busy() ? 100 : 500);
         int events = 0;
         android_poll_source* source = nullptr;
         while (ALooper_pollOnce(timeout, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {

@@ -21,6 +21,7 @@
 #include "studio_brushlist.hpp"
 #include "studio_colors.hpp"
 #include "studio_library.hpp"
+#include "studio_thumbs.hpp"
 
 namespace studio::ui {
 
@@ -293,6 +294,10 @@ public:
     bool busy() const { return !toast_.empty(); }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
+    /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
+    bool waiting() const { return thumbs_.working() || thumbs_.ready(); }
+    /** Espera por elas (para os testes). */
+    void finishThumbs() { thumbs_.wait(); }
     /** Está uma camada levantada, à espera de lugar. */
     bool lifting() const { return lifted_ >= 0; }
     bool expanded() const { return expanded_; }
@@ -322,6 +327,7 @@ public:
         }
         if (lifted_ >= 0) redraw = carry(S, dt) || redraw;
         else if (settling_) settle(dt);
+        if (!S.strokeActive() && !S.navigating() && thumbs_.ready()) redraw = true;  // mostram-se quando a mão levanta
         if (S.takeMissed()) { say("O laço não apanhou nada", tMs); redraw = true; }
         if (S.takeRefused()) { say("A camada está escondida", tMs); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Brush || down_.b == Btn::Eraser)) {
@@ -423,6 +429,7 @@ public:
     void draw(uint8_t* dst, int stride, app::Session& S) {
         if (w_ < 1 || !S.isOpen()) return;
         follow(S);
+        thumbs_.begin();
         if (!S.gpu()) marks::paint(dst, stride, w_, h_, S.marks());  // com a GPU é ela que as pinta
         const Layout L = arrange(S);
         Painter g(dst, stride, w_, h_, &masks_);
@@ -452,7 +459,6 @@ private:
         std::vector<float> y;     // onde começa a linha de cada camada (de baixo para cima)
         int rows = 2, frames = 1;
     };
-    struct Thumb { uint32_t version = 0; int w = 0, h = 0; bool empty = true; std::vector<uint8_t> px; };
 
     float dp(float v) const { return v * density; }
     /** Largura de um frame na fita, em píxeis inteiros (todas as células ficam iguais). */
@@ -1569,33 +1575,10 @@ private:
         g.rrect(Box{t.x + (t.w - dp(20)) * 0.5f, t.y + (t.h - dp(3)) * 0.5f, dp(20), dp(3)}, dp(1.5f), theme::kBlue);
     }
 
-    const Thumb& thumb(app::Session& S, int64_t drawing) {
-        Thumb& t = thumbs_[drawing];
-        // uma miniatura com as proporções da folha, do maior tamanho que a célula mostra; células estreitas reduzem-na
+    /** A miniatura de um desenho, com as proporções da folha e do maior tamanho que a célula mostra (células estreitas reduzem-na). */
+    const thumbs::Thumb& thumb(app::Session& S, int64_t drawing) {
         const int h = static_cast<int>(std::lround(dp(30)));
-        const int w = std::max(1, static_cast<int>(std::lround(dp(30) * S.sheetW() / std::max(1, S.sheetH()))));
-        const uint32_t v = S.drawingVersion(drawing) + 1;
-        if (t.version == v && t.w == w && t.h == h) return t;
-        t.version = v; t.w = w; t.h = h;
-        const auto it = S.project()->doc.drawings.find(drawing);
-        t.empty = it == S.project()->doc.drawings.end() || it->second.strokes.empty();
-        if (t.empty) { t.px.clear(); return t; }
-        Xform X;
-        X.scale = std::min(static_cast<float>(w) / S.sheetW(), static_cast<float>(h) / S.sheetH());
-        X.ox = (w - S.sheetW() * X.scale) * 0.5f;
-        X.oy = (h - S.sheetH() * X.scale) * 0.5f;
-        canvas::Layer layer(w, h);
-        dpaint::paintDrawing(*S.project(), drawing, layer, true, &X);
-        t.px.assign(static_cast<size_t>(w) * h * 4, 255);
-        for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x) {
-                const canvas::Tile* tile = layer.tile(x / canvas::kTile, y / canvas::kTile);
-                if (!tile) continue;
-                const uint8_t* s = tile->data() + ((y % canvas::kTile) * canvas::kTile + x % canvas::kTile) * 4;
-                uint8_t* d = &t.px[(static_cast<size_t>(y) * w + x) * 4];
-                for (int k = 0; k < 3; ++k) d[k] = static_cast<uint8_t>(std::min(255, s[k] + 255 - s[3]));  // sobre branco
-            }
-        return t;
+        return thumbs_.get(S, drawing, std::max(1, static_cast<int>(std::lround(dp(30) * S.sheetW() / std::max(1, S.sheetH())))), h);
     }
 
     void drawBar(Painter& g, app::Session& S, const Layout& L) {
@@ -1645,7 +1628,7 @@ private:
             }
             const float radius = std::min(dp(8), b.w * 0.3f);
             const int64_t id = l.frames[static_cast<size_t>(i)];
-            const Thumb* t = id >= 0 ? &thumb(S, id) : nullptr;
+            const thumbs::Thumb* t = id >= 0 ? &thumb(S, id) : nullptr;
             const bool drawn = t && !t->empty, current = i == S.frame();
             if (drawn) g.thumbnail(t->px, t->w, t->h, b, radius);
             else g.rrect(b, radius, theme::kCell);
@@ -1872,7 +1855,7 @@ private:
     bool dragging_ = false, longDone_ = false;
     float dx0_ = 0, dy0_ = 0, lx_ = 0, ly_ = 0, acc_ = 0;
     std::string toast_;
-    std::map<int64_t, Thumb> thumbs_;
+    thumbs::Thumbs thumbs_;
     int category_ = library::INK;
     LibraryTab tab_ = LibraryTab::All;
     std::string query_;

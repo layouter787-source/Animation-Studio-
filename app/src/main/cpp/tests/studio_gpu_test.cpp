@@ -339,6 +339,61 @@ int main() {
         CHECK(e.mean < 1.0 && e.far <= 0.005);
     }
 
+    // ---- os atalhos (quadradinhos, uma só passagem) dão a mesma imagem que o caminho comprido, de perto, de longe e rodado ----
+    for (int kind = 0; kind < 3; ++kind) {
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        const char* names[4] = {"giz.bastao", "caneta-b", "airbrush", "lapis.6b"};
+        auto line = [&](int i) {
+            s.tool = app::Tool::Pen;
+            s.brush = names[i % 4]; s.width = 14.f + 16.f * (i % 3); s.hardness = 0.7f;
+            s.color = (i % 3 == 1 ? 0xA0000000u : 0xFF000000u) | (static_cast<uint32_t>(i * 67 % 256) << 16) | static_cast<uint32_t>(i * 41 % 256);
+            swipe(s, 30.f + i * 11, 40.f + i * 21, 450.f - i * 9, 280.f - i * 17, t);
+            t += 500;
+        };
+        for (int i = 0; i < 5; ++i) line(i);
+        s.color = 0xFF20C0E0u;
+        s.bucketAt(12.f, 12.f);
+        s.color = 0x9060E020u;
+        s.bucketAt(240.f, 305.f);
+        for (int i = 5; i < 9; ++i) line(i);
+        if (kind == 1) { s.tool = app::Tool::Eraser; s.eraserWidth = 30.f; swipe(s, 40, 160, 440, 150, t); t += 500; line(9); }
+        if (kind == 2) { s.color = 0xFFE0E040u; s.bucketAt(12.f, 12.f); line(10); }
+        gpu::Renderer L;
+        CHECK(L.init(gpu::Msaa{}));
+        L.shortcuts = false;
+        int worst = 0;
+        double far = 0;
+        for (const float zoom : {0.12f, 0.35f, 0.6f, 1.f, 1.7f, 4.f, 11.f})
+            for (const float turn : {0.f, 0.6f}) {
+                Xform X;
+                X.scale = zoom; X.angle = turn;
+                float cx = 0, cy = 0;
+                X.apply(W * 0.45f, H * 0.4f, &cx, &cy);
+                X.ox = W * 0.5f - cx; X.oy = H * 0.5f - cy;
+                s.setView(X);
+                s.render();
+                const Diff d = compare(out.shot(R, s), out.shot(L, s));
+                worst = std::max(worst, d.worst);
+                far = std::max(far, d.far);
+                if (d.worst > 5) { std::printf("FALHA atalhos %d, zoom %.2f, rotação %.1f: média %.2f, pior %d, longe %.4f\n", kind, zoom, turn, d.mean, d.worst, d.far); ++fails; }
+            }
+        // um traço novo por cima de um desenho com balde junta-se ao que está pintado
+        s.setView(Xform{});
+        s.render();
+        out.shot(R, s);
+        const int full = R.fullPaints, more = R.appendPaints;
+        line(11);
+        s.render();
+        const Image now = out.shot(R, s);
+        if (kind != 1) CHECK(R.fullPaints == full && R.appendPaints == more + 1);
+        const Diff d = compare(now, out.shot(L, s));
+        std::printf("atalhos %d: pior %d, longe %.4f; traço a mais: pior %d\n", kind, worst, far, d.worst);
+        CHECK(d.worst <= 5);  // só arredondamento: as tintas transparentes juntam-se noutra ordem
+        L.release();
+    }
+
     // ---- um desenho cheio, com balde e borrachas: o que está quieto pinta-se uma vez só ----
     {
         app::Session s;
