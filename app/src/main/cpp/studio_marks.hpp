@@ -54,6 +54,12 @@ inline void dot(std::vector<Mark>& out, float x, float y, float r, float edge) {
     out.push_back({x, y, x, y, r, 0xFFFFFFFFu});
 }
 
+/** Uma pega comprida, de (x0, y0) a (x1, y1). */
+inline void bar(std::vector<Mark>& out, float x0, float y0, float x1, float y1, float r, float edge) {
+    out.push_back({x0, y0, x1, y1, r + edge, 0xD0101318u});
+    out.push_back({x0, y0, x1, y1, r, 0xFFFFFFFFu});
+}
+
 /** Quanto do píxel com centro em (x, y) a marca tapa (0 a 1). */
 inline float cover(const Mark& m, float x, float y) {
     const float dx = m.x1 - m.x0, dy = m.y1 - m.y0, l2 = dx * dx + dy * dy;

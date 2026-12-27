@@ -21,6 +21,7 @@ enum Grab : int { None = -1, Corner0 = 0, Corner1, Corner2, Corner3, Body, Turn,
 
 /** Tamanhos em píxeis do ecrã, por dp. */
 constexpr float kPad = 8.f, kLeast = 26.f, kStem = 30.f, kKnob = 5.f, kTouch = 22.f;
+constexpr float kBar = 6.f;    // meio comprimento das pegas dos lados, em dp
 
 /** A caixa no ecrã, com folga e nunca pequena demais para o dedo: 4 cantos, a pega de rodar e o meio dos 4 lados (x, y seguidos). */
 struct OnScreen { float p[18]; };
@@ -143,7 +144,13 @@ inline void show(std::vector<marks::Mark>& out, const Frame& f, const Xform& vie
     marks::line(out, std::vector<float>(o.p, o.p + 8), r, edge, 0.f, true);
     if (busy) return;
     marks::line(out, {(o.p[0] + o.p[2]) * 0.5f, (o.p[1] + o.p[3]) * 0.5f, o.p[8], o.p[9]}, r, edge);
-    for (int i = 0; i < 9; ++i) marks::dot(out, o.p[2 * i], o.p[2 * i + 1], (i == 4 ? kKnob + 1.f : i > 4 ? kKnob - 1.f : kKnob) * dp, 0.9f * dp);
+    for (int i = 0; i < 4; ++i) {  // as dos lados são compridas, ao longo do lado: não se confundem com os cantos
+        const int j = (i + 1) % 4;
+        const float dx = o.p[2 * j] - o.p[2 * i], dy = o.p[2 * j + 1] - o.p[2 * i + 1], len = std::max(1e-3f, std::hypot(dx, dy));
+        const float half = std::min(kBar * dp, len * 0.12f), ux = dx / len * half, uy = dy / len * half, mx = o.p[10 + 2 * i], my = o.p[11 + 2 * i];
+        marks::bar(out, mx - ux, my - uy, mx + ux, my + uy, (kKnob - 1.5f) * dp, 0.9f * dp);
+    }
+    for (int i = 0; i < 5; ++i) marks::dot(out, o.p[2 * i], o.p[2 * i + 1], (i == 4 ? kKnob + 1.f : kKnob) * dp, 0.9f * dp);
 }
 
 }  // namespace studio::pick
