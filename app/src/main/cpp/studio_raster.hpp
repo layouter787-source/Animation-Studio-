@@ -17,6 +17,7 @@ namespace studio::raster {
 struct Mask {
     int x0 = 0, y0 = 0, w = 0, h = 0;
     std::vector<uint8_t> cov;  // w * h, 0..255
+    std::vector<uint8_t> tone; // o tom de cada píxel (studio_tone.hpp); vazio = uma cor só
     bool empty() const { return w <= 0 || h <= 0; }
 };
 

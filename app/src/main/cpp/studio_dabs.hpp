@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include "studio_tone.hpp"
 
 namespace studio {
 namespace dabs {
@@ -185,6 +186,20 @@ inline float lamp(float c, float glow) {
     return halo + (1.f - halo) * core;
 }
 
+/** A altura da lã num ponto, em espessuras do traço: manchas redondas em quatro tamanhos, cada um virado para seu lado ([sizes]: só os maiores). */
+inline float wool(const float* mist, float x, float y, int sizes = 4) {
+    float sum = 0.f, size = 0.f;
+    static constexpr float turn[4][2] = {{1.f, 0.f}, {0.8f, 0.6f}, {-0.28f, 0.96f}, {0.6f, -0.8f}}, zoom[4] = {95.f, 240.f, 620.f, 1500.f}, part[4] = {0.4f, 0.3f, 0.2f, 0.1f};
+    for (int i = 0; i < sizes; ++i) {
+        const float u = (x * turn[i][0] - y * turn[i][1]) * zoom[i], v = (x * turn[i][1] + y * turn[i][0]) * zoom[i];
+        sum += part[i] * sample(mist, u + 37.f * static_cast<float>(i), v + 91.f * static_cast<float>(i));
+        size += part[i];
+    }
+    return smooth((sum / size - 0.2f) / 0.6f);
+}
+/** A beira de uma nuvem: a lã come a densidade [c]; o que sobra passa de vazio a cheio em [edge]. */
+inline float fleece(float c, float h, float amount, float edge) { return smooth((c * (1.f + 0.35f * amount) - amount * (1.f - h) * (1.f - 0.6f * c)) / edge); }
+
 /** Como a cobertura acumulada passa a tinta: molhada (com a textura larga [cloud]) ou não. */
 struct Finish {
     float wet = 0.f;
@@ -192,20 +207,30 @@ struct Finish {
     bool rubbed = false;  // [rub] em vez de [deposit]
     float grit = 0.3f;
     float glow = 0.f;   // luz: [lamp]
+    int dye = tone::FLAT;            // studio_tone.hpp
+    float relief = 0.f;              // VOLUME: quanto a lã faz sombra; [rot] de cada toque é a luz que recebe (0..1)
+    float fleece = 0.f, edge = 0.4f; // nuvem: [fleece], com a névoa em [cloud]
+    float wide = 1.f;                // nuvem: a espessura do traço na folha
+    float inv[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};  // nuvem: da imagem para a folha
+    float fall = 0.f;                // VOLUME: quanto a luz cresce por píxel para cima
+    float up[2] = {0.f, -1.f};       // VOLUME: para onde está a luz, na imagem
 };
 inline constexpr float kCloudScale = 0.45f;  // as manchas da água são maiores do que o grão
 
 }  // namespace detail
 
 /**
- * Desenha os toques em [out] (ARGB, branco com a opacidade acumulada: 0x00FFFFFF .. 0xFFFFFFFF), w*h valores.
+ * Desenha os toques em [out] (ARGB, branco com a opacidade acumulada: 0x00FFFFFF .. 0xFFFFFFFF), w*h valores. Com [Finish::dye] de
+ * tom, o byte de baixo leva o tom.
  * [kind]: 0 = toque liso com dureza [hardness]; 1 = cerdas ([bristle] = contraste, [variant] = disposição); 2 = cerdas com falhas.
  * [grain] > 0 aplica a textura [tex] (256x256, valores 0..1) fixa na folha: só os picos do papel recebem tinta.
  */
 inline void render(const float* d, int n, const Plan& P, int kind, float hardness, float flow, float bristle, int variant, float grain,
                    const float* tex, uint32_t* out, detail::TipShape tip = {}, detail::Finish finish = {}) {
     const int W = P.w, H = P.h;
-    std::vector<float> acc(static_cast<size_t>(W) * H, 0.f);
+    finish.fall /= P.res;
+    const bool solid = finish.dye == tone::VOLUME;
+    std::vector<float> acc(static_cast<size_t>(W) * H, 0.f), shade(solid ? acc.size() : 0, 0.f);
     const float hd = std::min(1.f, std::max(0.f, std::round(hardness * 20.f) / 20.f));
     const float g = std::min(1.f, std::max(0.f, std::round(grain * 20.f) / 20.f));
     std::vector<float> tt;
@@ -222,7 +247,7 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
         const float reach = tip.square ? r * std::sqrt(1.f + tip.round * tip.round) : r;
         const int xa = std::max(0, static_cast<int>(std::floor(cx - reach - 1.f))), xb = std::min(W - 1, static_cast<int>(std::ceil(cx + reach + 1.f)));
         const int ya = std::max(0, static_cast<int>(std::floor(cy - reach - 1.f))), yb = std::min(H - 1, static_cast<int>(std::ceil(cy + reach + 1.f)));
-        const float cs = std::cos(rot), sn = std::sin(rot);
+        const float cs = solid ? 1.f : std::cos(rot), sn = solid ? 0.f : std::sin(rot);
         for (int py = ya; py <= yb; ++py) {
             float* row = &acc[static_cast<size_t>(py) * W];
             const float dy = py + 0.5f - cy;
@@ -250,13 +275,19 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
                     else mask = detail::smooth((1.f - u) / (1.f - hd));
                     a = flow * alpha * mask * edge;
                 }
-                if (a > 0.f) row[px] += (1.f - row[px]) * a;
+                if (a <= 0.f) continue;
+                row[px] += (1.f - row[px]) * a;
+                if (solid) {  // o toque da frente tapa a sombra dos de trás
+                    float& q = shade[static_cast<size_t>(py) * W + px];
+                    q += a * (std::min(1.f, std::max(0.f, rot + (dx * finish.up[0] + dy * finish.up[1]) * finish.fall)) - q);
+                }
             }
         }
     }
     for (int py = 0; py < H; ++py) {
         for (int px = 0; px < W; ++px) {
-            float a = acc[static_cast<size_t>(py) * W + px];
+            const float full = acc[static_cast<size_t>(py) * W + px];
+            float a = full;
             if (a > 0.f && (useTooth || finish.wet > 0.f)) {  // o papel corta a cobertura acumulada (uma vez), não cada toque: sem halo liso nas bordas
                 const float sx = P.x0 + (px + 0.5f) / P.res, sy = P.y0 + (py + 0.5f) / P.res;
                 const long tx = static_cast<long>(std::floor(sx)), ty = static_cast<long>(std::floor(sy));
@@ -265,9 +296,20 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
                     a = detail::wetEdge(a, finish.wet, finish.cloud ? detail::sample(finish.cloud, sx * detail::kCloudScale, sy * detail::kCloudScale) : 0.5f, g, t);
                 else a = finish.rubbed ? detail::rub(a, g, t) : detail::deposit(a, g, t);
             }
+            float lit = 0.f;
+            if (finish.fleece > 0.f && full > 0.f) {
+                const float ix = P.x0 + (px + 0.5f) / P.res - finish.inv[4], iy = P.y0 + (py + 0.5f) / P.res - finish.inv[5];
+                const float fx = (finish.inv[0] * ix + finish.inv[2] * iy) / finish.wide, fy = (finish.inv[1] * ix + finish.inv[3] * iy) / finish.wide;
+                const float h = detail::wool(finish.cloud, fx, fy);
+                a = detail::fleece(full, h, finish.fleece, finish.edge);
+                lit = finish.relief * (detail::wool(finish.cloud, fx, fy, 2) - detail::wool(finish.cloud, fx, fy - 0.09f, 2));  // só as dobras largas fazem sombra; o lado virado para cima apanha luz
+            }
             if (finish.glow > 0.f && a > 0.f) a = detail::lamp(a, finish.glow);
+            uint32_t low = 0x00FFFFFFu;
+            if (finish.dye == tone::FIRE || finish.dye == tone::CEL) { low = 0x00FFFF00u | static_cast<uint32_t>(std::lround(std::min(1.f, a) * 255.f)); a = tone::veil(finish.dye, a); }
+            else if (solid) low = 0x00FFFF00u | static_cast<uint32_t>(std::lround(std::min(1.f, std::max(0.f, shade[static_cast<size_t>(py) * W + px] / std::max(1e-4f, full) + lit)) * 255.f));
             const int v = static_cast<int>(std::lround(std::min(1.f, std::max(0.f, a)) * 255.f));
-            out[static_cast<size_t>(py) * W + px] = (static_cast<uint32_t>(v) << 24) | 0x00FFFFFFu;
+            out[static_cast<size_t>(py) * W + px] = (static_cast<uint32_t>(v) << 24) | low;
         }
     }
 }

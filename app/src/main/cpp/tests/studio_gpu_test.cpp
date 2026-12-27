@@ -51,7 +51,7 @@ static Diff compare(const Image& a, const Image& b) {
 }
 
 /** Média de blocos de 6 x 6: o tom, sem o grão fino. */
-static Image tone(const Image& a, int w, int h) {
+static Image averaged(const Image& a, int w, int h) {
     Image o(a.size(), 255);
     for (int y = 0; y + 6 <= h; y += 6)
         for (int x = 0; x + 6 <= w; x += 6) {
@@ -104,9 +104,10 @@ int main() {
     // ---- um traço de cada motor: a GPU dá o mesmo que a CPU à escala da folha, e o traço em curso é o que fica ----
     struct Case { const char* brush; float width, hardness; double mean, far; };
     const Case cases[] = {
-        {"luz.neon", 40.f, 0.f, 6, 0.03}, {"luz.raio-ramos", 60.f, 0.f, 6, 0.03}, {"lapis.6b", 30.f, 0.6f, 6, 0.03}, {"aquarela.redondo", 40.f, 0.7f, 6, 0.03}, {"ceu.nuvens", 90.f, 1.f, 4, 0.05},
+        {"luz.neon", 40.f, 0.f, 6, 0.03}, {"luz.raio-ramos", 60.f, 0.f, 6, 0.03}, {"lapis.6b", 30.f, 0.6f, 6, 0.03}, {"aquarela.redondo", 40.f, 0.7f, 6, 0.03}, {"ceu.nuvens", 90.f, 0.72f, 6, 0.03},
         {"pencil_hb", 5.f, 1.f, 8, 0.05},  {"pencil_6b", 30.f, 1.f, 6, 0.03}, {"airbrush", 60.f, 0.f, 4, 0.01}, {"oil", 50.f, 1.f, 6, 0.03},
         {"crayon", 40.f, 1.f, 8, 0.05},    {"pastel", 40.f, 0.5f, 6, 0.03},   {"charcoal", 30.f, 1.f, 5, 0.03}, {"caneta-b", 20.f, 0.4f, 5, 0.03},
+        {"natureza.pinho", 90.f, 1.f, 6, 0.05}, {"natureza.grama", 70.f, 1.f, 6, 0.05}, {"natureza.seca", 120.f, 1.f, 6, 0.05}, {"luz.fogo", 90.f, 0.f, 6, 0.03}, {"luz.fogo-anime", 90.f, 0.f, 8, 0.05},
         {"p_foliage", 60.f, 1.f, 3, 0.01},
     };
     for (const Case& k : cases) {
@@ -122,8 +123,9 @@ int main() {
         shots[0] = out.shot(R, g);
         shots[1] = c.screen();
         // um lápis fino a CPU calcula-o a 1,25x e reduz (sai desfocado): aí compara-se o tom, não cada grão
-        const bool fine = k.width < 24.f && std::string(k.brush).rfind("pencil", 0) == 0;
-        const Diff d = fine ? compare(tone(shots[0], W, H), tone(shots[1], W, H)) : compare(shots[0], shots[1]);
+        const bool thin = std::string(k.brush).rfind("natureza.", 0) == 0;  // fios mais finos do que um píxel: 4 amostras contra 64, compara-se também o tom
+        const bool fine = thin || (k.width < 24.f && std::string(k.brush).rfind("pencil", 0) == 0);
+        const Diff d = fine ? compare(averaged(shots[0], W, H), averaged(shots[1], W, H)) : compare(shots[0], shots[1]);
         std::printf("%-10s média %.1f  pior %d  longe %.1f%%  (pincel %d, liso %d, CPU %d)\n", k.brush, d.mean, d.worst, d.far * 100, R.stats.textured, R.stats.flat, R.stats.cpu);
         CHECK(d.mean < k.mean && d.far < k.far);
         CHECK((R.stats.cpu > 0) == (std::string(k.brush) == "p_foliage"));
@@ -132,14 +134,18 @@ int main() {
         g.setView(Xform{1.f, 0.f, 13.f, -9.f});
         g.render();
         const Image moved = out.shot(R, g);
-        int worst = 0;
+        int worst = 0, off = 0;
+        const int slack = std::string(k.brush).rfind("luz.", 0) == 0 ? 16 : 2;  // a luz amplifica 15 vezes a última casa da cobertura na beira do miolo
         for (int y = 40; y < H - 40; ++y)
             for (int x = 40; x < W - 40; ++x)
-                worst = std::max(worst, std::abs(shots[0][(static_cast<size_t>(y) * W + x) * 4] - moved[(static_cast<size_t>(y - 9) * W + x + 13) * 4]));
-        // a luz amplifica 15 vezes a última casa da cobertura na beira do miolo
-        const int slack = std::string(k.brush).rfind("luz.", 0) == 0 ? 16 : 2;
-        if (R.stats.cpu == 0) CHECK(worst <= slack);
-        if (worst > 2) std::printf("   andar com a vista: pior %d\n", worst);
+            {
+                const int e = std::abs(shots[0][(static_cast<size_t>(y) * W + x) * 4] - moved[(static_cast<size_t>(y - 9) * W + x + 13) * 4]);
+                worst = std::max(worst, e);
+                off += e > slack;
+            }
+        // nos fios mais finos do que um píxel, uma amostra mesmo em cima da borda pode cair para o outro lado: só essa, e em poucos píxeis
+        if (R.stats.cpu == 0) CHECK(thin ? worst <= 64 && off <= 8 : off == 0);
+        if (worst > 2) std::printf("   andar com a vista: pior %d, %d píxeis\n", worst, off);
     }
     {  // ao vivo = largado, com zoom e rotação (pincel sem ponta final)
         for (const char* brush : {"airbrush", "oil"}) {

@@ -124,6 +124,34 @@ constexpr Brush line(Category c, const char* id, const char* name, float size, i
     b.preset.tip.shape = shape;
     return b;
 }
+/** Com volume: sombra e luz tiradas da cor escolhida. */
+constexpr Brush solid(Brush b) { b.preset.tip.dye = tone::VOLUME; return b; }
+/** Nuvem: [density] do aerógrafo, [fleece] e [edge] da beira, [relief] a sombra das dobras. */
+constexpr Brush cloud(const char* id, const char* name, float size, float density, float fleece, float edge, float relief, int count = 4, float dot = 1.f) {
+    Brush b = dabs(SKY, id, name, size, 0.f, density);
+    b.preset.tip.path = tip::BILLOW;
+    b.preset.tip.dye = tone::VOLUME;
+    b.preset.tip.count = count;
+    b.preset.tip.dot = dot;
+    b.preset.tip.relief = relief;
+    b.preset.tip.fleece = fleece;
+    b.preset.tip.edge = edge;
+    b.preset.tip.alphaJitter = 0.5f;
+    b.preset.tip.spacing = 0.09f;
+    return b;
+}
+/** Fogo: [tall] altura das línguas, [wisp] turbulência miúda, [sparks] fagulhas, [round] < 1 = fios compridos. */
+constexpr Brush fire(const char* id, const char* name, float size, int dye, float tall, float wisp, float sparks, float round, float density) {
+    Brush b = dabs(LIGHT, id, name, size, 0.f, density);
+    b.preset.tip.path = tip::FLAMES;
+    b.preset.tip.dye = dye;
+    b.preset.tip.dot = tall;
+    b.preset.tip.scatter = wisp;
+    b.preset.tip.sizeJitter = sparks;
+    b.preset.tip.round = round;
+    b.preset.tip.spacing = 0.045f;
+    return b;
+}
 /** Formas espalhadas: distância, afastamento, variação de tamanho, rotação livre (graus), quantas por posição. */
 constexpr Brush stamp(Category c, const char* id, const char* name, float size, int shape, float spacing, float scatter = 0.f, float sizeJitter = 0.f, float turn = 0.f, int count = 1, bool follow = false) {
     Brush b = line(c, id, name, size, shape);
@@ -329,35 +357,39 @@ inline constexpr Brush kBrushes[] = {
     make::line(MANGA, "manga.pelo", "Pelo curto", 40.f, shapes::FUR),
 
     // ---- Natureza
-    make::stamp(NATURE, "natureza.grama", "Grama", 60.f, shapes::GRASS, 0.3f, 0.25f, 0.4f, 12.f),
-    make::stamp(NATURE, "natureza.campo", "Campo florido", 70.f, shapes::MEADOW, 0.45f, 0.3f, 0.35f, 8.f),
-    make::stamp(NATURE, "natureza.juncos", "Juncos", 110.f, shapes::REEDS, 0.45f, 0.2f, 0.3f, 8.f),
-    make::stamp(NATURE, "natureza.trigo", "Trigo", 110.f, shapes::WHEAT, 0.2f, 0.25f, 0.3f, 16.f),
-    make::stamp(NATURE, "natureza.folhas", "Folhas", 40.f, shapes::LEAF, 0.6f, 0.9f, 0.4f, 360.f),
+    make::solid(make::stamp(NATURE, "natureza.grama", "Grama", 70.f, shapes::GRASS, 0.22f, 0.3f, 0.4f, 12.f)),
+    make::solid(make::stamp(NATURE, "natureza.capim", "Capim alto", 130.f, shapes::TALL_GRASS, 0.2f, 0.2f, 0.45f, 12.f)),
+    make::solid(make::stamp(NATURE, "natureza.folhagem", "Folhagem", 60.f, shapes::FOLIAGE, 0.3f, 1.1f, 0.45f, 50.f, 2)),
+    make::solid(make::line(NATURE, "natureza.tronco", "Tronco", 60.f, shapes::TRUNK)),
+    make::solid(make::line(NATURE, "natureza.madeira", "Madeira com veios", 60.f, shapes::WOOD_GRAIN)),
+    make::solid(make::stamp(NATURE, "natureza.campo", "Campo florido", 70.f, shapes::MEADOW, 0.45f, 0.3f, 0.35f, 8.f)),
+    make::solid(make::stamp(NATURE, "natureza.juncos", "Juncos", 110.f, shapes::REEDS, 0.45f, 0.2f, 0.3f, 8.f)),
+    make::solid(make::stamp(NATURE, "natureza.trigo", "Trigo", 110.f, shapes::WHEAT, 0.2f, 0.25f, 0.3f, 16.f)),
+    make::solid(make::stamp(NATURE, "natureza.folhas", "Folhas", 40.f, shapes::LEAF, 0.6f, 0.9f, 0.4f, 360.f)),
     make::stamp(NATURE, "natureza.folhas-linha", "Folhas em contorno", 44.f, shapes::LEAF_OUTLINE, 0.7f, 0.9f, 0.35f, 360.f),
-    make::stamp(NATURE, "natureza.bordo", "Folhas de bordo", 50.f, shapes::MAPLE, 0.8f, 0.9f, 0.45f, 360.f),
-    make::stamp(NATURE, "natureza.ginkgo", "Folhas de ginkgo", 44.f, shapes::GINKGO, 0.8f, 0.9f, 0.4f, 360.f),
-    make::stamp(NATURE, "natureza.trevo", "Trevos", 34.f, shapes::CLOVER, 0.8f, 1.f, 0.35f, 90.f),
-    make::stamp(NATURE, "natureza.galho", "Galho de folhas", 100.f, shapes::BRANCH, 0.9f, 0.f, 0.15f, 24.f, 1, true),
-    make::stamp(NATURE, "natureza.samambaia", "Samambaia", 100.f, shapes::FERN, 0.55f, 0.2f, 0.35f, 90.f),
+    make::solid(make::stamp(NATURE, "natureza.bordo", "Folhas de bordo", 50.f, shapes::MAPLE, 0.8f, 0.9f, 0.45f, 360.f)),
+    make::solid(make::stamp(NATURE, "natureza.ginkgo", "Folhas de ginkgo", 44.f, shapes::GINKGO, 0.8f, 0.9f, 0.4f, 360.f)),
+    make::solid(make::stamp(NATURE, "natureza.trevo", "Trevos", 34.f, shapes::CLOVER, 0.8f, 1.f, 0.35f, 90.f)),
+    make::solid(make::stamp(NATURE, "natureza.galho", "Galho de folhas", 100.f, shapes::BRANCH, 0.9f, 0.f, 0.15f, 24.f, 1, true)),
+    make::solid(make::stamp(NATURE, "natureza.samambaia", "Samambaia", 100.f, shapes::FERN, 0.55f, 0.2f, 0.35f, 90.f)),
     make::stamp(NATURE, "natureza.pinho", "Agulhas de pinho", 60.f, shapes::PINE_NEEDLES, 0.5f, 0.2f, 0.3f, 60.f, 1, true),
-    make::stamp(NATURE, "natureza.palma", "Folha de palmeira", 110.f, shapes::PALM_LEAF, 0.7f, 0.2f, 0.3f, 80.f),
-    make::line(NATURE, "natureza.copa", "Copa à mão", 34.f, shapes::LEAF_EDGE),
+    make::solid(make::stamp(NATURE, "natureza.palma", "Folha de palmeira", 110.f, shapes::PALM_LEAF, 0.7f, 0.2f, 0.3f, 80.f)),
+    make::solid(make::line(NATURE, "natureza.copa", "Copa à mão", 34.f, shapes::LEAF_EDGE)),
     make::line(NATURE, "natureza.agua", "Água à mão", 60.f, shapes::WATER_LINES),
-    make::line(NATURE, "natureza.trepadeira", "Trepadeira", 44.f, shapes::VINE),
-    make::line(NATURE, "natureza.bambu", "Bambu", 22.f, shapes::BAMBOO),
-    make::stamp(NATURE, "natureza.sakura", "Flor de cerejeira", 40.f, shapes::SAKURA, 0.9f, 0.9f, 0.45f, 360.f),
-    make::stamp(NATURE, "natureza.petalas", "Chuva de pétalas", 18.f, shapes::PETAL, 1.2f, 4.f, 0.5f, 360.f),
+    make::solid(make::line(NATURE, "natureza.trepadeira", "Trepadeira", 44.f, shapes::VINE)),
+    make::solid(make::line(NATURE, "natureza.bambu", "Bambu", 22.f, shapes::BAMBOO)),
+    make::solid(make::stamp(NATURE, "natureza.sakura", "Flor de cerejeira", 40.f, shapes::SAKURA, 0.9f, 0.9f, 0.45f, 360.f)),
+    make::solid(make::stamp(NATURE, "natureza.petalas", "Chuva de pétalas", 18.f, shapes::PETAL, 1.2f, 4.f, 0.5f, 360.f)),
     make::stamp(NATURE, "natureza.margarida", "Margaridas", 38.f, shapes::DAISY, 0.95f, 0.8f, 0.4f, 360.f),
     make::stamp(NATURE, "natureza.rosa", "Rosas", 44.f, shapes::ROSE, 0.95f, 0.5f, 0.3f, 360.f),
-    make::stamp(NATURE, "natureza.tulipa", "Tulipas", 80.f, shapes::TULIP, 0.5f, 0.25f, 0.25f, 12.f),
+    make::solid(make::stamp(NATURE, "natureza.tulipa", "Tulipas", 80.f, shapes::TULIP, 0.5f, 0.25f, 0.25f, 12.f)),
     make::stamp(NATURE, "natureza.dente-de-leao", "Sementes ao vento", 30.f, shapes::DANDELION, 1.4f, 3.f, 0.45f, 70.f),
-    make::stamp(NATURE, "natureza.arbusto", "Arbusto", 90.f, shapes::BUSH, 0.5f, 0.1f, 0.3f, 6.f),
-    make::stamp(NATURE, "natureza.arvore", "Árvore folhosa", 170.f, shapes::TREE, 0.75f, 0.1f, 0.25f, 4.f),
-    make::stamp(NATURE, "natureza.pinheiro", "Pinheiro", 170.f, shapes::PINE, 0.6f, 0.1f, 0.35f, 2.f),
-    make::stamp(NATURE, "natureza.seca", "Árvore seca", 170.f, shapes::BARE_TREE, 0.8f, 0.1f, 0.25f, 5.f),
-    make::stamp(NATURE, "natureza.palmeira", "Palmeira", 170.f, shapes::PALM, 0.7f, 0.1f, 0.25f, 6.f),
-    make::stamp(NATURE, "natureza.cacto", "Cacto", 110.f, shapes::CACTUS, 0.9f, 0.1f, 0.35f, 4.f),
+    make::solid(make::stamp(NATURE, "natureza.arbusto", "Arbusto", 90.f, shapes::BUSH, 0.5f, 0.1f, 0.3f, 6.f)),
+    make::solid(make::stamp(NATURE, "natureza.arvore", "Árvore folhosa", 170.f, shapes::TREE, 0.75f, 0.1f, 0.25f, 4.f)),
+    make::solid(make::stamp(NATURE, "natureza.pinheiro", "Pinheiro", 170.f, shapes::PINE, 0.6f, 0.1f, 0.35f, 2.f)),
+    make::solid(make::stamp(NATURE, "natureza.seca", "Árvore seca", 170.f, shapes::BARE_TREE, 0.8f, 0.1f, 0.25f, 5.f)),
+    make::solid(make::stamp(NATURE, "natureza.palmeira", "Palmeira", 170.f, shapes::PALM, 0.7f, 0.1f, 0.25f, 6.f)),
+    make::solid(make::stamp(NATURE, "natureza.cacto", "Cacto", 110.f, shapes::CACTUS, 0.9f, 0.1f, 0.35f, 4.f)),
     make::stamp(NATURE, "natureza.cogumelo", "Cogumelos", 50.f, shapes::MUSHROOM, 0.8f, 0.2f, 0.5f, 16.f),
     make::stamp(NATURE, "natureza.pedras", "Rochas", 60.f, shapes::ROCK, 0.85f, 0.2f, 0.45f, 0.f),
     make::stamp(NATURE, "natureza.seixos", "Seixos", 60.f, shapes::PEBBLES, 0.8f, 0.4f, 0.2f, 360.f),
@@ -382,24 +414,26 @@ inline constexpr Brush kBrushes[] = {
     make::lit(make::spray(LIGHT, "luz.vagalumes", "Vaga-lumes", 130.f, 1, 0.3f, 1.2f, 0.28f, 0.7f, 0.f), 0.5f),
     make::lit(make::spray(LIGHT, "luz.glitter", "Purpurina", 80.f, 5, 0.07f, 1.f, 0.14f, 0.8f, 0.f), 0.9f),
     make::rim(make::fluffy(make::spray(LIGHT, "luz.bokeh", "Bokeh", 150.f, 1, 0.42f, 1.1f, 0.3f, 0.6f, 0.6f, 0.8f), 0.95f, 0.5f), 0.55f),
+    make::fire("luz.fogo", "Fogo", 110.f, tone::FIRE, 1.f, 1.2f, 0.7f, 0.42f, 0.3f),
+    make::fire("luz.labareda", "Labareda", 130.f, tone::FIRE, 1.7f, 2.2f, 1.f, 0.24f, 0.3f),
+    make::fire("luz.brasa", "Fogo baixo", 70.f, tone::FIRE, 0.6f, 0.9f, 0.5f, 0.6f, 0.4f),
+    make::fire("luz.fogo-anime", "Fogo de anime", 120.f, tone::CEL, 1.9f, 0.9f, 1.f, 0.6f, 0.2f),
     make::dabs(LIGHT, "luz.halo", "Halo suave", 120.f, 0.f, 0.5f),
     make::dabs(LIGHT, "luz.brilho", "Luz forte", 70.f, 0.f, 0.95f),
     make::spaced(make::flat(make::dabs(LIGHT, "luz.feixe", "Raios de sol", 260.f, 0.f, 0.5f), 0.07f, 62.f), 0.05f, 0.35f, 0.95f),
     make::spaced(make::flat(make::dabs(LIGHT, "luz.aurora", "Aurora", 200.f, 0.f, 0.75f), 0.06f, 90.f), 0.03f, 0.45f, 0.7f),
 
     // ---- Céu e clima
+    make::cloud("ceu.nuvens", "Nuvem cheia", 140.f, 0.3f, 0.85f, 0.6f, 0.05f),
+    make::cloud("ceu.nuvem-macia", "Nuvem macia", 150.f, 0.17f, 0.75f, 1.f, 0.05f),
+    make::cloud("ceu.nuvem-pintada", "Nuvem de verão", 150.f, 0.36f, 0.95f, 0.3f, 0.08f, 5),
+    make::cloud("ceu.farrapos", "Farrapos de nuvem", 90.f, 0.17f, 1.f, 0.6f, 0.04f, 3, 1.2f),
+    make::cloud("ceu.fumaca", "Fumaça", 150.f, 0.12f, 0.75f, 1.2f, 0.2f, 4),
     make::line(SKY, "ceu.nuvem-mao", "Nuvem à mão", 40.f, shapes::CLOUD_EDGE),
-    make::line(SKY, "ceu.nuvem-cheia", "Nuvem cheia à mão", 80.f, shapes::CLOUD_BODY),
-    make::line(SKY, "ceu.fumaca-mao", "Fumaça à mão", 40.f, shapes::SMOKE_EDGE),
-    make::line(SKY, "ceu.fogo-mao", "Fogo à mão", 60.f, shapes::FIRE_EDGE),
     make::leaned(make::stamp(SKY, "ceu.chuva", "Chuva", 46.f, shapes::RAIN, 0.3f, 4.f, 0.5f, 3.f, 2), 8.f),
     make::stamp(SKY, "ceu.neve", "Flocos de neve", 26.f, shapes::SNOWFLAKE, 1.f, 3.f, 0.6f, 60.f),
     make::spray(SKY, "ceu.nevasca", "Nevasca", 130.f, 5, 0.045f, 1.1f, 0.18f, 0.7f, 0.3f),
     make::line(SKY, "ceu.raio", "Raio", 50.f, shapes::BOLT),
-    make::stamp(SKY, "ceu.nuvens", "Nuvens", 100.f, shapes::CLOUD, 0.95f, 0.35f, 0.45f, 0.f),
-    make::stamp(SKY, "ceu.nuvens-linha", "Nuvens em contorno", 110.f, shapes::CLOUD_LINE, 1.1f, 0.4f, 0.4f, 0.f),
-    make::fluffy(make::spray(SKY, "ceu.nuvem-pintada", "Nuvem pintada", 120.f, 5, 0.5f, 0.6f, 0.05f, 0.55f, 0.5f), 0.f, 0.13f),
-    make::dabs(SKY, "ceu.fumaca", "Fumaça", 90.f, 0.f, 0.85f, 0.85f, MIST),
     make::stamp(SKY, "ceu.estrelas", "Campo de estrelas", 16.f, shapes::SPARK4, 0.9f, 7.f, 0.85f, 0.f),
     make::stamp(SKY, "ceu.brilho", "Cintilar", 44.f, shapes::SPARK8, 1.f, 1.f, 0.6f, 0.f),
     make::stamp(SKY, "ceu.sol", "Sol", 90.f, shapes::SUN, 1.5f, 0.f, 0.f, 18.f),
@@ -408,7 +442,6 @@ inline constexpr Brush kBrushes[] = {
     make::stamp(SKY, "ceu.lua-cheia", "Lua cheia", 80.f, shapes::MOON_FULL, 1.4f, 0.f, 0.f, 40.f),
     make::stamp(SKY, "ceu.gotas", "Gotas", 26.f, shapes::DROP, 1.f, 2.f, 0.5f, 10.f),
     make::stamp(SKY, "ceu.bolhas", "Bolhas", 50.f, shapes::BUBBLE, 0.7f, 1.f, 0.6f, 0.f),
-    make::stamp(SKY, "ceu.chamas", "Chamas", 80.f, shapes::FLAME, 0.75f, 0.1f, 0.4f, 12.f),
     make::spray(SKY, "ceu.fagulhas", "Fagulhas", 80.f, 3, 0.05f, 1.2f, 0.25f, 0.8f, 0.4f),
 
     // ---- Formas

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 #include "studio_canvas.hpp"
 #include "studio_glmesh.hpp"
@@ -54,7 +55,7 @@ inline GLuint link(const char* vs, const char* fs) {
 
 /** Uma malha na memória da GPU. */
 struct Buffers {
-    GLuint vao = 0, vbo = 0, ibo = 0;
+    GLuint vao = 0, vbo = 0, ibo = 0, tbo = 0;
     void upload(const Mesh& m) {
         if (!vao) { glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); glGenBuffers(1, &ibo); }
         glBindVertexArray(vao);
@@ -64,6 +65,13 @@ struct Buffers {
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m.idx.size() * sizeof(uint32_t)), m.idx.data(), GL_STATIC_DRAW);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
         glEnableVertexAttribArray(0);
+        if (!m.tones.empty()) {
+            if (!tbo) glGenBuffers(1, &tbo);
+            glBindBuffer(GL_ARRAY_BUFFER, tbo);
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m.tones.size() * sizeof(float)), m.tones.data(), GL_STATIC_DRAW);
+            glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
+            glEnableVertexAttribArray(1);
+        }
         glBindVertexArray(0);
     }
     void release() {
@@ -71,7 +79,8 @@ struct Buffers {
         glDeleteVertexArrays(1, &vao);
         glDeleteBuffers(1, &vbo);
         glDeleteBuffers(1, &ibo);
-        vao = vbo = ibo = 0;
+        if (tbo) glDeleteBuffers(1, &tbo);
+        vao = vbo = ibo = tbo = 0;
     }
 };
 
@@ -117,6 +126,17 @@ public:
             "  c = color * (1.0 - grain * sum / float(n * n)); }";
         grainProg_ = link(gvs, gfs);
         if (!grainProg_) return false;
+        // com sombra: um tom por vértice; as peças vêm da frente para trás e a marca do stencil deixa ficar a primeira
+        const std::string tvs = std::string("#version 300 es\nprecision highp float;\n") + tone::kGlsl +
+            "layout(location=0) in vec2 p; layout(location=1) in float t; uniform vec4 m, color; uniform vec2 o, size; out vec3 q;\n"
+            "void main(){ q = volume(color.rgb, t) * color.a; vec2 s = vec2(m.x*p.x + m.z*p.y, m.y*p.x + m.w*p.y) + o;\n"
+            "  gl_Position = vec4(s.x/size.x*2.0-1.0, s.y/size.y*2.0-1.0, 0.0, 1.0); }";
+        toneProg_ = link(tvs.c_str(), "#version 300 es\nprecision highp float; in vec3 q; uniform vec4 color; out vec4 c; void main(){ c = vec4(q, color.a); }");
+        if (!toneProg_) return false;
+        tm_ = glGetUniformLocation(toneProg_, "m");
+        to_ = glGetUniformLocation(toneProg_, "o");
+        tSize_ = glGetUniformLocation(toneProg_, "size");
+        tColor_ = glGetUniformLocation(toneProg_, "color");
         gm_ = glGetUniformLocation(grainProg_, "m");
         go_ = glGetUniformLocation(grainProg_, "o");
         gSize_ = glGetUniformLocation(grainProg_, "size");
@@ -132,7 +152,8 @@ public:
     void release() {
         if (prog_) glDeleteProgram(prog_);
         if (grainProg_) glDeleteProgram(grainProg_);
-        prog_ = grainProg_ = 0;
+        if (toneProg_) glDeleteProgram(toneProg_);
+        prog_ = grainProg_ = toneProg_ = 0;
     }
     /**
      * Pinta um traço no alvo atual (com viewport [w] x [h]); a primeira linha do alvo é a de cima do ecrã.
@@ -140,15 +161,15 @@ public:
      * (não pinta por cima do que as anteriores já pintaram).
      */
     void draw(const Buffers& b, const Stroke& k, const Xform& X, int w, int h, const uint8_t rgb[3], float alpha, canvas::Layer::Op op,
-              const Paper& paper = Paper{}, bool again = false) {
+              const Paper& paper = Paper{}, bool again = false, bool toned = false) {
         if (k.count <= 0 || alpha <= 0.f || offScreen(k, X, w, h)) return;
         const float c = std::cos(X.angle) * X.scale, s = std::sin(X.angle) * X.scale;
-        const bool rough = paper.tex != 0;
-        glUseProgram(rough ? grainProg_ : prog_);
+        const bool rough = paper.tex != 0 && !toned;
+        glUseProgram(toned ? toneProg_ : rough ? grainProg_ : prog_);
         glBindVertexArray(b.vao);
-        glUniform4f(rough ? gm_ : m_, c, s, -s, c);
-        glUniform2f(rough ? go_ : o_, X.ox, X.oy);
-        glUniform2f(rough ? gSize_ : size_, static_cast<float>(w), static_cast<float>(h));
+        glUniform4f(toned ? tm_ : rough ? gm_ : m_, c, s, -s, c);
+        glUniform2f(toned ? to_ : rough ? go_ : o_, X.ox, X.oy);
+        glUniform2f(toned ? tSize_ : rough ? gSize_ : size_, static_cast<float>(w), static_cast<float>(h));
         if (rough) {
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, paper.tex);
@@ -176,7 +197,8 @@ public:
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         blendFor(op);
         const float a = alpha / 255.f;
-        glUniform4f(rough ? gColor_ : color_, rgb[0] * a, rgb[1] * a, rgb[2] * a, alpha);
+        if (toned) glUniform4f(tColor_, rgb[0] / 255.f, rgb[1] / 255.f, rgb[2] / 255.f, alpha);
+        else glUniform4f(rough ? gColor_ : color_, rgb[0] * a, rgb[1] * a, rgb[2] * a, alpha);
         glDrawElements(GL_TRIANGLES, k.count, GL_UNSIGNED_INT, reinterpret_cast<const void*>(static_cast<size_t>(k.first) * sizeof(uint32_t)));
         glDisable(GL_STENCIL_TEST);
         glBindVertexArray(0);
@@ -193,7 +215,8 @@ private:
         }
         return hx < 0.f || hy < 0.f || lx > static_cast<float>(w) || ly > static_cast<float>(h);
     }
-    GLuint prog_ = 0, grainProg_ = 0;
+    GLuint prog_ = 0, grainProg_ = 0, toneProg_ = 0;
+    GLint tm_ = -1, to_ = -1, tSize_ = -1, tColor_ = -1;
     int mark_ = 0;  // a marca do último traço pintado no alvo atual
     GLint m_ = -1, o_ = -1, size_ = -1, color_ = -1;
     GLint gm_ = -1, go_ = -1, gSize_ = -1, gColor_ = -1, gInv_ = -1, gGrain_ = -1, gN_ = -1, gFine_ = -1;

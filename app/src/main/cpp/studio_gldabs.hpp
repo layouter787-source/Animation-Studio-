@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "studio_dabs.hpp"
@@ -107,6 +108,7 @@ inline Box screenBox(const DabStroke& s, const Xform& X, int w, int h) {
 struct Slot {
     int page = -1, channel = 0;
     Box box;
+    bool pair = false;  // o canal seguinte leva o tom
 };
 
 /** Reparte os traços pelos canais das páginas (só contas, sem GL). */
@@ -117,13 +119,17 @@ public:
         for (auto& u : used_) u.clear();
     }
     /** false = não há canal livre: pinta-se o que já está e recomeça-se. */
-    bool place(const Box& b, Slot* out) {
+    /** [pair]: dois canais seguidos da mesma página (cobertura e tom). */
+    bool place(const Box& b, Slot* out, bool pair = false) {
         for (int i = 0; i < kPages * kChannels; ++i) {
+            if (pair && i % kChannels == kChannels - 1) continue;
             bool ok = true;
-            for (const Box& o : used_[i]) if (o.touches(b)) { ok = false; break; }
+            for (int j = i; j <= i + (pair ? 1 : 0); ++j)
+                for (const Box& o : used_[j]) if (o.touches(b)) { ok = false; break; }
             if (!ok) continue;
             used_[i].push_back(b);
-            *out = {i / kChannels, i % kChannels, b};
+            if (pair) used_[i + 1].push_back(b);
+            *out = {i / kChannels, i % kChannels, b, pair};
             return true;
         }
         return false;
@@ -187,19 +193,20 @@ public:
         const char* vs =
             "#version 300 es\nprecision highp float;\n"
             "layout(location=0) in vec3 dab; layout(location=1) in vec2 turn;\n"
-            "uniform vec4 m; uniform vec2 o, size, tip; uniform float scale, angle;\n"
-            "out vec2 at; flat out float r, alpha;\n"
+            "uniform vec4 m; uniform vec2 o, size, tip; uniform float scale, angle; uniform int solid;\n"
+            "out vec2 at; flat out float r, alpha, light;\n"
             "void main(){\n"
             "  r = dab.z * 0.5 * scale; alpha = clamp(turn.y, 0.0, 1.0);\n"
             "  vec2 k = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;\n"
             "  at = k * (vec2(max(0.25, r * tip.x), r) + 0.5);\n"
-            "  float a = turn.x + angle, c = cos(a), s = sin(a);\n"
+            "  float a = solid == 1 ? 0.0 : turn.x + angle, c = cos(a), s = sin(a); light = turn.x;\n"
             "  vec2 q = vec2(m.x*dab.x + m.z*dab.y, m.y*dab.x + m.w*dab.y) + o + vec2(c*at.x - s*at.y, s*at.x + c*at.y);\n"
             "  if (r < 0.05) q = vec2(-10.0) * size;\n"
             "  gl_Position = vec4(q / size * 2.0 - 1.0, 0.0, 1.0); }";
         const char* fs =
             "#version 300 es\nprecision highp float;\n"
-            "in vec2 at; flat in float r, alpha;\n"
+            "in vec2 at; flat in float r, alpha, light;\n"
+            "uniform highp int solid; uniform vec3 up;\n"
             "uniform sampler2D strands; uniform vec4 channel; uniform float hard, flow, bristle, row; uniform int kind; uniform vec2 tip; uniform float exact;\n"
             "out vec4 c;\n"
             "float soft(float x){ x = clamp(x, 0.0, 1.0); return x*x*(3.0 - 2.0*x); }\n"
@@ -218,18 +225,26 @@ public:
             "    float mask = u >= 1.0 ? (exact > 0.0 && hard >= 1.0 ? 1.0 : 0.0) : u <= hard ? 1.0 : soft((1.0 - u) / (1.0 - hard));\n"
             "    a = flow * alpha * mask * clamp(inside + 0.5, 0.0, 1.0);\n"
             "  }\n"
-            "  c = channel * a; }";
+            // com sombra: o toque da frente tapa o tom dos de trás (mistura com o alfa; a máscara de cor protege os outros canais)
+            "  if (solid == 1) c = vec4(channel.rgb*a + vec3(0.0, channel.rg)*a*clamp(light + dot(at, up.xy)*up.z, 0.0, 1.0), a);\n"
+            "  else c = channel * a; }";
         // a cobertura acumulada, cortada pelos dentes do papel (dabs::detail::deposit), com a cor do traço
         const char* full =
             "#version 300 es\nvoid main(){ vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
             "  gl_Position = vec4(p*2.0-1.0, 0.0, 1.0); }";
-        const char* ink =
-            "#version 300 es\nprecision highp float; precision highp int;\n"
-            "uniform highp sampler2D page; uniform sampler2D tooth; uniform vec4 channel, color, inv; uniform vec2 o; uniform vec2 fine; uniform float grain, wet, rubbed, glow; uniform int n; uniform sampler2D cloud;\n"
+        const std::string ink = std::string(
+            "#version 300 es\nprecision highp float; precision highp int;\n") + tone::kGlsl +
+            "uniform highp sampler2D page; uniform sampler2D tooth; uniform vec4 channel, color, inv; uniform vec2 o; uniform vec2 fine; uniform float grain, wet, rubbed, glow; uniform int n, dye; uniform sampler2D cloud; uniform vec4 wool;\n"
             "out vec4 c;\n"
-            "float soft(float x){ x = clamp(x, 0.0, 1.0); return x*x*(3.0 - 2.0*x); }\n"
+            "float wide(vec2 p){ return 0.4*texture(cloud, p*95.0/256.0).r\n"  // dabs::detail::wool
+            "  + 0.3*texture(cloud, (vec2(p.x*0.8 - p.y*0.6, p.x*0.6 + p.y*0.8)*240.0 + vec2(37.0, 91.0))/256.0).r; }\n"
+            "float puffs(vec2 p, float s){\n"
+            "  s += 0.2*texture(cloud, (vec2(-p.x*0.28 - p.y*0.96, p.x*0.96 - p.y*0.28)*620.0 + vec2(74.0, 182.0))/256.0).r;\n"
+            "  s += 0.1*texture(cloud, (vec2(p.x*0.6 + p.y*0.8, -p.x*0.8 + p.y*0.6)*1500.0 + vec2(111.0, 273.0))/256.0).r;\n"
+            "  return soft((s - 0.2)/0.6); }\n"
             "void main(){\n"
-            "  float a = dot(texelFetch(page, ivec2(gl_FragCoord.xy), 0), channel);\n"
+            "  vec4 got = texelFetch(page, ivec2(gl_FragCoord.xy), 0);\n"
+            "  float a = dot(got, channel), full = a;\n"
             "  if (a <= 0.0) discard;\n"
             "  if (grain > 0.0 || wet > 0.0) {\n"
             "    float sum = 0.0, cut = grain * (0.2 + 0.8*(1.0 - a));\n"
@@ -251,6 +266,18 @@ public:
             "    }\n"
             "    a = sum / float(n * n);\n"
             "  }\n"
+            "  float lit = 0.0;\n"
+            "  if (wool.x > 0.0) {\n"  // dabs::detail::fleece
+            "    vec2 d = gl_FragCoord.xy - o, p = vec2(inv.x*d.x + inv.z*d.y, inv.y*d.x + inv.w*d.y) * wool.w;\n"
+            "    float k = wide(p), h = puffs(p, k);\n"
+            "    a = soft((full*(1.0 + 0.35*wool.x) - wool.x*(1.0 - h)*(1.0 - 0.6*full)) / wool.y);\n"
+            "    lit = wool.z * (soft((k/0.7 - 0.2)/0.6) - soft((wide(p - vec2(0.0, 0.09))/0.7 - 0.2)/0.6));\n"
+            "  }\n"
+            "  if (dye >= 2) {\n"
+            "    vec3 q = color.rgb / color.a;\n"
+            "    if (dye == 2) q = volume(q, clamp(dot(got.gb, channel.rg) / full + lit, 0.0, 1.0));\n"
+            "    else { q = burn(q, dye == 4 ? celLevel(a) : a); a = veil(dye, a); }\n"
+            "    c = vec4(q * color.a, color.a) * a; return; }\n"
             "  float white = 0.0;\n"
             "  if (glow > 0.0) {\n"  // dabs::detail::lamp e canvas::Layer::heat
             "    float e = 1.0 - 0.45*glow, halo = 0.75*a*(0.3 + 0.7*a);\n"
@@ -259,12 +286,13 @@ public:
             "  }\n"
             "  c = vec4(mix(color.rgb, vec3(color.a), white), color.a) * a; }";
         dab_ = link(vs, fs);
-        ink_ = link(full, ink);
+        ink_ = link(full, ink.c_str());
         if (!dab_ || !ink_) return false;
         auto D = [&](const char* n) { return glGetUniformLocation(dab_, n); };
         auto I = [&](const char* n) { return glGetUniformLocation(ink_, n); };
         dM_ = D("m"); dO_ = D("o"); dSize_ = D("size"); dScale_ = D("scale"); dAngle_ = D("angle"); dChannel_ = D("channel");
         dHard_ = D("hard"); dFlow_ = D("flow"); dBristle_ = D("bristle"); dRow_ = D("row"); dKind_ = D("kind"); dTip_ = D("tip"); dExact_ = D("exact");
+        dSolid_ = D("solid"); dUp_ = D("up"); iDye_ = I("dye"); iWool_ = I("wool");
         iChannel_ = I("channel"); iColor_ = I("color"); iInv_ = I("inv"); iO_ = I("o"); iGrain_ = I("grain"); iN_ = I("n"); iFine_ = I("fine"); iWet_ = I("wet"); iRubbed_ = I("rubbed"); iGlow_ = I("glow");
         glUseProgram(ink_);
         glUniform1i(I("page"), 0);
@@ -332,7 +360,7 @@ public:
     }
 
     /** Acumula os toques de um traço no seu canal da página atual. */
-    void cover(const DabBuffer& b, const DabStroke& s, const Slot& at, const Xform& X) {
+    void cover(const DabBuffer& b, const DabStroke& s, const Slot& at, const Xform& X, float width = 1.f) {
         const float c = std::cos(X.angle) * X.scale, n = std::sin(X.angle) * X.scale;
         glUseProgram(dab_);
         glBindVertexArray(b.vao);
@@ -357,7 +385,17 @@ public:
         glUniform1i(dKind_, s.kind);
         glUniform2f(dTip_, s.tip.round, s.tip.square ? 1.f : 0.f);
         glUniform1f(dExact_, s.tip.exact ? 1.f : 0.f);
+        glUniform1i(dSolid_, at.pair ? 1 : 0);
+        glUniform3f(dUp_, std::sin(X.angle), -std::cos(X.angle), tip::kFall / std::max(0.01f, width * X.scale));
+        if (at.pair) {
+            glColorMask(at.channel == 0, GL_TRUE, at.channel == 1, GL_FALSE);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        }
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, s.count);
+        if (at.pair) {
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR);
+        }
         glBindVertexArray(0);
     }
 
@@ -369,8 +407,9 @@ public:
         glScissor(at.box.x0, at.box.y0, at.box.x1 - at.box.x0, at.box.y1 - at.box.y0);
         blendFor(op);
         const float wet = S.kind == stroke::DABS_TIP ? S.tip.wet : 0.f;
-        if (wet > 0.f) {
-            const GLuint t = papers.raw(4);
+        const float fleece = S.kind == stroke::DABS_TIP ? S.tip.fleece : 0.f;
+        if (wet > 0.f || fleece > 0.f) {
+            const GLuint t = papers.raw(fleece > 0.f ? 13 : 4);
             glActiveTexture(GL_TEXTURE2);
             glBindTexture(GL_TEXTURE_2D, t);
         }
@@ -391,6 +430,8 @@ public:
         glUniform1f(iWet_, wet);
         glUniform1f(iRubbed_, S.kind == stroke::DABS_TIP ? 1.f : 0.f);
         glUniform1f(iGlow_, S.kind == stroke::DABS_TIP ? S.tip.glow : 0.f);
+        glUniform4f(iWool_, fleece, S.tip.edge, S.tip.relief, 1.f / std::max(0.01f, S.width));
+        glUniform1i(iDye_, stroke::dyeKind(S));
         glUniform1i(iN_, grainSamples(X.scale));
         glUniform2f(iFine_, grainDetail(X.scale, 1.5f, 5.f), grainDetail(X.scale, 6.f, 20.f));
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -405,7 +446,7 @@ private:
     GLuint dab_ = 0, ink_ = 0, empty_ = 0, fbo_ = 0, strands_ = 0, pages_[Slots::kPages] = {};
     int w_ = 0, h_ = 0;
     GLint dM_ = -1, dO_ = -1, dSize_ = -1, dScale_ = -1, dAngle_ = -1, dChannel_ = -1, dHard_ = -1, dFlow_ = -1, dBristle_ = -1, dRow_ = -1,
-          dKind_ = -1, dTip_ = -1, dExact_ = -1;
+          dKind_ = -1, dTip_ = -1, dExact_ = -1, dSolid_ = -1, dUp_ = -1, iDye_ = -1, iWool_ = -1;
     GLint iChannel_ = -1, iColor_ = -1, iInv_ = -1, iO_ = -1, iGrain_ = -1, iN_ = -1, iFine_ = -1, iWet_ = -1, iRubbed_ = -1, iGlow_ = -1;
 };
 

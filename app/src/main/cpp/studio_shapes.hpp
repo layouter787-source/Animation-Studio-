@@ -11,10 +11,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "studio_brush.hpp"
 #include "studio_tip.hpp"
+#include "studio_tone.hpp"
 
 namespace studio::shapes {
 
@@ -23,13 +27,13 @@ enum Shape : int {
     // ao longo da linha
     DOUBLE_LINE, TRIPLE_LINE, COMB, WAVE, ZIGZAG, DASHES, DOTS, DASH_DOT, TICKS, CHAIN, BRAID, STITCH, CROSS_STITCH, PEARLS, BARBED,
     RAIL, FENCE, LACE, MEANDER, FLAGS, LIGHTS, LADDER, SCALLOP, ZIPPER, BAMBOO, HATCH, CROSS_HATCH, FUR, HAIR, VINE, ARROW, BOLT, SPEED_LINES,
-    CLOUD_EDGE, CLOUD_BODY, SMOKE_EDGE, LEAF_EDGE, FIRE_EDGE, WATER_LINES,
+    CLOUD_EDGE, CLOUD_BODY, SMOKE_EDGE, LEAF_EDGE, FIRE_EDGE, WATER_LINES, TRUNK, WOOD_GRAIN,
     // espalhadas
     LEAF = 64, LEAF_OUTLINE, MAPLE, GINKGO, CLOVER, BRANCH, FERN, PINE_NEEDLES, PALM_LEAF, PETAL, SAKURA, DAISY, TULIP, ROSE, GRASS, MEADOW, REEDS,
     WHEAT, MUSHROOM, BUSH, TREE, PINE, BARE_TREE, PALM, CACTUS, ROCK, PEBBLES, CRACK, STAR, STAR_SOFT, SPARK4, SPARK8, STAR_OUTLINE, HEART, HEART_OUTLINE,
     SNOWFLAKE, DROP, RAIN, BUBBLE, DISC, SQUARE, TRIANGLE, HEXAGON, CLOUD, PAW, BUTTERFLY, BIRD, FEATHER, NOTE, CROWN, GEAR, DIAMOND, CONFETTI,
     SPLAT, IMPACT, PUFF, SWEAT, ANGER, SWIRL, COBWEB, BONE, FISH, SUN, MOON, FLAME, HATCH_PATCH, DANDELION,
-    CLOUD_LINE, SUN_LINE, MOON_FULL,
+    CLOUD_LINE, SUN_LINE, MOON_FULL, TALL_GRASS, FOLIAGE,
 };
 
 /** Vértices que um traço pode ter: acima disto pára de crescer em pormenor (milhares de folhas num só traço). */
@@ -54,7 +58,11 @@ inline float rnd(uint32_t seed, int i) {
 /** Põe peças na lista, passando do quadrado da forma para a folha. */
 class Ink {
 public:
-    explicit Ink(std::vector<float>& out) : out_(out) {}
+    /** Com [tones], cada vértice leva um tom de -2 (sombra funda) a 1 (luz); 0 é a cor escolhida. As peças de trás põem-se primeiro. */
+    explicit Ink(std::vector<float>& out, std::vector<float>* tones = nullptr) : out_(out), tones_(tones) {}
+    bool shaded() const { return tones_ != nullptr; }
+    /** O tom das peças seguintes: [t] no centro da forma, mais [gx] por unidade para a direita e [gy] para cima. */
+    void tint(float t, float gx = 0.f, float gy = 0.f) { t_ = t; gx_ = gx; gy_ = gy; }
     /** Centro, tamanho (meio lado do quadrado), rotação e espelho da forma. */
     void at(float x, float y, float half, float rot, bool flip = false) {
         raw_ = false;
@@ -70,12 +78,14 @@ public:
         const size_t from = out_.size();
         out_.push_back(static_cast<float>(n));
         for (const V& v : p) { const V q = map(v); out_.push_back(q.x); out_.push_back(q.y); }
+        const size_t toneAt = tones_ ? tones_->size() : 0;
+        if (tones_) for (const V& v : p) tones_->push_back(tone::pack(t_ + gx_ * v.x + gy_ * v.y));
         float* q = &out_[from + 1];
         double area = 0;
         for (size_t i = 0, j = n - 1; i < n; j = i++) area += static_cast<double>(q[2 * j]) * q[2 * i + 1] - static_cast<double>(q[2 * i]) * q[2 * j + 1];
-        if (!(std::fabs(area) > 1e-9)) { out_.resize(from); return; }
+        if (!(std::fabs(area) > 1e-9)) { out_.resize(from); if (tones_) tones_->resize(toneAt); return; }
         if (area < 0) return;
-        for (size_t i = 0, j = n - 1; i < j; ++i, --j) { std::swap(q[2 * i], q[2 * j]); std::swap(q[2 * i + 1], q[2 * j + 1]); }
+        for (size_t i = 0, j = n - 1; i < j; ++i, --j) { std::swap(q[2 * i], q[2 * j]); std::swap(q[2 * i + 1], q[2 * j + 1]); if (tones_) std::swap((*tones_)[toneAt + i], (*tones_)[toneAt + j]); }
     }
     /** Lados de um arco de raio [r] (unidades da forma) para se ver redondo até com muito zoom. */
     int sides(float r, float angle = 2.f * kPi) const {
@@ -314,6 +324,8 @@ private:
         return {cx_ + c_ * x - s_ * y, cy_ + s_ * x + c_ * y};
     }
     std::vector<float>& out_;
+    std::vector<float>* tones_;
+    float t_ = 0.f, gx_ = 0.f, gy_ = 0.f;
     float cx_ = 0, cy_ = 0, k_ = 1, c_ = 1, s_ = 0, f_ = 1;
     bool raw_ = false;
 };
@@ -334,12 +346,80 @@ inline void limb(Ink& g, V a, float ang, float l, float w, int depth, uint32_t s
     }
 }
 
+/** Lâmina de relva: nasce fina, engrossa e cai para o lado com o próprio peso. */
+inline void grassBlade(Ink& g, V a, float h, float lean, float droop, float w) {
+    std::vector<V> p;
+    std::vector<float> r;
+    const V c{a.x + lean * 0.15f, a.y + h * 0.75f}, b{a.x + lean, a.y + h - droop};
+    for (int i = 0; i <= 12; ++i) {
+        const float t = static_cast<float>(i) / 12.f, u = 1.f - t;
+        p.push_back({u * u * a.x + 2 * u * t * c.x + t * t * b.x, u * u * a.y + 2 * u * t * c.y + t * t * b.y});
+        r.push_back(w * (0.03f + (0.55f + 1.3f * t) * std::pow(u, 0.75f)));
+    }
+    g.line(p, r, false);
+}
+
+/** Tufo: as lâminas de trás são altas e escuras, as da frente baixas e claras; em baixo todas fazem sombra umas às outras. */
 inline void tuft(Ink& g, uint32_t seed, int n, float w, float spread, float tall, float base = 0.5f) {
     for (int i = 0; i < n; ++i) {
-        const float f = n > 1 ? static_cast<float>(i) / static_cast<float>(n - 1) * 2.f - 1.f : 0.f;
-        const float x = f * base + (rnd(seed, i * 5) - 0.5f) * 0.16f, h = tall * (0.55f + 0.45f * rnd(seed, i * 5 + 1)) * (1.f - 0.3f * std::fabs(f));
-        const float lean = f * spread + (rnd(seed, i * 5 + 2) - 0.5f) * 0.5f;
-        g.blade({x, -1.f}, {x + lean, -1.f + h}, lean, w * (0.7f + 0.6f * rnd(seed, i * 5 + 3)));
+        const float front = n > 1 ? static_cast<float>(i) / static_cast<float>(n - 1) : 1.f, f = rnd(seed, i * 6) * 2.f - 1.f;
+        const float x = f * base, h = tall * (1.f - 0.38f * front) * (0.62f + 0.38f * rnd(seed, i * 6 + 1)) * (1.f - 0.25f * f * f);
+        const float lean = f * spread * (0.6f + 0.8f * rnd(seed, i * 6 + 2)) + (rnd(seed, i * 6 + 3) - 0.5f) * 0.5f * spread;
+        g.tint(-0.28f + 0.3f * front + 0.7f * (rnd(seed, i * 6 + 5) - 0.5f), 0.f, 0.85f);
+        grassBlade(g, {x, -1.f}, h, lean, std::fabs(lean) * (0.25f + 0.5f * rnd(seed, i * 6 + 4)), w * (0.7f + 0.6f * rnd(seed, i * 6 + 4)));
+    }
+}
+
+/** Uma árvore às passagens: o contorno de todos os ramos, depois a madeira, depois a sombra e os riscos da casca. */
+inline void timber(Ink& g, V a, float ang, float l, float w, int depth, uint32_t seed, float spread, int pass) {
+    const float bend = (rnd(seed, 1) - 0.5f) * 0.9f, end = depth > 0 ? 0.66f : 0.12f;
+    const V b = a + polar(ang, l), m = (a + b) * 0.5f + polar(ang + kPi * 0.5f, l * bend * 0.4f);
+    const V side = polar(ang - kPi * 0.5f, 1.f);  // a sombra fica do lado direito e por baixo
+    const float dark = side.x * 0.8f - side.y * 0.6f > 0.f ? 1.f : -1.f;
+    if (pass == 0) { g.tint(-1.9f); g.curve(a, m, b, w + 0.011f, w * end + 0.007f); }
+    else if (pass == 1) { g.tint(-0.1f + 0.2f * rnd(seed, 20), -0.1f, 0.12f); g.curve(a, m, b, w, w * end); }
+    else {
+        g.tint(-0.8f);
+        const V o = side * (dark * 0.5f);
+        g.curve(a + o * w, m + o * (w * 0.85f), b + o * (w * end), w * 0.46f, w * end * 0.45f);
+        g.tint(-1.7f);
+        for (int i = 0; i < 2 + depth * 2; ++i) {  // casca
+            const float t0 = rnd(seed, 30 + i) * 0.7f, t1 = t0 + 0.12f + 0.25f * rnd(seed, 40 + i), off = (rnd(seed, 50 + i) * 2.f - 1.f) * 0.75f;
+            auto on = [&](float t) { const float u = 1.f - t, k = w * (1.f - (1.f - end) * t); return V{u * u * a.x + 2 * u * t * m.x + t * t * b.x, u * u * a.y + 2 * u * t * m.y + t * t * b.y} + side * (off * k); };
+            const float r = std::min(0.007f, w * 0.1f);
+            g.line({on(t0), on((t0 + t1) * 0.5f), on(t1)}, {r * 0.2f, r, r * 0.1f}, false);
+        }
+    }
+    if (depth <= 0) return;
+    const int n = rnd(seed, 2) < 0.4f ? 3 : 2;
+    for (int i = 0; i < n; ++i) {
+        const float s = n == 2 ? (i ? 1.f : -1.f) : static_cast<float>(i - 1);
+        const V from = i == 2 ? (a + b) * 0.5f + (m - (a + b) * 0.5f) * 0.5f : b;
+        timber(g, from, ang + s * spread * (0.55f + 0.75f * rnd(seed, 3 + i)) + (rnd(seed, 7 + i) - 0.5f) * 0.3f, l * (0.62f + 0.24f * rnd(seed, 11 + i)), w * (i == 2 ? 0.42f : 0.62f), depth - 1,
+               seed * 31u + static_cast<uint32_t>(i) + 7u, spread, pass);
+    }
+}
+
+/** Folhagem: manchas de folhas arredondadas; as de cima, viradas ao sol, ficam por cima e mais claras. */
+inline void leafage(Ink& g, V c, float rx, float ry, int n, float size, uint32_t seed) {
+    struct L { V p; float light; int id; };
+    std::vector<L> all;
+    for (int i = 0; i < n; ++i) {
+        const float a = rnd(seed, i * 5) * 2.f * kPi, d = std::sqrt(rnd(seed, i * 5 + 1));
+        const V p{std::cos(a) * d, std::sin(a) * d};
+        all.push_back({p, 0.75f * p.y - 0.35f * p.x + 0.7f * (rnd(seed, i * 5 + 2) - 0.5f), i});
+    }
+    std::sort(all.begin(), all.end(), [](const L& a, const L& b) { return a.light < b.light; });
+    for (const L& k : all) {
+        // quatro tons, como quem pinta com quatro tintas
+        const float t = -0.95f + 0.42f * std::floor(std::min(3.99f, std::max(0.f, (k.light + 1.1f) * 1.85f)));
+        g.tint(t + 0.12f * rnd(seed, k.id * 5 + 3));
+        const V o = c + V{k.p.x * rx, k.p.y * ry};
+        const float turn = rnd(seed, k.id * 5 + 4) * 2.f * kPi, z = size * (0.7f + 0.6f * rnd(seed, k.id * 5 + 3));
+        for (int j = 0; j < 3; ++j) {
+            const float a = turn + static_cast<float>(j) * 2.1f;
+            g.leaf(o + polar(a, z * 0.05f), o + polar(a, z), z * 0.34f, 0.f, 0.55f);
+        }
     }
 }
 
@@ -595,13 +675,17 @@ inline void draw(Ink& g, int kind, uint32_t seed) {
             }
             break;
         }
-        case GRASS: tuft(g, seed, 5, 0.045f, 0.45f, 1.9f); break;
+        case GRASS: tuft(g, seed, 13, 0.03f, 0.75f, 1.8f, 0.42f); break;
+        case TALL_GRASS: tuft(g, seed, 16, 0.02f, 0.95f, 2.f, 0.3f); break;
+        case FOLIAGE: leafage(g, {0, 0}, 0.62f, 0.55f, 16, 0.36f, seed); break;
         case MEADOW:
-            tuft(g, seed, 8, 0.035f, 0.5f, 1.75f, 0.8f);
+            tuft(g, seed, 16, 0.024f, 0.6f, 1.6f, 0.8f);
+            g.tint(0.2f);
             if (r(90) < 0.4f) { const float x = (r(91) - 0.5f) * 0.8f; g.curve({x, -1.f}, {x, 0}, {x + 0.1f, 0.6f}, 0.018f, 0.014f); for (int i = 0; i < 6; ++i) g.disc(V{x + 0.1f, 0.68f} + polar(static_cast<float>(i) * kPi / 3.f, 0.1f), 0.07f); }
             break;
         case REEDS:
-            tuft(g, seed, 4, 0.04f, 0.35f, 1.8f, 0.35f);
+            tuft(g, seed, 9, 0.026f, 0.5f, 1.9f, 0.35f);
+            g.tint(-0.7f, 0.f, 0.3f);
             for (int i = 0; i < 2; ++i) { const float x = i ? 0.22f : -0.12f, h = 0.55f + 0.3f * r(i + 60); g.line({x, -1.f}, {x + 0.04f, h + 0.1f}, 0.016f, 0.01f); g.line({x + 0.03f, h - 0.42f}, {x + 0.035f, h - 0.06f}, 0.055f, 0.055f); }
             break;
         case WHEAT: {
@@ -628,48 +712,45 @@ inline void draw(Ink& g, int kind, uint32_t seed) {
             break;
         }
         case BUSH:
-            for (int i = 0; i < 46; ++i) {
-                const float a = r(i) * kPi, d = std::sqrt(r(i + 50));
-                const V c{std::cos(a) * d * 0.8f, -0.75f + std::sin(a) * d * 1.25f};
-                g.leaf(c, c + polar(r(i + 100) * 2.f * kPi, 0.3f + 0.1f * r(i + 150)), 0.1f, 0.f, 0.5f);
-            }
-            g.ellipse({0, -0.55f}, 0.62f, 0.36f);
+            g.tint(-1.2f); g.ellipse({0, -0.45f}, 0.6f, 0.42f);
+            leafage(g, {0, -0.35f}, 0.78f, 0.55f, 70, 0.2f, seed);
             break;
         case TREE: {
-            std::vector<V> tips;
-            limb(g, {0, -1.f}, kPi * 0.5f, 0.62f, 0.085f, 3, seed, 0.62f, &tips);
-            for (size_t t = 0; t < tips.size(); ++t)
-                for (int i = 0; i < 9; ++i) {
-                    const int k = static_cast<int>(t) * 9 + i;
-                    const V c = tips[t] + polar(r(k + 200) * 2 * kPi, 0.24f * std::sqrt(r(k + 700)));
-                    g.leaf(c, c + polar(r(k + 1200) * 2 * kPi, 0.17f + 0.07f * r(k + 1700)), 0.055f, 0.f, 0.5f);
-                }
+            for (int pass = 0; pass < 3; ++pass) timber(g, {0, -1.f}, kPi * 0.5f, 0.6f, 0.1f, 2, seed, 0.55f, pass);
+            for (int k = 0; k < 7; ++k) {  // copas menores, de trás para a frente
+                static constexpr float at[7][3] = {{-0.42f, 0.18f, 0.32f}, {0.44f, 0.2f, 0.32f}, {0.f, 0.62f, 0.34f}, {-0.24f, 0.46f, 0.34f}, {0.26f, 0.44f, 0.34f}, {0.02f, 0.18f, 0.36f}, {-0.02f, 0.4f, 0.3f}};
+                const V c{at[k][0] + 0.12f * (r(k + 60) - 0.5f), at[k][1] + 0.1f * (r(k + 70) - 0.5f)};
+                g.tint(-1.2f); g.ellipse(c, at[k][2] * 0.8f, at[k][2] * 0.7f);
+                leafage(g, c, at[k][2], at[k][2] * 0.85f, 30, 0.12f, seed + static_cast<uint32_t>(k) * 97u);
+            }
             break;
         }
         case PINE: {
-            g.line({0, -1.f}, {0, 0.9f}, 0.05f, 0.01f);
+            g.tint(-1.2f); g.line({0, -1.f}, {0, 0.9f}, 0.05f, 0.01f);
             const int n = 9;
             for (int i = 0; i < n; ++i) {
                 const float t = static_cast<float>(i) / static_cast<float>(n), y = -0.72f + 1.6f * t, w = 0.66f * (1.f - t) + 0.08f;
                 for (float side : {1.f, -1.f}) {
                     const float k = w * (0.85f + 0.3f * r(i * 2 + (side > 0)));
                     const V a{0, y + 0.18f}, b{side * k, y - 0.1f - 0.05f * r(i + 30)};
-                    g.curve(a, {side * k * 0.5f, y + 0.02f}, b, 0.06f, 0.008f);
+                    const float lit = -0.5f - side * 0.2f + 0.3f * r(i * 2 + 60 + (side > 0));
+                    g.tint(lit - 0.4f, side * 0.6f); g.curve(a, {side * k * 0.5f, y + 0.02f}, b, 0.06f, 0.008f); g.tint(lit, side * 0.9f);
                     for (int j = 1; j < 8; ++j) { const float u = static_cast<float>(j) / 8.f; const V m = a * (1 - u) + b * u; g.blade({m.x, m.y - 0.02f * u}, {m.x + side * 0.05f, m.y - 0.17f * (1.2f - u * 0.6f)}, 0, 0.028f); }
                 }
             }
             break;
         }
-        case BARE_TREE: limb(g, {0, -1.f}, kPi * 0.5f, 0.58f, 0.075f, 5, seed, 0.5f, nullptr); break;
+        case BARE_TREE: for (int pass = 0; pass < 3; ++pass) timber(g, {0, -1.f}, kPi * 0.5f, 0.62f, 0.11f, 5, seed, 0.52f, pass); break;
         case PALM: {
             const float b = 0.22f * (r(0) < 0.5f ? 1.f : -1.f);
-            g.curve({-b, -1.f}, {b * 0.6f, -0.3f}, {b, 0.35f}, 0.075f, 0.045f);
+            g.tint(-0.7f, -3.f); g.curve({-b, -1.f}, {b * 0.6f, -0.3f}, {b, 0.35f}, 0.075f, 0.045f);
             for (int i = 0; i < 9; ++i) {
                 const float a = -0.35f + (kPi + 0.7f) * static_cast<float>(i) / 8.f + (r(i + 5) - 0.5f) * 0.15f, l = 0.72f * (0.85f + 0.2f * r(i + 15));
                 const V o{b, 0.36f}, e = o + polar(a, l) + V{0, -0.28f}, m = o + polar(a, l * 0.6f) + V{0, 0.1f};
                 std::vector<V> p;
                 for (int j = 0; j <= 14; ++j) { const float t = static_cast<float>(j) / 14.f, u = 1 - t; p.push_back({u * u * o.x + 2 * u * t * m.x + t * t * e.x, u * u * o.y + 2 * u * t * m.y + t * t * e.y}); }
                 std::vector<float> w(p.size(), 0.012f);
+                g.tint(-0.75f + 0.6f * r(i + 25), -0.15f, 0.75f);
                 g.line(p, w);
                 for (size_t j = 2; j < p.size(); ++j) {
                     const V d = p[j] - p[j - 1];
@@ -1207,6 +1288,51 @@ inline bool pattern(Ink& g, const Path& L, float w, const tip::Tip& T, uint32_t 
             }
             return true;
         }
+        case TRUNK: case WOOD_GRAIN: {
+            const bool smooth = K == WOOD_GRAIN;
+            // cilindro: a luz vem de cima e da esquerda; o lado de lá escurece e ganha um pouco de luz refletida na beira
+            auto half = [&](float s) {
+                const float tip = std::min(1.f, std::max(0.f, (total - s) / (3.5f * w))), foot = std::max(0.f, 1.f - s / (1.2f * w));
+                return h * (0.06f + 0.94f * std::pow(tip, 0.65f)) * (1.f + 0.3f * foot * foot) * (0.94f + 0.12f * tip::detail::along(seed, s / w * 1.3f));
+            };
+            auto lit = [&](float s, float o) {
+                V q, d;
+                L.at(s, &q, &d);
+                const float side = -(-d.y * -0.75f + d.x * -0.66f) * o;  // > 0 na sombra
+                const float n = std::max(0.f, side + 0.15f);
+                return 0.18f - 1.35f * n * n + (side > 0.85f ? 0.22f : 0.f) - 0.3f * std::max(0.f, -side - 0.6f);
+            };
+            const int rows = std::max(1, static_cast<int>(total / (w * 0.12f))), bands = 12;
+            auto strip = [&](float s0, float s1, float o0, float o1, float shift) {
+                const V a = L.bent(s0, o0 * half(s0)), b = L.bent(s1, o0 * half(s1)), c = L.bent(s1, o1 * half(s1)), e = L.bent(s0, o1 * half(s0));
+                g.tint(lit((s0 + s1) * 0.5f, (o0 + o1) * 0.5f) + shift);
+                g.convex({a, b, c, e});
+            };
+            if (!smooth) {
+                std::vector<V> p; std::vector<float> rr;
+                for (int i = 0; i <= rows; ++i) { const float s = total * static_cast<float>(i) / static_cast<float>(rows); p.push_back(L.bent(s, 0.f)); rr.push_back(half(s) + w * 0.018f); }
+                g.tint(-1.9f); g.line(p, rr, false);
+            }
+            for (int i = 0; i < rows && !g.full(); ++i)
+                for (int b = 0; b < bands; ++b)
+                    strip(total * static_cast<float>(i) / static_cast<float>(rows), total * static_cast<float>(i + 1) / static_cast<float>(rows), -1.f + 2.f * static_cast<float>(b) / bands, -1.f + 2.f * static_cast<float>(b + 1) / bands, 0.f);
+            // veios: fios compridos que seguem o tronco e se desviam juntos à volta dos nós
+            const float gap = w * (smooth ? 0.05f : 0.09f);
+            for (int i = 0; static_cast<float>(i) * gap < total && !g.full(); ++i) {
+                const float s0 = static_cast<float>(i) * gap, l = w * (0.5f + 2.2f * rnd(seed, i * 5)), off = rnd(seed, i * 5 + 1) * 1.9f - 0.95f;
+                if (s0 + l > total) continue;
+                std::vector<V> p; std::vector<float> rr;
+                for (int j = 0; j <= 14; ++j) {
+                    const float u = static_cast<float>(j) / 14.f, s = s0 + l * u;
+                    const float o = std::min(0.97f, std::max(-0.97f, off + 0.3f * (tip::detail::field(seed + 40u, s / w * 1.1f, off * 1.2f) - 0.5f)));
+                    p.push_back(L.bent(s, o * half(s)));
+                    rr.push_back(w * (smooth ? 0.011f : 0.012f) * std::sin(kPi * (0.03f + 0.94f * u)) * (0.4f + rnd(seed, i * 5 + 2)));
+                }
+                const float mid = lit(s0 + l * 0.5f, off);
+                g.tint(smooth ? mid + (rnd(seed, i * 5 + 3) < 0.55f ? -0.38f : 0.32f) : (rnd(seed, i * 5 + 3) < 0.7f ? -1.6f : mid + 0.3f));
+                g.line(p, rr, false);
+            }
+        } return true;
         case SPEED_LINES: each(w * 0.06f, [&](float s, int i) {
             const float l = w * (0.8f + 2.4f * rnd(seed, i * 3)), off = (rnd(seed, i * 3 + 1) * 2 - 1) * h, r = w * (0.004f + 0.014f * rnd(seed, i * 3 + 2));
             if (s + l > total) return;
@@ -1272,23 +1398,102 @@ inline void nib(Ink& g, const Path& L, float w, const tip::Tip& T, float taper) 
 /** Formas que ficam de pé na folha (o chão está em baixo) e não rodam com o traço. */
 inline bool upright(int kind) {
     switch (kind) {
-        case GRASS: case MEADOW: case REEDS: case WHEAT: case MUSHROOM: case BUSH: case TREE: case PINE: case BARE_TREE: case PALM: case CACTUS: case TULIP: return true;
+        case GRASS: case MEADOW: case REEDS: case WHEAT: case MUSHROOM: case BUSH: case TREE: case PINE: case BARE_TREE: case PALM: case CACTUS: case TULIP: case TALL_GRASS: return true;
         default: return false;
     }
 }
 
 }  // namespace detail
 
-/** As peças do traço [points] com a espessura [width]. */
-inline std::vector<float> build(const std::vector<brush::P2>& points, float width, const tip::Tip& T, float taper, uint32_t seed) {
+namespace detail {
+
+/** Uma forma já desenhada, num quadrado de lado 2 com o y da folha: o que custa é desenhá-la, não pousá-la. */
+struct Mould { std::vector<float> polys, tones; };
+constexpr uint32_t kMoulds = 24;  // desenhos diferentes de cada forma
+
+inline std::shared_ptr<const Mould> mould(int kind, uint32_t variant, float half, bool shaded) {
+    static std::mutex lock;
+    static std::unordered_map<uint64_t, std::shared_ptr<const Mould>> all;
+    static size_t held = 0;
+    const int size = std::max(0, static_cast<int>(std::ceil(std::log2(std::max(1.f, half)))));  // o pormenor das curvas depende do tamanho
+    const uint64_t key = (static_cast<uint64_t>(kind) << 24) | (static_cast<uint64_t>(size) << 16) | (static_cast<uint64_t>(variant) << 1) | (shaded ? 1u : 0u);
+    {
+        std::lock_guard<std::mutex> hold(lock);
+        const auto it = all.find(key);
+        if (it != all.end()) return it->second;
+    }
+    auto m = std::make_shared<Mould>();
+    const float real = static_cast<float>(1 << std::min(size, 16));
+    Ink g(m->polys, shaded ? &m->tones : nullptr);
+    g.at(0.f, 0.f, real, 0.f);
+    if (shaded) g.tint(-0.1f, -0.1f, 0.4f);
+    draw(g, kind, variant * 2731u + 1u);
+    for (size_t k = 0; k < m->polys.size();) {
+        const size_t n = static_cast<size_t>(m->polys[k]);
+        for (size_t i = 1; i <= 2 * n; ++i) m->polys[k + i] /= real;
+        k += 1 + 2 * n;
+    }
+    std::lock_guard<std::mutex> hold(lock);
+    if (held > 6000000) { all.clear(); held = 0; }  // uns 24 MB
+    held += m->polys.size() + m->tones.size();
+    all[key] = m;
+    return m;
+}
+
+/** Pousa a forma na folha. [shift] clareia ou escurece toda. */
+inline void stampMould(std::vector<float>& out, std::vector<float>* tones, const Mould& m, V at, float half, float rot, bool flip, float shift) {
+    if (out.size() + m.polys.size() > kMaxFloats) return;
+    const float c = std::cos(rot) * half, s = std::sin(rot) * half, f = flip ? -1.f : 1.f;
+    size_t w = out.size();
+    out.resize(w + m.polys.size());
+    for (size_t k = 0; k < m.polys.size();) {
+        const size_t n = static_cast<size_t>(m.polys[k]);
+        out[w] = m.polys[k];
+        for (size_t i = 0; i < n; ++i) {
+            const size_t j = flip ? n - 1 - i : i;  // o espelho vira a peça ao contrário
+            const float x = m.polys[k + 1 + 2 * i] * f, y = m.polys[k + 2 + 2 * i];
+            out[w + 1 + 2 * j] = at.x + c * x - s * y;
+            out[w + 2 + 2 * j] = at.y + s * x + c * y;
+        }
+        w += 1 + 2 * n; k += 1 + 2 * n;
+    }
+    if (!tones) return;
+    size_t v = 0;
+    for (size_t k = 0; k < m.polys.size(); k += 1 + 2 * static_cast<size_t>(m.polys[k])) {
+        const size_t n = static_cast<size_t>(m.polys[k]);
+        for (size_t i = 0; i < n; ++i) tones->push_back(std::min(1.f, std::max(0.f, m.tones[v + (flip ? n - 1 - i : i)] + shift)));
+        v += n;
+    }
+}
+
+/** Passa as peças para a ordem em que se pintam: a da frente primeiro. */
+inline void frontFirst(std::vector<float>* polys, std::vector<float>* tones) {
+    std::vector<float> p(polys->size()), t(tones->size());
+    size_t w = p.size(), v = t.size(), r = 0;
+    for (size_t k = 0; k < polys->size();) {
+        const size_t n = static_cast<size_t>((*polys)[k]), all = 1 + 2 * n;
+        w -= all; v -= n;
+        std::copy_n(polys->begin() + static_cast<std::ptrdiff_t>(k), all, p.begin() + static_cast<std::ptrdiff_t>(w));
+        std::copy_n(tones->begin() + static_cast<std::ptrdiff_t>(r), n, t.begin() + static_cast<std::ptrdiff_t>(v));
+        k += all; r += n;
+    }
+    polys->swap(p);
+    tones->swap(t);
+}
+
+}  // namespace detail
+
+/** As peças do traço [points] com a espessura [width]. Com [tones], também o tom de cada vértice, e as peças vêm da frente para trás. */
+inline std::vector<float> build(const std::vector<brush::P2>& points, float width, const tip::Tip& T, float taper, uint32_t seed, std::vector<float>* tones = nullptr) {
     std::vector<float> out;
     if (points.empty() || width <= 0.f) return out;
-    Ink g(out);
+    Ink g(out, tones);
     const detail::Path L(points, std::max(0.4f, std::min(4.f, width * 0.12f)));
-    if (T.shape == NIB) { detail::nib(g, L, width, T, taper); return out; }
+    auto done = [&] { if (tones) detail::frontFirst(&out, tones); return std::move(out); };
+    if (T.shape == NIB) { detail::nib(g, L, width, T, taper); return done(); }
     if (T.shape < LEAF) {
-        if (L.p.size() < 2) { g.identity(); g.disc(L.p[0], width * 0.2f); return out; }
-        if (detail::pattern(g, L, width, T, seed)) return out;
+        if (L.p.size() < 2) { g.identity(); g.disc(L.p[0], width * 0.2f); return done(); }
+        if (detail::pattern(g, L, width, T, seed)) return done();
     }
     // espalhadas: cada posição tem os seus números, que não dependem do comprimento do traço
     const float step = std::max(1.f, width * std::max(0.05f, T.spacing)), total = L.total();
@@ -1302,12 +1507,14 @@ inline std::vector<float> build(const std::vector<brush::P2>& points, float widt
             const float lat = (rnd(own, 1) * 2 - 1) * T.scatter * width * 0.5f, lon = (rnd(own, 2) * 2 - 1) * std::min(step, T.scatter * width) * 0.5f;
             const float half = width * 0.5f * (1.f - T.sizeJitter * rnd(own, 3));
             // de pé, a forma nasce do traço e cresce para cima
-            const float lift = stands ? -half * 0.95f : 0.f;
+            const float lift = stands ? -half * 0.95f : 0.f, dy = d.x * lat + d.y * lon;
             const float rot = (T.follow ? std::atan2(d.y, d.x) + kPi * 0.5f : 0.f) + (T.angle + (rnd(own, 4) - 0.5f) * T.turn) * kPi / 180.f;
-            g.at(q.x - d.y * lat + d.x * lon, q.y + d.x * lat + d.y * lon + lift, half, rot, stands && rnd(own, 5) < 0.5f);
-            detail::draw(g, T.shape, static_cast<uint32_t>(rnd(own, 6) * 65536.f));
+            // cada uma tem o seu tom, e as que caem mais acima apanham mais luz
+            const float shift = 0.12f * (rnd(own, 7) - 0.5f) + (stands ? 0.f : -0.16f * std::min(1.f, std::max(-1.f, dy / width)));
+            const auto m = detail::mould(T.shape, static_cast<uint32_t>(rnd(own, 6) * static_cast<float>(detail::kMoulds)), half, tones != nullptr);
+            detail::stampMould(out, tones, *m, {q.x - d.y * lat + d.x * lon, q.y + dy + lift}, half, rot, stands && rnd(own, 5) < 0.5f, shift);
         }
-    return out;
+    return done();
 }
 
 }  // namespace studio::shapes

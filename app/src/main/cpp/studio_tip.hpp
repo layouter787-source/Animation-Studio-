@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "studio_brush.hpp"
+#include "studio_tone.hpp"
 
 namespace studio::tip {
 
@@ -24,7 +25,7 @@ enum Mode : int {
 };
 
 /** Caminhos de luz tirados do traço. */
-enum Path : int { LINE = 0, BOLT = 1, FORKED = 2, ARC = 3, GLINT = 4 };
+enum Path : int { LINE = 0, BOLT = 1, FORKED = 2, ARC = 3, GLINT = 4, BILLOW = 5, FLAMES = 6 };
 
 struct Tip {
     int mode = NONE;
@@ -47,6 +48,10 @@ struct Tip {
     int shape = 0;             // SHAPES: a forma
     float turn = 0.f;          // SHAPES: rotação livre de cada forma, graus
     float glow = 0.f;          // DABS: luz: miolo aceso com halo; maior = miolo mais largo
+    int dye = 0;               // a cor varia dentro do traço: sombra e luz, ou fogo (studio_tone.hpp)
+    float relief = 0.f;        // DABS com sombra: quanto cada toque é redondo à luz
+    float fleece = 0.f;        // BILLOW: quanto o ruído come a beira (0 = aerógrafo, 1 = farrapos)
+    float edge = 0.4f;         // BILLOW: largura da passagem de vazio a cheio (menor = beira mais seca)
     int path = 0;              // DABS: os toques seguem outros caminhos em vez da linha (Path)
 };
 
@@ -180,9 +185,102 @@ inline float chord(const Tip& T, float size, float phi) {
 }
 
 /** Os toques do traço [points] com a espessura [width]. */
+/** Os caminhos com física própria: calculam-se na folha, onde se sabe para que lado é cima. */
+inline bool physical(const Tip& T) { return T.path == BILLOW || T.path == FLAMES; }
+
+/** BILLOW: quanto a luz cai de cima para baixo, por espessura do traço. É contínua: dois toques sobrepostos concordam. */
+constexpr float kFall = 0.25f;
+
+namespace detail {
+/** Ruído suave no plano, 0..1. */
+inline float field(uint32_t seed, float x, float y) {
+    const float f = std::floor(y), t = brush::smooth(y - f);
+    const uint32_t a = seed + static_cast<uint32_t>(static_cast<int32_t>(f)) * 7919u;
+    return along(a, x) * (1.f - t) + along(a + 7919u, x) * t;
+}
+/** Números de uma posição do traço: só dependem da posição, por isso o que já está desenhado não muda quando o traço cresce. */
+struct Dice {
+    uint32_t seed;
+    int n = 0;
+    float operator()() { return along(seed, static_cast<float>(n++)); }
+};
+
+/**
+ * Nuvem: aqui sai só a densidade, macia como a de um aerógrafo. É um corpo que incha e desincha, com a base à mesma altura (o que
+ * cresce, cresce para cima), e volumes largos à volta. A beira em farrapos vem depois, do ruído que come a densidade
+ * (dabs::detail::fleece), como o papel faz ao pastel. O tom de cada toque é a luz naquele sítio: mais em cima, menos em baixo.
+ */
+inline void billow(std::vector<float>* out, const Walk& L, float w, const Tip& T, uint32_t seed) {
+    const float step = std::max(0.5f, w * std::max(0.03f, T.spacing)), total = L.total();
+    const float full = std::min(0.997f, std::max(0.f, T.density));
+    for (int i = 0; static_cast<float>(i) * step <= total + 1e-3f; ++i) {
+        const float s = static_cast<float>(i) * step;
+        if (brush::count(*out) + 40 >= brush::kMaxStamps) return;
+        brush::P2 q; float dir = 0.f;
+        L.at(s, &q, &dir);
+        Dice d{seed * 31u + static_cast<uint32_t>(i) * 2654435761u};
+        const float swell = brush::smooth(0.55f * along(seed + 5u, s / w * 1.2f) + 0.45f * along(seed + 6u, s / w * 2.9f));
+        const float R = w * 0.5f * (0.55f + 0.6f * swell);
+        const brush::P2 o{q.x, q.y + w * 0.22f - R * 0.62f};
+        auto puff = [&](float x, float y, float size, float a) {
+            const brush::P2 p{o.x + x, o.y + y};
+            brush::put(*out, p.x, p.y, size, tone::kBase + 0.02f + kFall * std::min(0.12f, (q.y - p.y) / w), full * a);
+        };
+        puff(0.f, 0.f, R * 1.9f, 1.f);
+        for (int k = 0; k < std::max(1, T.count); ++k) {
+            const float a = d() * 2.f * brush::kPi, size = R * (0.5f + 0.7f * d()) * T.dot, far = R * (0.95f - 0.2f * d()) - size * 0.35f;
+            puff(std::cos(a) * far, std::sin(a) * far * (std::sin(a) > 0.f ? 0.75f : 1.f), size, 1.f - T.alphaJitter * d());
+        }
+    }
+}
+
+/**
+ * Fogo: o gás nasce no traço e sobe, levado pelo mesmo vento que os vizinhos (por isso se junta em línguas, que se inclinam para a
+ * mais alta). Ao subir arrefece: cada fio afina e perde densidade; alguns soltam uma fagulha. A cor sai da densidade (tone::burn).
+ */
+inline void flames(std::vector<float>* out, const Walk& L, float w, const Tip& T, uint32_t seed) {
+    const float step = std::max(0.5f, w * std::max(0.02f, T.spacing)), total = L.total();
+    auto height = [&](float s) { const float n = 0.65f * along(seed + 3u, s / w * 1.7f) + 0.35f * along(seed + 9u, s / w * 4.1f); return 0.42f + 2.4f * n * n * n; };
+    for (int i = 0; static_cast<float>(i) * step <= total + 1e-3f; ++i) {
+        const float s = static_cast<float>(i) * step;
+        if (brush::count(*out) + 28 >= brush::kMaxStamps) return;
+        brush::P2 q; float dir = 0.f;
+        L.at(s, &q, &dir);
+        Dice d{seed * 131u + static_cast<uint32_t>(i) * 2654435761u};
+        const float H = w * T.dot * height(s) * (0.7f + 0.5f * d());
+        const float lean = (height(s + 0.12f * w) - height(s - 0.12f * w)) * 0.4f * std::cos(dir);
+        const float x0 = (d() - 0.5f) * 0.3f * w, y0 = (d() - 0.4f) * 0.3f * w, thick = w * (0.2f + 0.22f * d());
+        const int n = std::min(26, std::max(8, static_cast<int>(H / (0.07f * w))));
+        float px = q.x + x0, py = q.y + y0;
+        const float each = H / (static_cast<float>(n) * 0.07f * w);  // quanto do fio cabe a cada toque: fios curtos não ficam mais densos
+        for (int k = 0; k < n; ++k) {
+            const float u = static_cast<float>(k) / static_cast<float>(n - 1), cool = std::pow(1.f - u, 0.8f);
+            const float wind = (field(seed + 77u, q.x / w * 1.3f, (py - q.y) / w * 2.6f) - 0.5f) * 1.5f + (field(seed + 91u, q.x / w * 4.f, (py - q.y) / w * 6.f) - 0.5f) * T.scatter;
+            const float vx = (lean * 2.f * u * (1.f - u) + wind * u) * H / static_cast<float>(n), vy = -H / static_cast<float>(n);
+            px += vx; py += vy;
+            const float size = std::max(0.6f, thick * (0.12f + 0.88f * cool) / std::sqrt(std::max(0.2f, T.round)));
+            brush::put(*out, px, py, size, std::atan2(vy, vx) - brush::kPi * 0.5f, 1.f - std::pow(1.f - T.density * (0.25f + 0.75f * cool), each));
+        }
+        if (d() < T.sizeJitter * 0.22f) {
+            const float up = d();
+            brush::put(*out, px + (d() - 0.5f) * 0.4f * w, py - up * 0.45f * w, w * (0.045f + 0.07f * d()), (d() - 0.5f) * 0.9f, std::min(0.95f, T.density * 2.6f));
+        }
+    }
+}
+}  // namespace detail
+
 inline std::vector<float> dabs(const std::vector<brush::P2>& points, float width, const Tip& T, int32_t seed) {
     std::vector<float> out;
     if (points.empty() || width <= 0.f) return out;
+    if (physical(T)) {
+        std::vector<brush::P2> p = points;
+        if (p.size() < 2) p.push_back({p[0].x + 0.01f, p[0].y});
+        const detail::Walk L(p, std::max(0.5f, width * 0.05f));
+        if (L.p.size() < 2) return out;
+        if (T.path == BILLOW) detail::billow(&out, L, width, T, static_cast<uint32_t>(seed));
+        else detail::flames(&out, L, width, T, static_cast<uint32_t>(seed));
+        return out;
+    }
     if (T.path != LINE) {
         const float full = std::min(0.997f, std::max(0.f, T.density)), gap = std::max(0.02f, T.spacing);
         const float alpha = 1.f - std::pow(1.f - full, gap);

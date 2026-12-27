@@ -41,17 +41,37 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   Não voltar a contar voltas no stencil (8 bits dá a volta aos 256 e fazia um fio branco em traços grossos) nem a pintar a
   caixa à volta do traço (custava vários ecrãs por imagem).
 - A malha é uma só para todos os zooms (`kMeshScale = 8`): o zoom muda só a matriz.
-- O balde pinta-se na GPU (`studio_gpu.hpp`). Pincéis com textura e imagens ainda se calculam na CPU a cada mudança de vista.
+- O balde pinta-se na GPU (`studio_gpu.hpp`). Só carimbos antigos, borracha de cerdas e imagens se calculam na CPU a cada
+  mudança de vista.
+- `studio_gldabs.hpp`: pincéis de toques (lápis, tintas, luz, nuvem, fogo). A cobertura acumula-se num canal de uma página e
+  depois recebe papel, cor e tom. As contas são as de `studio_dabs.hpp`: mudar uma obriga a mudar a outra.
 - A caneta atual é `caneta-b` (escolhida pelo dono). Traços antigos mantêm o aspeto.
+
+## Pincéis
+
+- `studio_library.hpp`: a biblioteca (nome, categoria, receita). Um pincel novo é uma linha com um `make::`. Os ids gravam-se nos
+  projetos: depois de publicados não mudam. Na app só aparece o nome do pincel, nunca de onde veio. Nada de imagens: tudo é
+  calculado.
+- `studio_tip.hpp`: como a ponta anda no traço e os caminhos com física: raio (`FORKED`), nuvem (`BILLOW`), fogo (`FLAMES`).
+- `studio_shapes.hpp`: formas em polígonos convexos. Cada forma desenha-se uma vez (`mould`) e depois só se pousa.
+- `studio_tone.hpp`: a cor dentro do traço. `VOLUME`: sombra e luz a partir da cor escolhida (raiz escura, ponta clara). `FIRE` e
+  `CEL`: a cor sai da densidade do gás. As peças com sombra vão para a GPU da frente para trás e a marca do stencil deixa ficar a
+  primeira; as mesmas contas estão nos shaders.
+- Nuvem: aerógrafo (densidade) com a beira comida por ruído, como pastel (`dabs::detail::fleece`). O dono não quer bolinhas nem
+  desenhos de nuvem ou de fogo: quer a física (luz, sombra, calor). As imagens que ele manda são para estudar, nunca para copiar.
+- Biblioteca na app: tocar no pincel já escolhido abre o tamanho; o botão com o nome abre a biblioteca.
+- Teste da GPU no computador (não está no Gradle porque precisa de EGL), a partir de `app/src/main/cpp`:
+  `g++ -std=c++17 -O1 -pthread -I. -Itests tests/studio_gpu_test.cpp -lEGL -lGLESv2 -o /tmp/g && EGL_PLATFORM=surfaceless /tmp/g`
 
 ## Estado em 27/12/2026
 
 O dono mediu na versão f382e75 16 fps e 120 ms de GPU com 11 traços, e viu um fio branco pontilhado dentro de um traço
-grosso muito ampliado. A versão seguinte reescreve a forma como o traço vai para a GPU (acima). Verificado só no
-computador, com OpenGL por programa. **Falta o dono testar no Redmi A5** e mandar o aviso do medidor.
+grosso muito ampliado. As versões seguintes reescrevem a forma como o traço vai para a GPU, passam os pincéis com textura para a
+GPU e trazem a biblioteca nova. Verificado só no computador, com OpenGL por programa. **Falta o dono testar no Redmi A5** e mandar
+o aviso do medidor. Um traço de toques em curso ainda recalcula todos os toques a cada imagem: é o próximo ponto a acelerar.
 
 ## Por fazer
 
-Pincéis com textura na GPU; biblioteca de pincéis (`AnimBrush.zip`); laço; câmara; exportar vídeo; ossos; duplicar camada;
-roda de cores; opções e ordem das camadas; arrastar frames; lista de projetos; menu principal; modo Studio. Nas fases
-finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
+Toques do traço em curso só os novos; medir abertura, muitas camadas, reprodução, importar e exportar; laço; câmara;
+exportar vídeo; ossos; duplicar camada; roda de cores; opções e ordem das camadas; arrastar frames; lista de projetos;
+menu principal; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

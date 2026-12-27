@@ -77,7 +77,7 @@ struct Spec {
 /** Cobertura em float (0..1) de uma caixa da folha. */
 struct Cov {
     int x0 = 0, y0 = 0, w = 0, h = 0;
-    std::vector<float> a;
+    std::vector<float> a, tone;  // [tone]: 0..1, só nos pincéis de tom
     bool empty() const { return w <= 0 || h <= 0; }
     float at(int x, int y) const {
         if (x < x0 || y < y0 || x >= x0 + w || y >= y0 + h) return 0.f;
@@ -160,6 +160,8 @@ inline Cov fromDabs(const std::vector<float>& d, int kind, float hardness, float
     if (x1 <= x0 || y1 <= y0) return c;
     c.x0 = x0; c.y0 = y0; c.w = x1 - x0; c.h = y1 - y0;
     c.a.assign(static_cast<size_t>(c.w) * c.h, 0.f);
+    const bool toned = finish.dye >= tone::VOLUME;
+    if (toned) c.tone.assign(c.a.size(), 0.f);
     auto px = [&](int ix, int iy) -> float {
         ix = std::min(P.w - 1, std::max(0, ix)); iy = std::min(P.h - 1, std::max(0, iy));
         return static_cast<float>(img[static_cast<size_t>(iy) * P.w + ix] >> 24) / 255.f;
@@ -172,7 +174,17 @@ inline Cov fromDabs(const std::vector<float>& d, int kind, float hardness, float
             const float fu = u - iu, fv = v - iv;
             const float top = px(iu, iv) * (1.f - fu) + px(iu + 1, iv) * fu;
             const float bot = px(iu, iv + 1) * (1.f - fu) + px(iu + 1, iv + 1) * fu;
-            c.a[static_cast<size_t>(y) * c.w + x] = top * (1.f - fv) + bot * fv;
+            const float all = top * (1.f - fv) + bot * fv;
+            c.a[static_cast<size_t>(y) * c.w + x] = all;
+            if (toned && all > 0.f) {  // o tom conta tanto quanto a tinta que o traz
+                float sum = 0.f;
+                for (int k = 0; k < 4; ++k) {
+                    const int jx = std::min(P.w - 1, std::max(0, iu + (k & 1))), jy = std::min(P.h - 1, std::max(0, iv + (k >> 1)));
+                    const uint32_t q = img[static_cast<size_t>(jy) * P.w + jx];
+                    sum += (k & 1 ? fu : 1.f - fu) * (k >> 1 ? fv : 1.f - fv) * static_cast<float>(q >> 24) * static_cast<float>(q & 0xFF);
+                }
+                c.tone[static_cast<size_t>(y) * c.w + x] = sum / (255.f * 255.f * all);
+            }
         }
     return c;
 }
@@ -203,6 +215,15 @@ inline bool isDabs(const Spec& S) { return S.kind == DABS_SOFT || S.kind == DABS
 
 /** true se o traço é de luz (miolo branco, halo da cor). */
 inline bool isLit(const Spec& S) { return S.kind == DABS_TIP && S.tip.glow > 0.f; }
+
+/** Como a cor varia dentro do traço (tone::Dye). Uma borracha não tem cor. */
+inline int dyeKind(const Spec& S) {
+    if (S.erase) return tone::FLAT;
+    if (S.kind == DABS_TIP || S.kind == SHAPES) return S.tip.dye ? S.tip.dye : isLit(S) ? static_cast<int>(tone::LAMP) : static_cast<int>(tone::FLAT);
+    return tone::FLAT;
+}
+/** O mesmo, com os tons da máscara [m] a partir do píxel [from]. */
+inline canvas::Layer::Dye dyeOf(const Spec& S, const raster::Mask& m, size_t from = 0) { return {dyeKind(S), m.tone.empty() ? nullptr : m.tone.data() + from}; }
 
 /** Os toques de um traço e como cada um se pinta (a mesma receita para a CPU e para a GPU). */
 struct DabRecipe {
@@ -245,10 +266,10 @@ inline SoftStack softStack(const Spec& S) {
 }
 
 /** As peças de um traço de geometria, na folha: polígonos convexos, todos virados para o mesmo lado. */
-inline std::vector<float> shapePolys(const Spec& S, const std::vector<Pt>& pts) {
+inline std::vector<float> shapePolys(const Spec& S, const std::vector<Pt>& pts, std::vector<float>* tones = nullptr) {
     std::vector<brush::P2> xy(pts.size());
     for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
-    return shapes::build(xy, S.width, S.tip, S.taper, static_cast<uint32_t>(S.seed));
+    return shapes::build(xy, S.width, S.tip, S.taper, static_cast<uint32_t>(S.seed), dyeKind(S) == tone::VOLUME ? tones : nullptr);
 }
 
 /** Quanto um traço se pode afastar da sua linha, em espessuras. */
@@ -294,12 +315,35 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
         case DABS_BRISTLE:
         case DABS_PEN:
         case DABS_TIP: {
-            const DabRecipe r = dabRecipe(S, xy, width);
+            DabRecipe r;
+            if (X && S.kind == DABS_TIP && tip::physical(S.tip)) {
+                for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
+                r = dabRecipe(S, xy, S.width);
+                for (size_t i = 0; i + dabs::kStride <= r.dabs.size(); i += dabs::kStride) {
+                    float* d = &r.dabs[i];
+                    X->apply(d[0], d[1], &d[0], &d[1]);
+                    d[2] *= X->scale;
+                    if (dyeKind(S) != tone::VOLUME) d[3] += X->angle;
+                }
+            } else r = dabRecipe(S, xy, width);
             dabs::detail::Finish finish;
             if (S.kind == DABS_TIP) {
                 finish.rubbed = true;
                 finish.grit = gritOf(S.grainKind);
                 finish.glow = S.tip.glow;
+                finish.dye = dyeKind(S);
+                finish.relief = S.tip.relief;
+                if (S.tip.fleece > 0.f) {
+                    finish.fleece = S.tip.fleece; finish.edge = S.tip.edge; finish.wide = std::max(0.01f, S.width);
+                    finish.cloud = grain::texture(13).data();
+                    if (X) {
+                        const float c = std::cos(X->angle) / X->scale, n = std::sin(X->angle) / X->scale;
+                        const float inv[6] = {c, -n, n, c, X->ox, X->oy};
+                        std::copy_n(inv, 6, finish.inv);
+                    }
+                }
+                finish.fall = tip::kFall / std::max(0.01f, width);
+                if (X) { finish.up[0] = std::sin(X->angle); finish.up[1] = -std::cos(X->angle); }
                 if (S.tip.wet > 0.f) { finish.wet = S.tip.wet; finish.cloud = grain::texture(4).data(); }
             }
             cov = fromDabs(r.dabs, r.kind, r.hardness, r.flow, r.bristle, r.variant, S.grain, tex, W, H, width, r.tip, finish);
@@ -307,8 +351,15 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
             break;
         }
         case SHAPES: {
-            std::vector<float> polys = shapePolys(S, pts);
+            std::vector<float> tones, polys = shapePolys(S, pts, &tones);
             if (X) X->applyPolys(polys);
+            if (!tones.empty()) {
+                const tone::Field f = tone::fill(polys, tones, W, H);
+                cov.x0 = f.x0; cov.y0 = f.y0; cov.w = f.w; cov.h = f.h;
+                cov.a.resize(f.cov.size()); cov.tone.resize(f.cov.size());
+                for (size_t i = 0; i < f.cov.size(); ++i) { cov.a[i] = f.cov[i] / 255.f; cov.tone[i] = f.tone[i] / 255.f; }
+                break;
+            }
             cov = fromPolys(polys, W, H);
             break;
         }
@@ -424,13 +475,15 @@ inline raster::Mask prepare(const Spec& S, const std::vector<Pt>& pts, int W, in
     m.x0 = c.x0; m.y0 = c.y0; m.w = c.w; m.h = c.h;
     m.cov.resize(c.a.size());
     for (size_t i = 0; i < m.cov.size(); ++i) m.cov[i] = static_cast<uint8_t>(std::lround(std::min(1.f, std::max(0.f, c.a[i])) * 255.f));
+    m.tone.resize(c.tone.size());
+    for (size_t i = 0; i < m.tone.size(); ++i) m.tone[i] = static_cast<uint8_t>(std::lround(std::min(1.f, std::max(0.f, c.tone[i])) * 255.f));
     return m;
 }
 
 inline canvas::Rect blend(canvas::Layer& L, const Spec& S, const raster::Mask& m) {
     if (m.empty()) return canvas::Rect{};
     canvas::Layer::Op op = S.erase ? canvas::Layer::ERASE : S.mode == ATOP ? canvas::Layer::ATOP : S.mode == UNDER ? canvas::Layer::UNDER : canvas::Layer::OVER;
-    return L.blendCoverage(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, op, isLit(S));
+    return L.blendCoverage(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, op, dyeOf(S, m));
 }
 
 /** Pinta o traço no layer. Devolve o retângulo alterado. */

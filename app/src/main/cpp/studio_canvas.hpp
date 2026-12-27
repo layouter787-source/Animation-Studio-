@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "studio_tone.hpp"
+
 namespace studio::canvas {
 
 constexpr int kTile = 64;
@@ -112,11 +114,16 @@ public:
     // Mistura uma máscara de cobertura (0..255, w x h a partir de x0,y0) com cor uniforme e opacidade `alpha` conforme `op`
     // (premultiplicado). É o que põe no canvas o contorno de um traço rasterizado de uma só vez (sem somar a opacidade onde os
     // pedaços do contorno se sobrepõem). Devolve o retângulo alterado.
-    /** Traço de luz: quanto o miolo fica branco, pela cobertura (a mesma conta está em studio_gldabs.hpp). */
-    static float heat(float c) { const float t = std::min(1.f, std::max(0.f, (c - 0.8f) / 0.18f)); return t * t * (3.f - 2.f * t); }
-    /** [lit]: onde a cobertura é quase total a cor passa a branco. */
-    Rect blendCoverage(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, Op op, bool lit = false) {
-        const Rect changed = blendCoverageTiles(x0, y0, w, h, cov, rgb, alpha, op, lit);
+    /** A cor de cada píxel sai do seu tom (studio_tone.hpp); sem [tone], da própria cobertura. */
+    struct Dye {
+        int kind = tone::FLAT;
+        const uint8_t* tone = nullptr;  // w x h, como a cobertura
+    };
+    Rect blendCoverage(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, Op op) {
+        return blendCoverage(x0, y0, w, h, cov, rgb, alpha, op, Dye{});
+    }
+    Rect blendCoverage(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, Op op, Dye dye) {
+        const Rect changed = blendCoverageTiles(x0, y0, w, h, cov, rgb, alpha, op, dye);
         dirty_.add(changed);
         return changed;
     }
@@ -125,11 +132,16 @@ public:
      * O mesmo que [blendCoverage] sem atualizar o retângulo sujo. Várias threads podem chamar isto ao mesmo tempo desde que cada
      * uma fique nas suas filas de tiles e não haja traço aberto para desfazer (é assim que um desenho se pinta em paralelo).
      */
-    Rect blendCoverageTiles(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t base[3], float alpha, Op op, bool lit = false) {
+    Rect blendCoverageTiles(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t rgb[3], float alpha, Op op) {
+        return blendCoverageTiles(x0, y0, w, h, cov, rgb, alpha, op, Dye{});
+    }
+    Rect blendCoverageTiles(int x0, int y0, int w, int h, const uint8_t* cov, const uint8_t base[3], float alpha, Op op, Dye dye) {
         uint8_t rgb[3] = {base[0], base[1], base[2]};
         Rect box{std::max(x0, 0), std::max(y0, 0), std::min(x0 + w, w_), std::min(y0 + h, h_)};
         if (box.empty() || alpha <= 0.f) return Rect{};
         alpha = std::min(alpha, 1.f);
+        std::unique_ptr<tone::Palette> colors;
+        if (dye.kind != tone::FLAT) colors = std::make_unique<tone::Palette>(dye.kind, base);
         const bool opaque = alpha >= 1.f && op == OVER;  // cobertura total escreve a cor sem contas
         Rect changed;
         for (int ty = box.y0 / kTile; ty <= (box.y1 - 1) / kTile; ++ty)
@@ -152,7 +164,7 @@ public:
                     for (int x = xa; x < xb; ++x, ++cr, p += 4) {
                         const uint8_t c = *cr;
                         if (!c) continue;
-                        if (lit) { const float q = heat(c / 255.f); for (int i = 0; i < 3; ++i) rgb[i] = round8(base[i] + (255.f - base[i]) * q); }
+                        if (colors) std::copy_n(colors->rgb[dye.tone ? dye.tone[cr - cov] : c], 3, rgb);
                         if (opaque && c == 255) { p[0] = rgb[0]; p[1] = rgb[1]; p[2] = rgb[2]; p[3] = 255; continue; }
                         const float a = alpha * (c / 255.f), k = 1.f - a;
                         switch (op) {

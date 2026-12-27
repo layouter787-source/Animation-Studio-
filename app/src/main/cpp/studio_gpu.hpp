@@ -240,6 +240,7 @@ private:
         float strength[4] = {1.f, 1.f, 1.f, 1.f};
         int parts = 0;
         gl::DabStroke dabs;
+        bool toned = false;  // a peça está na malha com sombra
     };
     /** O mesmo antes de se juntar à malha do desenho (calcula-se em paralelo). */
     struct Raw {
@@ -247,7 +248,7 @@ private:
         float strength[4] = {1.f, 1.f, 1.f, 1.f};
         int parts = 0;
         stroke::DabRecipe dabs;
-        std::vector<float> polys;  // geometria (studio_shapes.hpp)
+        std::vector<float> polys, tones;  // geometria (studio_shapes.hpp); [tones]: com sombra
     };
 
     /** Os itens de um desenho (lidos uma vez) e a sua geometria. */
@@ -257,8 +258,8 @@ private:
         std::vector<Shape> mesh;       // um por item (vazio nos que não vão por geometria)
         std::vector<GLuint> grids;     // um por item: a grelha de cada balde (0 = ainda não enviada)
         size_t gridBytes = 0;
-        gl::Mesh geo;
-        gl::Buffers buf;
+        gl::Mesh geo, shaded;          // lisos; com sombra
+        gl::Buffers buf, shadedBuf;
         std::vector<float> dabs;       // os toques de todos os itens
         gl::DabBuffer dabBuf;
         size_t strokes = 0;  // traços do documento já lidos
@@ -285,7 +286,7 @@ private:
         if (dabbed(it)) { out.dabs = gl::sheetDabs(it.el.spec, it.el.pts); return out; }
         if (!meshed(it) || it.el.pts.empty()) return out;
         const stroke::Spec& S = it.el.spec;
-        if (S.kind == stroke::SHAPES) { out.polys = stroke::shapePolys(S, it.el.pts); return out; }
+        if (S.kind == stroke::SHAPES) { out.polys = stroke::shapePolys(S, it.el.pts, &out.tones); return out; }
         const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
         auto add = [&](float width, float strength) {
             std::vector<studio::ink::Sample> in;
@@ -304,13 +305,15 @@ private:
     static Shape join(const Raw& r, Cel& c) {
         Shape s;
         s.parts = r.parts;
-        if (!r.polys.empty()) { s.part[0] = gl::append(c.geo, r.polys); s.parts = 1; }
+        s.toned = !r.tones.empty();
+        if (!r.polys.empty()) { s.part[0] = s.toned ? gl::append(c.shaded, r.polys, &r.tones) : gl::append(c.geo, r.polys); s.parts = 1; }
         for (int i = 0; i < r.parts; ++i) { s.part[i] = gl::append(c.geo, r.spine[i], 0.12f / kMeshScale); s.strength[i] = r.strength[i]; }
         if (!r.dabs.dabs.empty()) s.dabs = gl::append(c.dabs, r.dabs);
         return s;
     }
     static void upload(Cel& c) {
         if (!c.geo.idx.empty()) c.buf.upload(c.geo);
+        if (!c.shaded.idx.empty()) c.shadedBuf.upload(c.shaded);
         if (!c.dabs.empty()) c.dabBuf.upload(c.dabs);
     }
 
@@ -346,7 +349,7 @@ private:
         c.anyFill = c.anyFill || newFill;
 
         // a malha: toda de novo se o desenho foi relido, senão só os itens novos
-        if (reload) { c.geo.verts.clear(); c.geo.idx.clear(); c.dabs.clear(); c.mesh.clear(); }
+        if (reload) { c.geo = {}; c.shaded = {}; c.dabs.clear(); c.mesh.clear(); }
         if (c.mesh.size() < c.items.size()) {
             const size_t from = c.mesh.size();
             c.mesh.resize(c.items.size());
@@ -393,8 +396,7 @@ private:
         liveSerial_ = S.liveSerial();
         liveBase_ = base.generation;
         liveCel_.items.assign(1, it);
-        liveCel_.geo.verts.clear();
-        liveCel_.geo.idx.clear();
+        for (gl::Mesh* m : {&liveCel_.geo, &liveCel_.shaded}) { m->verts.clear(); m->idx.clear(); m->tones.clear(); }
         liveCel_.dabs.clear();
         liveCel_.mesh.assign(1, join(prepare(it), liveCel_));  // a mesma geometria de quando ficar no desenho
         upload(liveCel_);
@@ -444,12 +446,12 @@ private:
             const gl::DabStroke& d = c.mesh[pick[end]].dabs;
             const gl::Box box = gl::screenBox(d, X, w_, h_);
             if (box.empty()) continue;  // não é de toques, ou está fora do ecrã
-            if (!slots_.place(box, &slots[end])) break;
+            if (!slots_.place(box, &slots[end], stroke::dyeKind(c.items[pick[end]].el.spec) == tone::VOLUME)) break;
             on[slots[end].page].push_back(end);
         }
         for (int p = 0; p < gl::Slots::kPages; ++p) {
             if (on[p].empty() || !dabs_.beginPage(p)) continue;
-            for (size_t k : on[p]) dabs_.cover(c.dabBuf, c.mesh[pick[k]].dabs, slots[k], X);
+            for (size_t k : on[p]) dabs_.cover(c.dabBuf, c.mesh[pick[k]].dabs, slots[k], X, c.items[pick[k]].el.spec.width);
         }
         return end;
     }
@@ -479,7 +481,7 @@ private:
                     }
                     const Shape& m = c.mesh[i];
                     for (int j = 0; j < m.parts; ++j)
-                        strokes_.draw(c.buf, m.part[j], X, w_, h_, S.rgb, S.alpha * m.strength[j], dpaint::inkOp(S), paper, j > 0);
+                        strokes_.draw(m.toned ? c.shadedBuf : c.buf, m.part[j], X, w_, h_, S.rgb, S.alpha * m.strength[j], dpaint::inkOp(S), paper, j > 0, m.toned);
                     ++(paper.tex || m.parts > 1 ? stats.textured : stats.flat);
                 } else if (dabbed(it)) {
                     dabs_.ink(slots[at + k], it.el.spec, X, dpaint::inkOp(it.el.spec));
@@ -687,6 +689,7 @@ private:
         dropGrids(c);
         if (c.tex) glDeleteTextures(1, &c.tex);
         c.buf.release();
+        c.shadedBuf.release();
         c.dabBuf.release();
         c.tex = 0;
     }
@@ -694,6 +697,7 @@ private:
         for (auto& kv : cels_) drop(*kv.second);
         cels_.clear();
         liveCel_.buf.release();
+        liveCel_.shadedBuf.release();
         liveCel_.dabBuf.release();
     }
     /** Acima do orçamento saem os desenhos usados há mais tempo (nunca os do ecrã atual). */

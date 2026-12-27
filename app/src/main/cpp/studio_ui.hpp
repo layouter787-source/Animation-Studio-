@@ -95,6 +95,17 @@ public:
             }
         }
     }
+    /** Uma amostra com tom: cada píxel tem a sua cor de [colors]. */
+    void mask(const raster::Mask& m, const tone::Palette& colors) {
+        const int y0 = std::max(m.y0, cy0_), y1 = std::min(m.y0 + m.h, cy1_), x0 = std::max(m.x0, cx0_), x1 = std::min(m.x0 + m.w, cx1_);
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x) {
+                const size_t i = static_cast<size_t>(y - m.y0) * m.w + (x - m.x0);
+                if (!m.cov[i]) continue;
+                const uint8_t* c = colors.rgb[m.tone[i]];
+                blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, 0xFF000000u | static_cast<uint32_t>(c[0] << 16 | c[1] << 8 | c[2]), m.cov[i]);
+            }
+    }
     void polys(const std::vector<float>& p, uint32_t argb, uint32_t argb2 = 0) { mask(cache_->get(p, w_, h_), argb, argb2); }
 
     /** Retângulo de cantos redondos como polígono; [reverse] inverte o sentido (para fazer um buraco). */
@@ -851,7 +862,12 @@ private:
             if (raster::Mask* m = sample(v[i], w, h)) {
                 const int x = static_cast<int>(b.x + dp(4)), y = static_cast<int>(b.y + dp(18)), x0 = m->x0, y0 = m->y0;
                 m->x0 += x; m->y0 += y;
-                g.mask(*m, theme::kInk);
+                if (m->tone.empty()) g.mask(*m, theme::kInk);
+                else {
+                    static constexpr uint8_t white[3] = {theme::kInk >> 16 & 0xFF, theme::kInk >> 8 & 0xFF, theme::kInk & 0xFF}, green[3] = {128, 196, 96};
+                    const library::Brush& b = library::kBrushes[v[i]];
+                    g.mask(*m, tone::Palette(b.preset.tip.dye, b.category == library::NATURE ? green : white));
+                }
                 m->x0 = x0; m->y0 = y0;
             }
             g.text(font_, ellipsize(name, dp(11), b.w - dp(14)), b.x + dp(8), b.y + dp(14), dp(11), theme::kWhite);

@@ -28,6 +28,7 @@ struct Stroke {
 
 struct Mesh {
     std::vector<float> verts;   // x, y
+    std::vector<float> tones;   // um por vértice, só nas malhas com sombra (studio_tone.hpp)
     std::vector<uint32_t> idx;  // três por triângulo
 };
 
@@ -168,7 +169,8 @@ inline Stroke append(Mesh& m, const ink::Spine& sp, float tol) {
 }
 
 /** Junta à malha polígonos convexos [n, x0, y0, ...] (studio_shapes.hpp): cada um é um leque a partir do primeiro ponto. */
-inline Stroke append(Mesh& m, const std::vector<float>& polys) {
+inline Stroke append(Mesh& m, const std::vector<float>& polys, const std::vector<float>* tones = nullptr) {
+    if (tones) m.tones.insert(m.tones.end(), tones->begin(), tones->end());
     Stroke s;
     s.first = static_cast<int>(m.idx.size());
     if (polys.empty()) return s;
