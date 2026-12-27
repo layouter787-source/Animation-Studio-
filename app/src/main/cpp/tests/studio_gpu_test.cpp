@@ -104,6 +104,7 @@ int main() {
     // ---- um traço de cada motor: a GPU dá o mesmo que a CPU à escala da folha, e o traço em curso é o que fica ----
     struct Case { const char* brush; float width, hardness; double mean, far; };
     const Case cases[] = {
+        {"luz.neon", 40.f, 0.f, 6, 0.03}, {"luz.raio-ramos", 60.f, 0.f, 6, 0.03}, {"lapis.6b", 30.f, 0.6f, 6, 0.03}, {"aquarela.redondo", 40.f, 0.7f, 6, 0.03}, {"ceu.nuvens", 90.f, 1.f, 4, 0.05},
         {"pencil_hb", 5.f, 1.f, 8, 0.05},  {"pencil_6b", 30.f, 1.f, 6, 0.03}, {"airbrush", 60.f, 0.f, 4, 0.01}, {"oil", 50.f, 1.f, 6, 0.03},
         {"crayon", 40.f, 1.f, 8, 0.05},    {"pastel", 40.f, 0.5f, 6, 0.03},   {"charcoal", 30.f, 1.f, 5, 0.03}, {"caneta-b", 20.f, 0.4f, 5, 0.03},
         {"p_foliage", 60.f, 1.f, 3, 0.01},
@@ -135,7 +136,9 @@ int main() {
         for (int y = 40; y < H - 40; ++y)
             for (int x = 40; x < W - 40; ++x)
                 worst = std::max(worst, std::abs(shots[0][(static_cast<size_t>(y) * W + x) * 4] - moved[(static_cast<size_t>(y - 9) * W + x + 13) * 4]));
-        if (R.stats.cpu == 0) CHECK(worst <= 2);
+        // a luz amplifica 15 vezes a última casa da cobertura na beira do miolo
+        const int slack = std::string(k.brush).rfind("luz.", 0) == 0 ? 16 : 2;
+        if (R.stats.cpu == 0) CHECK(worst <= slack);
         if (worst > 2) std::printf("   andar com a vista: pior %d\n", worst);
     }
     {  // ao vivo = largado, com zoom e rotação (pincel sem ponta final)

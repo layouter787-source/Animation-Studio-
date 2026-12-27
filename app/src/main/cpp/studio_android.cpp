@@ -16,6 +16,7 @@
 #include <ctime>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "studio_app.hpp"
@@ -83,6 +84,9 @@ void loadPrefs(android_app* a, State& s) {
         s.session.onionAfter = std::max(0, std::min(3, after));
     }
     if (n == 6) s.ui.frameWidth = std::max(ui::Ui::kCellMin, std::min(ui::Ui::kCellMax, static_cast<float>(frameWidth)));
+    char pen[64] = "", rubber[64] = "";
+    float w = 0, o = 0, ew = 0, eo = 0;
+    if (n == 6 && std::fscanf(f, "%63s %f %f %63s %f %f", pen, &w, &o, rubber, &ew, &eo) == 6) s.ui.restoreBrushes(s.session, pen, w, o, rubber, ew, eo);
     std::fclose(f);
 }
 
@@ -92,6 +96,9 @@ void savePrefs(android_app* a, const State& s) {
     std::fprintf(f, "%d %d %d %d %d %d\n", s.ui.timelineBottom ? 1 : 0, s.ui.toolsRight ? 1 : 0,
                  s.session.onion ? 1 : 0, s.session.onionBefore, s.session.onionAfter,
                  static_cast<int>(s.ui.frameWidth + 0.5f));
+    const app::Session& S = s.session;
+    std::fprintf(f, "%s %.1f %.2f %s %.1f %.2f\n", S.brush.empty() ? "-" : S.brush.c_str(), static_cast<double>(S.width), static_cast<double>(S.opacity),
+                 S.eraserBrush.empty() ? "-" : S.eraserBrush.c_str(), static_cast<double>(S.eraserWidth), static_cast<double>(S.eraserOpacity));
     std::fclose(f);
 }
 
@@ -360,6 +367,8 @@ void onCommand(android_app* a, int32_t cmd) {
 
 void android_main(android_app* a) {
     State s;
+    // os papéis dos pincéis fazem-se à parte, enquanto a app abre: o primeiro traço de lápis já não espera por eles
+    std::thread papers([] { for (int k = 0; k < grain::kKinds; ++k) grain::texture(k); });
     a->userData = &s;
     a->onAppCmd = onCommand;
     a->onInputEvent = onInput;
@@ -377,7 +386,7 @@ void android_main(android_app* a) {
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)
         const bool busy = s.fingers > 0 || s.session.playing();
-        int timeout = s.redraw ? 0 : (busy ? 8 : s.ui.busy() ? 100 : 500);
+        int timeout = s.redraw ? 0 : (busy ? 8 : s.ui.pending() ? 1 : s.ui.busy() ? 100 : 500);
         int events = 0;
         android_poll_source* source = nullptr;
         while (ALooper_pollOnce(timeout, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
@@ -392,6 +401,7 @@ void android_main(android_app* a) {
         if (a->window) present(a, s);
         else s.redraw = false;
     }
+    papers.join();
     s.session.close();
     if (s.gpu) {
         s.gpu->release();

@@ -44,7 +44,10 @@ public:
     float eraserWidth = 24.f; // a borracha guarda a sua própria espessura
     float taper = 0.6f;
     float hardness = 1.f;
-    std::string brush;        // id do catálogo; vazio = traço contínuo
+    std::string brush;        // id do pincel (studio_library.hpp); vazio = a caneta natural
+    float opacity = 1.f;
+    std::string eraserBrush;  // a borracha tem o seu próprio pincel; vazio = traço contínuo
+    float eraserOpacity = 1.f, eraserTaper = 0.6f, eraserHardness = 1.f;
     float stabilizer = 0.25f; // corda: a ponta segue o dedo puxada por 40 px * valor (tira o tremor)
     float smoothing = 0.4f;   // alisamento dos pontos, igual durante o desenho e no fim
     bool onion = true;        // frames vizinhos transparentes (nunca durante a reprodução nem na exportação)
@@ -557,8 +560,14 @@ private:
         screenToSheet(x, y, &cx, &cy);
         if (tool == Tool::Pen || tool == Tool::Eraser) {
             cur_ = pdoc::Stroke{};
-            cur_.color = color; cur_.width = tool == Tool::Eraser ? eraserWidth : width; cur_.taper = taper; cur_.hardness = hardness;
-            cur_.brush = brush.empty() && tool == Tool::Pen ? std::string(brushspec::kPen) : brush; cur_.erase = tool == Tool::Eraser;
+            const bool rubber = tool == Tool::Eraser;
+            const float strength = std::min(1.f, std::max(0.f, rubber ? eraserOpacity : opacity)) * static_cast<float>(color >> 24);
+            cur_.color = (color & 0xFFFFFFu) | (static_cast<uint32_t>(std::lround(strength)) << 24);
+            cur_.width = rubber ? eraserWidth : width;
+            cur_.taper = rubber ? eraserTaper : taper;
+            cur_.hardness = rubber ? eraserHardness : hardness;
+            cur_.brush = rubber ? eraserBrush : brush.empty() ? std::string(brushspec::kPen) : brush;
+            cur_.erase = rubber;
             t0_ = t;
             base_ = P_->doc.drawings[drawing_].strokes.size();
             livePatched_ = false;

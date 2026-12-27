@@ -179,12 +179,19 @@ inline void tipAt(const TipShape& T, float x, float y, float r, float* u, float*
     *inside = (r - d) / std::max(1e-4f, g);
 }
 
+/** Luz: halo que cresce para dentro e miolo aceso, de beira nítida. [glow] maior = miolo mais largo. */
+inline float lamp(float c, float glow) {
+    const float e = 1.f - 0.45f * glow, halo = 0.75f * c * (0.3f + 0.7f * c), core = brush::smooth((c - e) / (0.35f * (1.f - e) + 0.02f));
+    return halo + (1.f - halo) * core;
+}
+
 /** Como a cobertura acumulada passa a tinta: molhada (com a textura larga [cloud]) ou não. */
 struct Finish {
     float wet = 0.f;
     const float* cloud = nullptr;
     bool rubbed = false;  // [rub] em vez de [deposit]
     float grit = 0.3f;
+    float glow = 0.f;   // luz: [lamp]
 };
 inline constexpr float kCloudScale = 0.45f;  // as manchas da água são maiores do que o grão
 
@@ -258,6 +265,7 @@ inline void render(const float* d, int n, const Plan& P, int kind, float hardnes
                     a = detail::wetEdge(a, finish.wet, finish.cloud ? detail::sample(finish.cloud, sx * detail::kCloudScale, sy * detail::kCloudScale) : 0.5f, g, t);
                 else a = finish.rubbed ? detail::rub(a, g, t) : detail::deposit(a, g, t);
             }
+            if (finish.glow > 0.f && a > 0.f) a = detail::lamp(a, finish.glow);
             const int v = static_cast<int>(std::lround(std::min(1.f, std::max(0.f, a)) * 255.f));
             out[static_cast<size_t>(py) * W + px] = (static_cast<uint32_t>(v) << 24) | 0x00FFFFFFu;
         }

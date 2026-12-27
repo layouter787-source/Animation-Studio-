@@ -13,9 +13,9 @@
 
 namespace studio::library {
 
-enum Category : int { PENCIL, CHARCOAL, INK, MARKER, CALLIGRAPHY, AIRBRUSH, WATERCOLOR, PAINT, TEXTURE, LINES, MANGA, NATURE, SKY, SHAPES, ERASER, kCategories };
+enum Category : int { PENCIL, CHARCOAL, INK, MARKER, CALLIGRAPHY, AIRBRUSH, WATERCOLOR, PAINT, TEXTURE, LINES, MANGA, NATURE, LIGHT, SKY, SHAPES, ERASER, kCategories };
 inline constexpr const char* kCategoryNames[kCategories] = {"Lápis", "Carvão e giz", "Tinta", "Marcador", "Caligrafia", "Aerógrafo", "Aquarela", "Óleo e acrílica",
-                                                            "Texturas", "Linhas", "Mangá", "Natureza", "Céu e clima", "Formas", "Borracha"};
+                                                            "Texturas", "Linhas", "Mangá", "Natureza", "Luz e neon", "Céu e clima", "Formas", "Borracha"};
 
 struct Brush {
     const char* name;
@@ -137,6 +137,19 @@ constexpr Brush stamp(Category c, const char* id, const char* name, float size, 
 }
 /** Pontos de beira macia que se somam aos poucos (nuvens, fumo). */
 constexpr Brush fluffy(Brush b, float hardness, float density) { b.preset.hardness = hardness; b.preset.tip.density = density; return b; }
+/** Luz: miolo branco e halo da cor escolhida. [core] 0..1 = largura do miolo; [path] = caminho dos fios (tip::Path). */
+constexpr Brush light(const char* id, const char* name, float size, float core, float density = 0.985f, int path = tip::LINE) {
+    Brush b = dabs(LIGHT, id, name, size, 0.f, density);
+    b.preset.tip.spacing = 0.06f;
+    b.preset.tip.glow = core;
+    b.preset.tip.path = path;
+    return b;
+}
+constexpr Brush lit(Brush b, float core) { b.preset.hardness = 0.f; b.preset.tip.density = 0.985f; b.preset.tip.glow = core; return b; }
+/** Discos de beira mais acesa do que o meio. */
+constexpr Brush rim(Brush b, float amount) { b.preset.tip.wet = amount; return b; }
+constexpr Brush ends(Brush b, float taper, float fade = 0.f) { b.preset.tip.taper = taper; b.preset.tip.fade = fade; return b; }
+constexpr Brush spaced(Brush b, float spacing, float sizeJitter = 0.f, float alphaJitter = 0.f) { b.preset.tip.spacing = spacing; b.preset.tip.sizeJitter = sizeJitter; b.preset.tip.alphaJitter = alphaJitter; return b; }
 constexpr Brush leaned(Brush b, float angle) { b.preset.tip.angle = angle; return b; }
 constexpr Brush soft(Brush b, float opacity) { b.preset.opacity = opacity; return b; }
 
@@ -329,6 +342,8 @@ inline constexpr Brush kBrushes[] = {
     make::stamp(NATURE, "natureza.samambaia", "Samambaia", 100.f, shapes::FERN, 0.55f, 0.2f, 0.35f, 90.f),
     make::stamp(NATURE, "natureza.pinho", "Agulhas de pinho", 60.f, shapes::PINE_NEEDLES, 0.5f, 0.2f, 0.3f, 60.f, 1, true),
     make::stamp(NATURE, "natureza.palma", "Folha de palmeira", 110.f, shapes::PALM_LEAF, 0.7f, 0.2f, 0.3f, 80.f),
+    make::line(NATURE, "natureza.copa", "Copa à mão", 34.f, shapes::LEAF_EDGE),
+    make::line(NATURE, "natureza.agua", "Água à mão", 60.f, shapes::WATER_LINES),
     make::line(NATURE, "natureza.trepadeira", "Trepadeira", 44.f, shapes::VINE),
     make::line(NATURE, "natureza.bambu", "Bambu", 22.f, shapes::BAMBOO),
     make::stamp(NATURE, "natureza.sakura", "Flor de cerejeira", 40.f, shapes::SAKURA, 0.9f, 0.9f, 0.45f, 360.f),
@@ -352,14 +367,38 @@ inline constexpr Brush kBrushes[] = {
     make::stamp(NATURE, "natureza.pegadas", "Pegadas", 34.f, shapes::PAW, 1.3f, 0.6f, 0.05f, 24.f, 1, true),
     make::stamp(NATURE, "natureza.peixes", "Cardume", 34.f, shapes::FISH, 1.1f, 2.f, 0.4f, 24.f),
 
+    // ---- Luz e neon
+    make::light("luz.neon", "Neon", 34.f, 0.55f),
+    make::light("luz.neon-fino", "Neon fino", 20.f, 0.6f),
+    make::light("luz.neon-largo", "Letreiro neon", 60.f, 0.75f),
+    make::light("luz.sabre", "Sabre de luz", 46.f, 1.f),
+    make::light("luz.laser", "Laser", 14.f, 0.7f),
+    make::ends(make::light("luz.rastro", "Rastro de luz", 34.f, 0.5f), 7.f),
+    make::light("luz.raio", "Raio elétrico", 60.f, 0.5f, 0.985f, tip::BOLT),
+    make::light("luz.raio-ramos", "Raio ramificado", 60.f, 0.5f, 0.985f, tip::FORKED),
+    make::light("luz.arco", "Arco elétrico", 44.f, 0.5f, 0.985f, tip::ARC),
+    make::light("luz.cintilar", "Brilho em estrela", 90.f, 0.6f, 0.985f, tip::GLINT),
+    make::spaced(make::light("luz.lampadas", "Fio de lâmpadas", 30.f, 0.7f), 1.15f, 0.12f),
+    make::lit(make::spray(LIGHT, "luz.vagalumes", "Vaga-lumes", 130.f, 1, 0.3f, 1.2f, 0.28f, 0.7f, 0.f), 0.5f),
+    make::lit(make::spray(LIGHT, "luz.glitter", "Purpurina", 80.f, 5, 0.07f, 1.f, 0.14f, 0.8f, 0.f), 0.9f),
+    make::rim(make::fluffy(make::spray(LIGHT, "luz.bokeh", "Bokeh", 150.f, 1, 0.42f, 1.1f, 0.3f, 0.6f, 0.6f, 0.8f), 0.95f, 0.5f), 0.55f),
+    make::dabs(LIGHT, "luz.halo", "Halo suave", 120.f, 0.f, 0.5f),
+    make::dabs(LIGHT, "luz.brilho", "Luz forte", 70.f, 0.f, 0.95f),
+    make::spaced(make::flat(make::dabs(LIGHT, "luz.feixe", "Raios de sol", 260.f, 0.f, 0.5f), 0.07f, 62.f), 0.05f, 0.35f, 0.95f),
+    make::spaced(make::flat(make::dabs(LIGHT, "luz.aurora", "Aurora", 200.f, 0.f, 0.75f), 0.06f, 90.f), 0.03f, 0.45f, 0.7f),
+
     // ---- Céu e clima
+    make::line(SKY, "ceu.nuvem-mao", "Nuvem à mão", 40.f, shapes::CLOUD_EDGE),
+    make::line(SKY, "ceu.nuvem-cheia", "Nuvem cheia à mão", 80.f, shapes::CLOUD_BODY),
+    make::line(SKY, "ceu.fumaca-mao", "Fumaça à mão", 40.f, shapes::SMOKE_EDGE),
+    make::line(SKY, "ceu.fogo-mao", "Fogo à mão", 60.f, shapes::FIRE_EDGE),
     make::leaned(make::stamp(SKY, "ceu.chuva", "Chuva", 46.f, shapes::RAIN, 0.3f, 4.f, 0.5f, 3.f, 2), 8.f),
     make::stamp(SKY, "ceu.neve", "Flocos de neve", 26.f, shapes::SNOWFLAKE, 1.f, 3.f, 0.6f, 60.f),
     make::spray(SKY, "ceu.nevasca", "Nevasca", 130.f, 5, 0.045f, 1.1f, 0.18f, 0.7f, 0.3f),
     make::line(SKY, "ceu.raio", "Raio", 50.f, shapes::BOLT),
     make::stamp(SKY, "ceu.nuvens", "Nuvens", 100.f, shapes::CLOUD, 0.95f, 0.35f, 0.45f, 0.f),
     make::stamp(SKY, "ceu.nuvens-linha", "Nuvens em contorno", 110.f, shapes::CLOUD_LINE, 1.1f, 0.4f, 0.4f, 0.f),
-    make::fluffy(make::spray(SKY, "ceu.nuvem-pintada", "Nuvem pintada", 120.f, 4, 0.4f, 0.6f, 0.09f, 0.7f, 0.5f), 0.35f, 0.3f),
+    make::fluffy(make::spray(SKY, "ceu.nuvem-pintada", "Nuvem pintada", 120.f, 5, 0.5f, 0.6f, 0.05f, 0.55f, 0.5f), 0.f, 0.13f),
     make::dabs(SKY, "ceu.fumaca", "Fumaça", 90.f, 0.f, 0.85f, 0.85f, MIST),
     make::stamp(SKY, "ceu.estrelas", "Campo de estrelas", 16.f, shapes::SPARK4, 0.9f, 7.f, 0.85f, 0.f),
     make::stamp(SKY, "ceu.brilho", "Cintilar", 44.f, shapes::SPARK8, 1.f, 1.f, 0.6f, 0.f),

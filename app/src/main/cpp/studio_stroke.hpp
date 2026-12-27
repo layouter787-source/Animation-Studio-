@@ -201,6 +201,9 @@ inline void lineStroke(std::vector<float>& out, const std::vector<brush::P2>& s,
 /** true se o traço é feito de toques redondos ou de cerdas. */
 inline bool isDabs(const Spec& S) { return S.kind == DABS_SOFT || S.kind == DABS_BRISTLE || S.kind == DABS_PEN || S.kind == DABS_TIP; }
 
+/** true se o traço é de luz (miolo branco, halo da cor). */
+inline bool isLit(const Spec& S) { return S.kind == DABS_TIP && S.tip.glow > 0.f; }
+
 /** Os toques de um traço e como cada um se pinta (a mesma receita para a CPU e para a GPU). */
 struct DabRecipe {
     std::vector<float> dabs;  // dabs::kStride valores por toque
@@ -296,6 +299,7 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
             if (S.kind == DABS_TIP) {
                 finish.rubbed = true;
                 finish.grit = gritOf(S.grainKind);
+                finish.glow = S.tip.glow;
                 if (S.tip.wet > 0.f) { finish.wet = S.tip.wet; finish.cloud = grain::texture(4).data(); }
             }
             cov = fromDabs(r.dabs, r.kind, r.hardness, r.flow, r.bristle, r.variant, S.grain, tex, W, H, width, r.tip, finish);
@@ -426,7 +430,7 @@ inline raster::Mask prepare(const Spec& S, const std::vector<Pt>& pts, int W, in
 inline canvas::Rect blend(canvas::Layer& L, const Spec& S, const raster::Mask& m) {
     if (m.empty()) return canvas::Rect{};
     canvas::Layer::Op op = S.erase ? canvas::Layer::ERASE : S.mode == ATOP ? canvas::Layer::ATOP : S.mode == UNDER ? canvas::Layer::UNDER : canvas::Layer::OVER;
-    return L.blendCoverage(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, op);
+    return L.blendCoverage(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, op, isLit(S));
 }
 
 /** Pinta o traço no layer. Devolve o retângulo alterado. */

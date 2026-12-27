@@ -6,6 +6,7 @@
 //   painel: cor | pincel borracha | laço novo-frame | desfazer refazer | reproduzir | anterior seguinte
 #pragma once
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -17,6 +18,7 @@
 #include "studio_app.hpp"
 #include "studio_font.hpp"
 #include "studio_icon.hpp"
+#include "studio_library.hpp"
 
 namespace studio::ui {
 
@@ -226,9 +228,9 @@ private:
 
 enum class Btn : int {
     None, Blank, Menu, More, Layer, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
-    PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, Swallow
+    PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow
 };
-enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion };
+enum class Popup : int { None, LayerMenu, FrameMenu, Colors, Size, Onion, Library };
 
 struct Hit {
     Btn b = Btn::None;
@@ -262,6 +264,8 @@ public:
     bool holding() const { return ptr_ >= 0; }
     /** Há algo que muda com o tempo (um aviso para apagar). */
     bool busy() const { return !toast_.empty(); }
+    /** Faltam amostras de pincéis por desenhar: fazem-se poucas por imagem, para nada parar. */
+    bool pending() const { return pending_ && popup_ == Popup::Library; }
     bool expanded() const { return expanded_; }
     /** Onde está um comando (para os testes). */
     Box boxOf(const app::Session& S, Btn b, int layer = -1, int frame = -1) const {
@@ -280,8 +284,23 @@ public:
             popup_ = Popup::Size;
             redraw = true;
         }
+        if (pending()) redraw = true;
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
         return redraw;
+    }
+
+    /** Volta aos pincéis da última vez ("-" = os de base); um id desconhecido fica no de base. */
+    void restoreBrushes(app::Session& S, const char* pen, float w, float o, const char* rubber, float ew, float eo) {
+        const app::Tool was = S.tool;
+        for (const bool er : {false, true}) {
+            const library::Brush* b = library::find(er ? rubber : pen);
+            S.tool = er ? app::Tool::Eraser : app::Tool::Pen;
+            choose(S, b ? static_cast<int>(b - library::kBrushes) : -1);
+            const float size = er ? ew : w, strength = er ? eo : o;
+            if (size >= kMinSize && size <= kMaxSize) (er ? S.eraserWidth : S.width) = size;
+            if (strength > 0.f && strength <= 1.f) (er ? S.eraserOpacity : S.opacity) = strength;
+        }
+        S.tool = was;
     }
 
     /** Mensagem curta em baixo, que desaparece sozinha ao fim de [ms]. */
@@ -508,8 +527,13 @@ private:
                 for (int i = 0; i < (popup_ == Popup::LayerMenu ? 3 : 2); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Colors)
                 for (int i = 0; i < 10; ++i) add(Box{M.x + dp(6) + (i % 5) * dp(36), M.y + dp(6) + (i / 5) * dp(36), dp(36), dp(36)}, Btn::Item, -1, i);
-            else
-                add(Box{M.x + dp(8), M.y + dp(30), M.w - dp(16), dp(36)}, Btn::Slider);
+            else if (popup_ == Popup::Library)
+                libraryZones(S, M, add);
+            else {
+                add(Box{M.x + dp(8), M.y + dp(8), M.w - dp(16), dp(34)}, Btn::OpenLibrary);
+                add(Box{M.x + dp(8), M.y + dp(68), M.w - dp(16), dp(32)}, Btn::Slider, 0);
+                add(Box{M.x + dp(8), M.y + dp(122), M.w - dp(16), dp(32)}, Btn::Slider, 1);
+            }
         }
         return L;
     }
@@ -521,6 +545,11 @@ private:
         if (popup_ == Popup::Onion) {  // diálogo ao centro
             w = dp(300); h = dp(236);
             return Box{(w_ - w) * 0.5f, std::max(dp(4), (h_ - h) * 0.5f), w, h};
+        }
+        if (popup_ == Popup::Size) h = dp(160);
+        if (popup_ == Popup::Library) {
+            w = std::min(w_ - dp(16), dp(620)); h = std::min(h_ - insetTop_ - insetBottom_ - dp(16), dp(460));
+            return Box{(w_ - w) * 0.5f, insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f, w, h};
         }
         const bool fromBar = popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu;
         float x, y;
@@ -564,6 +593,9 @@ private:
                 showEnd(S);
                 break;
             case Btn::Slider: slide(S, arrange(S), down_, x); break;
+            case Btn::Category: case Btn::BrushItem: case Btn::Blank:
+                if (popup_ == Popup::Library) scrollLibrary(S, down_.b == Btn::Category, ly_ - y);
+                break;
             case Btn::Expand: {
                 const float dy = (y - dy0_) * (timelineBottom ? -1.f : 1.f);
                 if (dy > dp(8)) expanded_ = true;
@@ -595,6 +627,10 @@ private:
         }
         const float x0 = L.popup.x + dp(20), x1 = L.popup.x + L.popup.w - dp(20);
         const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
+        if (h.layer == 1) {
+            (S.tool == app::Tool::Eraser ? S.eraserOpacity : S.opacity) = std::max(0.05f, std::round(u * 100.f) / 100.f);
+            return;
+        }
         const float v = std::round(kMinSize * std::pow(kMaxSize / kMinSize, u) * 10.f) / 10.f;
         (S.tool == app::Tool::Eraser ? S.eraserWidth : S.width) = v;
     }
@@ -628,6 +664,9 @@ private:
                 S.tool = app::Tool::Eraser;
                 if (twice) popup_ = Popup::Size;
                 break;
+            case Btn::OpenLibrary: openLibrary(S); break;
+            case Btn::Category: category_ = h.frame; listScroll_ = 0.f; break;
+            case Btn::BrushItem: choose(S, h.frame - 1); popup_ = Popup::None; break;
             case Btn::AddFrame: S.addFrame(); break;
             case Btn::Undo: S.undo(); break;
             case Btn::Redo: S.redo(); break;
@@ -679,6 +718,145 @@ private:
             if (row >= vscroll_ + rows) vscroll_ = row - rows + 1;
             vscroll_ = std::max(0, std::min(vscroll_, S.layerCount() - rows));
         }
+    }
+
+    // ---------- biblioteca de pincéis ----------
+    struct Shelf { Box cats, list; int cols = 1; float cellW = 0; };
+    static constexpr float kRowDp = 58.f, kCatDp = 36.f;
+    Shelf shelf(const app::Session& S, const Box& M) const {
+        Shelf s;
+        const float left = S.tool == app::Tool::Eraser ? 0.f : dp(122);  // a borracha só tem a sua lista
+        s.cats = Box{M.x + dp(6), M.y + dp(8), std::max(0.f, left - dp(6)), M.h - dp(16)};
+        s.list = Box{M.x + left + dp(8), M.y + dp(8), M.w - left - dp(16), M.h - dp(16)};
+        s.cols = std::max(1, static_cast<int>(s.list.w / dp(150)));
+        s.cellW = s.list.w / static_cast<float>(s.cols);
+        return s;
+    }
+    /** Os pincéis à vista: número na biblioteca, ou -1 para a caneta (ou borracha) de base da app. */
+    std::vector<int> listed(const app::Session& S) const {
+        const bool er = S.tool == app::Tool::Eraser;
+        const int cat = er ? static_cast<int>(library::ERASER) : category_;
+        std::vector<int> v;
+        if (er || cat == library::INK) v.push_back(-1);
+        for (int i = 0; i < library::kCount; ++i) if (library::kBrushes[i].category == cat) v.push_back(i);
+        return v;
+    }
+    static Box inside(const Box& b, const Box& c) {
+        const float y0 = std::max(b.y, c.y), y1 = std::min(b.y + b.h, c.y + c.h);
+        return Box{b.x, y0, b.w, std::max(0.f, y1 - y0)};
+    }
+    Box catBox(const Shelf& s, int i) const { return Box{s.cats.x, s.cats.y + static_cast<float>(i) * dp(kCatDp) - catScroll_, s.cats.w, dp(kCatDp)}; }
+    Box brushBox(const Shelf& s, int i) const {
+        return Box{s.list.x + static_cast<float>(i % s.cols) * s.cellW + dp(2), s.list.y + static_cast<float>(i / s.cols) * dp(kRowDp) - listScroll_ + dp(2), s.cellW - dp(4), dp(kRowDp - 4)};
+    }
+    template <class Add> void libraryZones(const app::Session& S, const Box& M, Add& add) const {
+        const Shelf s = shelf(S, M);
+        if (s.cats.w > 0) for (int i = 0; i < library::ERASER; ++i) { const Box b = inside(catBox(s, i), s.cats); if (b.h > 0) add(b, Btn::Category, -1, i); }
+        const std::vector<int> v = listed(S);
+        for (size_t i = 0; i < v.size(); ++i) { const Box b = inside(brushBox(s, static_cast<int>(i)), s.list); if (b.h > 0) add(b, Btn::BrushItem, -1, v[i] + 1); }
+    }
+    void scrollLibrary(const app::Session& S, bool cats, float dy) {
+        const Shelf s = shelf(S, popupBox(Layout{}));
+        const int rows = (static_cast<int>(listed(S).size()) + s.cols - 1) / s.cols;
+        float& at = cats ? catScroll_ : listScroll_;
+        const float full = cats ? static_cast<float>(library::ERASER) * dp(kCatDp) : static_cast<float>(rows) * dp(kRowDp);
+        at = std::max(0.f, std::min(at + dy, std::max(0.f, full - s.list.h)));
+    }
+    /** Abre na categoria do pincel atual, com ele à vista. */
+    void openLibrary(const app::Session& S) {
+        popup_ = Popup::Library;
+        const bool er = S.tool == app::Tool::Eraser;
+        const library::Brush* b = library::find((er ? S.eraserBrush : S.brush).c_str());
+        if (!er) category_ = b && b->category != library::ERASER ? b->category : library::INK;
+        catScroll_ = listScroll_ = 0.f;
+        const Shelf s = shelf(S, popupBox(Layout{}));
+        scrollLibrary(S, true, static_cast<float>(category_) * dp(kCatDp) - s.cats.h * 0.4f);
+        const std::vector<int> v = listed(S);
+        for (size_t i = 0; i < v.size(); ++i)
+            if (b && v[i] >= 0 && &library::kBrushes[v[i]] == b) scrollLibrary(S, false, static_cast<float>(static_cast<int>(i) / s.cols) * dp(kRowDp) - s.list.h * 0.4f);
+    }
+    static const char* brushName(const app::Session& S) {
+        const bool er = S.tool == app::Tool::Eraser;
+        const library::Brush* b = library::find((er ? S.eraserBrush : S.brush).c_str());
+        return b ? b->name : er ? "Borracha" : "Caneta";
+    }
+    /** Escolhe um pincel; cada um lembra-se da última espessura com que foi usado. */
+    void choose(app::Session& S, int index) {
+        const bool er = S.tool == app::Tool::Eraser;
+        std::string& id = er ? S.eraserBrush : S.brush;
+        float& width = er ? S.eraserWidth : S.width;
+        const std::string old = (er ? "-" : "+") + id;
+        sizes_[old] = width;
+        id = index < 0 ? std::string() : library::kBrushes[index].preset.id;
+        const auto known = sizes_.find((er ? "-" : "+") + id);
+        const catalog::Preset* p = index < 0 ? nullptr : &library::kBrushes[index].preset;
+        width = known != sizes_.end() ? known->second : p ? std::min(kMaxSize, p->size) : er ? 24.f : 6.f;
+        (er ? S.eraserTaper : S.taper) = p ? p->taper : 0.6f;
+        (er ? S.eraserHardness : S.hardness) = p ? p->hardness : 1.f;
+        (er ? S.eraserOpacity : S.opacity) = p ? p->opacity : 1.f;
+    }
+    /** Amostra do pincel feita pelo próprio motor, com w x h píxeis. nullptr se fica para a próxima imagem. */
+    raster::Mask* sample(int index, int w, int h) {
+        if (sampleW_ != w || sampleH_ != h) { samples_.clear(); sampleW_ = w; sampleH_ = h; }
+        const auto it = samples_.find(index);
+        if (it != samples_.end()) return &it->second;
+        if (budget_ <= 0.f) { pending_ = true; return nullptr; }
+        const auto t0 = std::chrono::steady_clock::now();
+        const catalog::Preset* p = index < 0 ? nullptr : &library::kBrushes[index].preset;
+        brushspec::StrokeInfo info;
+        info.brush = p ? p->id : brushspec::kPen;
+        info.width = p ? p->size : 6.f;
+        info.taper = p ? p->taper : 0.6f;
+        info.hardness = p ? p->hardness : 1.f;
+        const bool shape = p && (p->tip.mode == tip::SHAPES || p->tip.path != tip::LINE);
+        const float H = static_cast<float>(h), W = static_cast<float>(w), wide = std::min(info.width * density * 0.6f, H * (shape ? 0.62f : 0.42f));
+        Xform X;
+        X.scale = wide / info.width;
+        std::vector<stroke::Pt> pts;
+        const float pad = std::min(W * 0.2f, wide * 0.5f + dp(4));
+        for (int i = 0; i <= 48; ++i) {
+            const float u = static_cast<float>(i) / 48.f;
+            pts.push_back({(pad + (W - 2 * pad) * u) / X.scale, (H * 0.5f - std::sin(u * 6.2831853f) * std::max(0.f, H * 0.42f - wide * 0.5f)) / X.scale, 1.f, static_cast<float>(i) * 9.f});
+        }
+        stroke::Spec spec;
+        raster::Mask m;
+        if (brushspec::make(info, pts, true, false, &spec)) m = stroke::prepare(spec, pts, w, h, &X);
+        budget_ -= std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return &samples_.emplace(index, std::move(m)).first->second;
+    }
+    void drawLibrary(Painter& g, const app::Session& S, const Box& M) {
+        const Shelf s = shelf(S, M);
+        pending_ = false;
+        budget_ = 5.f;  // milissegundos por imagem
+        if (s.cats.w > 0) {
+            g.clip(s.cats);
+            for (int i = 0; i < library::ERASER; ++i) {
+                const Box b = catBox(s, i);
+                if (inside(b, s.cats).h <= 0) continue;
+                if (i == category_) g.rrect(Box{b.x, b.y + dp(1), b.w, b.h - dp(2)}, dp(8), theme::kAccent);
+                g.text(font_, library::kCategoryNames[i], b.x + dp(10), b.y + b.h * 0.5f + dp(13) * 0.36f, dp(13), i == category_ ? theme::kDark : theme::kInk);
+            }
+        }
+        g.clip(s.list);
+        const std::string& id = S.tool == app::Tool::Eraser ? S.eraserBrush : S.brush;
+        const std::vector<int> v = listed(S);
+        for (size_t i = 0; i < v.size(); ++i) {
+            const Box b = brushBox(s, static_cast<int>(i));
+            if (inside(b, s.list).h <= 0) continue;
+            const bool on = v[i] < 0 ? id.empty() : id == library::kBrushes[v[i]].preset.id;
+            g.rrect(b, dp(8), on ? theme::kActive : theme::kCell);
+            g.border(b, dp(8), on ? dp(2) : dp(1), on ? theme::kAccent : theme::kOutline);
+            const char* name = v[i] >= 0 ? library::kBrushes[v[i]].name : S.tool == app::Tool::Eraser ? "Borracha" : "Caneta";
+            const int w = static_cast<int>(b.w - dp(8)), h = static_cast<int>(b.h - dp(20));
+            if (raster::Mask* m = sample(v[i], w, h)) {
+                const int x = static_cast<int>(b.x + dp(4)), y = static_cast<int>(b.y + dp(18)), x0 = m->x0, y0 = m->y0;
+                m->x0 += x; m->y0 += y;
+                g.mask(*m, theme::kInk);
+                m->x0 = x0; m->y0 = y0;
+            }
+            g.text(font_, ellipsize(name, dp(11), b.w - dp(14)), b.x + dp(8), b.y + dp(14), dp(11), theme::kWhite);
+        }
+        g.unclip();
     }
 
     // ---------- pintura ----------
@@ -904,9 +1082,10 @@ private:
         moveTab(g, L.panelTab, false);
     }
 
-    void drawPopup(Painter& g, app::Session& S, const Layout& L) const {
+    void drawPopup(Painter& g, app::Session& S, const Layout& L) {
         const Box& M = L.popup;
         card(g, M, dp(14));
+        if (popup_ == Popup::Library) { drawLibrary(g, S, M); return; }
         const float ts = dp(13);
         for (const Zone& z : L.zones) {
             if (z.hit.b == Btn::Item && popup_ == Popup::Colors) {
@@ -942,14 +1121,22 @@ private:
                 static const char* const layers[3] = {"Adicionar camada", "Adicionar cenário", "Configurar onion"};
                 static const char* const frames[2] = {"Duplicar frame", "Apagar frame"};
                 g.text(font_, popup_ == Popup::LayerMenu ? layers[z.hit.frame] : frames[z.hit.frame], z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, theme::kInk);
+            } else if (z.hit.b == Btn::OpenLibrary) {  // o pincel escolhido: tocar abre a biblioteca
+                cellBg(g, z.box, Btn::OpenLibrary);
+                const float cx = z.box.x + z.box.w - dp(14), cy = z.box.y + z.box.h * 0.5f;
+                g.text(font_, ellipsize(brushName(S), ts, z.box.w - dp(38)), z.box.x + dp(10), cy + ts * 0.36f, ts, theme::kWhite);
+                g.line(cx - dp(3), cy - dp(5), cx + dp(2), cy, dp(1.8f), theme::kAccent);
+                g.line(cx + dp(2), cy, cx - dp(3), cy + dp(5), dp(1.8f), theme::kAccent);
             } else if (z.hit.b == Btn::Slider) {
                 const bool er = S.tool == app::Tool::Eraser;
-                const float v = er ? S.eraserWidth : S.width;
+                const bool size = z.hit.layer == 0;
+                const float v = size ? (er ? S.eraserWidth : S.width) : (er ? S.eraserOpacity : S.opacity);
                 char buf[48];
-                std::snprintf(buf, sizeof buf, "%s %.1f", er ? "Borracha" : "Pincel", static_cast<double>(v));
-                g.text(font_, buf, M.x + dp(12), M.y + dp(22), ts, theme::kInk);
+                if (size) std::snprintf(buf, sizeof buf, "Espessura %.1f", static_cast<double>(v));
+                else std::snprintf(buf, sizeof buf, "Opacidade %d%%", static_cast<int>(std::lround(v * 100.f)));
+                g.text(font_, buf, M.x + dp(12), z.box.y - dp(5), dp(12), theme::kInk);
                 const float x0 = M.x + dp(20), x1 = M.x + M.w - dp(20), cy = z.box.y + z.box.h * 0.5f;
-                const float u = std::max(0.f, std::min(1.f, std::log(v / kMinSize) / std::log(kMaxSize / kMinSize)));
+                const float u = std::max(0.f, std::min(1.f, size ? std::log(v / kMinSize) / std::log(kMaxSize / kMinSize) : v));
                 g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
                 g.line(x0, cy, x0 + (x1 - x0) * u, cy, dp(4), theme::kBlue);
                 g.circle(x0 + (x1 - x0) * u, cy, dp(9), theme::kInk);
@@ -977,6 +1164,12 @@ private:
     float dx0_ = 0, dy0_ = 0, lx_ = 0, ly_ = 0, acc_ = 0;
     std::string toast_;
     std::map<int64_t, Thumb> thumbs_;
+    int category_ = library::INK;
+    float catScroll_ = 0.f, listScroll_ = 0.f, budget_ = 0.f;
+    std::map<std::string, float> sizes_;  // última espessura de cada pincel
+    std::map<int, raster::Mask> samples_;
+    int sampleW_ = 0, sampleH_ = 0;
+    bool pending_ = false;
 };
 
 }  // namespace studio::ui

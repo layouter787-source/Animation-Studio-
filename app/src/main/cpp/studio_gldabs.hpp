@@ -225,7 +225,7 @@ public:
             "  gl_Position = vec4(p*2.0-1.0, 0.0, 1.0); }";
         const char* ink =
             "#version 300 es\nprecision highp float; precision highp int;\n"
-            "uniform highp sampler2D page; uniform sampler2D tooth; uniform vec4 channel, color, inv; uniform vec2 o; uniform vec2 fine; uniform float grain, wet, rubbed; uniform int n; uniform sampler2D cloud;\n"
+            "uniform highp sampler2D page; uniform sampler2D tooth; uniform vec4 channel, color, inv; uniform vec2 o; uniform vec2 fine; uniform float grain, wet, rubbed, glow; uniform int n; uniform sampler2D cloud;\n"
             "out vec4 c;\n"
             "float soft(float x){ x = clamp(x, 0.0, 1.0); return x*x*(3.0 - 2.0*x); }\n"
             "void main(){\n"
@@ -251,7 +251,13 @@ public:
             "    }\n"
             "    a = sum / float(n * n);\n"
             "  }\n"
-            "  c = color * a; }";
+            "  float white = 0.0;\n"
+            "  if (glow > 0.0) {\n"  // dabs::detail::lamp e canvas::Layer::heat
+            "    float e = 1.0 - 0.45*glow, halo = 0.75*a*(0.3 + 0.7*a);\n"
+            "    a = halo + (1.0 - halo)*soft((a - e) / (0.35*(1.0 - e) + 0.02));\n"
+            "    white = soft((a - 0.8) / 0.18);\n"
+            "  }\n"
+            "  c = vec4(mix(color.rgb, vec3(color.a), white), color.a) * a; }";
         dab_ = link(vs, fs);
         ink_ = link(full, ink);
         if (!dab_ || !ink_) return false;
@@ -259,7 +265,7 @@ public:
         auto I = [&](const char* n) { return glGetUniformLocation(ink_, n); };
         dM_ = D("m"); dO_ = D("o"); dSize_ = D("size"); dScale_ = D("scale"); dAngle_ = D("angle"); dChannel_ = D("channel");
         dHard_ = D("hard"); dFlow_ = D("flow"); dBristle_ = D("bristle"); dRow_ = D("row"); dKind_ = D("kind"); dTip_ = D("tip"); dExact_ = D("exact");
-        iChannel_ = I("channel"); iColor_ = I("color"); iInv_ = I("inv"); iO_ = I("o"); iGrain_ = I("grain"); iN_ = I("n"); iFine_ = I("fine"); iWet_ = I("wet"); iRubbed_ = I("rubbed");
+        iChannel_ = I("channel"); iColor_ = I("color"); iInv_ = I("inv"); iO_ = I("o"); iGrain_ = I("grain"); iN_ = I("n"); iFine_ = I("fine"); iWet_ = I("wet"); iRubbed_ = I("rubbed"); iGlow_ = I("glow");
         glUseProgram(ink_);
         glUniform1i(I("page"), 0);
         glUniform1i(I("tooth"), 1);
@@ -384,6 +390,7 @@ public:
         glUniform1f(iGrain_, g);
         glUniform1f(iWet_, wet);
         glUniform1f(iRubbed_, S.kind == stroke::DABS_TIP ? 1.f : 0.f);
+        glUniform1f(iGlow_, S.kind == stroke::DABS_TIP ? S.tip.glow : 0.f);
         glUniform1i(iN_, grainSamples(X.scale));
         glUniform2f(iFine_, grainDetail(X.scale, 1.5f, 5.f), grainDetail(X.scale, 6.f, 20.f));
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -399,7 +406,7 @@ private:
     int w_ = 0, h_ = 0;
     GLint dM_ = -1, dO_ = -1, dSize_ = -1, dScale_ = -1, dAngle_ = -1, dChannel_ = -1, dHard_ = -1, dFlow_ = -1, dBristle_ = -1, dRow_ = -1,
           dKind_ = -1, dTip_ = -1, dExact_ = -1;
-    GLint iChannel_ = -1, iColor_ = -1, iInv_ = -1, iO_ = -1, iGrain_ = -1, iN_ = -1, iFine_ = -1, iWet_ = -1, iRubbed_ = -1;
+    GLint iChannel_ = -1, iColor_ = -1, iInv_ = -1, iO_ = -1, iGrain_ = -1, iN_ = -1, iFine_ = -1, iWet_ = -1, iRubbed_ = -1, iGlow_ = -1;
 };
 
 }  // namespace studio::gl

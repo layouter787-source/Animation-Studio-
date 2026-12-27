@@ -23,6 +23,7 @@ enum Shape : int {
     // ao longo da linha
     DOUBLE_LINE, TRIPLE_LINE, COMB, WAVE, ZIGZAG, DASHES, DOTS, DASH_DOT, TICKS, CHAIN, BRAID, STITCH, CROSS_STITCH, PEARLS, BARBED,
     RAIL, FENCE, LACE, MEANDER, FLAGS, LIGHTS, LADDER, SCALLOP, ZIPPER, BAMBOO, HATCH, CROSS_HATCH, FUR, HAIR, VINE, ARROW, BOLT, SPEED_LINES,
+    CLOUD_EDGE, CLOUD_BODY, SMOKE_EDGE, LEAF_EDGE, FIRE_EDGE, WATER_LINES,
     // espalhadas
     LEAF = 64, LEAF_OUTLINE, MAPLE, GINKGO, CLOVER, BRANCH, FERN, PINE_NEEDLES, PALM_LEAF, PETAL, SAKURA, DAISY, TULIP, ROSE, GRASS, MEADOW, REEDS,
     WHEAT, MUSHROOM, BUSH, TREE, PINE, BARE_TREE, PALM, CACTUS, ROCK, PEBBLES, CRACK, STAR, STAR_SOFT, SPARK4, SPARK8, STAR_OUTLINE, HEART, HEART_OUTLINE,
@@ -354,7 +355,7 @@ inline void cloud(Ink& g, uint32_t seed, int lobes, bool line, float ink) {
     for (int i = 0; i < lobes; ++i) {
         const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(lobes), d = (t - peak) / (t < peak ? peak : 1.f - peak);
         const float up = std::sqrt(std::max(0.f, 1.f - d * d)), r = (0.2f + 0.2f * up) * (0.82f + 0.36f * rnd(seed, 10 + i));
-        L.push_back({{(t * 2 - 1) * 0.76f, base + r * 0.8f + 0.42f * up * (0.8f + 0.3f * rnd(seed, 30 + i))}, r});
+        L.push_back({{(t * 2 - 1) * 0.76f, base + r + (i == 0 || i + 1 == lobes ? 0.f : 0.34f * up * (0.8f + 0.3f * rnd(seed, 30 + i)))}, r});
     }
     const V o{0.f, -0.14f};
     const int n = std::max(96, std::min(240, g.sides(1.f) * 4));
@@ -988,9 +989,19 @@ struct Path {
     mutable size_t seg_ = 0;
 };
 
+/** Para que lado o traço é bojudo: +1 = à esquerda de quem o percorre, -1 = à direita; um traço quase direito cresce para cima. */
+inline float outward(const Path& L) {
+    float area = 0.f;
+    for (size_t i = 0, j = L.p.size() - 1; i < L.p.size(); j = i++) area += L.p[j].x * L.p[i].y - L.p[i].x * L.p[j].y;
+    const float flat = 0.04f * L.total() * L.total();
+    if (std::fabs(area) < flat) return L.p.back().x >= L.p.front().x ? 1.f : -1.f;
+    return area > 0.f ? 1.f : -1.f;
+}
+
 /** Linhas com desenho: tudo se mede ao longo do traço e acompanha as curvas. */
 inline bool pattern(Ink& g, const Path& L, float w, const tip::Tip& T, uint32_t seed) {
     const float h = w * 0.5f, total = L.total();
+    const int K = T.shape;
     const float fine = std::max(0.35f, std::min(2.5f, w * 0.08f));  // passo das linhas que se dobram
     auto follow = [&](float s0, float s1, float r, auto offset, float step) {
         std::vector<V> p;
@@ -1109,23 +1120,91 @@ inline bool pattern(Ink& g, const Path& L, float w, const tip::Tip& T, uint32_t 
             g.convex({e, b + n * (head * 0.5f), b + dir * (head * 0.22f)}); g.convex({e, b + dir * (head * 0.22f), b - n * (head * 0.5f)});
             return true;
         }
-        case BOLT: {  // raio: linha partida que segue o traço, com braços
-            std::vector<V> p;
-            std::vector<float> r;
-            const float step = w * 0.42f;
-            const int n = std::max(1, static_cast<int>(total / step));
-            for (int i = 0; i <= n; ++i) {
-                const float s = std::min(total, static_cast<float>(i) * step), off = i == 0 ? 0.f : (rnd(seed, i) - 0.5f) * w * 0.8f;
-                p.push_back(L.bent(s, off));
-                r.push_back(w * 0.055f);
-                if (i > 0 && i < n && rnd(seed, i + 3000) < 0.3f) {
-                    V q, d; L.at(s, &q, &d);
-                    float a = std::atan2(d.y, d.x) + (rnd(seed, i + 4000) < 0.5f ? 1.f : -1.f) * 0.7f, k = w * 0.032f;
-                    V o = p.back();
-                    for (int j = 0; j < 4; ++j) { const V z = o + polar(a + (rnd(seed, i * 7 + j + 5000) - 0.5f) * 1.3f, w * 0.34f); g.line(o, z, k, k * 0.6f); o = z; k *= 0.6f; }
+        // para desenhar à mão: o traço é o contorno e a forma nasce para fora da curva
+        case CLOUD_EDGE: case SMOKE_EDGE: case LEAF_EDGE: {
+            const float side = outward(L), size = K == LEAF_EDGE ? 0.42f : 1.f;
+            float s = 0.f;
+            for (int i = 0; s < total && !g.full(); ++i) {
+                const float l = w * size * (0.6f + 0.9f * rnd(seed, i * 5)), e = std::min(total, s + l);
+                const V a = L.bent(s, 0), b = L.bent(e, 0), d = b - a;
+                const float c = len(d);
+                s = e;
+                if (c < w * 0.04f) continue;
+                if (K == LEAF_EDGE && rnd(seed, i * 5 + 1) < 0.16f) continue;  // falhas: a copa respira
+                const V t = d * (1.f / c), n = V{t.y, -t.x} * side;
+                const float bulge = 0.42f + 0.2f * rnd(seed, i * 5 + 2), r = c * (0.25f + bulge * bulge) / (2.f * bulge);  // arco com a corda e a altura dadas
+                const V o = (a + b) * 0.5f + n * (bulge * c - r);
+                const float a0 = std::atan2(a.y - o.y, a.x - o.x);
+                float sweep = std::atan2(b.y - o.y, b.x - o.x) - a0;
+                if (side > 0) { while (sweep <= 0) sweep += 2 * kPi; } else while (sweep >= 0) sweep -= 2 * kPi;
+                const float dirn = sweep > 0 ? 1.f : -1.f, curl = K == SMOKE_EDGE ? 3.6f + 1.6f * rnd(seed, i * 5 + 3) : K == CLOUD_EDGE ? 0.35f + 0.8f * rnd(seed, i * 5 + 3) : 0.2f;
+                std::vector<V> p;
+                std::vector<float> k;
+                const int m = 34;
+                const float thick = w * (K == LEAF_EDGE ? 0.03f : 0.042f);
+                for (int j = 0; j <= m; ++j) {
+                    const float u = static_cast<float>(j) / static_cast<float>(m), q = u * (std::fabs(sweep) + curl), in = std::max(0.f, q - std::fabs(sweep)) / curl;
+                    p.push_back(o + polar(a0 + dirn * q, r * (1.f - (K == SMOKE_EDGE ? 0.62f : 0.16f) * in)));
+                    k.push_back(thick * (0.35f + 0.75f * std::sin(kPi * std::min(1.f, 0.12f + 0.8f * u))) * (1.f - 0.8f * in));
+                }
+                g.line(p, k);
+                if (K == LEAF_EDGE && rnd(seed, i * 5 + 4) < 0.45f) {  // folhas soltas dentro da copa
+                    const V z = a - n * (w * (0.3f + 0.7f * rnd(seed, i * 5 + 1))) + t * (w * 0.2f);
+                    g.arc(z, w * 0.13f, a0, a0 + dirn * 2.2f, thick * 0.7f, thick * 0.25f);
                 }
             }
-            g.line(p, r);
+            return true;
+        }
+        case CLOUD_BODY: follow(0, total, h * 0.55f, [](float) { return 0.f; }, fine * 1.5f); each(w * 0.2f, [&](float s, int i) {
+            const float r = h * (0.32f + 0.4f * rnd(seed, i * 3)), side = i % 2 ? 1.f : -1.f, end = std::min(1.f, 0.35f + std::min(s, total - s) / (w * 0.9f));
+            g.disc(L.bent(s, side * (h - r) * end), r * (0.6f + 0.4f * end));
+        }); return true;
+        case FIRE_EDGE: {
+            const float side = outward(L);
+            follow(0, total, h * 0.16f, [&](float s) { return h * 0.05f * std::sin(s / w * 5.f); }, fine * 1.5f);
+            each(w * 0.2f, [&](float s, int i) {
+                V q, d; L.at(s, &q, &d);
+                const float ends = std::min(1.f, 0.35f + std::min(s, total - s) / (w * 1.2f)), tall = w * ends * (i % 3 == 0 ? 0.95f + 0.45f * rnd(seed, i) : 0.4f + 0.35f * rnd(seed, i));
+                const V n = V{d.y, -d.x} * side, up = V{n.x * 0.75f, n.y * 0.75f - 0.45f} * (1.f / std::max(0.3f, len(V{n.x * 0.75f, n.y * 0.75f - 0.45f}))), t{-up.y, up.x};
+                const float lean = (rnd(seed, i + 400) - 0.5f) * 0.7f;
+                std::vector<V> p;
+                std::vector<float> k;
+                for (int j = 0; j <= 20; ++j) {
+                    const float u = static_cast<float>(j) / 20.f;
+                    p.push_back(q + up * (tall * u) + t * (tall * (lean * u * u * u + 0.09f * std::sin(u * 5.5f + static_cast<float>(i)))));
+                    k.push_back(tall * 0.17f * std::pow(0.5f + 0.5f * std::cos(kPi * u), 0.8f) + w * 0.002f);
+                }
+                g.line(p, k, false);
+                if (rnd(seed, i + 900) < 0.12f) g.leaf(q + up * (tall * 1.12f), q + up * (tall * 1.32f), w * 0.035f, 0.f, 0.35f);
+            });
+            return true;
+        }
+        case WATER_LINES: for (int k = 0; k < 5; ++k) {  // reflexos: riscos ondulados que engrossam ao meio e se interrompem
+            const float off = h * (static_cast<float>(k) - 2.f) * 0.42f;
+            float s = -w * rnd(seed, k * 97);
+            for (int i = 0; s < total && !g.full(); ++i) {
+                const float l = w * (0.7f + 1.8f * rnd(seed, k * 97 + i * 2 + 1)), a = std::max(0.f, s), b = std::min(total, s + l);
+                s += l + w * (0.15f + 0.5f * rnd(seed, k * 97 + i * 2 + 2));
+                if (b - a < w * 0.15f) continue;
+                std::vector<V> p;
+                std::vector<float> r;
+                for (int j = 0; j <= 28; ++j) {
+                    const float u = static_cast<float>(j) / 28.f, x = a + (b - a) * u;
+                    p.push_back(L.bent(x, off + h * 0.09f * std::sin(x / w * 7.f + static_cast<float>(k) * 1.7f)));
+                    r.push_back(h * 0.055f * std::sin(kPi * u) + w * 0.002f);
+                }
+                g.line(p, r, false);
+            }
+        } return true;
+        case BOLT: {  // o mesmo raio da luz, a tinta
+            std::vector<brush::P2> line;
+            for (const V& v : L.p) line.push_back({v.x, v.y});
+            for (const tip::Strand& b : tip::strands(line, w, tip::FORKED, static_cast<int32_t>(seed))) {
+                std::vector<V> p;
+                std::vector<float> r;
+                for (size_t i = 0; i < b.p.size(); ++i) { p.push_back({b.p[i].x, b.p[i].y}); r.push_back(std::max(w * 0.003f, w * 0.09f * b.size[i])); }
+                g.line(p, r);
+            }
             return true;
         }
         case SPEED_LINES: each(w * 0.06f, [&](float s, int i) {

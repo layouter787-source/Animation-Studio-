@@ -200,6 +200,51 @@ int main(int argc, char** argv) {
     S.width = 6.f;
     CHECK(tapAt(U, S, 900, 500));
 
+    // biblioteca: do nome do pincel às categorias, às amostras e à escolha
+    {
+        CHECK(tap(U, S, Btn::Brush));
+        const ui::Box b0 = U.boxOf(S, Btn::Brush);
+        U.touch(S, app::Down, 1, b0.x + 30, b0.y + 30, t += 100);
+        U.tick(S, t += 500);
+        U.touch(S, app::Up, 1, b0.x + 30, b0.y + 30, t);
+        CHECK(U.popup() == ui::Popup::Size);
+        const ui::Box op = U.boxOf(S, Btn::Slider, 1);
+        drag(U, S, op.x + op.w * 0.5f, op.y + op.h / 2, op.x + op.w * 0.4f, op.y + op.h / 2);
+        CHECK(S.opacity > 0.3f && S.opacity < 0.5f);
+        CHECK(tap(U, S, Btn::OpenLibrary) && U.popup() == ui::Popup::Library);
+        CHECK(U.boxOf(S, Btn::BrushItem, -1, 0).w > 0);  // a caneta de base está na Tinta
+        const ui::Box cat = U.boxOf(S, Btn::Category, -1, library::PENCIL);
+        CHECK(cat.h > 0 && tap(U, S, Btn::Category, -1, library::PENCIL) && U.popup() == ui::Popup::Library);
+        std::vector<uint8_t> shot(static_cast<size_t>(W) * H * 4, 0);
+        int frames = 0;
+        float worst = 0;
+        do {
+            const auto a = std::chrono::steady_clock::now();
+            U.draw(shot.data(), W * 4, S);
+            worst = std::max(worst, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - a).count());
+        } while (U.pending() && ++frames < 200);
+        CHECK(!U.pending());
+        std::printf("biblioteca: %d imagens até às amostras todas, a pior %.1f ms\n", frames + 1, worst);
+        if (argc > 4) {
+            std::FILE* f = std::fopen(argv[4], "wb");
+            std::fprintf(f, "P6 %d %d 255\n", W, H);
+            for (size_t i = 0; i < shot.size(); i += 4) std::fwrite(&shot[i], 1, 3, f);
+            std::fclose(f);
+        }
+        int pick = -1;
+        for (int i = 0; i < library::kCount && pick < 0; ++i) if (library::kBrushes[i].category == library::PENCIL) pick = i;
+        const ui::Box item = U.boxOf(S, Btn::BrushItem, -1, pick + 1);
+        drag(U, S, item.x + 40, item.y + 40, item.x + 40, item.y - 60);  // deslizar não escolhe
+        CHECK(U.popup() == ui::Popup::Library && S.brush.empty());
+        drag(U, S, item.x + 40, item.y + 40, item.x + 40, item.y + 400);
+        CHECK(tap(U, S, Btn::BrushItem, -1, pick + 1) && !U.popoverOpen());
+        CHECK(S.brush == library::kBrushes[pick].preset.id && std::fabs(S.width - library::kBrushes[pick].preset.size) < 0.01f);
+        CHECK(S.eraserBrush.empty());  // a borracha tem o seu
+        U.restoreBrushes(S, "nao.existe", 9.f, 0.5f, "borracha.macia", 30.f, 1.f);
+        CHECK(S.brush.empty() && S.width == 9.f && S.opacity == 0.5f && S.eraserBrush == "borracha.macia" && S.eraserWidth == 30.f && S.tool == app::Tool::Pen);
+        U.restoreBrushes(S, "-", 6.f, 1.f, "-", 24.f, 1.f);
+    }
+
     // pegas: a barra vai para baixo e o painel para a direita, e voltam
     ui::Box g = U.boxOf(S, Btn::BarTab);
     drag(U, S, g.x + 14, g.y + 30, g.x + 14, H - 60);

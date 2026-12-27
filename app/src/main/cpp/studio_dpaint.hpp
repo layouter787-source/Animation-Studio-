@@ -161,11 +161,11 @@ inline void paintRows(canvas::Layer& L, const Prepared& p, const Xform* X, int f
         const stroke::Spec& S = it.el.spec;
         if (p.twice)
             for (auto& v : m.cov) v = static_cast<uint8_t>(255 - ((255 - v) * (255 - v) + 127) / 255);
-        L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, inkOp(S));
+        L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, inkOp(S), stroke::isLit(S));
     } else if (p.kind == Prepared::MASK) {
         const int a = std::max(from, p.y0), b = std::min(to, p.y1);
         const uint8_t* cov = p.mask.cov.data() + static_cast<size_t>(a - p.mask.y0) * p.mask.w;
-        if (it.el.kind == render::Element::INK) L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.spec.rgb, it.el.spec.alpha, inkOp(it.el.spec));
+        if (it.el.kind == render::Element::INK) L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.spec.rgb, it.el.spec.alpha, inkOp(it.el.spec), stroke::isLit(it.el.spec));
         else L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.rgb, it.el.alpha, render::fillOp(it.el));
     } else if (p.kind == Prepared::FILL_VIEW) {
         const raster::Mask m = render::fillViewCover(it.el, p.fill, *X, from, to);
