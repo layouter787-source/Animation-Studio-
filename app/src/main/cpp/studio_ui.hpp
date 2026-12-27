@@ -651,7 +651,7 @@ private:
                 if (!name_.text.empty()) add(typing::Field::clearBox(nameField(M), density), Btn::SearchClear);
                 add(nameDone(M), Btn::Done);
             } else if (popup_ == Popup::FrameMenu) {
-                for (int i = 0; i < frames::kActs; ++i) add(Box{M.x + dp(9) + static_cast<float>(i) * (M.w - dp(18)) / frames::kActs, M.y + dp(19), (M.w - dp(18)) / frames::kActs, dp(45)}, Btn::Item, -1, i);
+                for (int i = 0; i < frames::kActs; ++i) add(Box{M.x + static_cast<float>(i) * M.w / frames::kActs, M.y, M.w / frames::kActs, M.h}, Btn::Item, -1, i);
             } else if (popup_ == Popup::Main || popup_ == Popup::LayerMenu)
                 for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : 3); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Organize) {
@@ -757,8 +757,8 @@ private:
         if (popup_ == Popup::Colors) { w = dp(214); h = dp(inks.recent.empty() ? 240 : 272); }
         if (popup_ == Popup::Main) { w = dp(156); h = dp(8 + 36 * kMainCount); }
         if (popup_ == Popup::LayerMenu) h = dp(116);
-        if (popup_ == Popup::FrameMenu) {  // ao meio do ecrã, com as medidas do Kotlin antigo (pedido do dono)
-            w = std::min(w_ - dp(8), dp(18 + 52 * frames::kActs)); h = dp(68);
+        if (popup_ == Popup::FrameMenu) {  // ao meio do ecrã, com as medidas do Kotlin antigo, mas botões soltos, sem painel nem título (pedido do dono)
+            w = std::min(w_ - dp(8), dp(52 * frames::kActs)); h = dp(45);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Onion) {  // diálogo ao centro
@@ -2424,8 +2424,24 @@ private:
         press(lookButton(M, 2), Sign::Check, true, Hit{Btn::LookDone});
     }
 
+    /** As ações dos frames: cada uma é um botão solto, com o desenho e o nome por baixo. */
+    void drawFrameActs(Painter& g, app::Session& S, const Layout& L) {
+        for (const Zone& z : L.zones) {
+            if (z.hit.b != Btn::Item) continue;
+            const Box b{z.box.x + dp(2), z.box.y, z.box.w - dp(4), z.box.h};
+            const bool off = (z.hit.frame == frames::PasteLeft || z.hit.frame == frames::PasteRight) && !S.hasFrames();
+            const uint32_t tint = off ? theme::kDim : theme::kInk;
+            const char* const n = itemName(S, z.hit.frame);
+            card(g, b, dp(9));
+            if (down_ == z.hit && !dragging_) g.rrect(b, dp(9), theme::kTintOn);
+            sign(g, itemSign(z.hit.frame), Box{b.x, b.y + dp(4), b.w, dp(22)}, dp(20), tint);
+            g.text(font_, n, b.x + (b.w - font_.width(n, dp(9.5f))) * 0.5f, b.y + dp(37), dp(9.5f), tint);
+        }
+    }
+
     void drawPopup(Painter& g, app::Session& S, const Layout& L) {
         const Box& M = L.popup;
+        if (popup_ == Popup::FrameMenu) { drawFrameActs(g, S, L); return; }
         card(g, M, dp(14));
         if (popup_ == Popup::Library) { drawLibrary(g, S, M); return; }
         if (popup_ == Popup::Organize) { drawOrganize(g, S, M); return; }
@@ -2440,12 +2456,6 @@ private:
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         const float ts = dp(13);
         if (popup_ == Popup::LayerProps) drawTime(g, S, M);
-        if (popup_ == Popup::FrameMenu) {
-            const bool some = frames_.on(S) && frames_.count() > 1;
-            const int64_t from = S.document().startOf(S.document().layers[static_cast<size_t>(S.layer())]) + 1;
-            const std::string name = some ? "FRAMES " + std::to_string(from + frames_.first()) + " A " + std::to_string(from + frames_.last()) : "FRAME " + std::to_string(frames_.on(S) ? from + frames_.first() : S.frame() + 1);
-            g.text(font_, name, M.x + (M.w - font_.width(name, dp(10.5f))) * 0.5f, M.y + dp(16), dp(10), theme::kInk);
-        }
         for (const Zone& z : L.zones) {
             if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
                 if (z.hit.frame == 0) {  // interruptor
@@ -2475,14 +2485,6 @@ private:
                 const bool words = popup_ == Popup::Main, dead = popup_ == Popup::LayerProps && z.hit.frame == 4 && S.layerCount() < 2;
                 const uint32_t c = dead ? theme::kDim : theme::kInk;
                 if (down_ == z.hit && !dragging_) g.rrect(z.box, dp(9), theme::kTintOn);
-                if (popup_ == Popup::FrameMenu) {  // o desenho e o nome por baixo, como no Kotlin antigo
-                    const bool off = (z.hit.frame == frames::PasteLeft || z.hit.frame == frames::PasteRight) && !S.hasFrames();
-                    const uint32_t tint = off ? theme::kDim : theme::kInk;
-                    const char* const n = itemName(S, z.hit.frame);
-                    sign(g, itemSign(z.hit.frame), Box{z.box.x, z.box.y + dp(4), z.box.w, dp(22)}, dp(20), tint);
-                    g.text(font_, n, z.box.x + (z.box.w - font_.width(n, dp(9.5f))) * 0.5f, z.box.y + dp(37), dp(9.5f), tint);
-                    continue;
-                }
                 if (layers) { g.text(font_, itemName(S, z.hit.frame), z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, c); continue; }
                 const Box at = words ? Box{z.box.x + dp(4), z.box.y, dp(28), z.box.h} : z.box;
                 sign(g, itemSign(z.hit.frame), at, dp(words ? 16 : 18), c);
