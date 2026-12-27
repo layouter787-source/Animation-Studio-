@@ -1,0 +1,282 @@
+// Os projetos, do princípio ao fim, como quem usa a app: criar, desenhar, voltar, abrir, mudar o nome, duplicar, apagar, recuperar.
+// Com argumentos <letras.ttf> <pasta> guarda imagens dos ecrãs em .ppm.
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <utime.h>
+
+#include "studio_desk.hpp"
+using namespace studio;
+using home::Btn;
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+
+static int64_t t = 1000;
+static std::string shots;
+constexpr int W = 1640, H = 720;
+
+static void shot(home::Home& h, const char* name) {
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 0);
+    h.layout(W, H);
+    const auto at = std::chrono::steady_clock::now();
+    h.draw(px.data(), W * 4);
+    std::printf("%s: %.1f ms\n", name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count());
+    for (size_t i = 3; i < px.size(); i += 4 * 997) CHECK(px[i] == 255);
+    if (shots.empty()) return;
+    std::ofstream f(shots + "/" + name + ".ppm", std::ios::binary);
+    f << "P6\n" << W << " " << H << "\n255\n";
+    for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
+}
+static bool tap(home::Home& h, Btn b, int i = -1) {
+    const ui::Box z = h.boxOf(b, i);
+    if (z.w <= 0) return false;
+    t += 300;
+    h.tick(t);
+    h.touch(app::Down, 1, z.x + z.w * 0.5f, z.y + z.h * 0.4f, t);
+    h.touch(app::Up, 1, z.x + z.w * 0.5f, z.y + z.h * 0.4f, t + 30);
+    return true;
+}
+static void type(home::Home& h, const std::string& text, bool done = true) {
+    typing::Field* f = h.typing();
+    CHECK(f != nullptr);
+    if (!f) return;
+    f->receive(text, text.size(), false);
+    if (done) h.endTyping();
+}
+static void run(desk::Desk& d, app::Session& S, int n = 6) { for (int i = 0; i < n; ++i) { t += 16; S.tick(t); d.tick(t); } }
+static void line(app::Session& S, float x0, float y0, float x1, float y1) {
+    t += 500;
+    S.pointer(app::Down, 1, x0, y0, 1.f, t);
+    for (int i = 1; i <= 30; ++i) S.pointer(app::Move, 1, x0 + (x1 - x0) * i / 30, y0 + (y1 - y0) * i / 30 + 50 * std::sin(i * 0.2f), 1.f, t += 8);
+    S.pointer(app::Up, 1, x1, y1, 1.f, t += 8);
+}
+static std::string slurp(const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); }
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 2) shots = argv[2];
+    const std::string root = "/tmp/studio_desk_" + std::to_string(::getpid());
+    ::mkdir(root.c_str(), 0700);
+    app::Session S;
+    ui::Ui U;
+    U.density = 2.f;
+    U.loadFont(argc > 1 ? argv[1] : "/system/fonts/Roboto-Regular.ttf");
+    S.setViewport(W, H);
+    U.layout(W, H);
+
+    // o projeto único das versões anteriores entra na estante, e o que tinha ficado como danificado também
+    {
+        app::Session old;
+        CHECK(old.create(root + "/projeto.studio", 1920, 1080, 12));
+        old.setViewport(W, H);
+        line(old, 300, 200, 1200, 500);
+        old.close();
+        safety::keeper().settle(root + "/projeto.studio");
+        std::string b = slurp(root + "/projeto.studio");
+        for (size_t i = 60; i < 90; ++i) b[i] = 'x';
+        std::ofstream(root + "/projeto.studio.danificado-123", std::ios::binary) << b;
+    }
+    auto D = std::make_unique<desk::Desk>(root, S, U);
+    home::Home& h = D->home();
+    h.layout(W, H);
+    CHECK(D->atHome() && h.cards().size() == 2);
+    CHECK(::access((root + "/projeto.studio").c_str(), F_OK) != 0);
+    auto at = [&](const std::string& name) { for (size_t i = 0; i < h.cards().size(); ++i) if (h.cards()[i].name == name) return static_cast<int>(i); return -1; };
+    CHECK(at("Projeto 1") >= 0 && at("Projeto por recuperar") >= 0);
+    for (const char* name : {"Projeto 1", "Projeto por recuperar"}) {
+        CHECK(tap(h, Btn::Card, at(name)));
+        run(*D, S);
+        CHECK(!D->atHome());
+        size_t strokes = 0;
+        if (S.isOpen()) for (const auto& d : S.project()->doc.drawings) strokes += d.second.strokes.size();
+        CHECK(strokes == 1 && S.sheetW() == 1920);
+        CHECK(S.rescued().ok == (std::string(name) != "Projeto 1"));
+        CHECK(D->back(t) && D->atHome());
+    }
+
+    // criar um TikTok com nome e 24 fps
+    CHECK(tap(h, Btn::New) && h.page() == home::Page::New);
+    CHECK(tap(h, Btn::Format, 1) && tap(h, Btn::Rate, 4) && tap(h, Btn::Name));
+    CHECK(h.sheet() == home::Sheet::Write);
+    CHECK(h.typing() && h.typing()->all && !h.typing()->digits);
+    type(h, "Dança ", false);
+    shot(h, "nome");
+    CHECK(tap(h, Btn::Yes) && !h.typing());
+    // à medida: só números, dentro dos limites
+    CHECK(tap(h, Btn::Format, 4) && tap(h, Btn::Width) && h.typing()->digits);
+    type(h, "9a999");
+    CHECK(tap(h, Btn::Height));
+    type(h, "3");
+    CHECK(tap(h, Btn::Create));
+    {
+        const home::Want w = h.take();
+        CHECK(w.w == 4096 && w.h == 64 && w.name == "Dança");
+    }
+    CHECK(tap(h, Btn::Height));
+    type(h, "");  // vazio não muda nada
+    CHECK(tap(h, Btn::Format, 1));
+    shot(h, "novo");
+    CHECK(tap(h, Btn::Create));
+    run(*D, S, 1);
+    CHECK(D->atHome() && !h.busyText().empty());  // primeiro o aviso, depois o trabalho
+    shot(h, "a-criar");
+    run(*D, S);
+    CHECK(!D->atHome() && S.sheetW() == 1080 && S.sheetH() == 1920 && S.fps() == 24);
+    const std::string id = D->current();
+    CHECK(S.project()->doc.meta["name"] == "Dança" && S.project()->doc.meta["id"] == id);
+    S.color = 0xFFD03050u;
+    S.width = 40;
+    line(S, 700, 150, 900, 600);
+    line(S, 920, 200, 720, 550);
+    S.addFrame();
+    line(S, 700, 350, 940, 380);
+    CHECK(S.dirty());
+    // grava-se sozinho pouco depois de a mão parar, e não a meio de um traço
+    for (int i = 0; i < 60; ++i) { t += 16; S.tick(t); }
+    t += 5000;
+    S.tick(t);
+    CHECK(!S.dirty() && !S.unsaved());
+    const std::vector<uint8_t> doc = pdoc::canonical(S.project()->doc);
+
+    // a app morre aqui: abre-se de novo e está tudo
+    const std::string file = D->shelf().file(id);
+    safety::keeper().settle(file);
+    const std::string bytes = slurp(file);
+    CHECK(bytes == slurp(safety::copyOf(file)));
+    {
+        std::ofstream(root + "/x.studio", std::ios::binary) << bytes;
+        app::Session again;
+        CHECK(again.open(root + "/x.studio") && pdoc::canonical(again.project()->doc) == doc);
+        again.close();
+        safety::keeper().settle(root + "/x.studio");
+        for (const char* k : {"", ".copia", ".info"}) std::remove((root + "/x.studio" + k).c_str());
+    }
+
+    // o botão Menu da barra volta à lista
+    {
+        const ui::Box m = U.boxOf(S, ui::Btn::Menu);
+        U.touch(S, app::Down, 1, m.x + 9, m.y + 9, t += 500);
+        U.touch(S, app::Up, 1, m.x + 9, m.y + 9, t += 30);
+        run(*D, S, 1);
+        CHECK(D->atHome());
+    }
+    D->finish();
+    run(*D, S);
+    CHECK(h.cards().size() == 3 && h.cards()[0].id == id && h.cards()[0].frames == 2 && h.cards()[0].fps == 24);
+    cover::Picture pic;
+    CHECK(cover::load(D->shelf().cover(id), &pic) && pic.w == 270 && pic.h == 480);
+    size_t red = 0;
+    for (size_t i = 0; i < pic.rgba.size(); i += 4) red += pic.rgba[i] > 180 && pic.rgba[i + 1] < 100;
+    CHECK(red > 50);
+
+    // mudar o nome, duplicar
+    CHECK(tap(h, Btn::More, 0) && h.sheet() == home::Sheet::Menu);
+    shot(h, "menu");
+    CHECK(tap(h, Btn::Item, 1));
+    type(h, "Salsa");
+    CHECK(at("Salsa") >= 0);
+    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 2));
+    CHECK(h.busyText() == "A duplicar…");
+    for (int i = 0; i < 500 && !h.busyText().empty(); ++i) { ::usleep(2000); run(*D, S, 1); }
+    CHECK(at("Salsa (cópia)") >= 0 && h.cards().size() == 4);
+    CHECK(tap(h, Btn::Card, at("Salsa (cópia)")));
+    run(*D, S);
+    CHECK(S.isOpen() && !S.rescued().ok && S.length() == 2 && S.project()->doc.meta["name"] == "Salsa (cópia)" && S.project()->doc.meta["id"] == D->current() && D->current() != id);
+    line(S, 700, 300, 900, 300);  // mexer na cópia não mexe no original
+    CHECK(D->leave(t));
+    {
+        app::Session o;
+        CHECK(o.open(file) && !o.rescued().ok);
+        size_t n = 0;
+        for (const auto& d : o.project()->doc.drawings) n += d.second.strokes.size();
+        CHECK(n == 3);
+        CHECK(o.project()->doc.meta["name"] == "Salsa");
+    }
+
+    // apagar, recuperar, apagar para sempre
+    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 3) && h.sheet() == home::Sheet::Discard);
+    shot(h, "apagar");
+    CHECK(tap(h, Btn::No, 0) || h.boxOf(Btn::No).w > 0);
+    h.back();
+    CHECK(h.sheet() == home::Sheet::None && at("Salsa") >= 0);
+    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 3) && tap(h, Btn::Yes));
+    CHECK(at("Salsa") < 0 && h.cards().size() == 3);
+    CHECK(tap(h, Btn::Bin) && h.page() == home::Page::Bin && at("Salsa") == 0);
+    shot(h, "apagados");
+    CHECK(tap(h, Btn::Card, 0) && tap(h, Btn::Item, 0));
+    CHECK(h.page() == home::Page::Projects && at("Salsa") >= 0);
+    CHECK(tap(h, Btn::Card, at("Salsa")));
+    run(*D, S);
+    CHECK(S.isOpen() && !S.rescued().ok && S.length() == 2);
+    CHECK(D->back(t));
+    CHECK(tap(h, Btn::More, at("Salsa (cópia)")) && tap(h, Btn::Item, 3) && tap(h, Btn::Yes) && tap(h, Btn::Bin));
+    CHECK(tap(h, Btn::Card, 0) && tap(h, Btn::Item, 1) && h.sheet() == home::Sheet::Destroy && tap(h, Btn::Yes));
+    CHECK(h.cards().empty());
+    CHECK(h.back() && !h.back());
+
+    // o que foi apagado há 31 dias sai sozinho; o de há 29 fica
+    {
+        shelf::Shelf& shelf = D->shelf();
+        const std::string other = h.cards()[static_cast<size_t>(at("Projeto por recuperar"))].id;
+        CHECK(shelf.discard(other));
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        shelf.purge(now + 29 * 86400);
+        CHECK(shelf.trash().size() == 1);
+        shelf.purge(now + 31 * 86400);
+        CHECK(shelf.trash().empty());
+        h.refresh();
+    }
+
+    // o ficheiro estraga-se enquanto a app está fechada: ao abrir volta inteiro e avisa
+    {
+        safety::keeper().settle(file);
+        std::string b = slurp(file);
+        for (size_t i = b.size() / 3; i < b.size() / 3 + 400; ++i) b[i] = 'z';
+        std::ofstream(file, std::ios::binary | std::ios::trunc) << b;
+        CHECK(tap(h, Btn::Card, at("Salsa")));
+        run(*D, S);
+        CHECK(S.isOpen() && S.rescued().ok && S.rescued().whole && S.length() == 2);
+        CHECK(D->leave(t));
+        std::remove((D->shelf().file(id) + ".info").c_str());  // sem ficha continua na lista
+        h.refresh();
+        CHECK(h.cards().size() == 2);
+    }
+
+    // muitos projetos: a lista desliza, com embalo, e não se abre nada sem querer
+    for (int i = 0; i < 30; ++i) {
+        const std::string n = D->shelf().reserve();
+        app::Session s;
+        CHECK(s.create(D->shelf().file(n), i % 3 == 1 ? 1080 : 1920, i % 3 == 0 ? 1080 : i % 3 == 1 ? 1920 : 1080, 12, shelf::Shelf::birth(n, "Projeto " + std::to_string(i + 2))));
+    }
+    h.refresh();
+    h.layout(W, H);
+    run(*D, S);
+    shot(h, "lista");
+    shot(h, "lista-outra-vez");
+    const float y0 = h.boxOf(Btn::Card, 0).y;
+    h.touch(app::Down, 1, 400, 600, t += 100);
+    for (int i = 1; i <= 10; ++i) h.touch(app::Move, 1, 400, 600.f - 30 * i, t += 8);
+    h.touch(app::Up, 1, 400, 300, t += 8);
+    CHECK(h.moving());
+    double slowest = 0;
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4);
+    for (int i = 0; i < 200 && h.moving(); ++i) {
+        t += 16;
+        D->tick(t);
+        const auto a = std::chrono::steady_clock::now();
+        h.draw(px.data(), W * 4);
+        if (i > 2) slowest = std::max(slowest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count());
+    }
+    std::printf("a deslizar: a imagem mais lenta demorou %.1f ms\n", slowest);
+    CHECK(!h.moving() && (h.boxOf(Btn::Card, 0).w <= 0 || h.boxOf(Btn::Card, 0).y < y0 - 250));
+    CHECK(D->atHome() && h.take().kind == home::Want::None);
+
+    D.reset();
+    S.close();
+    const std::string rm = "rm -rf '" + root + "'";
+    CHECK(std::system(rm.c_str()) == 0);
+    std::printf(fails ? "%d falhas\n" : "studio_desk_test OK\n", fails);
+    return fails ? 1 : 0;
+}

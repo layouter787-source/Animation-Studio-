@@ -148,6 +148,21 @@ public:
         uiAt_.upload(blocks::painted(rgba, w, h));  // a interface ocupa pouco: o resto do ecrã não se mistura com nada
     }
 
+    /** Só a interface, no ecrã todo (o ecrã dos projetos: não há folha). */
+    void drawUi(int w, int h, GLuint out, bool flip) {
+        glBindFramebuffer(GL_FRAMEBUFFER, out);
+        glViewport(0, 0, w, h);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_BLEND);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0.f, 0.f, 0.f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (!ui_ || uiW_ != w || uiH_ != h) return;
+        const float none[4] = {0, 0, 0, 0};
+        quad(ui_, 0, 0, 0, flip ? static_cast<float>(h) : 0.f, 1.f, none);
+    }
+
     /** Desenha o ecrã no framebuffer [out]. [flip]: a primeira linha do alvo é a de baixo (janela). */
     void draw(app::Session& S, GLuint out, bool flip) {
         if (!S.isOpen()) return;

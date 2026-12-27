@@ -8,12 +8,16 @@
 //    um byte estragado nunca produz dados errados: o estado volta ao último commit anterior ao estrago;
 //  - o ficheiro nunca é reescrito no sítio: a compactação escreve um ficheiro novo e troca-o por renomeação (com cópia .bak).
 //
-// Disposição:  cabeçalho (16 bytes: "ANSTPRJ1", versão u32, reservado u32) e depois registos
+// Disposição:  cabeçalho (16 bytes: "ANSTPRJ1", versão u32, linhagem u32) e depois registos
 //   registo = tipo u32 | chave u64 | tamanho u32 | crc u32 | dados     (tudo little-endian; o crc cobre tipo, chave, tamanho e dados)
 //   O bit 31 do tipo marca "apagar" (lápide). Tipo 0x7F = COMMIT (dados: seq u64, fim do registo u64, nº de registos u32).
+// Linhagem: um número ao acaso por ficheiro criado ou compactado. Dois ficheiros com o mesmo número têm os mesmos bytes nos mesmos
+// sítios (a cópia de segurança e o original); 0 = ficheiro antigo, ganha um número ao abrir.
 // Um registo com o mesmo (tipo, chave) substitui o anterior. Só C++ padrão e POSIX (fseeko, fsync, ftruncate, rename).
 #pragma once
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -22,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace studio::pfile {
@@ -57,6 +62,30 @@ inline void wr32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = st
 inline void wr64(uint8_t* p, uint64_t v) { for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i)); }
 inline uint32_t rd32(const uint8_t* p) { uint32_t v = 0; for (int i = 3; i >= 0; --i) v = (v << 8) | p[i]; return v; }
 inline uint64_t rd64(const uint8_t* p) { uint64_t v = 0; for (int i = 7; i >= 0; --i) v = (v << 8) | p[i]; return v; }
+
+/** Um número novo de linhagem (nunca 0). */
+inline uint32_t freshLineage() {
+    static std::atomic<uint32_t> turn{0};
+    const uint64_t t = static_cast<uint64_t>(std::chrono::system_clock::now().time_since_epoch().count());
+    uint64_t h = (t ^ (static_cast<uint64_t>(::getpid()) << 40)) + ++turn * 0x9E3779B97F4A7C15ull;
+    h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ull;
+    h = (h ^ (h >> 27)) * 0x94D049BB133111EBull;
+    h ^= h >> 31;
+    return static_cast<uint32_t>(h) ? static_cast<uint32_t>(h) : 1u;
+}
+inline void fileHeader(uint8_t h[kFileHeader], uint32_t lineage) {
+    std::memcpy(h, kMagic, 8);
+    wr32(h + 8, kVersion);
+    wr32(h + 12, lineage);
+}
+/** Força para o disco o que mudou numa pasta (ficheiros criados ou com outro nome). */
+inline void syncFolderOf(const std::string& path) {
+    const size_t cut = path.rfind('/');
+    const int fd = ::open(cut == std::string::npos ? "." : path.substr(0, cut + 1).c_str(), O_RDONLY);
+    if (fd < 0) return;
+    ::fsync(fd);
+    ::close(fd);
+}
 
 /** Origem de bytes (memória ou ficheiro) para a leitura/verificação. */
 struct Source {
@@ -104,8 +133,9 @@ struct Index {
     uint64_t fileSize = 0;
     uint64_t seq = 0;
     uint32_t commits = 0;
+    uint32_t lineage = 0;
     bool badHeader = false;      // não é um ficheiro v2 (ou versão desconhecida)
-    bool corrupt = false;        // registo estragado com mais dados depois dele (não é só uma cauda interrompida)
+    bool corrupt = false;        // registo estragado com gravações confirmadas depois dele (não é só uma cauda interrompida)
     bool tailDiscarded = false;  // havia bytes depois do último commit (escrita interrompida ou lixo)
     uint64_t liveBytes() const {
         uint64_t s = 0;
@@ -113,6 +143,22 @@ struct Index {
         return s;
     }
 };
+
+/** Há um COMMIT inteiro depois de [pos]? Se há, o que está ilegível em [pos] é um estrago, não uma gravação interrompida. */
+inline bool commitAfter(const Source& src, uint64_t pos) {
+    constexpr size_t kWhole = kRecHeader + kCommitPayload;
+    std::vector<uint8_t> buf(1u << 16);
+    for (uint64_t at = pos; at + kWhole <= src.size(); at += buf.size() - kWhole + 1) {
+        const size_t n = static_cast<size_t>(std::min<uint64_t>(buf.size(), src.size() - at));
+        if (!src.read(at, buf.data(), n)) return false;
+        for (size_t i = 0; i + kWhole <= n; ++i) {
+            const uint8_t* r = &buf[i];
+            if (r[0] != Commit || rd32(r) != Commit || rd32(r + 12) != kCommitPayload || rd64(r + kRecHeader + 8) != at + i + kWhole) continue;
+            if (crc32(crc32(0, r, 16), r + kRecHeader, kCommitPayload) == rd32(r + 16)) return true;
+        }
+    }
+    return false;
+}
 
 /** Percorre o ficheiro, valida os CRC e devolve o estado do último commit completo. */
 inline Index scan(const Source& src) {
@@ -123,6 +169,7 @@ inline Index scan(const Source& src) {
         ix.badHeader = true;
         return ix;
     }
+    ix.lineage = rd32(h + 12);
     struct Pending { Key k; Entry e; bool tomb; };
     std::vector<Pending> pend;
     std::vector<uint8_t> buf(1u << 16);
@@ -133,7 +180,7 @@ inline Index scan(const Source& src) {
         const uint32_t type = rd32(r), len = rd32(r + 12), crc = rd32(r + 16);
         const uint64_t key = rd64(r + 4);
         const uint64_t end = pos + kRecHeader + len;
-        if (end > ix.fileSize) break;  // cauda truncada
+        if (end > ix.fileSize) { ix.corrupt = commitAfter(src, pos + 1); break; }  // cauda por acabar, ou um tamanho estragado
         uint32_t c = crc32(0, r, 16);
         uint64_t at = pos + kRecHeader, left = len;
         bool readOk = true;
@@ -146,7 +193,7 @@ inline Index scan(const Source& src) {
         }
         if (!readOk) break;
         if (c != crc) {
-            if (end < ix.fileSize) ix.corrupt = true;  // com dados depois: estrago a meio do ficheiro
+            ix.corrupt = commitAfter(src, pos + 1);
             break;
         }
         if ((type & ~kTombstone) == Commit && (type & kTombstone) == 0) {
@@ -186,9 +233,8 @@ public:
         if (!f_ && create) {
             f_ = std::fopen(path.c_str(), "w+b");
             if (f_) {
-                uint8_t h[kFileHeader] = {0};
-                std::memcpy(h, kMagic, 8);
-                wr32(h + 8, kVersion);
+                uint8_t h[kFileHeader];
+                fileHeader(h, freshLineage());
                 if (std::fwrite(h, 1, kFileHeader, f_) != kFileHeader || std::fflush(f_) != 0 || ::fsync(::fileno(f_)) != 0) {
                     fail(err, "não foi possível escrever o cabeçalho");
                     close();
@@ -200,9 +246,8 @@ public:
         path_ = path;
         FileSource src(f_);
         if (src.size() == 0 && create) {  // ficheiro vazio já existente: começa de novo
-            uint8_t h[kFileHeader] = {0};
-            std::memcpy(h, kMagic, 8);
-            wr32(h + 8, kVersion);
+            uint8_t h[kFileHeader];
+            fileHeader(h, freshLineage());
             if (fseeko(f_, 0, SEEK_SET) != 0 || std::fwrite(h, 1, kFileHeader, f_) != kFileHeader || std::fflush(f_) != 0) {
                 close();
                 return fail(err, "não foi possível escrever o cabeçalho");
@@ -211,6 +256,12 @@ public:
         ix_ = scan(FileSource(f_));
         if (!ix_.badHeader && !ix_.corrupt && ix_.tailDiscarded) {
             if (::ftruncate(::fileno(f_), static_cast<off_t>(ix_.committedEnd)) == 0) ix_.fileSize = ix_.committedEnd;
+        }
+        if (!ix_.badHeader && !ix_.corrupt && ix_.lineage == 0) {
+            uint8_t id[4];
+            const uint32_t n = freshLineage();
+            wr32(id, n);
+            if (fseeko(f_, 12, SEEK_SET) == 0 && std::fwrite(id, 1, 4, f_) == 4 && std::fflush(f_) == 0) ix_.lineage = n;
         }
         return true;
     }
@@ -260,8 +311,11 @@ public:
     bool hasStaged() const { return !staged_.empty(); }
     void discardStaged() { staged_.clear(); }
 
-    /** Escreve os registos em espera e o COMMIT, e força para o disco. Se falhar, o ficheiro volta ao último commit. */
-    bool commit(std::string* err = nullptr) {
+    /**
+     * Escreve os registos em espera e o COMMIT. Se falhar, o ficheiro volta ao último commit. Com [sync] força já para o disco;
+     * sem ele, quem chama trata disso noutro fio (safety::Keeper): se a app cair não se perde nada, só uma falha de energia conta.
+     */
+    bool commit(std::string* err = nullptr, bool sync = true) {
         if (!writable()) return fail(err, "ficheiro não gravável");
         if (staged_.empty()) return true;
         const uint64_t base = ix_.committedEnd;
@@ -288,7 +342,7 @@ public:
             ok = writeRecord(Commit, seq, cp, kCommitPayload);
             pos += kRecHeader + kCommitPayload;
         }
-        if (ok) ok = std::fflush(f_) == 0 && ::fsync(::fileno(f_)) == 0;
+        if (ok) ok = std::fflush(f_) == 0 && (!sync || ::fsync(::fileno(f_)) == 0);
         if (!ok) {
             std::fflush(f_);
             if (::ftruncate(::fileno(f_), static_cast<off_t>(base)) != 0) { /* sem mais nada a fazer */ }
@@ -312,9 +366,8 @@ public:
         FILE* o = std::fopen(outPath.c_str(), "wb");
         if (!o) return fail(err, "não foi possível criar o ficheiro novo");
         bool ok = true;
-        uint8_t h[kFileHeader] = {0};
-        std::memcpy(h, kMagic, 8);
-        wr32(h + 8, kVersion);
+        uint8_t h[kFileHeader];
+        fileHeader(h, freshLineage());
         ok = std::fwrite(h, 1, kFileHeader, o) == kFileHeader;
         uint64_t pos = kFileHeader;
         uint32_t count = 0;
@@ -329,10 +382,11 @@ public:
         }
         if (ok) {
             uint8_t cp[kCommitPayload];
-            wr64(cp, 1);
+            const uint64_t seq = ix_.seq + 1;  // continua a contagem: o número maior é sempre o mais recente
+            wr64(cp, seq);
             wr64(cp + 8, pos + kRecHeader + kCommitPayload);
             wr32(cp + 16, count);
-            ok = writeRecordTo(o, Commit, 1, cp, kCommitPayload);
+            ok = writeRecordTo(o, Commit, seq, cp, kCommitPayload);
         }
         if (ok) ok = std::fflush(o) == 0 && ::fsync(::fileno(o)) == 0;
         std::fclose(o);
@@ -356,6 +410,7 @@ public:
             if (had && !bak.empty()) std::rename(bak.c_str(), dest.c_str());
             return false;
         }
+        syncFolderOf(dest);
         return true;
     }
 

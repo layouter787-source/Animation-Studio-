@@ -112,6 +112,25 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   imagem, só o que se mexe. Ao largar não se repinta nada. Tudo o que se faz num gesto é um passo de desfazer, e a caixa volta com ele.
 - A GPU reaproveita a geometria dos traços pelo `uid`: desfazer não recalcula nada.
 
+## Projetos
+
+- `studio_desk.hpp` junta tudo: a lista (`studio_home.hpp`), a estante no disco (`studio_shelf.hpp`), a sessão, as capas
+  (`studio_cover.hpp`). O teste `studio_desk_test` percorre-a como quem usa a app; com `<letras.ttf> <pasta>` guarda imagens dos ecrãs.
+- Cada projeto é uma pasta: `projetos/<id>/projeto.studio`, com `.info` (a ficha para a lista), `.copia` (o espelho) e `capa.img`.
+  Apagar muda para os apagados durante 30 dias.
+- Grava-se sozinho 0,7 s depois de a mão parar (sem esperar pelo disco) e, ao sair ou ir para trás, com tudo confirmado no disco.
+  Se não houver espaço, avisa e não sai do projeto.
+- O ficheiro só cresce: cada gravação acrescenta e fecha com uma marca; um corte de energia perde, no máximo, a última. `studio_safety.hpp`
+  mantém a cópia noutro fio. `studio_rescue.hpp` junta o que está são no ficheiro e na cópia, escreve um novo, confirma-o, e guarda o
+  estragado ao lado (`.danificado-<hora>`). Abrir recupera sozinho e diz o que aconteceu.
+- `studio_painter.hpp`: a pintura partilhada pelos dois ecrãs.
+
+## Teclado
+
+É sempre o do telemóvel (regra do dono): nunca desenhar um nosso. `studio_keyboard.hpp` cria por JNI, no fio da interface, um campo
+de texto do sistema com um píxel; lê-o e entrega o texto ao `typing::Field` aberto, que a app desenha **em cima**, porque o teclado tapa
+a metade de baixo. A entrada da app é `studio_onCreate` (manifesto), para apanhar o Looper desse fio. Não há teste no computador disto.
+
 ## Estado em 27/12/2026
 
 O dono mediu na versão f382e75 16 fps e 120 ms de GPU com 11 traços, e viu um fio branco pontilhado dentro de um traço
@@ -121,10 +140,12 @@ o aviso do medidor.
 
 Numa versão seguinte mediu, com 18 traços lisos, 10 de pincel e um balde: 23 fps, pior 339 ms, 124 ms de GPU. Os quadradinhos, a
 passagem única e as miniaturas à parte respondem a isso; no computador o mesmo desenho passou de 52/75/83/52 ms por imagem para
-26/50/52/40 (zoom 0,35/0,6/1,2/3). Falta medir no telemóvel. A causa dos 339 ms não está provada: suspeita-se das miniaturas.
+26/50/52/40 (zoom 0,35/0,6/1,2/3). No telemóvel o dono mediu depois, com outro desenho (1 liso, 7 pincel, 1 balde): 52 a 65 fps, pior 26
+a 52 ms, GPU 10 a 20 ms. A causa dos 339 ms não está provada: suspeita-se das miniaturas.
+
+O dono achou o laço incompleto e estranho: só pega em traços inteiros e **tem de separar exatamente pelo risco**. É para refazer.
 
 ## Por fazer
 
 Medir abertura, muitas camadas, reprodução, importar e exportar; câmara;
-exportar vídeo; ossos; arrastar frames; lista de projetos;
-menu principal; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
+exportar vídeo; faixas de som; ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

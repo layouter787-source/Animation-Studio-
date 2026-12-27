@@ -349,21 +349,23 @@ int main(int argc, char** argv) {
         CHECK(std::fabs((left.x + right.x + right.w) * 0.5f - W * 0.5f) < 3.f && left.y > 0);
 
         // pesquisa: as teclas aparecem, as categorias saem, e ficam só os pincéis com o que se escreveu, sem ligar a acentos
-        CHECK(U.boxOf(S, Btn::Key, -1, 'l').w <= 0 && tap(U, S, Btn::Search) && U.boxOf(S, Btn::Category).w <= 0);
-        for (const char c : std::string("lapisx")) CHECK(tap(U, S, Btn::Key, -1, c));
-        CHECK(U.query() == "lapisx" && U.boxOf(S, Btn::BrushItem).w <= 0);
-        CHECK(tap(U, S, Btn::Key, -1, '\b') && U.query() == "lapis" && U.boxOf(S, Btn::BrushItem, -1, pick + 1).w > 0);
+        CHECK(!U.typing() && tap(U, S, Btn::Search) && U.typing() && U.boxOf(S, Btn::Category).w <= 0);
+        U.typed(S, "Lápisx", 7, false);
+        CHECK(U.query() == "Lápisx" && U.boxOf(S, Btn::BrushItem).w <= 0);
+        U.typed(S, "lapis", 5, false);
+        CHECK(U.query() == "lapis" && U.boxOf(S, Btn::BrushItem, -1, pick + 1).w > 0);
         shoot(5);
-        {  // duas teclas quase ao mesmo tempo, com dedos diferentes
-            const ui::Box a = U.boxOf(S, Btn::Key, -1, ' '), b = U.boxOf(S, Btn::Key, -1, '6');
-            U.touch(S, app::Down, 1, a.x + 5, a.y + 5, t += 300);
-            U.touch(S, app::Down, 2, b.x + 5, b.y + 5, t += 20);
-            U.touch(S, app::Up, 1, a.x + 5, a.y + 5, t += 20);
-            U.touch(S, app::Up, 2, b.x + 5, b.y + 5, t += 20);
-            CHECK(U.query() == "lapis 6" && !U.holding() && U.popup() == ui::Popup::Library);
+        {  // o painel fica todo acima do teclado, digam-nos ou não a altura dele
+            for (const float k : {0.f, H * 0.6f}) {
+                U.covered(k);
+                const ui::Box b = U.boxOf(S, Btn::BrushItem, -1, pick + 1);
+                CHECK(b.w > 0 && b.y + b.h <= H - typing::covered(k, H));
+            }
+            U.covered(0);
         }
         CHECK(tap(U, S, Btn::SearchClear) && U.query().empty());
-        CHECK(tap(U, S, Btn::Key, -1, '\n') && U.boxOf(S, Btn::Key, -1, 'l').w <= 0 && U.boxOf(S, Btn::Category).w > 0);
+        U.endTyping(S);
+        CHECK(!U.typing() && U.popup() == ui::Popup::Library && U.boxOf(S, Btn::Category).w > 0);
 
         // recentes: o último escolhido vem primeiro
         U.penLists = {};
@@ -562,15 +564,15 @@ int main(int argc, char** argv) {
         CHECK(U.busy());
         shot("escondida");
         CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 1) && ls[5].visible);
-        // nome: a primeira tecla substitui, maiúscula no início, acentos, e tocar fora guarda
-        auto key = [&](int c) { return tap(U, S, Btn::Key, -1, c); };
+        // nome: com o teclado do telemóvel; OK, a tecla dele e tocar fora guardam
+        auto key = [&](const char* s) { U.typed(S, s, std::strlen(s), false); return U.typing() != nullptr; };
         CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 0) && U.popup() == ui::Popup::Rename);
-        for (const int c : std::initializer_list<int>{0xE1, 'g', 'u', 'a', 'x', static_cast<int>('\b')}) CHECK(key(c));
+        CHECK(U.typing()->all && key("Água"));
         shot("nome");
-        CHECK(key('\n') && ls[5].name == "Água" && U.popup() == ui::Popup::None);
-        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 0) && key('c') && key('o') && key('r'));
+        CHECK(tap(U, S, Btn::Done) && ls[5].name == "Água" && U.popup() == ui::Popup::None);
+        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 0) && key("Cor"));
         CHECK(tapAt(U, S, W * 0.5f, H - 10.f) && ls[5].name == "Cor" && U.popup() == ui::Popup::None);
-        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 0) && key('\b') && key('\n') && ls[5].name == "Cor");  // vazio não vale
+        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 0) && key("") && (U.endTyping(S), true) && ls[5].name == "Cor");  // vazio não vale
         // duplicar, duplicar vazia e apagar
         CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 2) && S.layerCount() == 8 && S.layer() == 6 && ls[6].name == "Cor 2" && S.undo());
         frame(20);

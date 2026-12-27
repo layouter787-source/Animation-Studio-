@@ -3,11 +3,11 @@
 // (studio_gpu) ou, em telemóveis cuja GPU não serve, pela CPU.
 #include <android/configuration.h>
 #include <android/input.h>
+#include <android/keycodes.h>
 #include <android/log.h>
 #include <android/looper.h>
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
-#include <sys/stat.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -20,6 +20,8 @@
 #include <vector>
 
 #include "studio_app.hpp"
+#include "studio_desk.hpp"
+#include "studio_keyboard.hpp"
 #include "studio_egl.hpp"
 #include "studio_gpu.hpp"
 #include "studio_meter.hpp"
@@ -32,8 +34,6 @@
 namespace {
 
 using namespace studio;
-
-constexpr int kSheetW = 1920, kSheetH = 1080, kFps = 12;
 
 double preciseMs() {
     timespec t{};
@@ -50,6 +50,9 @@ int64_t nowMs() {
 struct State {
     app::Session session;
     ui::Ui ui;
+    std::unique_ptr<desk::Desk> desk;  // os projetos: a lista, abrir, guardar
+    keyboard::Keyboard keyboard;  // o do telemóvel
+    float keysHeight = 0;
     bool redraw = true;
     int fingers = 0;
     int shownFrame = -1;
@@ -110,19 +113,6 @@ void savePrefs(android_app* a, const State& s) {
     std::fclose(f);
 }
 
-void openProject(android_app* a, State& s) {
-    const std::string path = std::string(a->activity->internalDataPath) + "/projeto.studio";
-    struct stat st{};
-    if (stat(path.c_str(), &st) == 0) {
-        if (s.session.open(path)) return;
-        // nunca apagar o trabalho: o ficheiro que não abre é guardado ao lado
-        __android_log_print(ANDROID_LOG_ERROR, "studio", "não abriu o projeto: %s", s.session.error().c_str());
-        std::rename(path.c_str(), (path + ".danificado-" + std::to_string(static_cast<long long>(std::time(nullptr)))).c_str());
-    }
-    if (!s.session.create(path, kSheetW, kSheetH, kFps))
-        __android_log_print(ANDROID_LOG_ERROR, "studio", "não criou o projeto: %s", s.session.error().c_str());
-}
-
 // ---------- GPU ou CPU ----------
 // Guarda-se como correu o arranque da GPU desta versão: se a app caiu a meio, na vez seguinte abre na CPU.
 std::string gpuFlagPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/gpu.txt"; }
@@ -180,6 +170,39 @@ std::string startGpu(android_app* a, State& s) {
     return line;
 }
 
+void gpuBroke(android_app* a, State& s) {
+    __android_log_print(ANDROID_LOG_ERROR, "studio", "a GPU falhou: passa-se para a CPU");
+    if (s.gpuFrames < 3) writeGpuFlag(a, "falhou");  // nem chegou a funcionar: nesta versão não se volta a tentar
+    useCpu(a, s);
+    s.ui.announce("A GPU falhou: a usar a CPU", nowMs(), 6000);
+}
+
+/** O ecrã dos projetos: uma imagem só, feita quando muda alguma coisa. */
+void presentHome(android_app* a, State& s, int w, int h) {
+    if (!s.redraw) return;
+    home::Home& home = s.desk->home();
+    home.layout(w, h);
+    if (s.gpu) {
+        if (!s.egl.attached()) return;
+        s.overlay.resize(static_cast<size_t>(w) * h * 4);
+        home.draw(s.overlay.data(), w * 4);
+        s.gpu->setUi(s.overlay.data(), w, h);
+        s.uiStale = true;
+        s.gpu->drawUi(w, h, 0, true);
+        if (gpu::Renderer::failed() || !s.egl.swap()) { gpuBroke(a, s); return; }
+        if (++s.gpuFrames == 3) writeGpuFlag(a, "ok");
+        s.redraw = false;
+        return;
+    }
+    ANativeWindow_Buffer buf{};
+    if (ANativeWindow_lock(a->window, &buf, nullptr) != 0) return;
+    if (buf.width == w && buf.height == h) {
+        home.draw(static_cast<uint8_t*>(buf.bits), buf.stride * 4);
+        s.redraw = false;
+    }
+    ANativeWindow_unlockAndPost(a->window);
+}
+
 /** Desenha um ecrã com a GPU; se ela falhar passa-se para a CPU. */
 void presentGpu(android_app* a, State& s, int w, int h) {
     if (!s.egl.attached()) return;
@@ -206,10 +229,7 @@ void presentGpu(android_app* a, State& s, int w, int h) {
         gpuMs = preciseMs() - drawn;
     }
     if (gpu::Renderer::failed() || !s.egl.swap()) {
-        __android_log_print(ANDROID_LOG_ERROR, "studio", "a GPU falhou: passa-se para a CPU");
-        if (s.gpuFrames < 3) writeGpuFlag(a, "falhou");  // nem chegou a funcionar: nesta versão não se volta a tentar
-        useCpu(a, s);
-        s.ui.announce("A GPU falhou: a usar a CPU", nowMs(), 6000);
+        gpuBroke(a, s);
         return;
     }
     if (zooming) s.meter.frame(started, preciseMs(), drawn - started, gpuMs);
@@ -220,7 +240,7 @@ void presentGpu(android_app* a, State& s, int w, int h) {
 }
 
 void present(android_app* a, State& s) {
-    if (!a->window || !s.session.isOpen()) return;
+    if (!a->window || !s.desk) return;
     const int w = ANativeWindow_getWidth(a->window), h = ANativeWindow_getHeight(a->window);
     if (w < 1 || h < 1) return;
     if (w != s.width || h != s.height) {
@@ -228,8 +248,12 @@ void present(android_app* a, State& s) {
         s.height = h;
         s.session.setViewport(w, h);
         s.ui.layout(w, h);
-        s.ui.fit(s.session);
+        if (s.session.isOpen()) s.ui.fit(s.session);
         s.redraw = true;
+    }
+    if (s.desk->atHome()) {
+        presentHome(a, s, w, h);
+        return;
     }
     if (s.gpu) {
         presentGpu(a, s, w, h);
@@ -275,6 +299,10 @@ void reportZoom(State& s) {
 }
 
 void feed(State& s, int action, int id, float x, float y, float p, int64_t t) {
+    if (s.desk->atHome()) {
+        if (s.desk->home().touch(action, id, x, y, t)) s.redraw = true;
+        return;
+    }
     if ((!s.session.strokeActive() || s.ui.holding()) && s.ui.touch(s.session, action, id, x, y, t)) {
         s.redraw = true;
         return;
@@ -295,7 +323,16 @@ void feed(State& s, int action, int id, float x, float y, float p, int64_t t) {
 
 int32_t onInput(android_app* a, AInputEvent* e) {
     State& s = *static_cast<State*>(a->userData);
-    if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;  // "voltar" fica com o sistema
+    if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) {
+        if (AKeyEvent_getKeyCode(e) != AKEYCODE_BACK) return 0;
+        // voltar: fecha o que está aberto, depois o projeto; na lista, sai-se da app
+        if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_UP && !(AKeyEvent_getFlags(e) & AKEY_EVENT_FLAG_CANCELED)) {
+            if (!s.desk->back(nowMs())) ANativeActivity_finish(a->activity);
+            s.redraw = true;
+        }
+        return 1;
+    }
+    if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_MOTION) return 0;
     const int32_t action = AMotionEvent_getAction(e);
     const int masked = action & AMOTION_EVENT_ACTION_MASK;
     const size_t index = static_cast<size_t>((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
@@ -330,6 +367,7 @@ int32_t onInput(android_app* a, AInputEvent* e) {
             break;
         case AMOTION_EVENT_ACTION_CANCEL:
             s.fingers = 0;
+            if (s.desk->atHome()) { one(app::Cancel, 0); break; }
             for (size_t i = 0; i < count; ++i) s.ui.touch(s.session, app::Cancel, AMotionEvent_getPointerId(e, i), 0, 0, t);
             s.session.pointer(app::Cancel, 0, 0, 0, 0, t);
             s.redraw = true;
@@ -338,6 +376,19 @@ int32_t onInput(android_app* a, AInputEvent* e) {
             return 0;
     }
     return 1;
+}
+
+/** O que se escreveu no teclado do telemóvel passa para o campo da app. */
+void type(State& s) {
+    const keyboard::Keyboard::News n = s.keyboard.sync(s.desk->typing(), nowMs());
+    if (n.height != s.keysHeight) {
+        s.keysHeight = n.height;
+        s.ui.covered(n.height);
+        s.redraw = true;
+    }
+    if (n.text) s.desk->typed(n.value, n.caret, n.all);
+    if (n.done) s.desk->endTyping();
+    if (n.text || n.done) s.redraw = true;
 }
 
 void onCommand(android_app* a, int32_t cmd) {
@@ -361,10 +412,8 @@ void onCommand(android_app* a, int32_t cmd) {
         case APP_CMD_SAVE_STATE:
             if (s.gpu && s.gpuFrames > 0) writeGpuFlag(a, "ok");
             savePrefs(a, s);
-            s.session.pointer(app::Cancel, 0, 0, 0, 0, nowMs());
             s.fingers = 0;
-            if (s.session.playing()) s.session.play(false, nowMs());
-            if (s.session.isOpen()) s.session.save();
+            if (s.desk) s.desk->pause(nowMs());
             break;
         default:
             break;
@@ -372,6 +421,12 @@ void onCommand(android_app* a, int32_t cmd) {
 }
 
 }  // namespace
+
+/** A entrada da app, no fio da interface (ver android.app.func_name no manifesto). */
+extern "C" __attribute__((visibility("default"))) void studio_onCreate(ANativeActivity* activity, void* saved, size_t size) {
+    keyboard::Keyboard::atStart();
+    ANativeActivity_onCreate(activity, saved, size);
+}
 
 void android_main(android_app* a) {
     State s;
@@ -386,15 +441,19 @@ void android_main(android_app* a) {
     if (!s.ui.loadFont("/system/fonts/Roboto-Regular.ttf") && !s.ui.loadFont("/system/fonts/DroidSans.ttf"))
         __android_log_print(ANDROID_LOG_ERROR, "studio", "sem ficheiro de letras");
     loadPrefs(a, s);
-    openProject(a, s);
+    s.desk = std::make_unique<desk::Desk>(a->activity->internalDataPath, s.session, s.ui);
+    s.keyboard.start(a->activity, a->looper);
     const std::string mode = startGpu(a, s);
     __android_log_print(ANDROID_LOG_INFO, "animstudio", "%s", mode.c_str());
     s.ui.announce("Versão C++ " STUDIO_BUILD " · " + mode, nowMs(), 15000);
+    s.desk->home().say("Versão C++ " STUDIO_BUILD " · " + mode, nowMs(), 6000);
 
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)
         const bool busy = s.fingers > 0 || s.session.playing();
-        int timeout = s.redraw ? 0 : (busy ? 8 : s.ui.pending() ? 1 : s.ui.waiting() ? 8 : s.ui.busy() ? 100 : 500);
+        const bool drawing = s.session.isOpen();
+        int timeout = s.redraw ? 0 : busy ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
+                      s.desk->typing() ? 30 : s.desk->waiting() || (drawing && s.ui.busy()) ? 60 : 500;
         int events = 0;
         android_poll_source* source = nullptr;
         while (ALooper_pollOnce(timeout, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
@@ -404,13 +463,18 @@ void android_main(android_app* a) {
         }
         if (a->destroyRequested) break;
         s.session.tick(nowMs());
-        if (s.ui.tick(s.session, nowMs())) s.redraw = true;
+        if (s.session.isOpen() && s.ui.tick(s.session, nowMs())) s.redraw = true;
+        if (s.desk->tick(nowMs())) s.redraw = true;
+        type(s);
         reportZoom(s);
         if (a->window) present(a, s);
         else s.redraw = false;
     }
     papers.join();
+    s.keyboard.stop();
+    s.desk->pause(nowMs());
     s.session.close();
+    s.desk.reset();
     if (s.gpu) {
         s.gpu->release();
         s.gpu.reset();

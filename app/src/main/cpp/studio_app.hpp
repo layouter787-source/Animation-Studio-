@@ -27,6 +27,7 @@
 #include "studio_dthumb.hpp"
 #include "studio_gesture.hpp"
 #include "studio_pstore.hpp"
+#include "studio_rescue.hpp"
 #include "studio_smooth.hpp"
 #include "studio_xform.hpp"
 
@@ -69,29 +70,43 @@ public:
     float dp = 2.f;           // píxeis por dp: o tamanho das pegas do laço e a folga do dedo
 
     // ---------- projeto ----------
-    bool create(const std::string& path, int w, int h, int fps) {
+    /** [extra]: mais dados do projeto (id, nome, quando nasceu). */
+    bool create(const std::string& path, int w, int h, int fps, const std::map<std::string, std::string>& extra = {}) {
         close();
         P_ = std::make_unique<pstore::Project>();
         if (!P_->create(path)) { err_ = P_->err; P_.reset(); return false; }
         P_->setMeta("w", std::to_string(w));
         P_->setMeta("h", std::to_string(h));
         P_->setMeta("fps", std::to_string(fps));
+        for (const auto& kv : extra) P_->setMeta(kv.first, kv.second);
         ed_ = std::make_unique<dedit::Editor>(P_.get());
         wire();
         ed_->addLayer(0, "Cenário 1", 1);
         ed_->addLayer(1, "Camada 1", 0);
         ed_->clearHistory();
         P_->setScene(0, 0, P_->doc.nextId);
-        if (!P_->commit().ok) { err_ = "não foi possível gravar"; close(); return false; }
+        if (!P_->commit().ok) { err_ = "não foi possível gravar"; P_.reset(); ed_.reset(); return false; }
+        P_->protect();
         start(w, h, fps);
         layer_ = topDrawingLayer();
         return true;
     }
 
-    bool open(const std::string& path) {
+    /** Abre um projeto. Se o ficheiro não abrir, ou abrir com falhas, recupera-o antes ([rescued] diz como correu). */
+    bool open(const std::string& path, const std::map<std::string, std::string>& known = {}) {
         close();
+        rescued_ = {};
+        safety::keeper().settle(path);
         P_ = std::make_unique<pstore::Project>();
-        if (!P_->open(path)) { err_ = P_->err; P_.reset(); return false; }
+        bool ok = P_->open(path);
+        if (!ok || P_->badRecords() || P_->missingDrawings() || rescue::copyIsAhead(path, P_->journal().index())) {
+            err_ = P_->err;
+            P_ = std::make_unique<pstore::Project>();
+            rescued_ = rescue::recover(path, known);
+            ok = (rescued_.ok || ok) && P_->open(path);
+        }
+        if (!ok) { P_.reset(); return false; }
+        P_->protect();
         auto geti = [&](const char* k, int d) {
             auto it = P_->doc.meta.find(k);
             if (it == P_->doc.meta.end()) return d;
@@ -107,14 +122,18 @@ public:
         return true;
     }
 
-    /** Grava o que mudou (incremental). Chamar quando a app pára e de tempos a tempos. */
-    bool save() {
+    /** Grava o que mudou (incremental). Com [sync] só volta com tudo no disco; sem ele quem espera é outro fio. */
+    bool save(bool sync = true) {
         if (!P_) return false;
         P_->setScene(frame_, P_->doc.sceneLength, P_->doc.nextId);
-        if (!P_->commit().ok) return false;
-        dirty_ = false;
+        if (!P_->commit(sync).ok) { unsaved_ = true; return false; }
+        dirty_ = unsaved_ = false;
         return true;
     }
+    /** A última gravação falhou (falta de espaço, quase sempre). O que se fez continua em memória e volta-se a tentar. */
+    bool unsaved() const { return unsaved_; }
+    /** Como correu a recuperação, se o último [open] precisou dela. */
+    const rescue::Report& rescued() const { return rescued_; }
 
     void close() {
         if (P_ && !strokeActive_) save();
@@ -386,7 +405,12 @@ public:
             const int64_t f = playStartFrame_ + (tMs - playStartMs_) * fps_ / 1000;
             frame_ = static_cast<int>(f % n);
         }
-        if (dirty_ && !strokeActive_ && ptrs_.empty() && tMs - lastSaveMs_ > 4000) { save(); lastSaveMs_ = tMs; }
+        // grava-se quando a mão pára um bocadinho; a desenhar sem parar, entre dois traços, de poucos em poucos segundos
+        if (seenRevision_ != revision_) { seenRevision_ = revision_; changedMs_ = tMs; }
+        if (dirty_ && !strokeActive_ && ptrs_.empty() && tMs - lastSaveMs_ > kSaveGapMs && (tMs - changedMs_ > kSaveIdleMs || tMs - lastSaveMs_ > kSaveMaxMs)) {
+            save(false);
+            lastSaveMs_ = tMs;
+        }
     }
 
     // ---------- imagem ----------
@@ -1223,7 +1247,11 @@ private:
     int64_t playStartMs_ = 0;
     int playStartFrame_ = 0;
     bool dirty_ = false;
-    int64_t lastSaveMs_ = 0;
+    bool unsaved_ = false;
+    rescue::Report rescued_;
+    static constexpr int64_t kSaveIdleMs = 700, kSaveGapMs = 1000, kSaveMaxMs = 5000;
+    int64_t lastSaveMs_ = 0, changedMs_ = 0;
+    uint64_t seenRevision_ = 0;
 
     int vw_ = 0, vh_ = 0;
     ViewState view_;

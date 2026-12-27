@@ -1,6 +1,6 @@
 // Projeto aberto em disco: diário binário (studio_pfile.hpp) + documento em memória (studio_pdoc.hpp) + gravação incremental.
 //
-// É o que a ponte JNI expõe ao Kotlin. Quem edita entrega só o que mudou (um desenho, uma camada, a cena); a gravação
+// Quem edita entrega só o que mudou (um desenho, uma camada, a cena); a gravação
 // acrescenta ao ficheiro apenas os registos cujo conteúdo mudou, com checksum e confirmação (commit) no fim.
 //
 // Preenchimentos e imagens guardam-se como blobs endereçados pelo conteúdo (hash de 63 bits): a mesma imagem usada
@@ -20,6 +20,7 @@
 #include "studio_pdoc.hpp"
 #include "studio_pfile.hpp"
 #include "studio_pimport.hpp"
+#include "studio_safety.hpp"
 
 namespace studio::pstore {
 
@@ -224,11 +225,18 @@ public:
 
     // ---------- gravação ----------
 
-    CommitStats commit() {
+    /** A partir daqui mantém-se a cópia de segurança (<ficheiro>.copia) sempre igual ao ficheiro. */
+    void protect() {
+        guarded_ = true;
+        safety::keeper().follow(path_, j_.index().committedEnd, j_.index().lineage);
+    }
+
+    /** [sync] = só volta com tudo no disco; senão, num projeto protegido, isso faz-se noutro fio e ninguém espera. */
+    CommitStats commit(bool sync = true) {
         CommitStats st;
         if (!j_.writable()) { st.err = "ficheiro não gravável"; return st; }
         for (const auto& kv : staged_) if (!j_.has(pfile::Blob, kv.first)) j_.put(pfile::Blob, kv.first, kv.second);
-        pdoc::SaveResult r = sv_.save(j_, doc);
+        pdoc::SaveResult r = sv_.save(j_, doc, sync || !guarded_);
         if (!r.ok) { st.err = r.err; return st; }
         staged_.clear();
         st.ok = true;
@@ -237,6 +245,7 @@ public:
         writeInfo();
         st.compacted = maybeCompact();
         st.fileSize = j_.index().fileSize;
+        if (guarded_) safety::keeper().follow(path_, j_.index().committedEnd, j_.index().lineage);
         return st;
     }
 
@@ -244,6 +253,7 @@ public:
 
     // ---------- identidade (lista de projetos) ----------
 
+    static constexpr const char* kInfoKeys[] = {"id", "name", "fps", "w", "h", "created", "modified", "type", "frames"};
     static std::string infoPath(const std::string& path) { return path + ".info"; }
     static bool readInfo(const std::string& path, std::map<std::string, std::string>* out) {
         FILE* f = std::fopen(infoPath(path).c_str(), "rb");
@@ -264,6 +274,25 @@ public:
         }
         return out->count("id") != 0;
     }
+    /** Escreve a ficha ao lado do ficheiro [path] (trocada de uma vez: nunca fica a meio). */
+    static bool saveInfo(const std::string& path, const std::map<std::string, std::string>& m) {
+        std::string text;
+        for (const char* k : kInfoKeys) {
+            const auto it = m.find(k);
+            if (it == m.end()) continue;
+            std::string v = it->second;
+            for (char& c : v) if (c == '\n' || c == '\r') c = ' ';
+            text += std::string(k) + "=" + v + "\n";
+        }
+        const std::string tmp = infoPath(path) + ".tmp";
+        FILE* f = std::fopen(tmp.c_str(), "wb");
+        if (!f) return false;
+        const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size() && std::fflush(f) == 0;
+        std::fclose(f);
+        if (ok && std::rename(tmp.c_str(), infoPath(path).c_str()) == 0) return true;
+        std::remove(tmp.c_str());
+        return false;
+    }
 
 private:
     uint64_t stageBlob(std::vector<uint8_t> bytes) {
@@ -278,20 +307,11 @@ private:
     }
 
     void writeInfo() {
-        std::string text;
-        for (const char* k : {"id", "name", "fps", "w", "h", "created", "modified", "type"}) {
-            auto it = doc.meta.find(k);
-            if (it == doc.meta.end()) continue;
-            std::string v = it->second;
-            for (char& c : v) if (c == '\n' || c == '\r') c = ' ';
-            text += std::string(k) + "=" + v + "\n";
-        }
-        const std::string tmp = infoPath(path_) + ".tmp";
-        FILE* f = std::fopen(tmp.c_str(), "wb");
-        if (!f) return;
-        const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size() && std::fflush(f) == 0;
-        std::fclose(f);
-        if (!ok || std::rename(tmp.c_str(), infoPath(path_).c_str()) != 0) std::remove(tmp.c_str());
+        std::map<std::string, std::string> m;
+        for (const char* k : kInfoKeys) if (const auto it = doc.meta.find(k); it != doc.meta.end()) m[k] = it->second;
+        m["frames"] = std::to_string(doc.length());
+        if (m == info_) return;
+        if (saveInfo(path_, m)) info_ = m;
     }
 
     /** O ficheiro só cresce; quando ocupa muito mais do que o que está vivo, reescreve-se (o anterior fica em .bak). */
@@ -322,10 +342,11 @@ private:
     }
 
     std::string path_;
+    std::map<std::string, std::string> info_;  // a ficha como está escrita
     pfile::Journal j_;
     pdoc::Saver sv_;
     pdoc::Drawing building_;
-    bool inDrawing_ = false;
+    bool inDrawing_ = false, guarded_ = false;
     std::map<uint64_t, std::vector<uint8_t>> staged_;
     std::unique_ptr<pimport::Result> report_;
     int badRecords_ = 0, missingDrawings_ = 0;

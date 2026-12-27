@@ -11,7 +11,7 @@ target_include_directories(animation_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 # Sempre otimizado, também no APK de depuração: o desenho é feito no CPU.
 target_compile_options(animation_engine PRIVATE -O2)
 # Sem isto o ponto de entrada da NativeActivity é retirado pelo ligador.
-target_link_options(animation_engine PRIVATE "-u" "ANativeActivity_onCreate")
+target_link_options(animation_engine PRIVATE "-u" "ANativeActivity_onCreate" "-u" "studio_onCreate")
 
 # O commit de que este APK foi feito, mostrado ao abrir a app (no CI vem em GITHUB_SHA).
 set(STUDIO_BUILD "local")

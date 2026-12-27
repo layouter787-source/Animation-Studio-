@@ -16,8 +16,8 @@
 #include <unordered_map>
 #include <vector>
 #include "studio_app.hpp"
-#include "studio_font.hpp"
-#include "studio_icon.hpp"
+#include "studio_painter.hpp"
+#include "studio_typing.hpp"
 #include "studio_brushlist.hpp"
 #include "studio_colors.hpp"
 #include "studio_library.hpp"
@@ -25,234 +25,10 @@
 
 namespace studio::ui {
 
-struct Box {
-    float x = 0, y = 0, w = 0, h = 0;
-    bool has(float px, float py) const { return px >= x && py >= y && px < x + w && py < y + h; }
-    Box inset(float d) const { return Box{x + d, y + d, w - 2 * d, h - 2 * d}; }
-};
-
-/** Cores (0xAARRGGBB) do tema cinzento. */
-namespace theme {
-constexpr uint32_t kBar = 0xFF3C4149u, kCell = 0xFF4F545Bu, kOutline = 0xFF666A71u, kActive = 0xFF585D64u, kAccent = 0xFFC8CCD4u,
-                   kInk = 0xFFF1F2F5u, kWhite = 0xFFFFFFFFu, kDim = 0x80A9ADB4u, kBlue = 0xFF6E96FFu, kDark = 0xFF1B1E24u;
-}
-
-/** Ícones Material (Apache 2.0), numa grelha 24 x 24, preenchidos com a regra não-zero. */
-namespace path {
-constexpr const char* kBrush = "M7 14c-1.66 0-3 1.34-3 3 0 1.31-1.16 2-2 2 .92 1.22 2.49 2 4 2 2.21 0 4-1.79 4-4 0-1.66-1.34-3-3-3zm13.71-9.37l-1.34-1.34c-.39-.39-1.02-.39-1.41 0L9 12.25 11.75 15l8.96-8.96c.39-.39.39-1.02 0-1.41z";
-constexpr const char* kUndo = "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z";
-constexpr const char* kRedo = "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z";
-constexpr const char* kSearch = "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z";
-constexpr const char* kClose = "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
-constexpr const char* kBackspace = "M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3 12.59L17.59 17 14 13.41 10.41 17 9 15.59 12.59 12 9 8.41 10.41 7 14 10.59 17.59 7 19 8.41 15.41 12 19 15.59z";
-constexpr const char* kPlay = "M8 5v14l11-7z";
-constexpr const char* kPause = "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
-constexpr const char* kAdd = "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
-constexpr const char* kVideocam = "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z";
-constexpr const char* kFit = "M17 4h3c1.1 0 2 .9 2 2v2h-2V6h-3V4zM4 8V6h3V4H4c-1.1 0-2 .9-2 2v2h2zm16 8v2h-3v2h3c1.1 0 2-.9 2-2v-2h-2zM7 18H4v-2H2v2c0 1.1.9 2 2 2h3v-2zM18 8H6v8h12V8z";
-constexpr const char* kMovie = "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z";
-constexpr const char* kImage = "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z";
-constexpr const char* kMore = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
-}  // namespace path
-
-/** Formas já rasterizadas, pelo conteúdo dos polígonos: a interface quase não muda entre imagens, por isso só se mistura. */
-struct MaskCache {
-    std::unordered_map<uint64_t, raster::Mask> map;
-    size_t bytes = 0;
-    const raster::Mask& get(const std::vector<float>& p, int w, int h) {
-        uint64_t k = 1469598103934665603ull ^ (static_cast<uint64_t>(w) << 32) ^ static_cast<uint64_t>(h);
-        for (const float v : p) {
-            uint32_t u;
-            std::memcpy(&u, &v, sizeof u);
-            k = (k ^ u) * 1099511628211ull;
-        }
-        const auto it = map.find(k);
-        if (it != map.end()) return it->second;
-        if (bytes > (size_t{8} << 20) || map.size() > 1024) { map.clear(); bytes = 0; }
-        raster::Mask m = raster::fillNonZero(p, w, h);
-        bytes += m.cov.size();
-        return map.emplace(k, std::move(m)).first->second;
-    }
-};
-
-/** Pintura sobre o buffer RGBA da janela, com recorte. */
-class Painter {
-public:
-    Painter(uint8_t* p, int stride, int w, int h, MaskCache* cache) : p_(p), stride_(stride), w_(w), h_(h), cache_(cache) { unclip(); }
-    void clip(const Box& b) {
-        cx0_ = std::max(0, static_cast<int>(std::floor(b.x))); cy0_ = std::max(0, static_cast<int>(std::floor(b.y)));
-        cx1_ = std::min(w_, static_cast<int>(std::ceil(b.x + b.w))); cy1_ = std::min(h_, static_cast<int>(std::ceil(b.y + b.h)));
-    }
-    void unclip() { cx0_ = cy0_ = 0; cx1_ = w_; cy1_ = h_; }
-
-    /** [argb2]: se diferente, a cor passa em degradê vertical de [argb] (em cima) para [argb2] (em baixo). */
-    void mask(const raster::Mask& m, uint32_t argb, uint32_t argb2 = 0) {
-        const int y0 = std::max(m.y0, cy0_), y1 = std::min(m.y0 + m.h, cy1_);
-        const int x0 = std::max(m.x0, cx0_), x1 = std::min(m.x0 + m.w, cx1_);
-        for (int y = y0; y < y1; ++y) {
-            const uint32_t c = argb2 ? mix(argb, argb2, m.h > 1 ? static_cast<float>(y - m.y0) / (m.h - 1) : 0.f) : argb;
-            const uint8_t* cov = m.cov.data() + static_cast<size_t>(y - m.y0) * m.w + (x0 - m.x0);
-            uint8_t* d = p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x0) * 4;
-            const bool solid = (c >> 24) == 255;
-            const uint8_t rgba[4] = {static_cast<uint8_t>(c >> 16), static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c), 255};
-            for (int x = x0; x < x1; ++x, ++cov, d += 4) {
-                if (*cov == 255 && solid) std::memcpy(d, rgba, 4);
-                else if (*cov) blend(d, c, *cov);
-            }
-        }
-    }
-    /** Uma amostra com tom: cada píxel tem a sua cor de [colors]. */
-    void mask(const raster::Mask& m, const tone::Palette& colors) {
-        const int y0 = std::max(m.y0, cy0_), y1 = std::min(m.y0 + m.h, cy1_), x0 = std::max(m.x0, cx0_), x1 = std::min(m.x0 + m.w, cx1_);
-        for (int y = y0; y < y1; ++y)
-            for (int x = x0; x < x1; ++x) {
-                const size_t i = static_cast<size_t>(y - m.y0) * m.w + (x - m.x0);
-                if (!m.cov[i]) continue;
-                const uint8_t* c = colors.rgb[m.tone[i]];
-                blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, 0xFF000000u | static_cast<uint32_t>(c[0] << 16 | c[1] << 8 | c[2]), m.cov[i]);
-            }
-    }
-    void polys(const std::vector<float>& p, uint32_t argb, uint32_t argb2 = 0) { mask(cache_->get(p, w_, h_), argb, argb2); }
-
-    /** Retângulo de cantos redondos como polígono; [reverse] inverte o sentido (para fazer um buraco). */
-    static void rrectPoly(std::vector<float>& out, const Box& b, float r, bool reverse = false) {
-        r = std::max(0.f, std::min(r, std::min(b.w, b.h) * 0.5f));
-        const int seg = std::max(4, static_cast<int>(std::ceil(std::sqrt(r) * 2.5f)));
-        std::vector<float> pts;
-        const float cx[4] = {b.x + b.w - r, b.x + b.w - r, b.x + r, b.x + r}, cy[4] = {b.y + r, b.y + b.h - r, b.y + b.h - r, b.y + r};
-        for (int k = 0; k < 4; ++k)
-            for (int i = 0; i <= seg; ++i) {
-                const float a = (k * 90 + 90.f * i / seg - 90.f) * 3.14159265f / 180.f;
-                pts.push_back(cx[k] + r * std::cos(a));
-                pts.push_back(cy[k] + r * std::sin(a));
-            }
-        const size_t n = pts.size() / 2;
-        out.push_back(static_cast<float>(n));
-        for (size_t i = 0; i < n; ++i) {
-            const size_t j = reverse ? n - 1 - i : i;
-            out.push_back(pts[2 * j]);
-            out.push_back(pts[2 * j + 1]);
-        }
-    }
-    void rrect(const Box& b, float r, uint32_t argb) {
-        std::vector<float> p;
-        rrectPoly(p, b, r);
-        polys(p, argb);
-    }
-    void border(const Box& b, float r, float width, uint32_t argb, uint32_t argb2 = 0) {
-        std::vector<float> p;
-        rrectPoly(p, b, r);
-        rrectPoly(p, b.inset(width), r - width, true);
-        polys(p, argb, argb2);
-    }
-    void circle(float x, float y, float r, uint32_t argb) { rrect(Box{x - r, y - r, 2 * r, 2 * r}, r, argb); }
-
-    /** Ícone de grelha 24 x 24 centrado em [b]. */
-    void icon(const char* d, const Box& b, float size, uint32_t argb) {
-        const float k = size / 24.f, ox = b.x + (b.w - size) * 0.5f, oy = b.y + (b.h - size) * 0.5f;
-        std::vector<float> p;
-        for (const icon::Polyline& l : icon::parse(d, 0.02f)) {
-            if (l.xy.size() < 6) continue;
-            p.push_back(static_cast<float>(l.xy.size() / 2));
-            for (size_t i = 0; i + 1 < l.xy.size(); i += 2) { p.push_back(ox + l.xy[i] * k); p.push_back(oy + l.xy[i + 1] * k); }
-        }
-        polys(p, argb);
-    }
-    /** Linha com pontas redondas. */
-    void line(float ax, float ay, float bx, float by, float width, uint32_t argb) {
-        std::vector<float> p;
-        stroke::detail::lineStroke(p, {{ax, ay}, {bx, by}}, width);
-        polys(p, argb);
-    }
-    /** Texto com o peso médio (o contorno repetido um nada ao lado). */
-    void text(const font::Font& f, const std::string& s, float x, float baseline, float size, uint32_t argb) {
-        std::vector<float> p;
-        f.outline(s, x, baseline, size, &p);
-        f.outline(s, x + size * 0.022f, baseline, size, &p);
-        polys(p, argb);
-    }
-    /**
-     * Miniatura numa célula de qualquer largura: a imagem vê-se inteira, com as proporções certas, centrada sobre branco. Se a
-     * célula é mais estreita do que a imagem, reduz-se por média das áreas (nunca se estica nem se corta).
-     */
-    void thumbnail(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
-        const int dw = std::max(1, std::min(iw, static_cast<int>(std::lround(b.w))));
-        const int dh = std::max(1, static_cast<int>(std::lround(static_cast<float>(ih) * dw / iw)));
-        const int cw = std::max(1, static_cast<int>(std::lround(b.w))), ch = std::max(1, static_cast<int>(std::lround(b.h)));
-        std::vector<uint8_t> cell(static_cast<size_t>(cw) * ch * 4, 255);
-        const int ox = (cw - dw) / 2, oy = (ch - dh) / 2;
-        const float kx = static_cast<float>(iw) / dw, ky = static_cast<float>(ih) / dh;
-        for (int y = 0; y < dh; ++y) {
-            if (y + oy < 0 || y + oy >= ch) continue;
-            const float v0 = y * ky, v1 = std::min<float>(static_cast<float>(ih), v0 + ky);
-            for (int x = 0; x < dw; ++x) {
-                const float u0 = x * kx, u1 = std::min<float>(static_cast<float>(iw), u0 + kx);
-                float sum[3] = {0, 0, 0}, area = 0;
-                for (int sy = static_cast<int>(v0); sy < ih && sy < v1; ++sy)
-                    for (int sx = static_cast<int>(u0); sx < iw && sx < u1; ++sx) {
-                        const float a = (std::min(u1, sx + 1.f) - std::max(u0, static_cast<float>(sx))) * (std::min(v1, sy + 1.f) - std::max(v0, static_cast<float>(sy)));
-                        const uint8_t* q = &rgba[(static_cast<size_t>(sy) * iw + sx) * 4];
-                        for (int k = 0; k < 3; ++k) sum[k] += q[k] * a;
-                        area += a;
-                    }
-                if (area <= 0) continue;
-                uint8_t* d = &cell[(static_cast<size_t>(y + oy) * cw + x + ox) * 4];
-                for (int k = 0; k < 3; ++k) d[k] = static_cast<uint8_t>(std::min(255.f, sum[k] / area + 0.5f));
-            }
-        }
-        image(cell, cw, ch, b, r);
-    }
-    /** Píxeis 0xAARRGGBB (não premultiplicados), um para um, com o canto em (x, y). */
-    void pixels(const std::vector<uint32_t>& argb, int w, int h, int x, int y) {
-        for (int j = std::max(0, cy0_ - y); j < std::min(h, cy1_ - y); ++j)
-            for (int i = std::max(0, cx0_ - x); i < std::min(w, cx1_ - x); ++i)
-                blend(p_ + static_cast<size_t>(y + j) * stride_ + static_cast<size_t>(x + i) * 4, argb[static_cast<size_t>(j) * w + i], 255);
-    }
-    /** Imagem RGBA opaca com cantos redondos. */
-    void image(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
-        std::vector<float> p;
-        rrectPoly(p, b, r);
-        const raster::Mask& m = cache_->get(p, w_, h_);
-        const int bx = static_cast<int>(std::lround(b.x)), by = static_cast<int>(std::lround(b.y));
-        for (int y = std::max(m.y0, cy0_); y < std::min(m.y0 + m.h, cy1_); ++y)
-            for (int x = std::max(m.x0, cx0_); x < std::min(m.x0 + m.w, cx1_); ++x) {
-                const int sx = std::max(0, std::min(iw - 1, x - bx)), sy = std::max(0, std::min(ih - 1, y - by));
-                const uint8_t* q = &rgba[(static_cast<size_t>(sy) * iw + sx) * 4];
-                const uint32_t c = 0xFF000000u | (uint32_t{q[0]} << 16) | (uint32_t{q[1]} << 8) | q[2];
-                const int cov = m.cov[static_cast<size_t>(y - m.y0) * m.w + (x - m.x0)];
-                if (cov) blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, c, cov);
-            }
-    }
-
-private:
-    static uint32_t mix(uint32_t a, uint32_t b, float t) {
-        uint32_t o = 0;
-        for (int s = 0; s < 32; s += 8) {
-            const float u = static_cast<float>((a >> s) & 255), v = static_cast<float>((b >> s) & 255);
-            o |= static_cast<uint32_t>(std::lround(u + (v - u) * t)) << s;
-        }
-        return o;
-    }
-    static void blend(uint8_t* px, uint32_t argb, int cov) {
-        const int a = static_cast<int>(((argb >> 24) & 255) * static_cast<uint32_t>(cov) / 255);
-        if (a <= 0) return;
-        const int r = (argb >> 16) & 255, g = (argb >> 8) & 255, b = argb & 255;
-        px[0] = static_cast<uint8_t>((r * a + px[0] * (255 - a) + 127) / 255);
-        px[1] = static_cast<uint8_t>((g * a + px[1] * (255 - a) + 127) / 255);
-        px[2] = static_cast<uint8_t>((b * a + px[2] * (255 - a) + 127) / 255);
-        // o alfa também se mistura: sobre fundo opaco fica 255; sobre uma camada vazia (GPU) sai a interface premultiplicada
-        px[3] = static_cast<uint8_t>(a + (px[3] * (255 - a) + 127) / 255);
-    }
-    uint8_t* p_;
-    int stride_, w_, h_;
-    MaskCache* cache_;
-    int cx0_ = 0, cy0_ = 0, cx1_ = 0, cy1_ = 0;
-};
-
 enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
-    LibraryTab, Search, SearchClear, Key, KeepBrush, MyBrush, ForgetBrush,
+    LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked
 };
 /** As três vistas da biblioteca. */
@@ -294,6 +70,27 @@ public:
     bool busy() const { return !toast_.empty(); }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
+    const font::Font& letters() const { return font_; }
+    /** Abriu-se outro projeto: nada do que estava a meio passa para ele. */
+    void enter(app::Session& S) {
+        release();
+        popup_ = Popup::None;
+        keys_ = leaving_ = false;
+        scroll_ = 0;
+        seenFrame_ = seenLength_ = seenLayer_ = seenLayers_ = -1;
+        vpos_ = vgoal_ = vspeed_ = 0;
+        settling_ = false;
+        if (w_ > 0) fit(S);
+    }
+    /** Pediu-se para voltar aos projetos? Lê-se uma vez. */
+    bool takeLeaving() { const bool l = leaving_; leaving_ = false; return l; }
+    /** O botão de voltar do telemóvel: fecha o que estiver aberto. false = não havia nada. */
+    bool back(app::Session& S) {
+        if (keys_) { keys_ = false; return true; }
+        if (popup_ != Popup::None) { release(); popup_ = Popup::None; return true; }
+        if (S.picked()) { S.unpick(); return true; }
+        return false;
+    }
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
     bool waiting() const { return thumbs_.working() || thumbs_.ready(); }
     /** Espera por elas (para os testes). */
@@ -303,7 +100,23 @@ public:
     bool expanded() const { return expanded_; }
     /** Os pincéis usados há pouco e os guardados: vivem num ficheiro à parte ([brushlist::save]). */
     brushlist::Lists penLists, rubberLists;
-    const std::string& query() const { return query_; }
+    const std::string& query() const { return find_.text; }
+    /** O campo onde se está a escrever, ou nulo: enquanto houver um, o teclado do telemóvel está aberto. */
+    typing::Field* typing() { return popup_ == Popup::Rename ? &name_ : popup_ == Popup::Library && keys_ ? &find_ : nullptr; }
+    void typed(const app::Session& S, const std::string& text, size_t caret, bool all) {
+        typing::Field* f = typing();
+        if (!f) return;
+        const bool changed = f->text != text;
+        f->receive(text, caret, all);
+        if (changed && f == &find_) { listScroll_ = 0.f; scrollLibrary(S, false, 0.f); }
+    }
+    /** Acabou-se de escrever: a tecla do teclado, o botão OK, ou o teclado fechou-se. */
+    void endTyping(app::Session& S) {
+        if (popup_ == Popup::Rename) { applyName(S); popup_ = Popup::None; }
+        else if (keys_) { keys_ = false; scrollLibrary(S, false, 0.f); }
+    }
+    /** Quanto do ecrã o teclado tapa, em píxeis (0 = não se sabe). */
+    void covered(float px) { keyboard_ = px; }
     /** As cores usadas há pouco e as guardadas: vivem num ficheiro à parte ([colors::save]). */
     colors::Lists inks;
     /** Onde está um comando (para os testes). */
@@ -361,7 +174,6 @@ public:
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
         if (action == app::Down) {
-            if (ptr_ >= 0 && down_.b == Btn::Key) release();  // escrever depressa: a tecla seguinte não espera que a anterior largue
             if (ptr_ >= 0) return startPinch(S, id, x, y);
             const Layout L = arrange(S);
             const Hit h = hitAt(L, x, y);
@@ -379,7 +191,6 @@ public:
             if (h.b == Btn::Slider) slide(S, L, h, x);
             if (h.b == Btn::Wheel) { onRing_ = ringAt(L, x, y); pick(S, L, x, y); }
             if (h.b == Btn::Hold) holdBarX_ = L.bar.x;
-            if (h.b == Btn::Key) type(S, h.frame);
             return true;
         }
         if (id != ptr_ && id != ptr2_) return false;
@@ -561,7 +372,7 @@ private:
         vpos_ += d * (1.f - std::exp(-dt / 85.f));
     }
 
-    void applyName(app::Session& S) { S.renameLayer(S.layer(), name_); }
+    void applyName(app::Session& S) { S.renameLayer(S.layer(), name_.value()); }
 
     Layout arrange(const app::Session& S) const {
         Layout L;
@@ -678,8 +489,9 @@ private:
                 for (int i = 0; i < 5; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36) + (i > 1 ? dp(46) : 0.f), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
                 add(Box{M.x + dp(8), M.y + dp(94), M.w - dp(16), dp(30)}, Btn::Slider, 2);
             } else if (popup_ == Popup::Rename) {
-                if (!name_.empty()) add(Box{M.x + M.w - dp(42), M.y + dp(8), dp(34), dp(34)}, Btn::SearchClear);
-                eachKey(nameKeys(M), true, [&](int c, const Box& b) { add(b, Btn::Key, -1, c); });
+                add(nameField(M), Btn::Search);
+                if (!name_.text.empty()) add(typing::Field::clearBox(nameField(M), density), Btn::SearchClear);
+                add(nameDone(M), Btn::Done);
             } else if (popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu)
                 for (int i = 0; i < (popup_ == Popup::LayerMenu ? 3 : 2); ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Colors)
@@ -705,13 +517,14 @@ private:
         }
         if (popup_ == Popup::Size) h = dp(160);
         if (popup_ == Popup::LayerProps) h = dp(234);
-        if (popup_ == Popup::Rename) {  // ao centro, para o teclado caber inteiro
-            w = std::min(w_ - dp(12), dp(356)); h = dp(8 + 34 + 6 + 5 * kKeyDp + 8);
-            return Box{std::round((w_ - w) * 0.5f), std::round(std::max(dp(4), (h_ - h) * 0.5f)), w, h};
+        if (popup_ == Popup::Rename) {  // em cima: em baixo está o teclado
+            w = std::min(w_ - dp(12), dp(356)); h = dp(50);
+            return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(6)), w, h};
         }
         if (popup_ == Popup::Library) {
             const float tall = h_ - insetTop_ - insetBottom_;  // ao centro do ecrã, compacto
             w = std::min(w_ - dp(12), dp(356)); h = std::min(tall - dp(12), dp(296));
+            if (keys_) return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(4)), w, h_ - insetTop_ - typing::covered(keyboard_, static_cast<float>(h_)) - dp(8)};
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
         }
         const bool fromBar = popup_ == Popup::LayerMenu || popup_ == Popup::FrameMenu || popup_ == Popup::LayerProps;
@@ -828,7 +641,7 @@ private:
         const bool twice = h.b == lastTap_ && t - lastTapT_ < 320;
         lastTap_ = h.b; lastTapT_ = t;
         switch (h.b) {
-            case Btn::Menu: say("Menu: ainda por fazer", t); break;
+            case Btn::Menu: leaving_ = true; break;
             case Btn::Camera: say("Câmara: ainda por fazer", t); break;
             case Btn::Studio: say("Modo Studio: ainda por fazer", t); break;
             case Btn::Reference: say("Referência: ainda por fazer", t); break;
@@ -880,10 +693,15 @@ private:
                 popup_ = Popup::None;
                 break;
             case Btn::LibraryTab: tab_ = static_cast<LibraryTab>(h.frame); listScroll_ = 0.f; break;
-            case Btn::Search: keys_ = !keys_; scrollLibrary(S, false, 0.f); scrollLibrary(S, true, 0.f); break;
+            case Btn::Search:
+                if (popup_ == Popup::Rename) { ++name_.serial; break; }
+                if (!keys_) { keys_ = true; scrollLibrary(S, false, 0.f); }
+                ++find_.serial;
+                break;
+            case Btn::Done: endTyping(S); break;
             case Btn::SearchClear:
                 if (popup_ == Popup::Rename) { name_.clear(); break; }
-                query_.clear(); listScroll_ = 0.f; break;
+                find_.clear(); listScroll_ = 0.f; break;
             case Btn::KeepBrush: {
                 const bool er = S.tool == app::Tool::Eraser;
                 const bool fresh = lists(S).keep({er ? S.eraserBrush : S.brush, er ? S.eraserWidth : S.width, er ? S.eraserOpacity : S.opacity});
@@ -919,7 +737,7 @@ private:
                 else if (popup_ == Popup::LayerProps) {
                     const int l = S.layer();
                     const pdoc::Layer& layer = S.project()->doc.layers[static_cast<size_t>(l)];
-                    if (h.frame == 0) { name_ = layer.name; fresh_ = true; popup_ = Popup::Rename; break; }
+                    if (h.frame == 0) { name_.set(layer.name); popup_ = Popup::Rename; break; }
                     if (h.frame == 1) S.showLayer(l, !layer.visible);
                     if (h.frame == 2 || h.frame == 3) S.duplicateLayer(l, h.frame == 3);
                     if (h.frame == 4) say(S.removeLayer(l) ? "Camada apagada · 2 dedos desfazem" : "A última camada não se apaga", t);
@@ -964,9 +782,9 @@ private:
     }
 
     // ---------- biblioteca de pincéis ----------
-    /** Partes do painel: separadores, pesquisa, categorias à esquerda, pincéis à direita e, a escrever, as teclas em baixo. */
-    struct Shelf { Box tabs, search, cats, list, keys; int cols = 1; float cellW = 0; };
-    static constexpr float kRowDp = 52.f, kCatDp = 32.f, kKeyDp = 29.f;
+    /** Partes do painel: separadores, pesquisa, categorias à esquerda, pincéis à direita. A escrever, só a pesquisa e os pincéis. */
+    struct Shelf { Box tabs, search, cats, list; int cols = 1; float cellW = 0; };
+    static constexpr float kRowDp = 52.f, kCatDp = 32.f;
     /** O que está em cada casa da lista: um pincel da biblioteca (-1 = o de base), um guardado, ou o botão de guardar. */
     struct Cell {
         enum Kind { Brush, Mine, Keep } kind;
@@ -979,19 +797,15 @@ private:
         return b ? static_cast<int>(b - library::kBrushes) : -1;
     }
     /** As categorias só ajudam a folhear: com uma pesquisa, nas outras vistas e na borracha a lista ocupa tudo. */
-    bool categorized(const app::Session& S) const { return tab_ == LibraryTab::All && query_.empty() && !keys_ && S.tool != app::Tool::Eraser; }
+    bool categorized(const app::Session& S) const { return tab_ == LibraryTab::All && find_.text.empty() && !keys_ && S.tool != app::Tool::Eraser; }
 
     Shelf shelf(const app::Session& S, const Box& M) const {
         Shelf s;
         const float in = dp(8), left = M.x + in, wide = M.w - 2 * in;
-        s.tabs = Box{left, M.y + in, wide, dp(28)};
-        s.search = Box{left, s.tabs.y + s.tabs.h + dp(6), wide, dp(30)};
+        s.tabs = Box{left, M.y + in, wide, keys_ ? 0.f : dp(28)};
+        s.search = Box{left, s.tabs.y + s.tabs.h + (keys_ ? 0.f : dp(6)), wide, dp(30)};
         const float top = s.search.y + s.search.h + dp(6);
-        float bottom = M.y + M.h - in;
-        if (keys_) {
-            s.keys = Box{left, bottom - 4 * dp(kKeyDp), wide, 4 * dp(kKeyDp)};
-            bottom = s.keys.y - dp(4);
-        }
+        const float bottom = M.y + M.h - in;
         const float side = categorized(S) ? dp(106) : 0.f;
         if (side > 0.f) s.cats = Box{left, top, side - dp(6), bottom - top};
         s.list = Box{left + side, top, wide - side, bottom - top};
@@ -1002,7 +816,7 @@ private:
     static const char* titleOf(const app::Session& S, int index) { return index >= 0 ? library::kBrushes[index].name : S.tool == app::Tool::Eraser ? "Borracha" : "Caneta"; }
     bool found(const app::Session& S, int index) const {
         const int cat = index >= 0 ? static_cast<int>(library::kBrushes[index].category) : S.tool == app::Tool::Eraser ? static_cast<int>(library::ERASER) : static_cast<int>(library::INK);
-        return brushlist::matches(titleOf(S, index), library::kCategoryNames[cat], query_);
+        return brushlist::matches(titleOf(S, index), library::kCategoryNames[cat], find_.text);
     }
     std::vector<Cell> listed(const app::Session& S) const {
         const bool er = S.tool == app::Tool::Eraser;
@@ -1010,7 +824,7 @@ private:
         if (tab_ == LibraryTab::Recent) {
             for (const std::string& id : lists(S).recent) if (found(S, indexOf(id))) v.push_back({Cell::Brush, indexOf(id)});
         } else if (tab_ == LibraryTab::Mine) {
-            if (query_.empty()) v.push_back({Cell::Keep, 0});
+            if (find_.text.empty()) v.push_back({Cell::Keep, 0});
             const std::vector<brushlist::Mine>& mine = lists(S).mine;
             for (size_t i = 0; i < mine.size(); ++i) if (found(S, indexOf(mine[i].id))) v.push_back({Cell::Mine, static_cast<int>(i)});
         } else {
@@ -1038,55 +852,14 @@ private:
     }
     Box forgetBox(const Box& cell) const { return Box{cell.x + cell.w - dp(24), cell.y, dp(24), dp(24)}; }
 
-    /** O teclado é desenhado pela app: o do sistema, sem Java, falha em muitos telemóveis. A pesquisa não precisa de acentos. */
-    static constexpr const char* kKeys[4] = {"qwertyuiop", "asdfghjkl", "zxcvbnm\b", "1234567890 \n"};
-    /** Só para nomes: a app é em português. Em Latin-1, um byte por tecla (utf8 converte). */
-    static constexpr const char* kAccents = "\xE1\xE0\xE2\xE3\xE7\xE9\xEA\xED\xF3\xF4\xF5\xFA";
-    template <class Each> void eachKey(const Box& K, bool accents, Each&& each) const {
-        for (int r = accents ? -1 : 0; r < 4; ++r) {
-            const std::string row = r < 0 ? kAccents : kKeys[r];
-            const float unit = K.w / (r < 0 ? static_cast<float>(row.size()) : r == 3 ? 14.f : 10.f), y = K.y + static_cast<float>(r + (accents ? 1 : 0)) * dp(kKeyDp);
-            float x = K.x + (r == 1 ? unit * 0.5f : r == 2 ? unit : 0.f);
-            for (const char c : row) {
-                const float w = c == '\b' ? unit * 2.f : c == ' ' ? unit * 1.5f : c == '\n' ? unit * 2.5f : unit;
-                each(static_cast<int>(static_cast<uint8_t>(c)), Box{x + dp(1.5f), y + dp(1.5f), w - dp(3), dp(kKeyDp - 3)});
-                x += w;
-            }
-        }
-    }
-    static std::string utf8(int c) {
-        if (c < 0x80) return std::string(1, static_cast<char>(c));
-        return {static_cast<char>(0xC0 | c >> 6), static_cast<char>(0x80 | (c & 0x3F))};
-    }
-    Box nameKeys(const Box& M) const { return Box{M.x + dp(8), M.y + M.h - dp(8 + 5 * kKeyDp), M.w - dp(16), dp(5 * kKeyDp)}; }
-    /** O nome da camada: a primeira tecla substitui o que lá estava; a primeira letra sai maiúscula. */
-    void typeName(app::Session& S, int c) {
-        if (c == '\n') { applyName(S); popup_ = Popup::None; return; }
-        if (fresh_) name_.clear();
-        fresh_ = false;
-        if (c == '\b') {
-            while (!name_.empty() && (static_cast<uint8_t>(name_.back()) & 0xC0) == 0x80) name_.pop_back();
-            if (!name_.empty()) name_.pop_back();
-            return;
-        }
-        const auto letters = std::count_if(name_.begin(), name_.end(), [](char k) { return (static_cast<uint8_t>(k) & 0xC0) != 0x80; });
-        if (letters >= 24 || (c == ' ' && name_.empty())) return;
-        if (name_.empty() && ((c >= 'a' && c <= 'z') || c >= 0xE0)) c -= 0x20;
-        name_ += utf8(c);
-    }
-    void type(app::Session& S, int c) {
-        if (popup_ == Popup::Rename) { typeName(S, c); return; }
-        if (c == '\n') { keys_ = false; scrollLibrary(S, false, 0.f); return; }
-        if (c == '\b') { if (!query_.empty()) query_.pop_back(); }
-        else if (query_.size() < 24 && !(c == ' ' && query_.empty())) query_ += static_cast<char>(c);
-        listScroll_ = 0.f;
-    }
+    Box nameField(const Box& M) const { return Box{M.x + dp(8), M.y + dp(8), M.w - dp(8 + 6 + 56 + 8), dp(34)}; }
+    Box nameDone(const Box& M) const { return Box{M.x + M.w - dp(8 + 56), M.y + dp(8), dp(56), dp(34)}; }
 
     template <class Add> void libraryZones(const app::Session& S, const Box& M, Add& add) const {
         const Shelf s = shelf(S, M);
-        for (int i = 0; i < 3; ++i) add(tabBox(s, i), Btn::LibraryTab, -1, i);
+        if (!keys_) for (int i = 0; i < 3; ++i) add(tabBox(s, i), Btn::LibraryTab, -1, i);
         add(s.search, Btn::Search);
-        if (!query_.empty()) add(clearBox(s), Btn::SearchClear);
+        if (!find_.text.empty()) add(clearBox(s), Btn::SearchClear);
         if (s.cats.w > 0) for (int i = 0; i < library::ERASER; ++i) { const Box b = inside(catBox(s, i), s.cats); if (b.h > 0) add(b, Btn::Category, -1, i); }
         const std::vector<Cell> v = listed(S);
         for (size_t i = 0; i < v.size(); ++i) {
@@ -1100,7 +873,6 @@ private:
                 if (x.h > 0) add(x, Btn::ForgetBrush, -1, v[i].index);
             }
         }
-        if (keys_) eachKey(s.keys, false, [&](int c, const Box& b) { add(b, Btn::Key, -1, c); });
     }
     void scrollLibrary(const app::Session& S, bool cats, float dy) {
         const Shelf s = shelf(S, popupBox(arrange(S)));
@@ -1113,7 +885,7 @@ private:
     void openLibrary(const app::Session& S) {
         popup_ = Popup::Library;
         tab_ = LibraryTab::All;
-        query_.clear();
+        find_.clear();
         keys_ = false;
         const bool er = S.tool == app::Tool::Eraser;
         const int now = indexOf(er ? S.eraserBrush : S.brush);
@@ -1184,8 +956,8 @@ private:
         };
         // separadores
         static constexpr const char* kTabs[3] = {"Todos", "Recentes", "Personalizados"};
-        g.rrect(s.tabs, dp(9), theme::kCell);
-        for (int i = 0; i < 3; ++i) {
+        if (!keys_) g.rrect(s.tabs, dp(9), theme::kCell);
+        for (int i = 0; i < 3 && !keys_; ++i) {
             const Box b = tabBox(s, i);
             const bool on = static_cast<int>(tab_) == i;
             if (on) g.rrect(b.inset(dp(2)), dp(7), theme::kAccent);
@@ -1195,11 +967,8 @@ private:
         g.rrect(s.search, dp(9), theme::kDark);
         g.border(s.search, dp(9), dp(1), keys_ ? theme::kAccent : theme::kOutline);
         g.icon(path::kSearch, Box{s.search.x + dp(4), s.search.y, dp(26), s.search.h}, dp(17), theme::kInk);
-        const float tx = s.search.x + dp(34), ty = s.search.y + s.search.h * 0.5f + dp(13) * 0.36f;
-        if (query_.empty() && !keys_) g.text(font_, "Pesquisar pincéis", tx, ty, dp(13), 0xFFA9ADB4u);
-        else g.text(font_, query_, tx, ty, dp(13), theme::kWhite);
-        if (keys_) g.rrect(Box{tx + font_.width(query_, dp(13)) + dp(1), s.search.y + dp(7), dp(1.5f), s.search.h - dp(14)}, 0.f, theme::kAccent);
-        if (!query_.empty()) g.icon(path::kClose, clearBox(s), dp(16), theme::kInk);
+        find_.drawText(g, font_, s.search, s.search.x + dp(34), dp(13), density, "Pesquisar pincéis", keys_);
+        if (!find_.text.empty()) g.icon(path::kClose, clearBox(s), dp(16), theme::kInk);
 
         if (s.cats.w > 0) {
             g.clip(s.cats);
@@ -1252,38 +1021,18 @@ private:
             }
         }
         if (v.empty() || (v.size() == 1 && v[0].kind == Cell::Keep)) {
-            const char* why = !query_.empty() ? "Nenhum pincel encontrado" : tab_ == LibraryTab::Recent ? "Os pincéis que escolher aparecem aqui" : "Guarda o pincel com o seu tamanho e opacidade";
+            const char* why = !find_.text.empty() ? "Nenhum pincel encontrado" : tab_ == LibraryTab::Recent ? "Os pincéis que escolher aparecem aqui" : "Guarda o pincel com o seu tamanho e opacidade";
             const float top = v.empty() ? 0.f : dp(kRowDp);
             middle(why, Box{s.list.x, s.list.y + top, s.list.w, std::min(dp(60), s.list.h - top)}, dp(12), 0xFFA9ADB4u);
         }
         g.unclip();
-        if (keys_) drawKeys(g, s.keys, false);
-    }
-    void drawKeys(Painter& g, const Box& K, bool accents) const {
-        eachKey(K, accents, [&](int c, const Box& b) {
-            const bool done = c == '\n', down = down_.b == Btn::Key && down_.frame == c;
-            g.rrect(b, dp(6), done || down ? theme::kAccent : theme::kCell);
-            const uint32_t ink = done || down ? theme::kDark : theme::kWhite;
-            if (c == '\b') g.icon(path::kBackspace, b, dp(16), ink);
-            else if (c == ' ') g.rrect(Box{b.x + b.w * 0.25f, b.y + b.h * 0.6f, b.w * 0.5f, dp(2)}, dp(1), ink);
-            else {
-                const std::string text = done ? "OK" : utf8(c);
-                g.text(font_, text, b.x + (b.w - font_.width(text, dp(13))) * 0.5f, b.y + b.h * 0.5f + dp(13) * 0.36f, dp(13), ink);
-            }
-        });
     }
     /** Mudar o nome da camada: o nome, por cima do teclado da app. */
     void drawRename(Painter& g, const Box& M) const {
-        const Box f{M.x + dp(8), M.y + dp(8), M.w - dp(16), dp(34)};
-        g.rrect(f, dp(9), theme::kDark);
-        g.border(f, dp(9), dp(1), theme::kAccent);
-        const float ts = dp(14), x = f.x + dp(12), wide = font_.width(name_, ts);
-        if (fresh_ && !name_.empty()) g.rrect(Box{x - dp(3), f.y + dp(7), wide + dp(6), f.h - dp(14)}, dp(4), 0xFF3E63DDu);  // a primeira tecla substitui
-        if (name_.empty()) g.text(font_, "Nome da camada", x, f.y + f.h * 0.5f + ts * 0.36f, ts, 0xFFA9ADB4u);
-        g.text(font_, name_, x, f.y + f.h * 0.5f + ts * 0.36f, ts, theme::kWhite);
-        if (!fresh_) g.rrect(Box{x + wide + dp(1), f.y + dp(8), dp(1.5f), f.h - dp(16)}, 0.f, theme::kAccent);
-        if (!name_.empty()) g.icon(path::kClose, Box{f.x + f.w - dp(34), f.y, dp(34), f.h}, dp(16), theme::kInk);
-        drawKeys(g, nameKeys(M), true);
+        name_.draw(g, font_, nameField(M), density, "Nome da camada");
+        const Box b = nameDone(M);
+        g.rrect(b, dp(9), theme::kAccent);
+        g.text(font_, "OK", b.x + (b.w - font_.width("OK", dp(14))) * 0.5f, b.y + b.h * 0.5f + dp(14) * 0.36f, dp(14), theme::kDark);
     }
 
     // ---------- cor ----------
@@ -1843,8 +1592,8 @@ private:
     std::vector<uint32_t> ring_;
     int ringN_ = 0;
     std::vector<uint8_t> shade_;
-    std::string name_;             // o nome que se está a escrever
-    bool fresh_ = false;           // ainda não se tocou em nenhuma tecla
+    bool leaving_ = false;
+    typing::Field name_;             // o nome que se está a escrever
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;
     bool expanded_ = false;
     Popup popup_ = Popup::None;
@@ -1858,7 +1607,8 @@ private:
     thumbs::Thumbs thumbs_;
     int category_ = library::INK;
     LibraryTab tab_ = LibraryTab::All;
-    std::string query_;
+    typing::Field find_;
+    float keyboard_ = 0.f;
     bool keys_ = false;  // a escrever na pesquisa
     float catScroll_ = 0.f, listScroll_ = 0.f, budget_ = 0.f;
     std::map<std::string, float> sizes_;  // última espessura de cada pincel

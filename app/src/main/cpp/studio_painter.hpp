@@ -1,0 +1,244 @@
+// Pintura da interface sobre um buffer RGBA: retângulos de cantos redondos, ícones, letras, imagens. Partilhada pelo ecrã de desenho
+// (studio_ui.hpp) e pelo ecrã dos projetos (studio_home.hpp).
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "studio_font.hpp"
+#include "studio_icon.hpp"
+#include "studio_raster.hpp"
+#include "studio_stroke.hpp"
+#include "studio_tone.hpp"
+
+namespace studio::ui {
+
+struct Box {
+    float x = 0, y = 0, w = 0, h = 0;
+    bool has(float px, float py) const { return px >= x && py >= y && px < x + w && py < y + h; }
+    Box inset(float d) const { return Box{x + d, y + d, w - 2 * d, h - 2 * d}; }
+};
+
+/** Cores (0xAARRGGBB) do tema cinzento. */
+namespace theme {
+constexpr uint32_t kBar = 0xFF3C4149u, kCell = 0xFF4F545Bu, kOutline = 0xFF666A71u, kActive = 0xFF585D64u, kAccent = 0xFFC8CCD4u,
+                   kInk = 0xFFF1F2F5u, kWhite = 0xFFFFFFFFu, kDim = 0x80A9ADB4u, kBlue = 0xFF6E96FFu, kDark = 0xFF1B1E24u;
+}
+
+/** Ícones Material (Apache 2.0), numa grelha 24 x 24, preenchidos com a regra não-zero. */
+namespace path {
+constexpr const char* kBrush = "M7 14c-1.66 0-3 1.34-3 3 0 1.31-1.16 2-2 2 .92 1.22 2.49 2 4 2 2.21 0 4-1.79 4-4 0-1.66-1.34-3-3-3zm13.71-9.37l-1.34-1.34c-.39-.39-1.02-.39-1.41 0L9 12.25 11.75 15l8.96-8.96c.39-.39.39-1.02 0-1.41z";
+constexpr const char* kUndo = "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z";
+constexpr const char* kRedo = "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z";
+constexpr const char* kSearch = "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z";
+constexpr const char* kClose = "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z";
+constexpr const char* kBackspace = "M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-3 12.59L17.59 17 14 13.41 10.41 17 9 15.59 12.59 12 9 8.41 10.41 7 14 10.59 17.59 7 19 8.41 15.41 12 19 15.59z";
+constexpr const char* kPlay = "M8 5v14l11-7z";
+constexpr const char* kPause = "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
+constexpr const char* kAdd = "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+constexpr const char* kVideocam = "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z";
+constexpr const char* kFit = "M17 4h3c1.1 0 2 .9 2 2v2h-2V6h-3V4zM4 8V6h3V4H4c-1.1 0-2 .9-2 2v2h2zm16 8v2h-3v2h3c1.1 0 2-.9 2-2v-2h-2zM7 18H4v-2H2v2c0 1.1.9 2 2 2h3v-2zM18 8H6v8h12V8z";
+constexpr const char* kMovie = "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z";
+constexpr const char* kImage = "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z";
+constexpr const char* kMore = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
+}  // namespace path
+
+/** Formas já rasterizadas, pelo conteúdo dos polígonos: a interface quase não muda entre imagens, por isso só se mistura. */
+struct MaskCache {
+    std::unordered_map<uint64_t, raster::Mask> map;
+    size_t bytes = 0;
+    const raster::Mask& get(const std::vector<float>& p, int w, int h) {
+        uint64_t k = 1469598103934665603ull ^ (static_cast<uint64_t>(w) << 32) ^ static_cast<uint64_t>(h);
+        for (const float v : p) {
+            uint32_t u;
+            std::memcpy(&u, &v, sizeof u);
+            k = (k ^ u) * 1099511628211ull;
+        }
+        const auto it = map.find(k);
+        if (it != map.end()) return it->second;
+        if (bytes > (size_t{8} << 20) || map.size() > 1024) { map.clear(); bytes = 0; }
+        raster::Mask m = raster::fillNonZero(p, w, h);
+        bytes += m.cov.size();
+        return map.emplace(k, std::move(m)).first->second;
+    }
+};
+
+/** Pintura sobre o buffer RGBA da janela, com recorte. */
+class Painter {
+public:
+    Painter(uint8_t* p, int stride, int w, int h, MaskCache* cache) : p_(p), stride_(stride), w_(w), h_(h), cache_(cache) { unclip(); }
+    void clip(const Box& b) {
+        cx0_ = std::max(0, static_cast<int>(std::floor(b.x))); cy0_ = std::max(0, static_cast<int>(std::floor(b.y)));
+        cx1_ = std::min(w_, static_cast<int>(std::ceil(b.x + b.w))); cy1_ = std::min(h_, static_cast<int>(std::ceil(b.y + b.h)));
+    }
+    void unclip() { cx0_ = cy0_ = 0; cx1_ = w_; cy1_ = h_; }
+
+    /** [argb2]: se diferente, a cor passa em degradê vertical de [argb] (em cima) para [argb2] (em baixo). */
+    void mask(const raster::Mask& m, uint32_t argb, uint32_t argb2 = 0) {
+        const int y0 = std::max(m.y0, cy0_), y1 = std::min(m.y0 + m.h, cy1_);
+        const int x0 = std::max(m.x0, cx0_), x1 = std::min(m.x0 + m.w, cx1_);
+        for (int y = y0; y < y1; ++y) {
+            const uint32_t c = argb2 ? mix(argb, argb2, m.h > 1 ? static_cast<float>(y - m.y0) / (m.h - 1) : 0.f) : argb;
+            const uint8_t* cov = m.cov.data() + static_cast<size_t>(y - m.y0) * m.w + (x0 - m.x0);
+            uint8_t* d = p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x0) * 4;
+            const bool solid = (c >> 24) == 255;
+            const uint8_t rgba[4] = {static_cast<uint8_t>(c >> 16), static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c), 255};
+            for (int x = x0; x < x1; ++x, ++cov, d += 4) {
+                if (*cov == 255 && solid) std::memcpy(d, rgba, 4);
+                else if (*cov) blend(d, c, *cov);
+            }
+        }
+    }
+    /** Uma amostra com tom: cada píxel tem a sua cor de [colors]. */
+    void mask(const raster::Mask& m, const tone::Palette& colors) {
+        const int y0 = std::max(m.y0, cy0_), y1 = std::min(m.y0 + m.h, cy1_), x0 = std::max(m.x0, cx0_), x1 = std::min(m.x0 + m.w, cx1_);
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x) {
+                const size_t i = static_cast<size_t>(y - m.y0) * m.w + (x - m.x0);
+                if (!m.cov[i]) continue;
+                const uint8_t* c = colors.rgb[m.tone[i]];
+                blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, 0xFF000000u | static_cast<uint32_t>(c[0] << 16 | c[1] << 8 | c[2]), m.cov[i]);
+            }
+    }
+    void polys(const std::vector<float>& p, uint32_t argb, uint32_t argb2 = 0) { mask(cache_->get(p, w_, h_), argb, argb2); }
+
+    /** Retângulo de cantos redondos como polígono; [reverse] inverte o sentido (para fazer um buraco). */
+    static void rrectPoly(std::vector<float>& out, const Box& b, float r, bool reverse = false) {
+        r = std::max(0.f, std::min(r, std::min(b.w, b.h) * 0.5f));
+        const int seg = std::max(4, static_cast<int>(std::ceil(std::sqrt(r) * 2.5f)));
+        std::vector<float> pts;
+        const float cx[4] = {b.x + b.w - r, b.x + b.w - r, b.x + r, b.x + r}, cy[4] = {b.y + r, b.y + b.h - r, b.y + b.h - r, b.y + r};
+        for (int k = 0; k < 4; ++k)
+            for (int i = 0; i <= seg; ++i) {
+                const float a = (k * 90 + 90.f * i / seg - 90.f) * 3.14159265f / 180.f;
+                pts.push_back(cx[k] + r * std::cos(a));
+                pts.push_back(cy[k] + r * std::sin(a));
+            }
+        const size_t n = pts.size() / 2;
+        out.push_back(static_cast<float>(n));
+        for (size_t i = 0; i < n; ++i) {
+            const size_t j = reverse ? n - 1 - i : i;
+            out.push_back(pts[2 * j]);
+            out.push_back(pts[2 * j + 1]);
+        }
+    }
+    void rrect(const Box& b, float r, uint32_t argb) {
+        std::vector<float> p;
+        rrectPoly(p, b, r);
+        polys(p, argb);
+    }
+    void border(const Box& b, float r, float width, uint32_t argb, uint32_t argb2 = 0) {
+        std::vector<float> p;
+        rrectPoly(p, b, r);
+        rrectPoly(p, b.inset(width), r - width, true);
+        polys(p, argb, argb2);
+    }
+    void circle(float x, float y, float r, uint32_t argb) { rrect(Box{x - r, y - r, 2 * r, 2 * r}, r, argb); }
+
+    /** Ícone de grelha 24 x 24 centrado em [b]. */
+    void icon(const char* d, const Box& b, float size, uint32_t argb) {
+        const float k = size / 24.f, ox = b.x + (b.w - size) * 0.5f, oy = b.y + (b.h - size) * 0.5f;
+        std::vector<float> p;
+        for (const icon::Polyline& l : icon::parse(d, 0.02f)) {
+            if (l.xy.size() < 6) continue;
+            p.push_back(static_cast<float>(l.xy.size() / 2));
+            for (size_t i = 0; i + 1 < l.xy.size(); i += 2) { p.push_back(ox + l.xy[i] * k); p.push_back(oy + l.xy[i + 1] * k); }
+        }
+        polys(p, argb);
+    }
+    /** Linha com pontas redondas. */
+    void line(float ax, float ay, float bx, float by, float width, uint32_t argb) {
+        std::vector<float> p;
+        stroke::detail::lineStroke(p, {{ax, ay}, {bx, by}}, width);
+        polys(p, argb);
+    }
+    /** Texto com o peso médio (o contorno repetido um nada ao lado). */
+    void text(const font::Font& f, const std::string& s, float x, float baseline, float size, uint32_t argb) {
+        std::vector<float> p;
+        f.outline(s, x, baseline, size, &p);
+        f.outline(s, x + size * 0.022f, baseline, size, &p);
+        polys(p, argb);
+    }
+    /**
+     * Miniatura numa célula de qualquer largura: a imagem vê-se inteira, com as proporções certas, centrada sobre branco. Se a
+     * célula é mais estreita do que a imagem, reduz-se por média das áreas (nunca se estica nem se corta).
+     */
+    void thumbnail(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
+        const int dw = std::max(1, std::min(iw, static_cast<int>(std::lround(b.w))));
+        const int dh = std::max(1, static_cast<int>(std::lround(static_cast<float>(ih) * dw / iw)));
+        const int cw = std::max(1, static_cast<int>(std::lround(b.w))), ch = std::max(1, static_cast<int>(std::lround(b.h)));
+        std::vector<uint8_t> cell(static_cast<size_t>(cw) * ch * 4, 255);
+        const int ox = (cw - dw) / 2, oy = (ch - dh) / 2;
+        const float kx = static_cast<float>(iw) / dw, ky = static_cast<float>(ih) / dh;
+        for (int y = 0; y < dh; ++y) {
+            if (y + oy < 0 || y + oy >= ch) continue;
+            const float v0 = y * ky, v1 = std::min<float>(static_cast<float>(ih), v0 + ky);
+            for (int x = 0; x < dw; ++x) {
+                const float u0 = x * kx, u1 = std::min<float>(static_cast<float>(iw), u0 + kx);
+                float sum[3] = {0, 0, 0}, area = 0;
+                for (int sy = static_cast<int>(v0); sy < ih && sy < v1; ++sy)
+                    for (int sx = static_cast<int>(u0); sx < iw && sx < u1; ++sx) {
+                        const float a = (std::min(u1, sx + 1.f) - std::max(u0, static_cast<float>(sx))) * (std::min(v1, sy + 1.f) - std::max(v0, static_cast<float>(sy)));
+                        const uint8_t* q = &rgba[(static_cast<size_t>(sy) * iw + sx) * 4];
+                        for (int k = 0; k < 3; ++k) sum[k] += q[k] * a;
+                        area += a;
+                    }
+                if (area <= 0) continue;
+                uint8_t* d = &cell[(static_cast<size_t>(y + oy) * cw + x + ox) * 4];
+                for (int k = 0; k < 3; ++k) d[k] = static_cast<uint8_t>(std::min(255.f, sum[k] / area + 0.5f));
+            }
+        }
+        image(cell, cw, ch, b, r);
+    }
+    /** Píxeis 0xAARRGGBB (não premultiplicados), um para um, com o canto em (x, y). */
+    void pixels(const std::vector<uint32_t>& argb, int w, int h, int x, int y) {
+        for (int j = std::max(0, cy0_ - y); j < std::min(h, cy1_ - y); ++j)
+            for (int i = std::max(0, cx0_ - x); i < std::min(w, cx1_ - x); ++i)
+                blend(p_ + static_cast<size_t>(y + j) * stride_ + static_cast<size_t>(x + i) * 4, argb[static_cast<size_t>(j) * w + i], 255);
+    }
+    /** Imagem RGBA opaca com cantos redondos. */
+    void image(const std::vector<uint8_t>& rgba, int iw, int ih, const Box& b, float r) {
+        std::vector<float> p;
+        rrectPoly(p, b, r);
+        const raster::Mask& m = cache_->get(p, w_, h_);
+        const int bx = static_cast<int>(std::lround(b.x)), by = static_cast<int>(std::lround(b.y));
+        for (int y = std::max(m.y0, cy0_); y < std::min(m.y0 + m.h, cy1_); ++y)
+            for (int x = std::max(m.x0, cx0_); x < std::min(m.x0 + m.w, cx1_); ++x) {
+                const int sx = std::max(0, std::min(iw - 1, x - bx)), sy = std::max(0, std::min(ih - 1, y - by));
+                const uint8_t* q = &rgba[(static_cast<size_t>(sy) * iw + sx) * 4];
+                const uint32_t c = 0xFF000000u | (uint32_t{q[0]} << 16) | (uint32_t{q[1]} << 8) | q[2];
+                const int cov = m.cov[static_cast<size_t>(y - m.y0) * m.w + (x - m.x0)];
+                if (cov) blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, c, cov);
+            }
+    }
+
+private:
+    static uint32_t mix(uint32_t a, uint32_t b, float t) {
+        uint32_t o = 0;
+        for (int s = 0; s < 32; s += 8) {
+            const float u = static_cast<float>((a >> s) & 255), v = static_cast<float>((b >> s) & 255);
+            o |= static_cast<uint32_t>(std::lround(u + (v - u) * t)) << s;
+        }
+        return o;
+    }
+    static void blend(uint8_t* px, uint32_t argb, int cov) {
+        const int a = static_cast<int>(((argb >> 24) & 255) * static_cast<uint32_t>(cov) / 255);
+        if (a <= 0) return;
+        const int r = (argb >> 16) & 255, g = (argb >> 8) & 255, b = argb & 255;
+        px[0] = static_cast<uint8_t>((r * a + px[0] * (255 - a) + 127) / 255);
+        px[1] = static_cast<uint8_t>((g * a + px[1] * (255 - a) + 127) / 255);
+        px[2] = static_cast<uint8_t>((b * a + px[2] * (255 - a) + 127) / 255);
+        // o alfa também se mistura: sobre fundo opaco fica 255; sobre uma camada vazia (GPU) sai a interface premultiplicada
+        px[3] = static_cast<uint8_t>(a + (px[3] * (255 - a) + 127) / 255);
+    }
+    uint8_t* p_;
+    int stride_, w_, h_;
+    MaskCache* cache_;
+    int cx0_ = 0, cy0_ = 0, cx1_ = 0, cy1_ = 0;
+};
+
+}  // namespace studio::ui

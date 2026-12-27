@@ -354,7 +354,7 @@ public:
     /** Recodifica tudo na próxima gravação (depois de um import, por exemplo). */
     void markAll() { all_ = true; }
 
-    SaveResult save(pfile::Journal& j, const Doc& d) {
+    SaveResult save(pfile::Journal& j, const Doc& d, bool sync = true) {
         SaveResult r;
         if (!j.writable()) { r.err = "ficheiro não gravável"; return r; }
         std::map<pfile::Key, uint32_t> staged;
@@ -382,7 +382,7 @@ public:
         for (uint64_t id : j.keys(pfile::LayerRec)) if (!layerIds.count(id)) gone.push_back(pfile::Key{pfile::LayerRec, id});
         for (uint64_t id : j.keys(pfile::DrawingRec)) if (!drawingIds.count(id)) gone.push_back(pfile::Key{pfile::DrawingRec, id});
         for (const pfile::Key& k : gone) { j.remove(k.first, k.second); ++r.records; }
-        if (!j.commit(&r.err)) return r;
+        if (!j.commit(&r.err, sync)) return r;
         for (const auto& kv : staged) known_[kv.first] = kv.second;
         for (const pfile::Key& k : gone) known_.erase(k);
         dirty_.clear();

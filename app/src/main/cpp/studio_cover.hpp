@@ -1,0 +1,191 @@
+// A capa de um projeto: o frame onde se ficou, em pequeno, para a lista de projetos. Lê-se o documento no fio principal e pinta-se
+// num fio à parte; até estar pronta fica a capa anterior.
+// Ficheiro: "ANCV", largura u16, altura u16, e depois os píxeis RGB.
+#pragma once
+#include <algorithm>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "studio_app.hpp"
+#include "studio_dpaint.hpp"
+#include "studio_pool.hpp"
+
+namespace studio::cover {
+
+constexpr int kSide = 480;  // o lado maior
+
+struct Picture {
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba;  // opaca
+};
+
+inline bool save(const std::string& path, const Picture& p) {
+    if (p.w < 1 || p.h < 1 || p.w > 0xFFFF || p.h > 0xFFFF) return false;
+    std::vector<uint8_t> b(8 + static_cast<size_t>(p.w) * p.h * 3);
+    std::memcpy(b.data(), "ANCV", 4);
+    b[4] = static_cast<uint8_t>(p.w); b[5] = static_cast<uint8_t>(p.w >> 8);
+    b[6] = static_cast<uint8_t>(p.h); b[7] = static_cast<uint8_t>(p.h >> 8);
+    for (size_t i = 0; i < static_cast<size_t>(p.w) * p.h; ++i) std::memcpy(&b[8 + 3 * i], &p.rgba[4 * i], 3);
+    const std::string tmp = path + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    const bool wrote = std::fwrite(b.data(), 1, b.size(), f) == b.size();
+    if (std::fclose(f) == 0 && wrote && std::rename(tmp.c_str(), path.c_str()) == 0) return true;
+    std::remove(tmp.c_str());
+    return false;
+}
+
+inline bool load(const std::string& path, Picture* p) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    uint8_t h[8];
+    bool ok = std::fread(h, 1, 8, f) == 8 && std::memcmp(h, "ANCV", 4) == 0;
+    if (ok) {
+        p->w = h[4] | h[5] << 8;
+        p->h = h[6] | h[7] << 8;
+        ok = p->w > 0 && p->h > 0 && p->w <= 2048 && p->h <= 2048;
+    }
+    if (ok) {
+        const size_t n = static_cast<size_t>(p->w) * p->h;
+        std::vector<uint8_t> rgb(n * 3);
+        ok = std::fread(rgb.data(), 1, rgb.size(), f) == rgb.size();
+        p->rgba.assign(n * 4, 255);
+        if (ok) for (size_t i = 0; i < n; ++i) std::memcpy(&p->rgba[4 * i], &rgb[3 * i], 3);
+    }
+    std::fclose(f);
+    return ok;
+}
+
+/** O que é preciso para a pintar, já sem depender do projeto. */
+struct Scene {
+    int w = 0, h = 0;
+    Xform view;
+    struct Sheet { std::vector<dpaint::Item> items; int opacity = 100; };
+    std::vector<Sheet> sheets;  // de baixo para cima
+};
+
+/** O frame atual ou, se estiver em branco, o primeiro que não esteja. */
+inline Scene sceneOf(app::Session& S) {
+    Scene c;
+    if (!S.isOpen()) return c;
+    const float k = static_cast<float>(kSide) / static_cast<float>(std::max(S.sheetW(), S.sheetH()));
+    c.w = std::max(1, static_cast<int>(std::lround(S.sheetW() * k)));
+    c.h = std::max(1, static_cast<int>(std::lround(S.sheetH() * k)));
+    c.view.scale = k;
+    pdoc::Doc& doc = S.project()->doc;
+    auto shown = [&](int64_t frame, const pdoc::Layer& l) -> int64_t {
+        const int64_t id = l.visible && l.opacity > 0 ? l.drawingAt(frame) : -1;
+        const auto d = doc.drawings.find(id);
+        return id >= 0 && d != doc.drawings.end() && !d->second.strokes.empty() ? id : -1;
+    };
+    auto drawn = [&](int64_t frame) { return std::any_of(doc.layers.begin(), doc.layers.end(), [&](const pdoc::Layer& l) { return l.kind == 0 && shown(frame, l) >= 0; }); };
+    int64_t frame = S.frame();
+    if (!drawn(frame)) for (int64_t f = 0; f < doc.length(); ++f) if (drawn(f)) { frame = f; break; }
+    for (const pdoc::Layer& l : doc.layers) {
+        const int64_t id = shown(frame, l);
+        if (id < 0) continue;
+        Scene::Sheet s;
+        s.opacity = std::min(100, static_cast<int>(l.opacity));
+        dpaint::loadDrawing(*S.project(), id, &s.items);
+        c.sheets.push_back(std::move(s));
+    }
+    return c;
+}
+
+inline Picture paint(const Scene& c) {
+    Picture p;
+    p.w = c.w; p.h = c.h;
+    p.rgba.assign(static_cast<size_t>(c.w) * c.h * 4, 255);
+    for (const Scene::Sheet& s : c.sheets) {
+        canvas::Layer L(c.w, c.h);
+        dpaint::paintLoaded(L, s.items, &c.view);
+        for (int y = 0; y < c.h; ++y)
+            for (int x = 0; x < c.w; ++x) {
+                const canvas::Tile* t = L.tile(x / canvas::kTile, y / canvas::kTile);
+                if (!t) continue;
+                const uint8_t* q = t->data() + ((y % canvas::kTile) * canvas::kTile + x % canvas::kTile) * 4;
+                if (!q[3]) continue;
+                uint8_t* d = &p.rgba[(static_cast<size_t>(y) * c.w + x) * 4];
+                const int a = q[3] * s.opacity / 100;
+                for (int k = 0; k < 3; ++k) d[k] = static_cast<uint8_t>(std::min(255, q[k] * s.opacity / 100 + (d[k] * (255 - a) + 127) / 255));
+            }
+    }
+    return p;
+}
+
+/** O fio que as pinta. */
+class Studio {
+public:
+    Studio() = default;
+    Studio(const Studio&) = delete;
+    Studio& operator=(const Studio&) = delete;
+    ~Studio() {
+        {
+            std::lock_guard<std::mutex> g(m_);
+            quit_ = true;
+        }
+        wake_.notify_all();
+        if (worker_.joinable()) worker_.join();
+    }
+    /** Pinta a capa de [S] e guarda-a em [path]. */
+    void shoot(app::Session& S, const std::string& path) {
+        auto scene = std::make_unique<Scene>(sceneOf(S));
+        if (scene->w < 1) return;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            jobs_[path] = std::move(scene);
+            if (!worker_.joinable()) worker_ = std::thread([this]() { loop(); });
+        }
+        wake_.notify_one();
+    }
+    /** Ficou pronta alguma desde a última pergunta? */
+    bool finished() {
+        std::lock_guard<std::mutex> g(m_);
+        const bool d = done_;
+        done_ = false;
+        return d;
+    }
+    bool working() const {
+        std::lock_guard<std::mutex> g(m_);
+        return busy_ || !jobs_.empty();
+    }
+    void wait() {
+        std::unique_lock<std::mutex> g(m_);
+        idle_.wait(g, [this]() { return jobs_.empty() && !busy_; });
+    }
+
+private:
+    void loop() {
+        pool::solo();
+        std::unique_lock<std::mutex> g(m_);
+        for (;;) {
+            wake_.wait(g, [this]() { return quit_ || !jobs_.empty(); });
+            if (jobs_.empty()) return;
+            const std::string path = jobs_.begin()->first;
+            const std::unique_ptr<Scene> scene = std::move(jobs_.begin()->second);
+            jobs_.erase(jobs_.begin());
+            busy_ = true;
+            g.unlock();
+            save(path, paint(*scene));
+            g.lock();
+            busy_ = false;
+            done_ = true;
+            if (jobs_.empty()) idle_.notify_all();
+        }
+    }
+    mutable std::mutex m_;
+    std::condition_variable wake_, idle_;
+    std::map<std::string, std::unique_ptr<Scene>> jobs_;
+    bool busy_ = false, done_ = false, quit_ = false;
+    std::thread worker_;
+};
+
+}  // namespace studio::cover
