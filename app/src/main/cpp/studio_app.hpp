@@ -357,6 +357,19 @@ public:
     uint64_t liveSerial() const { return liveSerial_; }
 
     bool strokeActive() const { return strokeActive_; }
+    /** Há dois dedos a mexer na vista. */
+    bool navigating() const { return navigating_; }
+
+    /** Zoom e rotação com dois dedos que não vieram por [pointer] (um deles começou num botão da interface). */
+    void beginNavigation(int idA, float ax, float ay, int idB, float bx, float by, int64_t tMs) {
+        if (!P_) return;
+        onCancel();
+        ptrs_[idA] = Ptr{ax, ay, 0.f, tMs};
+        ptrs_[idB] = Ptr{bx, by, 0.f, tMs};
+        navigating_ = true;
+        ignoreSingle_ = true;
+        initNav();
+    }
     bool dirty() const { return dirty_; }
 
 private:
@@ -510,7 +523,8 @@ private:
                 follow(x, y, p, t);
                 // a corda junta-se ao dedo por uma curva
                 const std::vector<float> tail = ink::rope::finish(rope_, x, y, ropePx());
-                for (size_t i = 0; i + 1 < tail.size(); i += 2) addScreenPoint(tail[i], tail[i + 1], p, t);
+                if (cur_.brush == brushspec::kPen) addPenTail(tail, p, t);
+                else for (size_t i = 0; i + 1 < tail.size(); i += 2) addScreenPoint(tail[i], tail[i + 1], p, t);
             }
             endTool(x, y);
         }
@@ -540,7 +554,7 @@ private:
         if (tool == Tool::Pen || tool == Tool::Eraser) {
             cur_ = pdoc::Stroke{};
             cur_.color = color; cur_.width = tool == Tool::Eraser ? eraserWidth : width; cur_.taper = taper; cur_.hardness = hardness;
-            cur_.brush = brush; cur_.erase = tool == Tool::Eraser;
+            cur_.brush = brush.empty() && tool == Tool::Pen ? std::string(brushspec::kPen) : brush; cur_.erase = tool == Tool::Eraser;
             t0_ = t;
             base_ = P_->doc.drawings[drawing_].strokes.size();
             livePatched_ = false;
@@ -558,6 +572,27 @@ private:
     void follow(float x, float y, float p, int64_t t) {
         ink::rope::next(rope_, x, y, ropePx());
         addScreenPoint(rope_[0], rope_[1], p, t);
+    }
+
+    /**
+     * O fim da corda, com os tempos da velocidade que o dedo levava ao levantar. Todos no mesmo instante, a caneta natural lia-o
+     * como um golpe rápido e afiava a ponta mesmo num traço acabado devagar.
+     */
+    void addPenTail(const std::vector<float>& tail, float p, int64_t t) {
+        constexpr float kWindowMs = 80.f;
+        const float now = static_cast<float>(t - t0_);
+        float walked = 0.f;  // o que a ponta andou nos últimos kWindowMs, em unidades da folha
+        for (size_t n = raw_.size(); n >= 8 && now - raw_[n - 5] < kWindowMs; n -= 4)
+            walked += std::hypot(raw_[n - 4] - raw_[n - 8], raw_[n - 3] - raw_[n - 7]);
+        const float speed = std::max(0.05f, walked / kWindowMs);  // unidades da folha por ms
+        float at = now;
+        for (size_t i = 0; i + 1 < tail.size(); i += 2) {
+            float cx, cy;
+            screenToSheet(tail[i], tail[i + 1], &cx, &cy);
+            const size_t n = raw_.size();
+            if (n >= 4) at = std::max(at, raw_[n - 1]) + std::max(1.f, std::hypot(cx - raw_[n - 4], cy - raw_[n - 3]) / speed);
+            addScreenPoint(tail[i], tail[i + 1], p, t0_ + static_cast<int64_t>(at));
+        }
     }
 
     void addScreenPoint(float x, float y, float p, int64_t t) {
@@ -657,6 +692,18 @@ private:
         navD0_ = std::hypot(b.x - a.x, b.y - a.y);
         navA0_ = std::atan2(b.y - a.y, b.x - a.x);
         screenToSheet(nav0_, navC0x_, navC0y_, &navSx_, &navSy_);
+        navRaw0_ = unsnapAngle(nav0_.angle);
+    }
+
+    // Encaixe na vertical sem saltos: até kSnap a folha fica direita e daí até 2·kSnap o ângulo recupera o atraso.
+    static constexpr float kSnap = 0.035f;
+    static float snapAngle(float a) {
+        const float m = std::fabs(a);
+        return m < 2.f * kSnap ? std::copysign(std::max(0.f, m - kSnap) * 2.f, a) : a;
+    }
+    static float unsnapAngle(float a) {
+        const float m = std::fabs(a);
+        return m > 0.f && m < 2.f * kSnap ? std::copysign(m * 0.5f + kSnap, a) : a;
     }
 
     void navUpdate() {
@@ -671,8 +718,7 @@ private:
             float da = std::atan2(b.y - a.y, b.x - a.x) - navA0_;
             while (da > 3.14159265f) da -= 6.2831853f;
             while (da < -3.14159265f) da += 6.2831853f;
-            v.angle = nav0_.angle + da;
-            if (std::fabs(v.angle) < 0.05f) v.angle = 0.f;  // encaixa na vertical
+            v.angle = snapAngle(navRaw0_ + da);
         }
         const float c = std::cos(v.angle), s = std::sin(v.angle);
         v.ox = cxs - v.scale * (c * navSx_ - s * navSy_);
@@ -753,6 +799,7 @@ private:
 
     gesture::Recognizer rec_;
     std::map<int, Ptr> ptrs_;
+    float navRaw0_ = 0.f;
     bool navigating_ = false, ignoreSingle_ = false;
     ViewState nav0_;
     float navC0x_ = 0, navC0y_ = 0, navD0_ = 1, navA0_ = 0, navSx_ = 0, navSy_ = 0;

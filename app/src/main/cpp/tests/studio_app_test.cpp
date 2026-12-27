@@ -112,6 +112,21 @@ int main() {
     s.pointer(app::Up, 2, 280, 290, 0.f, t + 500); s.pointer(app::Up, 1, 200, 200, 0.f, t + 510);
     CHECK(std::fabs(s.view().angle - a0) > 0.3f);
     s.fitView();
+    {  // o encaixe na vertical não dá saltos: rodar devagar muda o ângulo aos poucos, e perto de zero fica direito
+        t += 2000;
+        s.pointer(app::Down, 1, 200, 200, 0.5f, t); s.pointer(app::Down, 2, 400, 200, 0.5f, t + 300);
+        float last = 0.f, jump = 0.f;
+        for (int i = 1; i <= 60; ++i) {
+            const float a = 0.003f * i;
+            s.pointer(app::Move, 2, 200 + 200 * std::cos(a), 200 + 200 * std::sin(a), 0.5f, t + 300 + 10 * i);
+            if (i == 5) CHECK(s.view().angle == 0.f);
+            jump = std::max(jump, std::fabs(s.view().angle - last));
+            last = s.view().angle;
+        }
+        CHECK(jump < 0.0065f && std::fabs(last - 0.18f) < 0.002f);
+        s.pointer(app::Up, 2, 400, 236, 0.f, t + 1000); s.pointer(app::Up, 1, 200, 200, 0.f, t + 1010);
+        s.fitView();
+    }
     CHECK(s.view().angle == 0.f);
     s.render();
 
@@ -241,6 +256,33 @@ int main() {
         std::remove(p.c_str());
     }
     std::remove(path.c_str());
+    {  // a caneta natural marca os traços novos; a borracha não; um traço acabado devagar guarda o fim como lento
+        const std::string p = tmp("pen");
+        app::Session k;
+        CHECK(k.create(p, 400, 300, 12));
+        k.setViewport(500, 400);
+        k.tool = app::Tool::Pen;
+        k.brush = "";
+        auto last = [&] {
+            auto* P = k.project();
+            const int64_t d = P->doc.layers[static_cast<size_t>(k.layer())].frames[static_cast<size_t>(k.frame())];
+            return P->doc.drawings[d].strokes.back();
+        };
+        int64_t t = 1000;
+        k.pointer(app::Down, 1, 100, 200, 0.7f, t);
+        for (int i = 1; i <= 60; ++i) k.pointer(app::Move, 1, 100 + 3.f * i, 200, 0.7f, t += 30);  // 0,1 px/ms
+        k.pointer(app::Up, 1, 280, 200, 0.7f, t += 30);
+        const pdoc::Stroke s1 = last();
+        CHECK(s1.brush == brushspec::kPen && s1.pts.size() > 10);
+        // os últimos pontos (o fim da corda) não aparecem todos no mesmo instante
+        CHECK(s1.pts.back().t - s1.pts[s1.pts.size() - 4].t > 40.f);
+        k.tool = app::Tool::Eraser;
+        t += 1000;
+        draw(k, 100, 200, 280, 200, t);
+        CHECK(last().brush.empty() && last().erase);
+        k.close();
+        ::unlink(p.c_str());
+    }
     if (fails) { std::printf("%d falhas\n", fails); return 1; }
     std::printf("studio_app_test OK\n");
     return 0;

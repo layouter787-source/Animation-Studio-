@@ -21,6 +21,7 @@
 #include "studio_app.hpp"
 #include "studio_egl.hpp"
 #include "studio_gpu.hpp"
+#include "studio_meter.hpp"
 #include "studio_ui.hpp"
 
 #ifndef STUDIO_BUILD
@@ -32,6 +33,12 @@ namespace {
 using namespace studio;
 
 constexpr int kSheetW = 1920, kSheetH = 1080, kFps = 12;
+
+double preciseMs() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return static_cast<double>(t.tv_sec) * 1000.0 + static_cast<double>(t.tv_nsec) / 1e6;
+}
 
 int64_t nowMs() {
     timespec t{};
@@ -54,6 +61,8 @@ struct State {
     uint64_t uiRevision = 0;
     bool uiStale = true;
     int gpuFrames = 0;
+    meter::Zoom meter;  // números do último zoom (provisório)
+    int meterFrames = 0;
 };
 
 // De que lado o utilizador deixou a barra e o painel.
@@ -162,6 +171,7 @@ void presentGpu(android_app* a, State& s, int w, int h) {
     const canvas::Rect changed = s.session.render();
     const bool state = s.session.frame() != s.shownFrame || s.session.playing() != s.shownPlaying;
     if (!s.redraw && !state && changed.empty()) return;
+    const double started = preciseMs();
     const size_t bytes = static_cast<size_t>(w) * h * 4;
     const bool edited = !s.session.strokeActive() && s.session.revision() != s.uiRevision;
     if (s.redraw || state || edited || s.uiStale || s.overlay.size() != bytes) {
@@ -172,6 +182,14 @@ void presentGpu(android_app* a, State& s, int w, int h) {
         s.uiStale = false;
     }
     s.gpu->draw(s.session, 0, true);
+    // para o medidor: de vez em quando, durante o zoom, espera-se pela GPU para saber quanto ela demora
+    const bool zooming = s.session.navigating();
+    const double drawn = preciseMs();
+    double gpuMs = -1;
+    if (zooming && ++s.meterFrames % 8 == 0) {
+        glFinish();
+        gpuMs = preciseMs() - drawn;
+    }
     if (gpu::Renderer::failed() || !s.egl.swap()) {
         __android_log_print(ANDROID_LOG_ERROR, "studio", "a GPU falhou: passa-se para a CPU");
         if (s.gpuFrames < 3) writeGpuFlag(a, "falhou");  // nem chegou a funcionar: nesta versão não se volta a tentar
@@ -179,6 +197,7 @@ void presentGpu(android_app* a, State& s, int w, int h) {
         s.ui.announce("A GPU falhou: a usar a CPU", nowMs(), 6000);
         return;
     }
+    if (zooming) s.meter.frame(started, preciseMs(), drawn - started, gpuMs);
     if (++s.gpuFrames == 3) writeGpuFlag(a, "ok");
     s.redraw = false;
     s.shownFrame = s.session.frame();
@@ -201,9 +220,11 @@ void present(android_app* a, State& s) {
         presentGpu(a, s, w, h);
         return;
     }
+    const double started = preciseMs();
     const canvas::Rect changed = s.session.render();
     const bool state = s.session.frame() != s.shownFrame || s.session.playing() != s.shownPlaying;
     if (!s.redraw && !state && changed.empty()) return;
+    const double drawn = preciseMs();
     ANativeWindow_Buffer buf{};
     if (ANativeWindow_lock(a->window, &buf, nullptr) != 0) return;
     if (buf.width == w && buf.height == h) {
@@ -217,6 +238,24 @@ void present(android_app* a, State& s) {
         s.shownPlaying = s.session.playing();
     }
     ANativeWindow_unlockAndPost(a->window);
+    if (s.session.navigating()) s.meter.frame(started, preciseMs(), drawn - started, -1);
+}
+
+/** Ao levantar os dedos de um zoom, mostra os números dele. */
+void reportZoom(State& s) {
+    if (s.session.navigating() || !s.meter.active()) return;
+    std::string what = "CPU";
+    if (s.gpu) {
+        const gpu::Stats& n = s.gpu->stats;
+        what = "GPU " + std::to_string(s.gpu->samples()) + "x · " + std::to_string(n.flat) + " lisos, " +
+               std::to_string(n.textured) + " pincel, " + std::to_string(n.fills) + " balde";
+    }
+    const std::string line = s.meter.finish(what);
+    s.meterFrames = 0;
+    if (!line.empty()) {
+        s.ui.announce(line, nowMs(), 15000);
+        s.redraw = true;
+    }
 }
 
 void feed(State& s, int action, int id, float x, float y, float p, int64_t t) {
@@ -224,7 +263,15 @@ void feed(State& s, int action, int id, float x, float y, float p, int64_t t) {
         s.redraw = true;
         return;
     }
-    if (s.ui.holding()) return;  // um dedo num botão: os outros não desenham
+    if (s.ui.holding()) {  // um dedo num botão: os outros não desenham, mas um segundo logo a seguir é um zoom
+        int first = 0;
+        float fx = 0, fy = 0;
+        if (action == app::Down && s.ui.yieldToCanvas(s.session, x, y, t, &first, &fx, &fy)) {
+            s.session.beginNavigation(first, fx, fy, id, x, y, t);
+            s.redraw = true;
+        }
+        return;
+    }
     const bool popover = s.ui.popoverOpen();
     s.session.pointer(action, id, x, y, p, t);
     if (popover != s.ui.popoverOpen() || action != app::Move) s.redraw = true;
@@ -257,6 +304,7 @@ int32_t onInput(android_app* a, AInputEvent* e) {
                          AMotionEvent_getHistoricalY(e, i, h), AMotionEvent_getHistoricalPressure(e, i, h), th);
             }
             for (size_t i = 0; i < count; ++i) one(app::Move, i);
+            if (s.session.navigating()) s.meter.touch(static_cast<int>(history) + 1, t);
             break;
         }
         case AMOTION_EVENT_ACTION_UP:
@@ -339,6 +387,7 @@ void android_main(android_app* a) {
         if (a->destroyRequested) break;
         s.session.tick(nowMs());
         if (s.ui.tick(s.session, nowMs())) s.redraw = true;
+        reportZoom(s);
         if (a->window) present(a, s);
         else s.redraw = false;
     }
