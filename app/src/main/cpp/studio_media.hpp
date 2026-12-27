@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <future>
@@ -53,6 +54,8 @@ public:
     /** Pode ver os sons do telemóvel? */
     virtual bool soundsAllowed() { return false; }
     virtual void askSounds() {}
+    /** Abre os ficheiros do próprio telemóvel, só com os sons; o que se escolheu vem por [picked]. false = este Android não os tem. */
+    virtual bool pickSound() { return false; }
     /** Volta a ler a lista dos sons, noutro fio; [news] avisa. */
     virtual void refreshSounds() {}
     /** Do mais novo para o mais velho; nula enquanto não há. [Entry::ms]: quanto dura. */
@@ -62,6 +65,33 @@ public:
     /** Abre um vídeo para se lerem as imagens dele; nulo se não se consegue. Também espera. */
     virtual std::shared_ptr<class Reel> video(const Entry& e) = 0;
 };
+
+/**
+ * Os endereços com que os ficheiros do Android podem entregar um som que está no telemóvel: conforme a pasta por onde se chegou a ele (Áudio,
+ * Transferências, o armazenamento, um cartão), o mesmo ficheiro tem outro endereço. [path]: o caminho dele no disco.
+ */
+inline std::vector<std::string> addresses(int64_t id, const std::string& path) {
+    const auto document = [](const char* who, const std::string& name) {
+        std::string s = std::string("content://com.android.") + who + ".documents/document/";
+        for (const char ch : name) {
+            const auto c = static_cast<unsigned char>(ch);
+            if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c && std::strchr("_-!.~'()*", c))) { s += ch; continue; }
+            char hex[4];
+            std::snprintf(hex, sizeof hex, "%%%02X", c);
+            s += hex;
+        }
+        return s;
+    };
+    const std::string n = std::to_string(id), storage = "/storage/";
+    std::vector<std::string> all{document("providers.media", "audio:" + n), document("providers.downloads", "msf:" + n)};
+    if (path.compare(0, storage.size(), storage) != 0) return all;
+    all.push_back(document("providers.downloads", "raw:" + path));
+    size_t at = path.find('/', storage.size());
+    std::string volume = path.substr(storage.size(), at == std::string::npos ? at : at - storage.size());
+    if (volume == "emulated" && at != std::string::npos) { at = path.find('/', at + 1); volume = "primary"; }  // /storage/emulated/0/...
+    if (at != std::string::npos) all.push_back(document("externalstorage", volume + ":" + path.substr(at + 1)));
+    return all;
+}
 
 /** Uma imagem pronta a pôr na folha. [hold]: quantos frames dura. */
 struct Loaded {

@@ -173,6 +173,7 @@ private:
             home_.say("Não foi possível criar o projeto: liberta espaço no telemóvel", t, 6000);
             return;
         }
+        shelf_.put(id, home_.folder());
         enter(id);
     }
     /** Um projeto feito para isto: a folha, a velocidade e o nome são os dele. */
@@ -184,6 +185,7 @@ private:
             home_.say("Não foi possível criar o projeto: liberta espaço no telemóvel", t, 6000);
             return;
         }
+        shelf_.put(id, home_.folder());
         enter(id);
         ui_.bring(session_, std::move(reel), t, shelf_.room());
     }
@@ -201,6 +203,7 @@ private:
             home_.say("Este ficheiro não é um projeto que se consiga abrir", t, 6000);
             return;
         }
+        shelf_.put(id, home_.folder());
         enter(id);
         if (session_.rescued().ok) ui_.announce(session_.rescued().text(), t, 9000);
     }

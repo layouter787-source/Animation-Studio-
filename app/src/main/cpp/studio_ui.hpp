@@ -79,7 +79,7 @@ public:
     bool popoverOpen() const { return popup_ != Popup::None; }
     bool holding() const { return ptr_ >= 0 || ref_.holding(); }
     /** Há algo que muda com o tempo (um aviso para apagar). */
-    bool busy() const { return !toast_.empty() || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || opening_; }
+    bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || opening_; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
     const std::string& message() const { return toast_; }
@@ -95,6 +95,7 @@ public:
         film_.reset();
         ref_.drop();
         album_.forget();
+        tuning_ = false;
         reading_ = false;
         popup_ = Popup::None;
         keys_ = leaving_ = false;
@@ -382,7 +383,7 @@ private:
     tracks::Rows rows_{density, font_};
     media::List songs_;                   // os sons do telemóvel
     float songAt_ = 0.f, heard_ = 0.f;    // [heard_]: a altura das faixas de som na barra
-    bool asked_ = false, opening_ = false;
+    bool asked_ = false, opening_ = false, tuning_ = false;  // [tuning_]: os ficheiros do telemóvel estão abertos, a escolher um som
     Out out_ = Out::None;
     bool stop_ = false;
     int outDone_ = 0, outTotal_ = 0;
@@ -1137,8 +1138,13 @@ private:
         songs_ = nullptr;
         songAt_ = 0;
         asked_ = !photos->soundsAllowed();
-        if (asked_) photos->askSounds(); else photos->refreshSounds();
-        popup_ = Popup::Sounds;
+        if (asked_) { photos->askSounds(); popup_ = Popup::Sounds; } else pickSong();
+    }
+    /** Abre os ficheiros do telemóvel por cima da app; se este Android não os tiver, a nossa lista. */
+    void pickSong(bool own = false) {
+        tuning_ = !own && photos->pickSound();
+        popup_ = tuning_ ? Popup::None : Popup::Sounds;
+        if (!tuning_) photos->refreshSounds();
     }
     /** Começa a abrir um som para a timeline. */
     void hearSong(app::Session& S, std::string name, int64_t ms, std::function<bool(std::vector<uint8_t>*)> read) {
@@ -1155,8 +1161,17 @@ private:
         if (opening_) redraw = true;  // as ondas aparecem à medida que se abrem
         if (popup_ == Popup::Sound && !rows_.pick(S)) { popup_ = Popup::None; redraw = true; }
         if (popup_ == Popup::Sounds && photos) {
-            if (asked_ && photos->soundsAllowed()) { asked_ = false; photos->refreshSounds(); redraw = true; }
+            if (asked_ && photos->soundsAllowed()) { asked_ = false; pickSong(); redraw = true; }
             if (const media::List l = asked_ ? nullptr : photos->sounds(); l != songs_) { songs_ = l; redraw = true; }
+        }
+        if (std::vector<media::Entry> one; tuning_ && photos) {
+            const media::Source::Choice c = photos->picked(&one);
+            if (c == media::Source::Choice::Waiting) return redraw;
+            tuning_ = false;
+            if (c == media::Source::Choice::Broken) pickSong(true);
+            else if (one.empty()) announce("Nenhum som escolhido", t, 3000);
+            else hearSong(S, one[0].name, one[0].ms, [from = photos, id = one[0].id](std::vector<uint8_t>* f) { return from->readSound(id, f); });
+            return true;
         }
         if (popup_ != Popup::Hearing) return redraw;
         if (listener_.working()) return true;

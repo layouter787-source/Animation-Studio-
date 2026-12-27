@@ -1,6 +1,6 @@
 // As imagens e os vídeos do telemóvel, por JNI. Escolhe-se na galeria do próprio Android, que abre por cima da app (desde o Android 13).
 // Uma NativeActivity não recebe a resposta dela, mas o Android dá à app acesso a cada coisa escolhida: quando a galeria fecha pergunta-se a que é que se
-// tem acesso, e é isso que se escolheu ([look]). Antes disso, há a lista (MediaStore) num painel nosso. Tudo num fio à parte; só os pedidos ao Android
+// tem acesso, e é isso que se escolheu ([look]). Um som escolhe-se da mesma maneira, nos ficheiros do telemóvel ([heard]). Antes disso, há a lista (MediaStore) num painel nosso. Tudo num fio à parte; só os pedidos ao Android
 // correm no fio da interface.
 // Também abre os formatos que não são PNG (JPEG, WebP, HEIC), com o descodificador do telemóvel.
 #pragma once
@@ -157,6 +157,38 @@ inline std::shared_ptr<media::Reel> open(const Parcel& p) {
     return r;
 }
 
+/** O nome que a pessoa conhece de um ficheiro de outra app, sem a extensão. */
+inline std::string nameOf(java::Java& j, jobject activity, jobject uri) {
+    std::string s;
+    jobject r = j.get(activity, "getContentResolver", "()Landroid/content/ContentResolver;");
+    jclass string = j.cls("java/lang/String");
+    jobjectArray columns = string ? j.e->NewObjectArray(1, string, j.e->NewStringUTF("_display_name")) : nullptr;
+    jobject c = j.get(r, "query", "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+                      uri, columns, static_cast<jobject>(nullptr), static_cast<jobject>(nullptr), static_cast<jobject>(nullptr));
+    if (c) {
+        if (j.yes(c, "moveToFirst", "()Z")) s = textOf(j, static_cast<jstring>(j.get(c, "getString", "(I)Ljava/lang/String;", 0)));
+        j.ok = true;
+        j.run(c, "close", "()V");
+    }
+    j.ok = true;
+    const size_t dot = s.rfind('.');
+    if (dot != std::string::npos && dot > 0) s.resize(dot);
+    return s.empty() ? "Importado" : s;
+}
+/** O Java escreve os sinais fora do plano básico (emojis) em duas metades: volta a juntá-las, como estão no disco. */
+inline std::string joined(const std::string& s) {
+    std::string out;
+    const auto u = [&](size_t i) { return static_cast<uint32_t>(static_cast<unsigned char>(s[i])); };
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (i + 5 < s.size() && u(i) == 0xED && (u(i + 1) & 0xF0) == 0xA0 && u(i + 3) == 0xED && (u(i + 4) & 0xF0) == 0xB0) {
+            const uint32_t c = 0x10000 + (((u(i + 1) & 0x0F) << 6 | (u(i + 2) & 0x3F)) << 10 | ((u(i + 4) & 0x0F) << 6 | (u(i + 5) & 0x3F)));
+            for (const uint32_t b : {0xF0 | c >> 18, 0x80 | (c >> 12 & 0x3F), 0x80 | (c >> 6 & 0x3F), 0x80 | (c & 0x3F)}) out += static_cast<char>(b);
+            i += 5;
+        } else out += s[i];
+    }
+    return out;
+}
+
 /** Copia o que veio no pedido que abriu esta janela e chama a app. */
 class Receiver {
 public:
@@ -221,24 +253,6 @@ private:
         const bool ok = pour(in, out);
         return close(out) == 0 && ok;
     }
-    /** O nome que a pessoa conhece, sem a extensão. */
-    static std::string nameOf(java::Java& j, jobject activity, jobject uri) {
-        std::string s;
-        jobject r = j.get(activity, "getContentResolver", "()Landroid/content/ContentResolver;");
-        jclass string = j.cls("java/lang/String");
-        jobjectArray columns = string ? j.e->NewObjectArray(1, string, j.e->NewStringUTF("_display_name")) : nullptr;
-        jobject c = j.get(r, "query", "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
-                          uri, columns, static_cast<jobject>(nullptr), static_cast<jobject>(nullptr), static_cast<jobject>(nullptr));
-        if (c) {
-            if (j.yes(c, "moveToFirst", "()Z")) s = textOf(j, static_cast<jstring>(j.get(c, "getString", "(I)Ljava/lang/String;", 0)));
-            j.ok = true;
-            j.run(c, "close", "()V");
-        }
-        j.ok = true;
-        const size_t dot = s.rfind('.');
-        if (dot != std::string::npos && dot > 0) s.resize(dot);
-        return s.empty() ? "Importado" : s;
-    }
 };
 
 class Gallery : public media::Source {
@@ -285,7 +299,14 @@ public:
     bool pick(bool image) override {
         if (sdk() < 33 || broken_ || fd_ < 0) return false;
         { std::lock_guard<std::mutex> g(m_); picks_.clear(); choice_ = Choice::Waiting; }
-        pick_ = image ? 2 : 1;
+        pick_ = image ? kImage : kAny;
+        ask();
+        return true;
+    }
+    bool pickSound() override {
+        if (deaf_ || fd_ < 0) return false;
+        { std::lock_guard<std::mutex> g(m_); picks_.clear(); choice_ = Choice::Waiting; }
+        pick_ = kSound;
         ask();
         return true;
     }
@@ -316,7 +337,7 @@ public:
     void askSounds() override { sounding_ = true; ask(); }
     void refreshSounds() override { { std::lock_guard<std::mutex> g(m_); sounds_ = nullptr; listen_ = true; } wake_.notify_all(); }
     media::List sounds() override { std::lock_guard<std::mutex> g(m_); return sounds_; }
-    bool readSound(int64_t id, std::vector<uint8_t>* file) override { return pull(id, true, media::Tune::kMost, file); }
+    bool readSound(int64_t id, std::vector<uint8_t>* file) override { return pull(id < 0 ? downloaded(-id) : "content://media/external/audio/media/" + std::to_string(id), media::Tune::kMost, file); }
     void ask() override { if (fd_ >= 0) { const uint64_t one = 1; (void)!write(fd_, &one, sizeof one); } }
     void refresh() override { { std::lock_guard<std::mutex> g(m_); stale_ = true; } wake_.notify_all(); }
     media::List list() override { std::lock_guard<std::mutex> g(m_); return list_; }
@@ -328,16 +349,16 @@ public:
         return k.thumb;
     }
     bool news() override { std::lock_guard<std::mutex> g(m_); const bool n = news_; news_ = false; return n; }
-    bool read(int64_t id, std::vector<uint8_t>* file) override { return pull(id, false, 256 << 20, file); }
+    bool read(int64_t id, std::vector<uint8_t>* file) override { return pull(address(id), 256 << 20, file); }
 
 private:
     /** O ficheiro inteiro, tal como é. */
-    bool pull(int64_t id, bool audio, int64_t kMost, std::vector<uint8_t>* file) {
+    bool pull(const std::string& from, int64_t kMost, std::vector<uint8_t>* file) {
         JNIEnv* e = java::here();
         java::Frame frame(e, 16);
         if (!frame.ok) return false;
         java::Java j{e};
-        const int fd = descriptor(j, activity_->clazz, audio ? parse(j, "content://media/external/audio/media/" + std::to_string(id)) : uri(j, id));
+        const int fd = descriptor(j, activity_->clazz, parse(j, from));
         if (fd < 0) return false;
         file->clear();
         struct stat st{};
@@ -351,6 +372,7 @@ private:
 
 private:
     static constexpr size_t kKept = 160, kWanted = 40;  // amostras guardadas; pedidos à espera
+    static constexpr int64_t kDownloads = 4000;
     static constexpr int kThumb = 160;                  // o lado mais curto de uma amostra
     struct Kept { std::shared_ptr<const media::Thumb> thumb; uint64_t used = 0; bool asked = false, done = false; };
 
@@ -363,7 +385,10 @@ private:
         return {"android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE"};
     }
     jobject resolver(java::Java& j) { return j.get(activity_->clazz, "getContentResolver", "()Landroid/content/ContentResolver;"); }
-    static jobject uri(java::Java& j, int64_t id, bool film = false) { return parse(j, std::string("content://media/external/") + (film ? "video" : "images") + "/media/" + std::to_string(id)); }
+    static std::string address(int64_t id, bool film = false) { return std::string("content://media/external/") + (film ? "video" : "images") + "/media/" + std::to_string(id); }
+    static jobject uri(java::Java& j, int64_t id, bool film = false) { return parse(j, address(id, film)); }
+    /** Uma transferência feita pelo próprio Android: só se conhece pelo número dela. */
+    static std::string downloaded(int64_t id) { return "content://com.android.providers.downloads.documents/document/" + std::to_string(id); }
 
     // ---------- fio da interface ----------
 
@@ -380,7 +405,7 @@ private:
         if (!frame.ok) return;
         java::Java j{e};
         if (browse_.exchange(false)) { files(j); return; }
-        if (const int what = pick_.exchange(0)) { launch(j, what == 2); return; }
+        if (const int what = pick_.exchange(0)) { launch(j, what); return; }
         const bool audio = sounding_.exchange(false);
         bool& asked = audio ? askedSound_ : asked_;
         bool again = false;
@@ -412,22 +437,32 @@ private:
     // A galeria do Android. O que ela dá a quem a chamou são endereços kPicked + número, com acesso de leitura que se pode guardar; esse
     // sinal ("pode-se guardar") tira-se antes de a abrir, por isso no fim só o têm as coisas escolhidas desta vez.
     static constexpr int kRead = 1, kKeep = 0x40;
+    enum : int { kAny = 1, kImage, kSound };  // o que se quer escolher
     static std::string pickedFolder() { return "content://media/picker/" + std::to_string(getuid() / 100000) + "/com.android.providers.media.photopicker/media"; }
 
-    void launch(java::Java& j, bool image) {
+    void launch(java::Java& j, int what) {
         JNIEnv* e = j.e;
         jobject package = j.get(activity_->clazz, "getPackageName", "()Ljava/lang/String;");
-        j.run(activity_->clazz, "revokeUriPermission", "(Ljava/lang/String;Landroid/net/Uri;I)V", package, parse(j, pickedFolder()), kRead);
-        j.ok = true;
-        jobject intent = j.make(j.cls("android/content/Intent"), "(Ljava/lang/String;)V", e->NewStringUTF("android.provider.action.PICK_IMAGES"));
-        if (image) j.get(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", e->NewStringUTF("image/*"));
+        const bool sound = what == kSound;
+        std::vector<std::string> old{pickedFolder()};
+        if (sound) { old.clear(); for (const char* who : {"providers.media", "providers.downloads", "externalstorage"}) old.push_back(std::string("content://com.android.") + who + ".documents/document"); }
+        for (const std::string& o : old) {
+            j.run(activity_->clazz, "revokeUriPermission", "(Ljava/lang/String;Landroid/net/Uri;I)V", package, parse(j, o), kRead);
+            j.ok = true;
+        }
+        jobject intent = j.make(j.cls("android/content/Intent"), "(Ljava/lang/String;)V", e->NewStringUTF(sound ? "android.intent.action.OPEN_DOCUMENT" : "android.provider.action.PICK_IMAGES"));
+        if (sound) {
+            j.get(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;", e->NewStringUTF("android.intent.category.OPENABLE"));
+            j.get(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", e->NewStringUTF("audio/*"));
+        } else if (what == kImage) j.get(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", e->NewStringUTF("image/*"));
         else j.get(intent, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;", e->NewStringUTF("android.provider.extra.PICK_IMAGES_MAX"), 100);
         j.get(intent, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", e->NewStringUTF("android.intent.extra.LOCAL_ONLY"), static_cast<jboolean>(JNI_TRUE));  // o que está só na nuvem não se saberia qual é
+        seeking_ = sound;
         out_ = 1;
         if (j.ok) j.run(activity_->clazz, "startActivityForResult", "(Landroid/content/Intent;I)V", intent, 2);
         if (j.ok) return;
         out_ = 0;
-        broken_ = true;
+        (sound ? deaf_ : broken_) = true;
         std::lock_guard<std::mutex> g(m_);
         choice_ = Choice::Broken;
     }
@@ -436,27 +471,61 @@ private:
 
     /** O que se escolheu, de entre [all]. */
     std::vector<media::Entry> look(const std::vector<media::Entry>& all) {
-        static constexpr size_t kPart = 400;  // cabem num só pedido ao Android
+        std::vector<std::string> where;
+        for (const media::Entry& e : all) where.push_back(pickedFolder() + "/" + std::to_string(e.id));
         std::vector<media::Entry> got;
-        const std::string folder = pickedFolder() + "/";
+        for (const size_t i : granted(where)) got.push_back(all[i]);
+        return got;
+    }
+    /** O som que se escolheu nos ficheiros do telemóvel. */
+    std::vector<media::Entry> heard() {
+        std::vector<media::Entry> all;
+        std::vector<std::string> paths, where;
+        std::vector<size_t> whose;
+        query("audio", true, &all, &paths);
+        for (size_t i = 0; i < all.size(); ++i) for (std::string& a : media::addresses(all[i].id, joined(paths[i]))) { where.push_back(std::move(a)); whose.push_back(i); }
+        if (const std::vector<size_t> yes = granted(where); !yes.empty()) return {all[whose[yes[0]]]};
+        where.clear();
+        for (int64_t n = 1; n <= kDownloads; ++n) where.push_back(downloaded(n));
+        const std::vector<size_t> yes = granted(where);
+        if (yes.empty()) return {};
+        media::Entry one;
+        one.id = -static_cast<int64_t>(yes[0] + 1);
+        one.ms = 0;
+        JNIEnv* e = java::here();
+        java::Frame frame(e, 24);
+        if (!frame.ok) return {};
+        java::Java j{e};
+        one.name = nameOf(j, activity_->clazz, parse(j, where[yes[0]]));
+        return {one};
+    }
+    /** A quais destes endereços a app tem acesso que se possa guardar (os índices deles). */
+    std::vector<size_t> granted(const std::vector<std::string>& all) {
+        const size_t kPart = sdk() >= 31 ? 400 : 1;  // cabem num só pedido ao Android; antes do 12 pergunta-se por cada um
+        std::vector<size_t> got;
         for (size_t at = 0; at < all.size(); at += kPart) {
             const size_t n = std::min(kPart, all.size() - at);
             JNIEnv* e = java::here();
             java::Frame frame(e, 32);
             if (!frame.ok) return got;
             java::Java j{e};
+            if (kPart == 1) {
+                const int is = j.num(activity_->clazz, "checkUriPermission", "(Landroid/net/Uri;III)I", parse(j, all[at]), static_cast<jint>(getpid()), static_cast<jint>(getuid()), static_cast<jint>(kRead | kKeep));
+                if (j.ok && is == 0) got.push_back(at);
+                continue;
+            }
             jobject list = j.make(j.cls("java/util/ArrayList"), "(I)V", static_cast<jint>(n));
             const jmethodID add = j.id(list, "add", "(Ljava/lang/Object;)Z");
             for (size_t i = 0; j.ok && i < n; ++i) {
                 java::Frame one(e, 8);
-                if (jobject u = parse(j, folder + std::to_string(all[at + i].id))) e->CallBooleanMethod(list, add, u);
+                if (jobject u = parse(j, all[at + i])) e->CallBooleanMethod(list, add, u);
                 j.good();
             }
             jintArray is = static_cast<jintArray>(j.get(activity_->clazz, "checkUriPermissions", "(Ljava/util/List;III)[I", list, static_cast<jint>(getpid()), static_cast<jint>(getuid()), static_cast<jint>(kRead | kKeep)));
             if (!is || e->GetArrayLength(is) != static_cast<jsize>(n)) return got;
             std::vector<jint> yes(n);
             e->GetIntArrayRegion(is, 0, static_cast<jsize>(n), yes.data());
-            for (size_t i = 0; i < n; ++i) if (yes[i] == 0) got.push_back(all[at + i]);
+            for (size_t i = 0; i < n; ++i) if (yes[i] == 0) got.push_back(at + i);
         }
         return got;
     }
@@ -464,7 +533,14 @@ private:
     void work() {
         std::unique_lock<std::mutex> g(m_);
         while (!quit_) {
-            if (stale_ || look_) {
+            if (look_ && seeking_) {
+                look_ = false;
+                g.unlock();
+                std::vector<media::Entry> one = heard();
+                g.lock();
+                picks_.swap(one);
+                choice_ = Choice::Made;
+            } else if (stale_ || look_) {
                 const bool looking = std::exchange(look_, false);  // a lista lê-se outra vez: a imagem pode ter acabado de chegar
                 stale_ = false;
                 g.unlock();
@@ -514,8 +590,8 @@ private:
             thumbs_.erase(old);
         }
     }
-    /** [timed]: também quanto dura. */
-    bool query(const char* kind, bool timed, std::vector<media::Entry>* out) {
+    /** [timed]: também quanto dura; [paths]: e onde está cada um. */
+    bool query(const char* kind, bool timed, std::vector<media::Entry>* out, std::vector<std::string>* paths = nullptr) {
         JNIEnv* e = java::here();
         java::Frame frame(e, 32);
         if (!frame.ok) return false;
@@ -523,8 +599,8 @@ private:
         jobject r = resolver(j), u = parse(j, std::string("content://media/external/") + kind + "/media");
         jclass text = j.cls("java/lang/String");
         if (!j.ok) return false;
-        const char* const names[4] = {"_id", "_display_name", "date_added", "duration"};
-        const int count = timed ? 4 : 3;
+        const char* const names[5] = {"_id", "_display_name", "date_added", "duration", "_data"};
+        const int count = paths ? 5 : timed ? 4 : 3;
         jobjectArray columns = e->NewObjectArray(count, text, nullptr);
         if (!j.good()) return false;
         for (int i = 0; i < count; ++i) e->SetObjectArrayElement(columns, i, e->NewStringUTF(names[i]));
@@ -549,7 +625,9 @@ private:
             one.name = string(1);
             one.date = e->CallLongMethod(c, number, 2);
             if (j.good() && timed) { one.ms = std::max<int64_t>(0, e->CallLongMethod(c, number, 3)); j.good(); }
-            if (j.ok) out->push_back(std::move(one));
+            if (!j.ok) break;
+            out->push_back(std::move(one));
+            if (paths) paths->push_back(string(4));
         }
         const bool ok = j.ok;
         j.ok = true;
@@ -588,8 +666,9 @@ private:
 
     ANativeActivity* activity_ = nullptr;
     int fd_ = -1;
-    std::atomic<bool> browse_{false}, broken_{false};
-    std::atomic<int> pick_{0};  // abrir a galeria: 1 = o que se quiser, 2 = uma imagem
+    std::atomic<bool> browse_{false}, broken_{false}, deaf_{false};  // [broken_]: não há galeria; [deaf_]: não há ficheiros para escolher sons
+    std::atomic<bool> seeking_{false};              // o que está aberto por cima da app é para escolher um som
+    std::atomic<int> pick_{0};  // abrir a galeria: o que se quer escolher
     std::atomic<int> out_{0};   // a galeria: 1 = pedida, 2 = por cima da app
     std::atomic<bool> sounding_{false};  // o pedido é para os sons
     bool allowed_ = false, heard_ = false, asked_ = false, askedSound_ = false;

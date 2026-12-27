@@ -136,6 +136,9 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   (`studio_cover.hpp`). O teste `studio_desk_test` percorre-a como quem usa a app; com `<letras.ttf> <pasta>` guarda imagens dos ecrãs.
 - Cada projeto é uma pasta: `projetos/<id>/projeto.studio`, com `.info` (a ficha para a lista), `.copia` (o espelho) e `capa.img`.
   Apagar muda para os apagados durante 30 dias.
+- Pastas (um só nível): o ícone no canto superior esquerdo cria uma. Um projeto entra segurando nele e arrastando-o para a pasta (em cima de outro projeto
+  faz-se uma pasta com os dois; dentro dela, largar na barra de cima tira-o) ou por ⋮, Mudar de pasta. O que se cria ou importa com uma pasta aberta fica
+  nela. Apagar uma pasta nunca apaga projetos. No disco: `pastas/<id>` (o nome) e `projetos/<id>/pasta` (em que pasta está).
 - Grava-se sozinho 0,7 s depois de a mão parar (sem esperar pelo disco) e, ao sair ou ir para trás, com tudo confirmado no disco.
   Se não houver espaço, avisa e não sai do projeto.
 - O ficheiro só cresce: cada gravação acrescenta e fecha com uma marca; um corte de energia perde, no máximo, a última. `studio_safety.hpp`
@@ -203,7 +206,10 @@ tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes es
   a imagem segue-o. Sem som, ou se o altifalante não arranca em 0,9 s, vai pelo relógio.
 - `studio_tracks.hpp`: as faixas na timeline, por baixo das camadas (2 à vista, 4 com a barra aberta). Tocar escolhe; só o pedaço escolhido se mexe e
   se apara (senão desliza-se a fita); tocar outra vez abre o menu (volume, entrada e saída suaves, animar até ao fim do som, partir, duplicar, apagar).
-- Importar: Som, no menu principal (`Popup::Sounds`), ou Partilhar/Abrir com um som. Cada um entra numa faixa nova, no frame atual. Num projeto ainda com um só
+- Importar: Som, no menu principal, abre **os ficheiros do próprio telemóvel**, só com os sons (pedido do dono: como a galeria, sem lista nossa;
+  `Popup::Sounds` fica para a autorização e para um Android que não os abra), ou Partilhar/Abrir com um som. É a mesma ideia da galeria: tira-se o acesso
+  antigo, abre-se (`OPEN_DOCUMENT`) e no fim `Gallery::heard` procura a que som a app ficou com acesso. O endereço depende da pasta por onde se chegou a ele:
+  `media::addresses`. Lido no código do Android 15, **falta ver no telemóvel**. Um som que o Android não tenha na lista dele não se reconhece. Cada um entra numa faixa nova, no frame atual. Num projeto ainda com um só
   frame a animação passa a durar o que dura o som (`Session::followSound`). Um vídeo importado traz o som dele no mesmo passo de desfazer.
 - Só no telemóvel, **sem teste no computador**: `studio_speaker.hpp` (AAudio), `studio_ear.hpp` (abrir MP3/AAC/OGG, tirar o som de um vídeo, AAC do vídeo
   exportado), a lista em `studio_gallery.hpp`.
@@ -243,6 +249,7 @@ O dono achou o laço incompleto e estranho (só pegava em traços inteiros) e pe
 
 ## Por fazer
 
-**Sistema de camadas avançado** (pedido do dono em 27/12/2026): manipular e editar tudo sem sair da app, "uma suíte completa". Primeiro acertar com ele a arquitetura.
+**Faixas avançadas, como num editor de vídeo (CapCut, YouCut)** (pedido do dono em 27/12/2026): editar tudo sem sair da app, "uma suíte completa": vídeo, imagens,
+som e desenho em pedaços que se cortam, movem e sobrepõem. Primeiro acertar com ele a arquitetura.
 Cor da interface: temas prontos e cor própria (painéis e destaque) no painel de arrumação, com letras e contornos calculados; o fundo da folha fica neutro.
 Medir abertura, muitas camadas, reprodução, importar e exportar; câmara; ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

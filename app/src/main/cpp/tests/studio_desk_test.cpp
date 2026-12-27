@@ -201,12 +201,12 @@ int main(int argc, char** argv) {
     }
 
     // apagar, recuperar, apagar para sempre
-    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 4) && h.sheet() == home::Sheet::Discard);
+    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 5) && h.sheet() == home::Sheet::Discard);
     shot(h, "apagar");
     CHECK(tap(h, Btn::No, 0) || h.boxOf(Btn::No).w > 0);
     h.back();
     CHECK(h.sheet() == home::Sheet::None && at("Salsa") >= 0);
-    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 4) && tap(h, Btn::Yes));
+    CHECK(tap(h, Btn::More, at("Salsa")) && tap(h, Btn::Item, 5) && tap(h, Btn::Yes));
     CHECK(at("Salsa") < 0 && h.cards().size() == 3);
     CHECK(tap(h, Btn::Bin) && h.page() == home::Page::Bin && at("Salsa") == 0);
     shot(h, "apagados");
@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
     run(*D, S);
     CHECK(S.isOpen() && !S.rescued().ok && S.length() == 2);
     CHECK(D->back(t));
-    CHECK(tap(h, Btn::More, at("Salsa (cópia)")) && tap(h, Btn::Item, 4) && tap(h, Btn::Yes) && tap(h, Btn::Bin));
+    CHECK(tap(h, Btn::More, at("Salsa (cópia)")) && tap(h, Btn::Item, 5) && tap(h, Btn::Yes) && tap(h, Btn::Bin));
     CHECK(tap(h, Btn::Card, 0) && tap(h, Btn::Item, 1) && h.sheet() == home::Sheet::Destroy && tap(h, Btn::Yes));
     CHECK(h.cards().empty());
     CHECK(h.back() && !h.back());
@@ -453,7 +453,7 @@ int main(int argc, char** argv) {
     CHECK(D->leave(t));
     run(*D, S, 2);
     const size_t before9 = D->shelf().list().size();
-    CHECK(tap(h, Btn::More, at("Praia")) && tap(h, Btn::Item, 3));
+    CHECK(tap(h, Btn::More, at("Praia")) && tap(h, Btn::Item, 4));
     run(*D, S, 4);
     CHECK(!D->atHome() && U.popup() == ui::Popup::Export && press(ui::Btn::ExportProject));
     settle([&] { return !D->exporting() && U.popup() == ui::Popup::None; });
@@ -468,6 +468,78 @@ int main(int argc, char** argv) {
     D->receive([&] { return media::ZipReel::open(phone.zip, "Lixo"); }, t);
     settle([&] { return !D->waiting(); });
     CHECK(D->atHome() && D->shelf().list().size() == before9 + 1);
+
+    // pastas: criar, pôr projetos lá dentro (a arrastar e pelo menu), entrar, criar lá, tirar, mudar o nome e apagar sem perder nada
+    {
+        const auto mid = [&](const ui::Box& b) { return std::make_pair(b.x + b.w * 0.5f, b.y + b.h * 0.4f); };
+        const auto carry = [&](int i, std::pair<float, float> to, const char* name = nullptr) {
+            const auto from = mid(h.boxOf(Btn::Card, i));
+            h.touch(app::Down, 1, from.first, from.second, t += 300);
+            h.tick(t += 500);
+            CHECK(h.sheet() == home::Sheet::Menu);
+            for (int k = 1; k <= 5; ++k) h.touch(app::Move, 1, from.first + (to.first - from.first) * k / 5, from.second + (to.second - from.second) * k / 5, t += 16);
+            CHECK(h.sheet() == home::Sheet::None);
+            if (name) shot(h, name);
+            h.touch(app::Up, 1, to.first, to.second, t += 16);
+        };
+        h.show();
+        const size_t whole = D->shelf().list().size();
+        CHECK(h.cards().size() == whole && h.folders().empty() && whole >= 3);
+        CHECK(tap(h, Btn::NewFolder) && h.typing());
+        shot(h, "pasta-nome");
+        type(h, "Vídeos do Zé");
+        CHECK(h.folders().size() == 1 && h.folders()[0].is.name == "Vídeos do Zé" && h.folders()[0].count == 0);
+        const std::string first = h.cards()[0].id, second = h.cards()[1].id;
+        carry(0, mid(h.boxOf(Btn::Folder, 0)), "pasta-arrastar");
+        CHECK(h.cards().size() == whole - 1 && h.folders()[0].count == 1 && h.folders()[0].first[0].id == first);
+        CHECK(tap(h, Btn::More, 0) && tap(h, Btn::Item, 3) && h.sheet() == home::Sheet::Move);
+        shot(h, "pasta-mudar");
+        CHECK(tap(h, Btn::Place, 1) && h.cards().size() == whole - 2 && h.folders()[0].count == 2);
+        shot(h, "pastas");
+        // largar num sítio qualquer não muda nada; largar sem puxar deixa o menu
+        carry(0, {W * 0.5f, 20.f});
+        CHECK(h.cards().size() == whole - 2 && h.sheet() == home::Sheet::None);
+        // lá dentro
+        CHECK(tap(h, Btn::Folder, 0) && h.cards().size() == 2 && h.folders().empty());
+        shot(h, "pasta-dentro");
+        CHECK(tap(h, Btn::Card, 0));
+        run(*D, S);
+        CHECK(!D->atHome() && D->leave(t) && h.cards().size() == 2);  // ao sair do projeto volta-se à pasta
+        CHECK(tap(h, Btn::New) && tap(h, Btn::Create));
+        run(*D, S);
+        CHECK(!D->atHome() && D->leave(t) && h.cards().size() == 3);
+        carry(0, {W * 0.5f, 20.f}, "pasta-tirar");
+        CHECK(h.cards().size() == 2);
+        CHECK(h.back() && h.folder().empty() && h.cards().size() == whole - 1 && !h.back());
+        // duplicar, apagar e recuperar ficam na pasta
+        CHECK(tap(h, Btn::Folder, 0));
+        const std::string kept = h.cards()[0].id;
+        CHECK(tap(h, Btn::More, 0) && tap(h, Btn::Item, 5) && tap(h, Btn::Yes) && h.cards().size() == 1);
+        CHECK(D->shelf().restore(kept));
+        h.refresh();
+        CHECK(h.cards().size() == 2);
+        CHECK(h.back());
+        // um projeto em cima de outro: pasta com os dois; desistir do nome não faz nada
+        const size_t loose = h.cards().size();
+        CHECK(loose >= 2);
+        carry(0, mid(h.boxOf(Btn::Card, 1)), "pasta-juntar");
+        CHECK(h.typing() && tap(h, Btn::No, -1) == true);
+        h.back();
+        CHECK(h.folders().size() == 1 && h.cards().size() == loose);
+        carry(0, mid(h.boxOf(Btn::Card, 1)));
+        h.endTyping();
+        CHECK(h.folders().size() == 2 && h.cards().size() == loose - 2);
+        const int pair = h.folders()[0].is.name == "Pasta 1" ? 0 : 1;
+        CHECK(h.folders()[static_cast<size_t>(pair)].count == 2);
+        CHECK(tap(h, Btn::FolderMore, pair) && tap(h, Btn::Item, 1));
+        type(h, "Curtas");
+        CHECK(h.folders()[static_cast<size_t>(pair)].is.name == "Curtas");
+        CHECK(tap(h, Btn::FolderMore, pair) && tap(h, Btn::Item, 2) && h.sheet() == home::Sheet::Break);
+        shot(h, "pasta-apagar");
+        CHECK(tap(h, Btn::Yes) && h.folders().size() == 1 && h.cards().size() == loose && D->shelf().list().size() == whole + 1);
+        CHECK(shelf::Shelf(root).folders().size() == 1);
+        CHECK(!D->shelf().dropFolder("../projetos") && !D->shelf().put(second, "f0-nada"));
+    }
 
     D.reset();
     S.close();

@@ -1,5 +1,6 @@
 // A estante: onde vivem os projetos. Cada um tem a sua pasta, com o ficheiro, a cópia de segurança, a ficha (.info) e a capa:
 //   <raiz>/projetos/<id>/projeto.studio
+// Uma pasta de projetos é um ficheiro <raiz>/pastas/<id> com o nome dela; cada projeto diz em que pasta está (<raiz>/projetos/<id>/pasta).
 // Apagar é mudar a pasta para <raiz>/apagados: recupera-se durante 30 dias.
 #pragma once
 #include <algorithm>
@@ -33,7 +34,10 @@ struct Card {
     int64_t order = 0;    // o mesmo, com mais precisão, para ordenar
     int64_t deleted = 0;  // quando foi apagado
     uint64_t bytes = 0;
+    std::string folder;  // a pasta onde está; vazio = nenhuma
 };
+/** Uma pasta de projetos. */
+struct Folder { std::string id, name; int64_t made = 0; };
 
 /** "há 5 min", "ontem", "12/03/2026". */
 inline std::string ago(int64_t then, int64_t now) {
@@ -57,6 +61,7 @@ public:
     explicit Shelf(std::string root) : root_(std::move(root)) {
         ::mkdir((root_ + "/projetos").c_str(), 0700);
         ::mkdir((root_ + "/apagados").c_str(), 0700);
+        ::mkdir((root_ + "/pastas").c_str(), 0700);
         adopt();
         purge(static_cast<int64_t>(std::time(nullptr)));
     }
@@ -120,10 +125,53 @@ public:
         const std::string from = exists(file(id)) ? file(id) : safety::copyOf(file(id));
         safety::copyFile(file(id) + ".info", file(twin) + ".info");
         safety::copyFile(cover(id), cover(twin));
+        put(twin, inside(folder(id)));
         if (exists(reference(id))) safety::copyFile(reference(id), reference(twin));
         if (safety::copyFile(from, file(twin)) && label(folder(twin), {{"id", twin}, {"name", name}})) return twin;
         wipe(folder(twin));
         return {};
+    }
+
+    // ---------- pastas ----------
+
+    /** As pastas, da mais nova para a mais velha. */
+    std::vector<Folder> folders() const {
+        std::vector<Folder> out;
+        for (const std::string& id : names(root_ + "/pastas")) {
+            struct stat st{};
+            if (id.find('.') != std::string::npos || ::stat(group(id).c_str(), &st) != 0) continue;  // com ponto: uma gravação que ficou a meio
+            out.push_back({id, line(group(id)), static_cast<int64_t>(std::strtoull(id.c_str() + 1, nullptr, 16))});
+            if (out.back().name.empty()) out.back().name = "Pasta";
+        }
+        std::sort(out.begin(), out.end(), [](const Folder& a, const Folder& b) { return a.made != b.made ? a.made > b.made : a.id > b.id; });
+        return out;
+    }
+    /** Uma pasta nova, vazia; devolve o id (vazio = não foi possível). */
+    std::string makeFolder(const std::string& name) const {
+        for (int k = 0; k < 50; ++k) {
+            char id[40];
+            std::snprintf(id, sizeof id, "f%llx-%04x", static_cast<unsigned long long>(std::time(nullptr)), pfile::freshLineage() & 0xFFFFu);
+            if (exists(group(id))) continue;
+            return renameFolder(id, name) ? id : std::string();
+        }
+        return {};
+    }
+    bool renameFolder(const std::string& id, const std::string& name) const { return good(id) && note(group(id), name); }
+    /** Tira a pasta. Os projetos que lá estão não se apagam: ficam fora dela. */
+    bool dropFolder(const std::string& id) const { return good(id) && std::remove(group(id).c_str()) == 0; }
+    /** Muda um projeto para uma pasta; vazio = para fora. */
+    bool put(const std::string& project, const std::string& to) const {
+        const std::string path = folder(project) + "/pasta";
+        if (to.empty()) return std::remove(path.c_str()) == 0 || errno == ENOENT;
+        return good(to) && exists(group(to)) && note(path, to);
+    }
+    /** "Pasta 2": o primeiro número livre. */
+    std::string freeFolder() const {
+        const std::vector<Folder> all = folders();
+        for (int n = 1;; ++n) {
+            const std::string name = "Pasta " + std::to_string(n);
+            if (std::none_of(all.begin(), all.end(), [&](const Folder& f) { return f.name == name; })) return name;
+        }
     }
 
     /** Põe de lado: sai da lista mas continua inteiro. */
@@ -151,6 +199,30 @@ public:
 
 private:
     std::string bin(const std::string& id) const { return root_ + "/apagados/" + id; }
+    std::string group(const std::string& id) const { return root_ + "/pastas/" + id; }
+    static bool good(const std::string& id) { return !id.empty() && id.find_first_of("/.") == std::string::npos; }
+    static std::string inside(const std::string& dir) { return line(dir + "/pasta"); }
+    /** Um ficheiro com uma só linha. */
+    static std::string line(const std::string& path) {
+        std::string s;
+        if (std::FILE* f = std::fopen(path.c_str(), "r")) {
+            char text[256];
+            s.assign(text, std::fread(text, 1, sizeof text, f));
+            std::fclose(f);
+        }
+        return s.substr(0, s.find('\n'));
+    }
+    /** Escreve-se ao lado e troca-se: nunca fica a meio. */
+    static bool note(const std::string& path, const std::string& text) {
+        const std::string fresh = path + ".novo";
+        std::FILE* f = std::fopen(fresh.c_str(), "w");
+        if (!f) return false;
+        bool ok = std::fprintf(f, "%s\n", text.c_str()) > 0 && std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0;
+        ok = std::fclose(f) == 0 && ok;
+        if (ok && std::rename(fresh.c_str(), path.c_str()) == 0) return true;
+        std::remove(fresh.c_str());
+        return false;
+    }
     static bool exists(const std::string& p) { struct stat st{}; return ::stat(p.c_str(), &st) == 0; }
 
     static std::vector<std::string> names(const std::string& dir) {
@@ -176,6 +248,7 @@ private:
             }
             Card c;
             c.id = id;
+            c.folder = inside(dir + "/" + id);
             std::map<std::string, std::string> m;
             pstore::Project::readInfo(path, &m);
             auto number = [&](const char* k, int d, int lo, int hi) {

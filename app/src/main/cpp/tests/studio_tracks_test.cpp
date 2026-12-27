@@ -34,6 +34,10 @@ struct Box9 : sound::Speaker {  // um altifalante que só anda quando se manda
 };
 struct Phone : media::Source {
     bool ok = false; int asked = 0;
+    int own = 0;  // os ficheiros do telemóvel: 0 = não há; 1 = abertos; 2 = já se escolheu; 3 = afinal não abriram
+    std::vector<media::Entry> got;
+    bool pickSound() override { return own != 0; }
+    Choice picked(std::vector<media::Entry>* out) override { if (own == 1) return Choice::Waiting; *out = got; return own == 2 ? Choice::Made : Choice::Broken; }
     std::vector<uint8_t> song = wav(2.0, 440);
     std::shared_ptr<std::vector<media::Entry>> all = std::make_shared<std::vector<media::Entry>>();
     Phone() {
@@ -129,6 +133,33 @@ int main(int argc, char** argv) {
     CHECK(U.popup() == ui::Popup::None && S.tracks().size() == 1 && S.tracks()[0].name == "Kizomba da avó" && std::llabs(clip(0, 0).length - 96000) < 200);
     CHECK(S.length() >= 48 && S.length() <= 49 && S.followsSound());
     shot("som-timeline");
+
+    // nos ficheiros do próprio telemóvel: nada nosso no ecrã; o que se escolhe entra; desistir não muda nada
+    phone.own = 1;
+    CHECK(tap(Btn::Menu) && tap(Btn::Item, -1, 2) && U.popup() == ui::Popup::None && U.busy());
+    U.tick(S, t += 16);
+    CHECK(U.popup() == ui::Popup::None);
+    phone.own = 2;
+    U.tick(S, t += 16);
+    CHECK(U.popup() == ui::Popup::None && S.tracks().size() == 1 && U.message() == "Nenhum som escolhido");
+    phone.got = {{-7, "Batida", 0, 0}};
+    CHECK(tap(Btn::Menu) && tap(Btn::Item, -1, 2));
+    U.tick(S, t += 16);
+    CHECK(U.popup() == ui::Popup::Hearing);
+    wait();
+    CHECK(S.tracks().size() == 2 && S.tracks()[1].name == "Batida" && S.undo() && S.tracks().size() == 1);
+    phone.own = 3;
+    CHECK(tap(Btn::Menu) && tap(Btn::Item, -1, 2));
+    U.tick(S, t += 16);
+    CHECK(U.popup() == ui::Popup::Sounds);  // este Android não os tem: a nossa lista
+    U.back(S);
+    phone.own = 0;
+    {
+        const auto a = media::addresses(42, "/storage/emulated/0/Music/Kizomba da avó (1).mp3");
+        CHECK(a.size() == 4 && a[0] == "content://com.android.providers.media.documents/document/audio%3A42" && a[1] == "content://com.android.providers.downloads.documents/document/msf%3A42");
+        CHECK(a[3] == "content://com.android.externalstorage.documents/document/primary%3AMusic%2FKizomba%20da%20av%C3%B3%20(1).mp3");
+        CHECK(media::addresses(1, "/storage/1A2B-3C4D/a.ogg")[3] == "content://com.android.externalstorage.documents/document/1A2B-3C4D%3Aa.ogg" && media::addresses(1, "").size() == 2);
+    }
 
     // a reprodução segue o que se ouve, não o relógio
     S.setFrame(0);
