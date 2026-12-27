@@ -1,7 +1,7 @@
 // Desenho do ecrã na GPU (OpenGL ES 3). Cada desenho do documento é pintado numa textura do tamanho do ecrã, com várias amostras
 // por píxel, e fica guardado até a vista ou o desenho mudarem; o ecrã junta essas texturas pela ordem das camadas (com opacidade
 // e onion skin), recorta à folha e põe a interface por cima.
-//  - Traços lisos: só vértices e matriz (o zoom não recalcula o contorno).
+//  - Traços lisos: só vértices e matriz (o zoom não recalcula nada); cada amostra pinta-se uma só vez.
 //  - Baldes: a grelha do preenchimento vai uma vez para a GPU e cada píxel faz lá a mesma conta da CPU.
 //  - Pincéis com textura e imagens: a cobertura calcula-se como na CPU e vai para a GPU numa textura.
 //  - Traço em curso: a textura do desenho mais o traço, exatamente como ao levantar o dedo.
@@ -52,13 +52,13 @@ public:
         const char* fs =
             "#version 300 es\nprecision highp float; precision highp int;\n"
             "uniform sampler2D tex; uniform int mode; uniform ivec2 origin; uniform float flipH, opacity; uniform vec4 color;\n"
-            "uniform vec4 view; uniform vec3 sheet;\n"
+            "uniform vec4 view; uniform vec2 sheet, rot;\n"
             "out vec4 c;\n"
             "void main(){\n"
             "  vec2 f = gl_FragCoord.xy; if (flipH > 0.0) f.y = flipH - f.y;\n"
             "  if (mode == 2) {\n"  // fora da folha
-            "    vec2 d = (f - view.xy) / view.z; float cs = cos(view.w), sn = sin(view.w);\n"
-            "    vec2 s = vec2(cs*d.x + sn*d.y, -sn*d.x + cs*d.y);\n"
+            "    vec2 d = (f - view.xy) / view.z;\n"
+            "    vec2 s = vec2(rot.x*d.x + rot.y*d.y, -rot.y*d.x + rot.x*d.y);\n"
             "    float a = clamp(min(s.x, sheet.x - s.x)*view.z + 0.5, 0.0, 1.0) * clamp(min(s.y, sheet.y - s.y)*view.z + 0.5, 0.0, 1.0);\n"
             "    c = vec4(color.rgb, 1.0 - a); return; }\n"
             "  vec4 t = texelFetch(tex, ivec2(f) - origin, 0);\n"
@@ -97,6 +97,7 @@ public:
         uColor_ = glGetUniformLocation(quad_, "color");
         uView_ = glGetUniformLocation(quad_, "view");
         uSheet_ = glGetUniformLocation(quad_, "sheet");
+        uRot_ = glGetUniformLocation(quad_, "rot");
         glGenVertexArrays(1, &empty_);
         glGenFramebuffers(1, &msFbo_);
         glGenFramebuffers(1, &plainFbo_);
@@ -188,8 +189,9 @@ public:
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
         glUseProgram(quad_);
-        glUniform4f(uView_, X.ox, X.oy, X.scale, X.angle);
-        glUniform3f(uSheet_, static_cast<float>(S.sheetW()), static_cast<float>(S.sheetH()), 0.f);
+        glUniform4f(uView_, X.ox, X.oy, X.scale, 0.f);
+        glUniform2f(uSheet_, static_cast<float>(S.sheetW()), static_cast<float>(S.sheetH()));
+        glUniform2f(uRot_, std::cos(X.angle), std::sin(X.angle));
         const float outside[4] = {S.outside[0] / 255.f, S.outside[1] / 255.f, S.outside[2] / 255.f, 1.f};
         quad(0, 2, 0, 0, fh, 1.f, outside);
         if (ui_ && uiW_ == w && uiH_ == h) {
@@ -221,7 +223,7 @@ public:
 private:
     static constexpr size_t kBudget = size_t{120} << 20;  // texturas de desenhos guardadas
 
-    /** Os itens de um desenho (lidos uma vez) e a malha dos traços lisos para um patamar de zoom. */
+    /** Os itens de um desenho (lidos uma vez) e a malha dos traços lisos. */
     struct Cel {
         GLuint tex = 0;
         std::vector<dpaint::Item> items;
@@ -230,7 +232,6 @@ private:
         size_t gridBytes = 0;
         gl::Mesh geo;
         gl::Buffers buf;
-        float bucket = 0.f;
         size_t strokes = 0;  // traços do documento já lidos
         uint32_t rewrite = 0;
         bool loaded = false, anyFill = false;
@@ -242,21 +243,21 @@ private:
     static bool flat(const dpaint::Item& it) {
         return !it.isImage && it.el.kind == render::Element::INK && stroke::isFlat(it.el.spec);
     }
-    /** O patamar da malha: potência de 2 que não fica abaixo da escala (nunca é mais grosseira do que o ecrã pede). Começa em 4,
-     *  por isso até 400% o zoom não refaz malha nenhuma; só sobe. */
-    static float bucketFor(float scale) {
-        return std::max(4.f, std::pow(2.f, std::ceil(std::log2(std::max(0.25f, std::min(64.f, scale))) - 1e-4f)));
-    }
-    static std::vector<float> outline(const dpaint::Item& it, float bucket) {
+    /**
+     * A malha é uma só para todos os zooms: o zoom muda apenas a matriz e nunca refaz contornos. Amostrada como para 800 %,
+     * no zoom máximo (4000 %) a borda afasta-se menos de um píxel da borda exata.
+     */
+    static constexpr float kMeshScale = 8.f;
+    static ink::Spine spine(const dpaint::Item& it) {
         if (!flat(it) || it.el.pts.empty()) return {};
         const stroke::Spec& S = it.el.spec;
         const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
-        return stroke::detail::inkPolys(it.el.pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, bucket, S.pen);
+        std::vector<ink::Sample> in;
+        const ink::Params P = stroke::detail::inkParams(it.el.pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT,
+                                                        kMeshScale, S.pen, in);
+        return ink::spine(in, P);
     }
-    static void tessellate(const dpaint::Item& it, float bucket, gl::Mesh& geo, gl::Stroke* out) {
-        const std::vector<float> polys = outline(it, bucket);
-        *out = polys.empty() ? gl::Stroke{} : gl::append(geo, polys, 0.12f / bucket);
-    }
+    static gl::Stroke tessellate(const ink::Spine& sp, gl::Mesh& geo) { return gl::append(geo, sp, 0.12f / kMeshScale); }
 
     Cel& cel(app::Session& S, int64_t id) {
         std::unique_ptr<Cel>& slot = cels_[id];
@@ -267,7 +268,6 @@ private:
         const auto d = P.doc.drawings.find(id);
         const size_t n = d == P.doc.drawings.end() ? 0 : d->second.strokes.size();
         const uint32_t rewrite = S.rewriteCount(id);
-        const float bucket = std::max(c.bucket, bucketFor(S.view().scale));
         const bool reload = !c.loaded || c.rewrite != rewrite || n < c.strokes;
         size_t fresh = c.items.size();  // primeiro item novo
         if (reload) {
@@ -290,17 +290,15 @@ private:
         c.loaded = true;
         c.anyFill = c.anyFill || newFill;
 
-        // a malha: toda de novo se o patamar mudou, senão só os itens novos
-        const bool remesh = reload || c.bucket != bucket;
-        if (remesh) { c.geo.verts.clear(); c.geo.idx.clear(); c.mesh.clear(); c.bucket = bucket; }
+        // a malha: toda de novo se o desenho foi relido, senão só os itens novos
+        if (reload) { c.geo.verts.clear(); c.geo.idx.clear(); c.mesh.clear(); }
         if (c.mesh.size() < c.items.size()) {
             const size_t from = c.mesh.size();
             c.mesh.resize(c.items.size());
-            // os contornos calculam-se em paralelo; só a junção à malha é em fila
-            std::vector<std::vector<float>> polys(c.items.size() - from);
-            pool::parallelFor(polys.size(), [&](size_t i) { polys[i] = outline(c.items[from + i], bucket); });
-            for (size_t i = from; i < c.items.size(); ++i)
-                if (!polys[i - from].empty()) c.mesh[i] = gl::append(c.geo, polys[i - from], 0.12f / bucket);
+            // as linhas centrais calculam-se em paralelo; só a junção à malha é em fila
+            std::vector<ink::Spine> spines(c.items.size() - from);
+            pool::parallelFor(spines.size(), [&](size_t i) { spines[i] = spine(c.items[from + i]); });
+            for (size_t i = from; i < c.items.size(); ++i) c.mesh[i] = tessellate(spines[i - from], c.geo);
             if (!c.geo.idx.empty()) c.buf.upload(c.geo);
         }
 
@@ -342,8 +340,7 @@ private:
         liveCel_.items.assign(1, it);
         liveCel_.geo.verts.clear();
         liveCel_.geo.idx.clear();
-        liveCel_.mesh.assign(1, gl::Stroke{});
-        tessellate(it, base.bucket, liveCel_.geo, &liveCel_.mesh[0]);  // o mesmo patamar de quando ficar no desenho
+        liveCel_.mesh.assign(1, tessellate(spine(it), liveCel_.geo));  // a mesma malha de quando ficar no desenho
         if (!liveCel_.geo.idx.empty()) liveCel_.buf.upload(liveCel_.geo);
         beginTarget(live_, false, base.tex);
         items(liveCel_, S.view(), 0, 1, All);
@@ -536,6 +533,7 @@ private:
         glClearColor(0.f, 0.f, 0.f, 0.f);
         glClearStencil(0);
         glClear(GL_STENCIL_BUFFER_BIT | (load && ext_.texture2D ? 0u : static_cast<GLbitfield>(GL_COLOR_BUFFER_BIT)));
+        strokes_.newTarget();
         const GLuint copy = from ? from : (load && !ext_.texture2D ? tex : 0u);
         if (copy) {
             glDisable(GL_BLEND);
@@ -617,10 +615,13 @@ private:
     bool selfTest() {
         resize(64, 64);
         gl::Mesh m;
-        // dois quadrados sobrepostos, no mesmo sentido, com bordas a meio píxel
-        const std::vector<float> polys = {4, 8.5f, 8.5f, 40.5f, 8.5f, 40.5f, 40.5f, 8.5f, 40.5f,
-                                          4, 24.5f, 24.5f, 56.5f, 24.5f, 56.5f, 56.5f, 24.5f, 56.5f};
-        const gl::Stroke s = gl::append(m, polys, 0.f);
+        // dois quadrados sobrepostos, com bordas a meio píxel
+        m.verts = {8.5f, 8.5f, 40.5f, 8.5f, 40.5f, 40.5f, 8.5f, 40.5f, 24.5f, 24.5f, 56.5f, 24.5f, 56.5f, 56.5f, 24.5f, 56.5f};
+        m.idx = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+        gl::Stroke s;
+        s.count = static_cast<int>(m.idx.size());
+        s.x0 = s.y0 = 8.5f;
+        s.x1 = s.y1 = 56.5f;
         gl::Buffers b;
         b.upload(m);
         const GLuint tex = makeTexture(64, 64);
@@ -646,7 +647,7 @@ private:
     int samples_ = 0, w_ = 0, h_ = 0, uiW_ = 0, uiH_ = 0;
     GLuint fill_ = 0, quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0;
     GLint fView_ = -1, fCell_ = -1, fColor_ = -1, fN_ = -1, maxTexture_ = 0;
-    GLint uMode_ = -1, uOrigin_ = -1, uFlip_ = -1, uOpacity_ = -1, uColor_ = -1, uView_ = -1, uSheet_ = -1;
+    GLint uMode_ = -1, uOrigin_ = -1, uFlip_ = -1, uOpacity_ = -1, uColor_ = -1, uView_ = -1, uSheet_ = -1, uRot_ = -1;
     gl::Strokes strokes_;
     std::map<int64_t, std::unique_ptr<Cel>> cels_;
     Cel liveCel_;

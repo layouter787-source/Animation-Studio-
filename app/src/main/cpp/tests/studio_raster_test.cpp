@@ -1,5 +1,8 @@
 #include <cmath>
 #include <cstdio>
+#include <algorithm>
+#include <utility>
+#include <vector>
 #include "../studio_glmesh.hpp"
 #include "../studio_raster.hpp"
 #include "../studio_ink.hpp"
@@ -89,37 +92,81 @@ int main() {
         L.pixel(55, 30, a);
         CHECK(a[3] == 0 && a[0] == 0);
     }
-    // Malha para a GPU: os triângulos (com sinal) pintam o mesmo que o contorno, também onde o traço se dobra.
+    // Malha para a GPU: a união dos triângulos é o mesmo desenho do contorno e estão todos virados para o mesmo lado.
     {
-        std::vector<ink::Sample> in;
-        for (int i = 0; i < 60; ++i) in.push_back({20.f + i * 3.f + 30.f * std::sin(i * 0.5f), 80.f + 50.f * std::sin(i * 0.31f), 1.f, i * 8.f});
-        ink::Params P;
-        P.width = 16.f;
-        const std::vector<float> polys = ink::outline(in, P);
-        const raster::Mask want = raster::fillNonZero(polys, 256, 160);
-        size_t full = 0;
-        for (size_t k = 0; k < polys.size(); k += 1 + 2 * static_cast<size_t>(polys[k])) full += static_cast<size_t>(polys[k]);
-        for (float tol : {0.f, 0.12f}) {
-            gl::Mesh m;
-            const gl::Stroke st = gl::append(m, polys, tol);
-            CHECK(st.count > 0 && st.count % 3 == 0 && st.x1 > st.x0 && st.y1 > st.y0);
-            std::vector<float> tri;
-            for (int i = st.first; i < st.first + st.count; i += 3) {
-                tri.push_back(3.f);
-                for (int c = 0; c < 3; ++c) { const uint32_t v = m.idx[static_cast<size_t>(i + c)]; tri.push_back(m.verts[2 * v]); tri.push_back(m.verts[2 * v + 1]); }
+        struct Case { float width, swing, step; };
+        for (const Case cs : {Case{16.f, 1.f, 3.f}, Case{40.f, 0.f, 0.f}}) {
+            std::vector<ink::Sample> in;
+            if (cs.step > 0.f) {  // traço comprido que se dobra
+                for (int i = 0; i < 60; ++i) in.push_back({20.f + i * cs.step + 30.f * std::sin(i * 0.5f), 80.f + 50.f * std::sin(i * 0.31f), 1.f, i * 8.f});
+            } else {  // mancha: traço grosso com o dedo quase parado (era onde os círculos se empilhavam)
+                for (int i = 0; i < 80; ++i) in.push_back({128.f + 6.f * std::sin(i * 2.1f) + i * 0.1f, 80.f + 5.f * std::cos(i * 1.3f), 1.f, i * 8.f});
             }
-            const raster::Mask got = raster::fillNonZero(tri, 256, 160);
-            // o interior e o fora têm de coincidir; nas bordas, a soma por triângulos arredonda de outra forma
-            int wrong = 0;
-            for (int y = 0; y < 160; ++y)
-                for (int x = 0; x < 256; ++x) {
-                    auto at = [&](const raster::Mask& k) { return x >= k.x0 && y >= k.y0 && x < k.x0 + k.w && y < k.y0 + k.h ? k.cov[static_cast<size_t>(y - k.y0) * k.w + (x - k.x0)] : 0; };
-                    const int a = at(want), b = at(got);
-                    if ((a == 255 && b < 160) || (a == 0 && b > 96)) ++wrong;
+            ink::Params P;
+            P.width = cs.width;
+            P.scale = 8.f;
+            const std::vector<float> polys = ink::outline(in, P);
+            const raster::Mask want = raster::fillNonZero(polys, 256, 160);
+            gl::Mesh m;
+            const gl::Stroke st = gl::append(m, ink::spine(in, P), 0.015f);
+            CHECK(st.count > 0 && st.count % 3 == 0 && st.x1 > st.x0 && st.y1 > st.y0);
+            // união por pontos, como faz a GPU: um ponto está pintado se cair em algum triângulo
+            constexpr int W = 256 * 2, H = 160 * 2;  // meio píxel entre pontos
+            std::vector<uint8_t> got(W * H, 0), in0(W * H, 0);
+            double triArea = 0.0;
+            bool sameSide = true;
+            for (int i = st.first; i < st.first + st.count; i += 3) {
+                float x[3], y[3];
+                for (int c = 0; c < 3; ++c) { const uint32_t v = m.idx[static_cast<size_t>(i + c)]; x[c] = m.verts[2 * v]; y[c] = m.verts[2 * v + 1]; }
+                const double a = 0.5 * ((x[1] - x[0]) * static_cast<double>(y[2] - y[0]) - (x[2] - x[0]) * static_cast<double>(y[1] - y[0]));
+                sameSide = sameSide && a <= 1e-3;
+                triArea += std::fabs(a);
+                const int x0 = std::max(0, static_cast<int>(2 * std::min({x[0], x[1], x[2]}))), x1 = std::min(W - 1, static_cast<int>(2 * std::max({x[0], x[1], x[2]})) + 1);
+                const int y0 = std::max(0, static_cast<int>(2 * std::min({y[0], y[1], y[2]}))), y1 = std::min(H - 1, static_cast<int>(2 * std::max({y[0], y[1], y[2]})) + 1);
+                for (int py = y0; py <= y1; ++py)
+                    for (int px = x0; px <= x1; ++px) {
+                        const float qx = 0.5f * px + 0.251f, qy = 0.5f * py + 0.249f;
+                        bool in = true;
+                        for (int e = 0; e < 3 && in; ++e) in = (x[(e + 1) % 3] - x[e]) * (qy - y[e]) - (y[(e + 1) % 3] - y[e]) * (qx - x[e]) <= 1e-4f;
+                        if (in) got[static_cast<size_t>(py) * W + px] = 1;
+                    }
+            }
+            // o mesmo ponto no contorno da CPU (regra não-zero)
+            for (int py = 0; py < H; ++py) {
+                const float qy = 0.5f * py + 0.249f;
+                std::vector<std::pair<float, int>> cross;
+                for (size_t k = 0; k < polys.size(); k += 1 + 2 * static_cast<size_t>(polys[k])) {
+                    const int n = static_cast<int>(polys[k]);
+                    for (int i = 0; i < n; ++i) {
+                        const float ax = polys[k + 1 + 2 * i], ay = polys[k + 2 + 2 * i], bx = polys[k + 1 + 2 * ((i + 1) % n)], by = polys[k + 2 + 2 * ((i + 1) % n)];
+                        if ((ay <= qy) != (by <= qy)) cross.push_back({ax + (bx - ax) * (qy - ay) / (by - ay), by > ay ? 1 : -1});
+                    }
                 }
-            CHECK(wrong == 0);
-            CHECK(std::fabs(area(got) - area(want)) / area(want) < 0.01);
-            if (tol > 0.f) CHECK(m.verts.size() / 2 < full * 9 / 10);
+                std::sort(cross.begin(), cross.end());
+                size_t at = 0;
+                int wind = 0;
+                for (int px = 0; px < W; ++px) {
+                    while (at < cross.size() && cross[at].first <= 0.5f * px + 0.251f) wind += cross[at++].second;
+                    in0[static_cast<size_t>(py) * W + px] = wind != 0;
+                }
+            }
+            CHECK(sameSide);
+            // só conta o que está a mais de um píxel da borda
+            int holes = 0, extra = 0;
+            for (int y = 2; y < H - 2; ++y)
+                for (int x = 2; x < W - 2; ++x) {
+                    int n = 0;
+                    for (int dy = -2; dy <= 2; ++dy)
+                        for (int dx = -2; dx <= 2; ++dx) n += in0[static_cast<size_t>(y + dy) * W + x + dx];
+                    if (n == 25 && !got[static_cast<size_t>(y) * W + x]) ++holes;
+                    if (n == 0 && got[static_cast<size_t>(y) * W + x]) ++extra;
+                }
+            CHECK(holes == 0);
+            CHECK(extra == 0);
+            if (holes || extra) std::printf("    faltam %d, sobram %d\n", holes, extra);
+            std::printf("    malha: %d triangulos, pilha media x%.1f\n", st.count / 3, triArea / area(want));
+            // um traço normal quase não se sobrepõe; na mancha (o dedo vai e vem) sobram os leques das voltas
+            CHECK(triArea < area(want) * (cs.step > 0.f ? 1.5 : 45.0));
         }
     }
     std::printf(fails ? "FALHOU (%d)\n" : "OK\n", fails);

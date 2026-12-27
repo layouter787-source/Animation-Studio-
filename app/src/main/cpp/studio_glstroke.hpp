@@ -1,6 +1,6 @@
-// Traços lisos na GPU: o contorno (o mesmo da CPU) vai como triângulos em unidades da folha; a GPU aplica a vista (zoom, rotação) e
-// preenche com a regra "não-zero" no stencil (primeiro conta as voltas, depois pinta a caixa onde não dão zero), com várias
-// amostras por píxel para a borda. No zoom os vértices não mudam: só a matriz. Precisa de um alvo com stencil.
+// Traços lisos na GPU: a mesma linha central e os mesmos raios da CPU, em triângulos nas unidades da folha (studio_glmesh.hpp).
+// A GPU aplica a vista (zoom, rotação) e pinta cada amostra uma só vez, numa passagem, com várias amostras por píxel para a
+// borda. No zoom os vértices não mudam: só a matriz. Precisa de um alvo com stencil.
 #pragma once
 #include <GLES3/gl3.h>
 
@@ -91,12 +91,14 @@ public:
         color_ = glGetUniformLocation(prog_, "color");
         return true;
     }
+    /** O stencil do alvo acabou de ser posto a zero. */
+    void newTarget() { mark_ = 0; }
     void release() {
         if (prog_) glDeleteProgram(prog_);
         prog_ = 0;
     }
     /**
-     * Pinta um traço no alvo atual (com viewport [w] x [h] e stencil a zero); a primeira linha do alvo é a de cima do ecrã.
+     * Pinta um traço no alvo atual (com viewport [w] x [h]); a primeira linha do alvo é a de cima do ecrã.
      * [rgb] 0..255 e [alpha] 0..1, como na CPU.
      */
     void draw(const Buffers& b, const Stroke& k, const Xform& X, int w, int h, const uint8_t rgb[3], float alpha, canvas::Layer::Op op) {
@@ -111,20 +113,20 @@ public:
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
         glEnable(GL_STENCIL_TEST);
-        // 1: contar voltas no stencil (frente soma, trás subtrai), sem escrever cor
-        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        glStencilFunc(GL_ALWAYS, 0, 0xFF);
-        glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
-        glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
-        glDrawElements(GL_TRIANGLES, k.count, GL_UNSIGNED_INT, reinterpret_cast<const void*>(static_cast<size_t>(k.first) * sizeof(uint32_t)));
-        // 2: pintar a caixa onde a contagem não é zero, e limpar o stencil ao passar
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glStencilFunc(GL_NOTEQUAL, 0, 0xFF);
-        glStencilOp(GL_KEEP, GL_KEEP, GL_ZERO);
+        glStencilMask(0xFF);
+        if (mark_ == 255) {
+            glClearStencil(0);
+            glClear(GL_STENCIL_BUFFER_BIT);
+            mark_ = 0;
+        }
+        ++mark_;
+        // cada traço tem a sua marca: onde já a pôs não volta a pintar (as peças sobrepõem-se sem escurecer)
+        glStencilFunc(GL_NOTEQUAL, mark_, 0xFF);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         blendFor(op);
         const float a = alpha / 255.f;
         glUniform4f(color_, rgb[0] * a, rgb[1] * a, rgb[2] * a, alpha);
-        glDrawArrays(GL_TRIANGLES, k.cover, 6);
+        glDrawElements(GL_TRIANGLES, k.count, GL_UNSIGNED_INT, reinterpret_cast<const void*>(static_cast<size_t>(k.first) * sizeof(uint32_t)));
         glDisable(GL_STENCIL_TEST);
         glBindVertexArray(0);
     }
@@ -141,6 +143,7 @@ private:
         return hx < 0.f || hy < 0.f || lx > static_cast<float>(w) || ly > static_cast<float>(h);
     }
     GLuint prog_ = 0;
+    int mark_ = 0;  // a marca do último traço pintado no alvo atual
     GLint m_ = -1, o_ = -1, size_ = -1, color_ = -1;
 };
 
