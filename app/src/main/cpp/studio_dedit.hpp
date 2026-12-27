@@ -191,7 +191,7 @@ public:
         l.frames.erase(l.frames.begin() + static_cast<std::ptrdiff_t>(at));
         std::vector<int64_t> touched;
         if (gone >= 0 && std::find(l.frames.begin(), l.frames.end(), gone) == l.frames.end()) {
-            P_->doc.drawings.erase(gone);
+            discard(before, gone);
             l.drawingIds.erase(std::remove(l.drawingIds.begin(), l.drawingIds.end(), gone), l.drawingIds.end());
             touched.push_back(gone);
         }
@@ -240,10 +240,45 @@ public:
         if (index >= P_->doc.layers.size() || P_->doc.layers.size() <= 1) return false;
         Snap before = snap();
         std::vector<int64_t> touched;
-        for (int64_t d : P_->doc.layers[index].drawingIds) { P_->doc.drawings.erase(d); touched.push_back(d); }
+        for (int64_t d : P_->doc.layers[index].drawingIds) { discard(before, d); touched.push_back(d); }
         P_->doc.layers.erase(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(index));
         finishStructure(std::move(before), touched);
         return true;
+    }
+
+    /**
+     * Cópia da camada, logo por cima; [blank]: só os tempos, com desenhos vazios, logo por baixo (para pintar debaixo da linha).
+     * Os frames que partilhavam um desenho continuam a partilhá-lo na cópia. Devolve o id da camada nova, ou -1.
+     */
+    int64_t duplicateLayer(size_t index, const std::string& name, bool blank) {
+        if (index >= P_->doc.layers.size()) return -1;
+        Snap before = snap();
+        pdoc::Layer l = P_->doc.layers[index];
+        l.id = P_->doc.nextId++;
+        l.name = name;
+        for (const int64_t f : l.frames)  // um projeto antigo pode ter frames que a lista de desenhos não refere
+            if (f >= 0 && std::find(l.drawingIds.begin(), l.drawingIds.end(), f) == l.drawingIds.end()) l.drawingIds.push_back(f);
+        std::map<int64_t, int64_t> twin;
+        std::vector<int64_t> made;
+        for (int64_t& id : l.drawingIds) {
+            const int64_t fresh = P_->doc.nextId++;
+            pdoc::Drawing d;
+            const auto src = P_->doc.drawings.find(id);
+            if (!blank && src != P_->doc.drawings.end()) d = src->second;
+            d.id = fresh;
+            P_->doc.drawings[fresh] = std::move(d);
+            twin[id] = fresh;
+            made.push_back(fresh);
+            id = fresh;
+        }
+        for (int64_t& f : l.frames) {
+            const auto it = twin.find(f);
+            f = it == twin.end() ? -1 : it->second;
+        }
+        const int64_t id = l.id;
+        P_->doc.layers.insert(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(blank ? index : index + 1), std::move(l));
+        finishStructure(std::move(before), made);
+        return id;
     }
 
     bool moveLayer(size_t from, size_t to) {
@@ -304,19 +339,20 @@ private:
     };
     using Step = std::vector<Change>;
 
-    /** Foto das camadas (pequenas) antes de uma operação de estrutura; os desenhos tocados juntam-se depois, em finishStructure. */
+    /** Foto das camadas (pequenas) antes de uma operação de estrutura. Os desenhos não se copiam: só passam para aqui os apagados. */
     Snap snap() {
         Snap s;
         s.layers = P_->doc.layers;
         s.sceneLength = P_->doc.sceneLength;
-        // Guarda uma cópia de todos os desenhos que as camadas referem só se forem apagados; copia-se aqui os que existem hoje
-        // por id para poder restaurar os que a operação apagar.
-        for (const pdoc::Layer& l : s.layers)
-            for (int64_t id : l.drawingIds) {
-                auto d = P_->doc.drawings.find(id);
-                if (d != P_->doc.drawings.end()) s.drawings[id] = std::make_unique<pdoc::Drawing>(d->second);
-            }
         return s;
+    }
+
+    /** Apaga um desenho do projeto; fica na foto, para se poder desfazer. */
+    void discard(Snap& s, int64_t id) {
+        auto d = P_->doc.drawings.find(id);
+        if (d == P_->doc.drawings.end()) return;
+        s.drawings[id] = std::make_unique<pdoc::Drawing>(std::move(d->second));
+        P_->doc.drawings.erase(d);
     }
 
     void finishStructure(Snap before, const std::vector<int64_t>& touchedIds) {

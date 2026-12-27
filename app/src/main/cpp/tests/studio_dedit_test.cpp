@@ -135,6 +135,31 @@ int main() {
     CHECK(p.doc.layers.size() == 2 && strokesOf(p, gone) == 1);
     CHECK(!ed.removeLayer(5));
 
+    // duplicar: cópia por cima, ou só os tempos por baixo; os frames que partilham desenho continuam a partilhar
+    {
+        const pdoc::Doc was = p.doc;
+        CHECK(ed.exposeFrame(1, 0));
+        const std::vector<int64_t> f = p.doc.layers[1].frames;
+        const int64_t copy = ed.duplicateLayer(1, "Cópia", false);
+        CHECK(p.doc.layers.size() == 3 && p.doc.layers[2].id == copy && p.doc.layers[2].name == "Cópia");
+        const std::vector<int64_t> g = p.doc.layers[2].frames;
+        CHECK(g.size() == f.size() && g[0] == g[1] && g[0] != f[0]);
+        CHECK(strokesOf(p, g[0]) == strokesOf(p, f[0]) && strokesOf(p, g[0]) > 0);
+        CHECK(p.doc.layers[2].visible == p.doc.layers[1].visible && p.doc.layers[2].tail == p.doc.layers[1].tail);
+        CHECK(ed.addStroke(g[0], mk(9)) && strokesOf(p, f[0]) + 1 == strokesOf(p, g[0]));  // independente
+        CHECK(ed.undo());
+        const int64_t blank = ed.duplicateLayer(1, "Cor", true);
+        CHECK(p.doc.layers.size() == 4 && p.doc.layers[1].id == blank && p.doc.layers[2].frames == f);
+        const std::vector<int64_t> b = p.doc.layers[1].frames;
+        CHECK(b.size() == f.size() && b[0] == b[1] && strokesOf(p, b[0]) == 0);
+        const size_t all = p.doc.drawings.size();
+        CHECK(ed.undo() && p.doc.layers.size() == 3 && p.doc.drawings.count(b[0]) == 0);
+        CHECK(ed.redo() && p.doc.drawings.size() == all && p.doc.layers[1].id == blank);
+        CHECK(ed.undo() && ed.undo() && ed.undo());
+        CHECK(p.doc.layers.size() == was.layers.size() && p.doc.drawings.size() == was.drawings.size() && p.doc.layers[1].frames == was.layers[1].frames);
+        CHECK(ed.duplicateLayer(9, "", false) == -1);
+    }
+
     // ids nunca se reutilizam
     const int64_t nid1 = ed.insertFrame(0, 0);
     CHECK(ed.undo());

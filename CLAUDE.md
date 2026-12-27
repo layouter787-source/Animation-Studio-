@@ -75,6 +75,16 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Teste da GPU no computador (não está no Gradle porque precisa de EGL), a partir de `app/src/main/cpp`:
   `g++ -std=c++17 -O1 -pthread -I. -Itests tests/studio_gpu_test.cpp -lEGL -lGLESv2 -o /tmp/g && EGL_PLATFORM=surfaceless /tmp/g`
 
+## Camadas
+
+- Lista (`studio_ui.hpp`): deslizar rola; segurar 420 ms ou puxar a pega (seis pontos) levanta a camada, a lista abre até 5 linhas e
+  largar move-a; tocar na camada já escolhida abre o menu (nome, esconder, opacidade, duplicar, duplicar vazia, apagar).
+- "Duplicar vazia" copia só os tempos e fica por baixo, para pintar debaixo da linha.
+- A camada ativa segue o id, não a posição, também em desfazer. A opacidade só conta como um passo quando se larga
+  (`previewOpacity`, `endOpacity`). Numa camada escondida não se desenha: aparece um aviso.
+- Mudar a estrutura não copia desenhos (`Editor::discard` só guarda os apagados): manter assim, senão engasga em projetos grandes.
+- Desenho e plano: `docs/superpowers/`.
+
 ## Estado em 27/12/2026
 
 O dono mediu na versão f382e75 16 fps e 120 ms de GPU com 11 traços, e viu um fio branco pontilhado dentro de um traço
@@ -85,5 +95,5 @@ o aviso do medidor.
 ## Por fazer
 
 Medir abertura, muitas camadas, reprodução, importar e exportar; laço; câmara;
-exportar vídeo; ossos; duplicar camada; roda de cores; opções e ordem das camadas; arrastar frames; lista de projetos;
+exportar vídeo; ossos; roda de cores; arrastar frames; lista de projetos;
 menu principal; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

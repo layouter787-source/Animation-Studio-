@@ -1,4 +1,5 @@
 // Sessão da app: desenhar com traço ao vivo igual ao final, gestos de 2/3 dedos, zoom/pan/rotação, balde, borracha, frames, gravar e reabrir.
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -339,6 +340,86 @@ int main() {
         k.tick(t += 2000);
         k.pointer(app::Up, 1, x, y, 0.7f, t += 10);
         CHECK(strokes().back().taper > 0.f);
+        k.close();
+        ::unlink(p.c_str());
+    }
+    // camadas: ordenar, duplicar, esconder, opacidade e apagar
+    {
+        const std::string p = "/tmp/studio_app_layers.studio";
+        ::unlink(p.c_str());
+        app::Session k;
+        CHECK(k.create(p, 200, 100, 12));
+        k.setViewport(200, 100);
+        k.setView(Xform{});
+        k.onion = false; k.stabilizer = 0.f; k.taper = 0.f; k.width = 40.f;
+        int64_t t = 1000;
+        auto draw = [&](uint32_t color) {
+            k.color = color;
+            t += 1000;
+            k.pointer(app::Down, 1, 40, 50, 1.f, t);
+            for (int i = 1; i <= 10; ++i) k.pointer(app::Move, 1, 40 + 12.f * i, 50, 1.f, t += 10);
+            k.pointer(app::Up, 1, 160, 50, 1.f, t += 10);
+        };
+        auto pixel = [&]() { k.render(); const uint8_t* q = &k.screen()[(50 * 200 + 100) * 4]; return std::array<int, 3>{q[0], q[1], q[2]}; };
+        auto name = [&](int l) { return k.project()->doc.layers[static_cast<size_t>(l)].name; };
+        using A = std::array<int, 3>;
+        draw(0xFFFF0000u);
+        CHECK(k.addLayer() && name(2) == "Camada 2");
+        draw(0xFF0000FFu);
+        CHECK((pixel() == A{0, 0, 255}));
+        // a azul (ativa) passa para baixo da vermelha: vê-se a vermelha, e continua ativa a azul
+        const int64_t blue = k.layerId();
+        CHECK(k.moveLayer(2, 1) && k.layerId() == blue && k.layer() == 1 && (pixel() == A{255, 0, 0}));
+        CHECK(k.undo() && k.layerId() == blue && k.layer() == 2 && (pixel() == A{0, 0, 255}));
+        CHECK(k.redo() && k.layerId() == blue && (pixel() == A{255, 0, 0}) && k.undo());
+        CHECK(!k.moveLayer(2, 2) && !k.moveLayer(2, 3) && !k.moveLayer(-1, 0));
+        // opacidade: um arrasto inteiro é um só passo; cancelado, volta ao que era
+        for (int v = 99; v >= 50; --v) k.previewOpacity(2, v);
+        const A half = pixel();
+        CHECK(std::abs(half[0] - 127) <= 2 && std::abs(half[2] - 127) <= 2);
+        k.endOpacity(false);
+        CHECK((pixel() == A{0, 0, 255}));
+        for (int v = 99; v >= 50; --v) k.previewOpacity(2, v);
+        k.endOpacity(true);
+        CHECK(pixel() == half && k.undo() && (pixel() == A{0, 0, 255}) && k.layerCount() == 3);
+        // duplicar por cima; vazia por baixo; desfazer volta à de onde veio
+        CHECK(k.duplicateLayer(2, false) && k.layer() == 3 && name(3) == "Camada 3" && k.layerId() != blue);
+        CHECK(k.undo() && k.layerId() == blue);
+        CHECK(k.duplicateLayer(2, true) && k.layer() == 2 && name(2) == "Camada 3" && k.indexOfLayer(blue) == 3);
+        draw(0xFF00FF00u);  // pinta por baixo da azul
+        CHECK((pixel() == A{0, 0, 255}));
+        CHECK(k.undo() && k.undo() && k.layerId() == blue && k.layerCount() == 3);
+        // escondida: não se vê nem se desenha às cegas; dois dedos não contam como desenhar
+        CHECK(k.showLayer(2, false) && (pixel() == A{255, 0, 0}));
+        const auto strokes = [&]() { return k.project()->doc.drawings[k.project()->doc.layers[2].frames[0]].strokes.size(); };
+        const size_t before = strokes();
+        draw(0xFF00FF00u);
+        CHECK(strokes() == before && k.takeRefused() && !k.takeRefused());
+        CHECK(!k.bucketAt(100, 50) && k.takeRefused());
+        t += 1000;
+        k.pointer(app::Down, 1, 40, 50, 1.f, t);
+        k.pointer(app::Down, 2, 90, 50, 1.f, t + 10);
+        k.pointer(app::Move, 2, 95, 58, 1.f, t + 400);
+        k.pointer(app::Up, 1, 40, 50, 1.f, t + 500);
+        k.pointer(app::Up, 2, 95, 58, 1.f, t + 510);
+        k.setView(Xform{});
+        CHECK(!k.takeRefused());
+        CHECK(k.showLayer(2, true) && !k.showLayer(2, true));
+        // nome, apagar e voltar
+        CHECK(k.renameLayer(2, "Cor") && name(2) == "Cor" && !k.renameLayer(2, "") && !k.renameLayer(2, "Cor"));
+        CHECK(k.duplicateLayer(2, false) && name(3) == "Cor 2" && k.removeLayer(3) && k.layerId() == blue);
+        CHECK(k.removeLayer(2) && k.layer() == 1 && (pixel() == A{255, 0, 0}));
+        CHECK(k.undo() && k.layerId() == blue && (pixel() == A{0, 0, 255}));
+        CHECK(k.moveLayer(2, 0) && k.duplicateLayer(0, false));
+        std::vector<std::string> names;
+        for (int l = 0; l < k.layerCount(); ++l) names.push_back(name(l));
+        CHECK(k.save());
+        k.close();
+        CHECK(k.open(p) && k.layerCount() == static_cast<int>(names.size()));
+        for (int l = 0; l < k.layerCount(); ++l) CHECK(name(l) == names[static_cast<size_t>(l)]);
+        CHECK((pixel() == A{255, 0, 0}));
+        while (k.layerCount() > 1) CHECK(k.removeLayer(0));
+        CHECK(!k.removeLayer(0) && k.layerCount() == 1);
         k.close();
         ::unlink(p.c_str());
     }

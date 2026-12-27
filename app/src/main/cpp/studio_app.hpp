@@ -199,7 +199,7 @@ public:
     }
     bool addLayer() {
         if (!P_ || strokeActive_) return false;
-        if (ed_->addLayer(P_->doc.layers.size(), "Camada " + std::to_string(P_->doc.layers.size() + 1), 0) < 0) return false;
+        if (ed_->addLayer(P_->doc.layers.size(), freeName("Camada 1"), 0) < 0) return false;
         layer_ = layerCount() - 1;
         touched();
         return true;
@@ -208,13 +208,91 @@ public:
     /** Cenário novo por baixo de tudo; a camada ativa continua a mesma. */
     bool addScenery() {
         if (!P_ || strokeActive_) return false;
-        int n = 1;
-        for (const pdoc::Layer& l : P_->doc.layers) n += l.kind == 1 ? 1 : 0;
-        if (ed_->addLayer(0, "Cenário " + std::to_string(n), 1) < 0) return false;
+        if (ed_->addLayer(0, freeName("Cenário 1"), 1) < 0) return false;
         ++layer_;
         touched();
         return true;
     }
+    /** Leva a camada [from] para a posição [to] (de baixo para cima); as outras chegam-se. A camada ativa continua a mesma. */
+    bool moveLayer(int from, int to) {
+        if (!editable(from) || !editable(to)) return false;
+        const int64_t active = layerId();
+        if (!ed_->moveLayer(static_cast<size_t>(from), static_cast<size_t>(to))) return false;
+        layer_ = std::max(0, indexOfLayer(active));
+        touched();
+        return true;
+    }
+    /** Cópia por cima, ou ([blank]) só os tempos por baixo; passa a ser a camada ativa. */
+    bool duplicateLayer(int l, bool blank) {
+        if (!editable(l)) return false;
+        const int64_t id = ed_->duplicateLayer(static_cast<size_t>(l), freeName(P_->doc.layers[static_cast<size_t>(l)].name), blank);
+        if (id < 0) return false;
+        origin_[id] = layerId(blank ? l + 1 : l);
+        layer_ = std::max(0, indexOfLayer(id));
+        touched();
+        return true;
+    }
+    /** A última camada não se apaga. Se era a ativa, passa à de baixo. */
+    bool removeLayer(int l) {
+        if (!editable(l)) return false;
+        const int64_t active = layerId();
+        if (!ed_->removeLayer(static_cast<size_t>(l))) return false;
+        const int at = indexOfLayer(active);
+        layer_ = at >= 0 ? at : std::max(0, std::min(l - 1, layerCount() - 1));
+        frame_ = std::min(frame_, length() - 1);
+        touched();
+        return true;
+    }
+    bool renameLayer(int l, const std::string& name) {
+        if (!editable(l) || name.empty() || name == P_->doc.layers[static_cast<size_t>(l)].name) return false;
+        dedit::Editor::Props p;
+        p.name = &name;
+        return ed_->setLayerProps(static_cast<size_t>(l), p) && (touched(), true);
+    }
+    bool showLayer(int l, bool visible) {
+        if (!editable(l) || P_->doc.layers[static_cast<size_t>(l)].visible == visible) return false;
+        dedit::Editor::Props p;
+        p.visible = &visible;
+        return ed_->setLayerProps(static_cast<size_t>(l), p) && (touched(), true);
+    }
+    /** Opacidade enquanto se arrasta: vê-se logo e só conta como um passo quando se larga ([endOpacity]). */
+    void previewOpacity(int l, int percent) {
+        if (!editable(l)) return;
+        pdoc::Layer& y = P_->doc.layers[static_cast<size_t>(l)];
+        if (fading_ != y.id) { endOpacity(true); fading_ = y.id; fadedFrom_ = y.opacity; }
+        percent = std::max(1, std::min(100, percent));
+        if (y.opacity == percent) return;
+        y.opacity = percent;
+        touched();
+    }
+    /** [keep] = false: volta ao que era (o toque foi cancelado). */
+    void endOpacity(bool keep) {
+        const int l = fading_ >= 0 ? indexOfLayer(fading_) : -1;
+        fading_ = -1;
+        if (l < 0) return;
+        pdoc::Layer& y = P_->doc.layers[static_cast<size_t>(l)];
+        const int32_t now = y.opacity;
+        if (now == fadedFrom_) return;
+        y.opacity = fadedFrom_;
+        if (keep) {
+            dedit::Editor::Props p;
+            p.opacity = &now;
+            ed_->setLayerProps(static_cast<size_t>(l), p);
+        }
+        touched();
+    }
+    /** Houve um toque para desenhar numa camada escondida (nada se desenhou). Lê-se uma vez. */
+    bool takeRefused() { const bool r = refused_; refused_ = false; return r; }
+    int64_t layerId(int l = -1) const {
+        if (l < 0) l = layer_;
+        return l < layerCount() ? P_->doc.layers[static_cast<size_t>(l)].id : -1;
+    }
+    int indexOfLayer(int64_t id) const {
+        for (int i = 0; i < layerCount(); ++i)
+            if (P_->doc.layers[static_cast<size_t>(i)].id == id) return i;
+        return -1;
+    }
+
     /** Toque numa célula da linha do tempo: camada e frame. */
     void selectCell(int layer, int frame) {
         setLayer(layer);
@@ -251,6 +329,7 @@ public:
         screenToSheet(x, y, &cx, &cy);
         const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
         if (sx < 0 || sy < 0 || sx >= W_ || sy >= H_) return false;
+        if (hidden()) { refused_ = true; return false; }
         const int64_t d = currentDrawing();
         if (d < 0 || !dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color)) return false;
         touched();
@@ -419,6 +498,9 @@ private:
         wire();
         frame_ = 0;
         layer_ = 0;
+        fading_ = -1;
+        refusing_ = refused_ = false;
+        origin_.clear();
         playing_ = false;
         strokeActive_ = false;
         dirty_ = false;
@@ -458,6 +540,21 @@ private:
         };
     }
 
+    bool editable(int l) const { return P_ && !strokeActive_ && l >= 0 && l < layerCount(); }
+    bool hidden() const { return layer_ < layerCount() && layer_ >= 0 && !P_->doc.layers[static_cast<size_t>(layer_)].visible; }
+    /** O próximo nome livre da mesma família: "Camada 1" dá "Camada 3" se já há a 2; "Linha" dá "Linha 2". Sem repetidos, fica o pedido. */
+    std::string freeName(const std::string& like) const {
+        auto taken = [&](const std::string& n) {
+            for (const pdoc::Layer& l : P_->doc.layers) if (l.name == n) return true;
+            return false;
+        };
+        if (!taken(like)) return like;
+        size_t end = like.find_last_not_of("0123456789");
+        const bool numbered = end != std::string::npos && end + 1 < like.size() && like[end] == ' ';
+        const std::string stem = numbered ? like.substr(0, end) : like;
+        for (int n = 2;; ++n) if (!taken(stem + " " + std::to_string(n))) return stem + " " + std::to_string(n);
+    }
+
     int topDrawingLayer() const {
         for (int i = layerCount() - 1; i >= 0; --i)
             if (P_->doc.layers[static_cast<size_t>(i)].kind == 0) return i;
@@ -466,10 +563,20 @@ private:
 
     bool step(bool (dedit::Editor::*fn)()) {
         if (!ed_ || strokeActive_) return false;
+        endOpacity(true);
+        const int64_t active = layerId();
+        std::vector<int64_t> were;
+        for (const pdoc::Layer& l : P_->doc.layers) were.push_back(l.id);
         const bool ok = (ed_.get()->*fn)();
         if (ok) {
             frame_ = std::max(0, std::min(frame_, length() - 1));
-            layer_ = std::max(0, std::min(layer_, layerCount() - 1));
+            // a camada ativa é a mesma, esteja onde estiver; uma que apareceu (voltou de apagada, ou refez-se) passa a ser a ativa
+            int at = indexOfLayer(active);
+            for (int i = 0; i < layerCount(); ++i)
+                if (P_->doc.layers[static_cast<size_t>(i)].kind == 0 && std::find(were.begin(), were.end(), layerId(i)) == were.end()) at = i;
+            // a que era ativa deixou de existir: a que ficou no lugar dela, ou a de baixo se era uma cópia por cima
+            if (at < 0) at = indexOfLayer(origin_.count(active) ? origin_[active] : -1);
+            layer_ = std::max(0, std::min(at >= 0 ? at : layer_, layerCount() - 1));
             touched();
         }
         return ok;
@@ -532,6 +639,8 @@ private:
         else if (g.action == gesture::Redo) redo();
         auto it = ptrs_.find(id);
         if (it == ptrs_.end()) return;
+        if (refusing_ && !ignoreSingle_) refused_ = true;  // um dedo só: queria desenhar, não mexer a vista
+        refusing_ = false;
         if (strokeActive_ && id == strokeId_ && !ignoreSingle_) {
             float cx, cy;
             screenToSheet(x, y, &cx, &cy);
@@ -555,10 +664,12 @@ private:
         ptrs_.clear();
         navigating_ = false;
         ignoreSingle_ = false;
+        refusing_ = false;
     }
 
     // ---------- ferramentas ----------
     void beginTool(int id, float x, float y, float p, int64_t t) {
+        if (hidden()) { refusing_ = true; return; }  // não se desenha às cegas
         drawing_ = currentDrawing();
         if (drawing_ < 0) return;
         strokeId_ = id;
@@ -850,6 +961,10 @@ private:
     std::unique_ptr<dpaint::DocRenderer> rend_;
     std::string err_;
     int W_ = 0, H_ = 0, fps_ = 12;
+    int64_t fading_ = -1;       // camada cuja opacidade se está a arrastar
+    int32_t fadedFrom_ = 100;
+    bool refusing_ = false, refused_ = false;
+    std::map<int64_t, int64_t> origin_;  // cópia -> camada de onde veio
     int frame_ = 0, layer_ = 0;
     bool playing_ = false;
     int64_t playStartMs_ = 0;

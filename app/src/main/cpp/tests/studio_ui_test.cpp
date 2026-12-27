@@ -379,6 +379,151 @@ int main(int argc, char** argv) {
         U.touch(S, app::Cancel, 1, 0, 0, t + 910);
     }
 
+    // camadas: rolar, segurar e arrastar, pega, menu, nome
+    {
+        while (S.layerCount() < 7) CHECK(S.addLayer());
+        const std::vector<pdoc::Layer>& ls = S.project()->doc.layers;
+        std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 0);
+        auto frame = [&](int ms) { for (int i = 0; i < ms; i += 10) U.tick(S, t += 10); U.draw(px.data(), W * 4, S); };
+        auto shot = [&](const char* name) {
+            if (argc <= 7) return;
+            S.render();
+            std::vector<uint8_t> all(S.screen());
+            U.draw(all.data(), W * 4, S);
+            const std::string at = std::string(argv[7]) + name + ".ppm";
+            std::FILE* f = std::fopen(at.c_str(), "wb");
+            if (!f) return;
+            std::fprintf(f, "P6\n%d %d\n255\n", W, H);
+            for (size_t i = 0; i < all.size(); i += 4) std::fwrite(&all[i], 1, 3, f);
+            std::fclose(f);
+        };
+        auto order = [&]() { std::vector<int64_t> v; for (const pdoc::Layer& l : ls) v.push_back(l.id); return v; };
+        auto seen = [&](int l) { return U.boxOf(S, Btn::Layer, l).h > 50; };
+        frame(20);
+        const std::vector<int64_t> was = order();
+        CHECK(S.layer() == 6 && seen(6) && seen(5) && !seen(4));
+        // deslizar logo só rola: acompanha o dedo, assenta numa linha certa e não muda a camada nem a ordem
+        ui::Box b = U.boxOf(S, Btn::Layer, 5);
+        t += 500;
+        U.touch(S, app::Down, 1, b.x + 40, b.y + 30, t);
+        for (int i = 1; i <= 10; ++i) U.touch(S, app::Move, 1, b.x + 40, b.y + 30 - 10 * i, t += 16);
+        CHECK(!U.lifting());
+        U.touch(S, app::Up, 1, b.x + 40, b.y - 70, t += 8);
+        CHECK(U.pending());
+        frame(1200);
+        CHECK(!U.pending() && !seen(6) && order() == was && S.layer() == 6);
+        int whole = 0;
+        for (int l = 0; l < 7; ++l) whole += U.boxOf(S, Btn::Layer, l).h == 60;
+        CHECK(whole == 2);  // duas linhas inteiras, nenhuma cortada
+        // segurar e largar sem mexer: a lista abre e fecha, nada muda de sítio
+        S.setLayer(0);
+        frame(20);
+        b = U.boxOf(S, Btn::Layer, 0);
+        t += 500;
+        U.touch(S, app::Down, 1, b.x + 40, b.y + 30, t);
+        frame(500);
+        CHECK(U.lifting());
+        U.touch(S, app::Up, 1, b.x + 40, b.y + 30, t);
+        frame(20);
+        CHECK(!U.lifting() && order() == was && U.popup() == ui::Popup::None && seen(0));
+        // segurar e levar para cima de todas: a lista rola sozinha junto à beira
+        b = U.boxOf(S, Btn::Layer, 0);
+        t += 500;
+        U.touch(S, app::Down, 1, b.x + 40, b.y + 30, t);
+        frame(500);
+        const ui::Box menuBox = U.boxOf(S, Btn::Menu);
+        for (int i = 1; i <= 10; ++i) { U.touch(S, app::Move, 1, b.x + 40, b.y + 30 + (menuBox.y + 6 - b.y - 30) * i / 10, t += 16); frame(10); }
+        shot("levantada");
+        frame(2500);
+        U.touch(S, app::Up, 1, b.x + 40, menuBox.y + 6, t);
+        frame(20);
+        CHECK(ls[6].id == was[0] && ls[0].id == was[1] && ls[5].id == was[6]);  // as outras chegaram-se, pela mesma ordem
+        CHECK(S.layerId() == was[0] && seen(6));
+        CHECK(S.undo() && order() == was && S.layerId() == was[0]);
+        frame(20);
+        // pela pega não é preciso esperar; com o toque cancelado fica tudo como estava
+        S.setLayer(5);
+        frame(20);
+        b = U.boxOf(S, Btn::LayerGrip, 5);
+        CHECK(b.w > 0);
+        for (const bool cancel : {true, false}) {
+            t += 500;
+            U.touch(S, app::Down, 1, b.x + 20, b.y + 30, t);
+            for (int i = 1; i <= 6; ++i) U.touch(S, app::Move, 1, b.x + 20, b.y + 30 - 11 * i, t += 10);
+            CHECK(U.lifting());
+            U.touch(S, cancel ? app::Cancel : app::Up, 1, b.x + 20, b.y - 36, t += 10);
+            CHECK(!U.lifting() && (order() == was) == cancel);
+            frame(20);
+        }
+        CHECK(ls[6].id == was[5] && ls[5].id == was[6] && S.undo());
+        // tocar escolhe; tocar na escolhida abre o menu
+        S.setLayer(6);
+        frame(20);
+        CHECK(tap(U, S, Btn::Layer, 5) && S.layer() == 5 && U.popup() == ui::Popup::None);
+        CHECK(tap(U, S, Btn::Layer, 5) && U.popup() == ui::Popup::LayerProps);
+        shot("menu");
+        // opacidade: um arrasto inteiro é um passo
+        b = U.boxOf(S, Btn::Slider, 2);
+        drag(U, S, b.x + b.w * 0.9f, b.y + b.h / 2, b.x + b.w * 0.5f, b.y + b.h / 2);
+        CHECK(std::abs(ls[5].opacity - 50) <= 1 && S.undo() && ls[5].opacity == 100);
+        t += 500;
+        U.touch(S, app::Down, 1, b.x + b.w * 0.3f, b.y + b.h / 2, t);
+        CHECK(ls[5].opacity < 40);
+        U.touch(S, app::Cancel, 1, 0, 0, t + 10);
+        CHECK(ls[5].opacity == 100);
+        // esconder: não se desenha às cegas
+        CHECK(tap(U, S, Btn::Item, -1, 1) && !ls[5].visible && U.popup() == ui::Popup::None);
+        line(S, 800, 400, 1000, 500);
+        U.tick(S, t += 10);
+        CHECK(U.busy());
+        shot("escondida");
+        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 1) && ls[5].visible);
+        // nome: a primeira tecla substitui, maiúscula no início, acentos, e tocar fora guarda
+        auto key = [&](int c) { return tap(U, S, Btn::Key, -1, c); };
+        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 0) && U.popup() == ui::Popup::Rename);
+        for (const int c : std::initializer_list<int>{0xE1, 'g', 'u', 'a', 'x', static_cast<int>('\b')}) CHECK(key(c));
+        shot("nome");
+        CHECK(key('\n') && ls[5].name == "Água" && U.popup() == ui::Popup::None);
+        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 0) && key('c') && key('o') && key('r'));
+        CHECK(tapAt(U, S, W * 0.5f, H - 10.f) && ls[5].name == "Cor" && U.popup() == ui::Popup::None);
+        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 0) && key('\b') && key('\n') && ls[5].name == "Cor");  // vazio não vale
+        // duplicar, duplicar vazia e apagar
+        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 2) && S.layerCount() == 8 && S.layer() == 6 && ls[6].name == "Cor 2" && S.undo());
+        frame(20);
+        CHECK(S.layer() == 5 && tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 3) && S.layer() == 5 && ls[6].name == "Cor");
+        frame(20);
+        CHECK(tap(U, S, Btn::Layer, 5) && tap(U, S, Btn::Item, -1, 4) && S.layerCount() == 7 && U.busy());
+        // barra em baixo: a lista cresce para cima e a camada continua debaixo do dedo
+        U.timelineBottom = true;
+        S.setLayer(6);
+        frame(20);
+        {
+            const std::vector<int64_t> now = order();
+            b = U.boxOf(S, Btn::LayerGrip, 6);
+            t += 500;
+            U.touch(S, app::Down, 1, b.x + 20, b.y + 30, t);
+            U.touch(S, app::Move, 1, b.x + 20, b.y + 12, t += 10);
+            U.touch(S, app::Move, 1, b.x + 20, b.y + 10, t += 10);
+            const ui::Box up = U.boxOf(S, Btn::Layer, 6);
+            CHECK(U.lifting() && std::fabs(up.y - (b.y - 20)) <= 2);
+            U.touch(S, app::Up, 1, b.x + 20, b.y + 10, t += 10);
+            frame(20);
+            CHECK(order() == now);  // mexeu só um bocadinho: não muda de lugar, apesar de a lista ter aberto debaixo do dedo
+            U.touch(S, app::Down, 1, b.x + 20, b.y + 30, t += 500);
+            for (int i = 1; i <= 8; ++i) U.touch(S, app::Move, 1, b.x + 20, b.y + 30 + 5 * i, t += 10);
+            for (int i = 8; i >= 0; --i) U.touch(S, app::Move, 1, b.x + 20, b.y + 30 + 5 * i, t += 10);
+            U.touch(S, app::Up, 1, b.x + 20, b.y + 30, t += 10);
+            frame(20);
+            CHECK(ls[3].id == now[6] && seen(3));  // onde estava o dedo: a quarta linha
+        }
+        U.timelineBottom = false;
+        frame(20);
+        while (S.layerCount() > 1) S.removeLayer(S.layerCount() - 1);
+        frame(20);
+        CHECK(U.boxOf(S, Btn::LayerGrip).w == 0);
+        CHECK(tap(U, S, Btn::Layer, 0) && tap(U, S, Btn::Item, -1, 4) && S.layerCount() == 1);
+    }
+
     // o medidor do zoom
     {
         meter::Zoom m;
