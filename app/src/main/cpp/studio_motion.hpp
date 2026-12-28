@@ -106,6 +106,14 @@ inline Pose at(const Motion& m, float t) {
     return sane({v[0], v[1], std::exp(v[2]), v[3], v[4]});
 }
 
+/** Entre duas poses, em linha reta. */
+inline Pose between(const Pose& a, const Pose& b, float u) {
+    float x[detail::kParts], y[detail::kParts];
+    detail::split(a, x); detail::split(b, y);
+    for (int c = 0; c < detail::kParts; ++c) x[c] += (y[c] - x[c]) * u;
+    return sane({x[0], x[1], std::exp(x[2]), x[3], x[4]});
+}
+
 /** Uma pose como transformação: roda e cresce à volta de (px, py) e depois anda. */
 inline Xform xform(const Pose& p, float px, float py) {
     if (p.still()) return {};

@@ -70,9 +70,9 @@ public:
         commit(S, std::move(now));
         return true;
     }
-    /** Enquanto o dedo arrasta: vê-se logo, sempre a partir de como estava, e só conta em [end]. */
-    bool preview(const std::function<bool(Film&)>& how) {
-        if (!held_) { before_ = film_; held_ = true; }
+    /** Enquanto o dedo arrasta: vê-se logo, sempre a partir de como estava, e só conta em [end]. [same]: ainda é a última mudança a acertar-se, num só passo de desfazer. */
+    bool preview(const std::function<bool(Film&)>& how, bool same = false) {
+        if (!held_) { before_ = film_; held_ = true; same_ = same && canUndo(); }
         Film now = before_;
         if (!how(now)) return false;
         film_ = std::move(now);
@@ -87,7 +87,8 @@ public:
         Film now = std::move(film_);
         film_ = std::move(before_);
         ++revision_;
-        if (keep && encode(now) != encode(film_)) commit(S, std::move(now));
+        if (keep && encode(now) != encode(film_)) commit(S, std::move(now), same_);
+        same_ = false;
     }
     bool canUndo() const { return !undo_.empty(); }
     bool canRedo() const { return !redo_.empty(); }
@@ -195,8 +196,8 @@ private:
     static void blobs(const Film& f, std::set<uint64_t>* used) {
         for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.kind == Sound && p.source >= 0) used->insert(static_cast<uint64_t>(p.source));
     }
-    void commit(app::Session& S, Film now) {
-        undo_.push_back(film_);
+    void commit(app::Session& S, Film now, bool same = false) {
+        if (!same) undo_.push_back(film_);
         if (undo_.size() > kSteps) undo_.erase(undo_.begin());
         redo_.clear();
         film_ = std::move(now);
@@ -229,7 +230,7 @@ private:
     std::vector<Film> undo_, redo_;
     int64_t needle_ = 0, from_ = 0, since_ = 0;
     uint64_t serial_ = 0, revision_ = 0;
-    bool held_ = false, playing_ = false, ear_ = false;
+    bool held_ = false, same_ = false, playing_ = false, ear_ = false;
 };
 
 }  // namespace studio::film

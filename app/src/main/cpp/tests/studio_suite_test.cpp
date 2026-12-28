@@ -296,6 +296,103 @@ int main(int argc, char** argv) {
         CHECK(R.undo(S));
         press(Act::Done);
         CHECK(!Z.marking());
+        // gravar o gesto: o filme corre enquanto o dedo mexe, e cada gesto é um passo de desfazer
+        {
+            const film::Film was = R.film();
+            const float k = Z.view(S).scale;
+            const auto frame = [&] { t += 16; U.tick(S, t); };
+            press(Act::Move);
+            press(Act::Clear);
+            R.seek(me().start + K / 2);
+            press(Act::Record);
+            CHECK(!Z.recording() && !R.playing());
+            const int64_t from = R.needle();
+            // um círculo durante um segundo, a partir do meio
+            t += 500; U.tick(S, t); touch(app::Down, 1, 820, 200);
+            for (int i = 0; i < 3; ++i) { t += 16; touch(app::Move, 1, 820.f + 8 * i, 200); U.tick(S, t); }
+            const auto finger = [&](int i) { touch(app::Move, 1, 836.f + 90 * std::sin(i * 0.1f), 200.f + 60 * (1 - std::cos(i * 0.1f))); };
+            for (int i = 0; i <= 62; ++i) {
+                finger(i); frame();
+                if (i == 30) { CHECK(Z.recording() && R.playing()); look("o_gravar"); CHECK(Z.boxOf(S, Act::Record).w > 0); }
+            }
+            const int64_t to = R.needle();
+            CHECK(to - from > K * 9 / 10 && to - from < K * 12 / 10);
+            // parado conta como parado; e o que se vê a gravar é o que o dedo fez
+            for (int i = 0; i < 12; ++i) frame();
+            const float dx = (90 * std::sin(6.2f) - 9) / k;  // conta a partir de onde o dedo começou mesmo a arrastar
+            CHECK(std::fabs(film::poseAt(me(), R.needle()).dx - dx) < 4 / k);
+            touch(app::Up, 1, 836, 200);
+            CHECK(!Z.recording() && !R.playing() && R.needle() > to);
+            const size_t n = me().move.keys.size();
+            std::printf("gesto de 1 s: %zu keyframes\n", n);
+            CHECK(n >= 4 && n <= 24 && me().move.keys.front().at >= 28 && me().move.keys.front().pose.still());
+            // a meio do gesto está onde o dedo estava
+            float most = 0, deep = 0;
+            for (int64_t u = from; u < to; u += K / 60) { const auto q = film::poseAt(me(), u); most = std::max(most, q.dx * k); deep = std::max(deep, q.dy * k); }
+            CHECK(std::fabs(most - 81) < 4 && std::fabs(deep - 120) < 4);
+            look("p_gravado");
+            // alisar ainda é o mesmo passo de desfazer
+            { const ui::Box b = Z.boxOf(S, Act::Slider); CHECK(b.w > 0); drag(b.x + b.w * 0.5f, b.y + b.h / 2, b.x + b.w * 0.7f, b.y + b.h / 2); }
+            CHECK(me().move.keys.size() <= n && !me().move.empty());
+            look("q_suavizar");
+            { const ui::Box b = Z.boxOf(S, Act::Slider); drag(b.x + b.w * 0.6f, b.y + b.h / 2, b.x + 2, b.y + b.h / 2); }
+            CHECK(me().move.keys.size() == n);
+            // Reproduzir mostra logo o que se gravou, desde o princípio do gesto
+            press(Act::Play);
+            CHECK(R.playing() && std::llabs(R.needle() - from) < K / 10);
+            press(Act::Play);
+            // dois dedos: tamanho e rotação; o que estava antes do gesto não muda
+            R.seek(from + K / 2);
+            const film::Piece one = me();
+            t += 500; U.tick(S, t); touch(app::Down, 1, 780, 250); t += 250; touch(app::Down, 2, 860, 250);
+            for (int i = 1; i <= 40; ++i) { touch(app::Move, 1, 780.f - i, 250.f); touch(app::Move, 2, 860.f + i, 250.f + i); frame(); }
+            CHECK(Z.recording());
+            touch(app::Up, 1, 740, 250);
+            CHECK(Z.recording());  // com o outro dedo continua, e o tamanho fica
+            for (int i = 1; i <= 10; ++i) { touch(app::Move, 2, 900.f + i, 290); frame(); }
+            touch(app::Up, 2, 910, 290);
+            CHECK(!Z.recording() && film::poseAt(me(), R.needle()).scale > 1.5f && film::poseAt(me(), R.needle()).angle > 0.2f);
+            for (int64_t u = from; u < from + K / 3; u += K / 30) CHECK(std::fabs(film::poseAt(me(), u).dx - film::poseAt(one, u).dx) * k < 12);
+            CHECK(R.undo(S) && me().move == one.move);
+            // a transparência também se grava, por cima do movimento que já há
+            R.seek(from);
+            press(Act::Fade);
+            {
+                const ui::Box b = Z.boxOf(S, Act::Slider);
+                const float full = b.x + b.w - 128;
+                t += 500; U.tick(S, t); touch(app::Down, 1, full, b.y + 20);
+                for (int i = 1; i <= 30; ++i) { touch(app::Move, 1, full - 10 * i, b.y + 20); frame(); }
+                CHECK(Z.recording());
+                look("r_transparencia");
+                touch(app::Up, 1, full - 300, b.y + 20);
+            }
+            CHECK(film::poseAt(me(), R.needle()).alpha < 0.35f && film::poseAt(me(), from).alpha == 1.f);
+            CHECK(std::fabs(film::poseAt(me(), from + K / 4).dx - film::poseAt(one, from + K / 4).dx) * k < 6);
+            CHECK(R.undo(S) && me().move == one.move);
+            // no fim do pedaço pára sozinho
+            R.seek(me().end() - K / 4);
+            t += 500; U.tick(S, t); touch(app::Down, 1, 820, 200);
+            for (int i = 1; i <= 40; ++i) { touch(app::Move, 1, 820.f + 3 * i, 200); frame(); }
+            CHECK(!Z.recording() && !R.playing() && R.needle() <= me().end() && me().move.keys.back().at > one.move.keys.back().at);
+            touch(app::Up, 1, 940, 200);
+            CHECK(Z.marking() && R.undo(S) && me().move == one.move);
+            // voltar a meio deita fora o que se gravava
+            R.seek(from);
+            t += 500; U.tick(S, t); touch(app::Down, 1, 820, 200);
+            for (int i = 1; i <= 20; ++i) { touch(app::Move, 1, 820.f + 3 * i, 200); frame(); }
+            CHECK(Z.recording() && U.back(S) && !Z.recording() && me().move == one.move && !R.playing());
+            touch(app::Up, 1, 880, 200);
+            // sem o botão aceso, arrastar volta a marcar só um keyframe
+            U.back(S);
+            CHECK(Z.marking());
+            drag(820, 200, 700, 240);
+            CHECK(!R.playing() && me().move.keys.size() <= one.move.keys.size() + 1);
+            U.back(S);
+            CHECK(!Z.marking());
+            for (int i = 0; i < 40 && film::encode(R.film()) != film::encode(was); ++i) R.undo(S);
+            CHECK(film::encode(R.film()) == film::encode(was));
+            R.chosen = id;
+        }
         // reproduz-se com pelo menos 24 imagens por segundo
         CHECK(film::smooth(12) == 24 && film::smooth(10) == 30 && film::smooth(30) == 30 && film::smooth(1) == 24);
         press(Act::Export);
