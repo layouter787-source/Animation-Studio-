@@ -90,6 +90,105 @@
               for (int i = 1; i <= 56; ++i) { const float u = i / 56.f; fx = b[0] + (c[0] - b[0]) * u; fy = b[1] - 150 * std::sin(u * PI * 3) * (1 - .3f * u); feed(app::Move, fx, fy); wait(1); }
               feed(app::Up, fx, fy); press = 0; wait(16); if (R.playing()) R.play(S, false, t); R.seek(0); go(A::Play); wait(66); end(); }
         }
+        if (only == "b") {  // mais pincéis: cerejeira, mar, neve, linhas, mangá, telas
+            const auto row = [&](const char* b, uint32_t c, float w, float y, int n, float x0 = 120, float x1 = 1800) { exists(b); draw(wave(x0, x1, y, 16, .12f), c, w, b, n); };
+            page("cerejeira", 0xFFBFE3F5);
+            begin("b1flores"); wait(3);
+            row("natureza.campo", 0xFF58A65C, 150, 960, 20, -20, 1940);
+            draw({{1560, 960}, {1530, 760}, {1450, 560}, {1290, 420}, {1060, 330}, {800, 300}}, 0xFF5E403B, 52, "tinta.pincel", 16);
+            draw({{1330, 450}, {1240, 330}, {1200, 200}}, 0xFF5E403B, 30, "tinta.pincel", 5); draw({{1480, 620}, {1600, 480}, {1700, 420}}, 0xFF5E403B, 30, "tinta.pincel", 5);
+            draw({{780, 300}, {960, 290}, {1080, 340}, {1180, 380}, {1200, 210}, {1260, 330}, {1360, 460}, {1480, 600}, {1600, 480}, {1710, 420}}, 0xFFFF9EBB, 130, "natureza.sakura", 26);
+            row("natureza.petalas", 0xFFFFB3C9, 110, 560, 18, 200, 1300); draw(wave(260, 760, 420, 60, .2f), 0xFFFF9A3D, 90, "natureza.borboleta", 12); wait(20); end(); off();
+            page("mar", 0xFF1E6FA8);
+            begin("b2mar"); wait(3);
+            row("natureza.seixos", 0xFFD9C08A, 120, 1010, 16, -20, 1940); draw(wave(200, 1700, 420, 90, .12f), 0xFFFFA64D, 110, "natureza.peixes", 24); draw(wave(300, 1500, 700, 40, .15f), 0xFFFFE27A, 80, "natureza.peixes", 16);
+            draw({{420, 900}, {470, 640}, {430, 380}, {480, 120}}, 0xFFCBEFFF, 100, "ceu.bolhas", 14); draw({{1480, 940}, {1440, 660}, {1500, 400}, {1460, 160}}, 0xFFCBEFFF, 80, "ceu.bolhas", 12); wait(18); end(); off();
+            page("neve", 0xFF101B3D);
+            begin("b3neve"); wait(3);
+            draw(wave(-20, 1940, 330, 90, .1f), 0xFF4DFFB8, 260, "luz.aurora", 28); draw(wave(-20, 1940, 900, 30, .2f), 0xFF25406B, 230, "natureza.pinheiro", 20);
+            row("ceu.neve", 0xFFFFFFFF, 90, 520, 16, 60, 1860); row("ceu.nevasca", 0xFFE8F2FF, 120, 760, 16, 60, 1860); wait(20); end(); off();
+            page("linhas", 0xFFF3F4FA);
+            begin("b4linhas"); wait(3);
+            row("linha.corrente", 0xFF5B6478, 60, 130, 12); row("linha.trilho", 0xFF8A5A3C, 90, 300, 12); row("linha.ziper", 0xFF3D55B8, 70, 470, 12); row("linha.renda", 0xFFE0337A, 90, 640, 12); row("linha.bandeirinhas", 0xFFFF7A4D, 90, 800, 12); row("linha.luzes", 0xFFF2B01E, 80, 960, 12);
+            wait(20); end(); off();
+            page("manga", 0xFFFFFFFF);
+            begin("b5manga"); wait(3);
+            row("manga.hachura", 0xFF1B1F2A, 170, 170, 12, 60, 1000); row("manga.hachura-cruzada", 0xFF1B1F2A, 170, 420, 12, 60, 1000); row("manga.velocidade", 0xFF1B1F2A, 240, 760, 14, 60, 1860);
+            exists("manga.impacto"); dab(1460, 320, 0xFF1B1F2A, 420, "manga.impacto", 4); wait(10); exists("manga.raiva"); dab(1080, 560, 0xFFE5383B, 120, "manga.raiva", 3); wait(20); end(); off();
+            page("telas", 0xFFFBF7EE);
+            begin("b6telas"); wait(3);
+            row("aquarela.umido", 0xFF2F8FD8, 170, 170, 14); row("oleo.impasto", 0xFFE4572E, 150, 400, 14); row("oleo.espatula", 0xFFF2B01E, 150, 610, 14); row("pastel.oleo", 0xFF3FA37C, 120, 800, 14); row("giz.cera", 0xFF8B5CF6, 100, 960, 14); wait(22); end(); off();
+        }
+        if (only == "f") {  // as ferramentas sem vídeo próprio: câmara, laço, forma perfeita, harmonia, referência, som
+            const auto corner = [&](float u, float v) { const pick::Frame& k = S.pickedFrame(); float x, y; k.pose.apply(mix(k.x0, k.x1, u), mix(k.y0, k.y1, v), &x, &y); return scr({x, y}); };
+            const auto ring = [&](float cx, float cy, float rx, float ry, int n) { Way w; for (int i = 0; i <= n; ++i) { const float q = 2 * PI * i / n - 1.2f; w.push_back({cx + rx * std::cos(q), cy + ry * std::sin(q)}); } return w; };
+            const auto path = [&](const Way& w, int n) { auto a = scr(w[0]); glide(a[0], a[1], 9); press = 1; feed(app::Down, fx, fy); for (int i = 1; i <= n; ++i) { auto q = scr(w[(w.size() - 1) * static_cast<size_t>(i) / static_cast<size_t>(n)]); fx = q[0]; fy = q[1]; feed(app::Move, fx, fy); wait(1); } feed(app::Up, fx, fy); press = 0; wait(3); };
+            // câmara com keyframes: aproxima da personagem entre o primeiro frame e o último
+            S.setLayer(S.layerCount() - 1); S.setFrame(0); S.onion = false; tick(400); off();
+            begin("f1camara"); wait(6); press_(ui::Btn::Camera); wait(12);
+            { const ui::Box z = U.moves().boxOf(Act::Ruler); drag(z.x + 14, z.y + z.h / 2, z.x + z.w * .93f, z.y + z.h / 2, 18); wait(6); S.setFrame(S.length() - 1); wait(2); }
+            { auto k = scr({1920, 1080}), m = scr({1440, 810}); drag(k[0], k[1], m[0], m[1], 26); wait(5); auto p = scr({680, 420}), q = scr({680, 540}); drag(p[0], p[1], q[0], q[1], 20); wait(12); }
+            std::printf("keyframes da câmara: %s\n", S.document().camera.empty() ? "não" : "sim");
+            S.setFrame(0); bar(Act::Play, 0, 9); off(); wait(75); if (S.playing()) S.play(false, t); bar(Act::Done, 0, 8); wait(2); end();
+
+            // laço: corta pelo risco, leva, estica; e a perspetiva
+            page("laco", 0xFFBFE3F5); doll(Doll{kPoses[0]}, true, true); tick(400); off();
+            begin("f2laco"); wait(5); press_(ui::Btn::Lasso); wait(4); path(ring(960, 455, 150, 105, 60), 26); wait(8);
+            std::printf("laço: %zu\n", S.pickedCount());
+            { auto a = corner(.3f, .5f); drag(a[0], a[1], a[0] + 230, a[1] - 60, 18); wait(6); auto b = corner(1, 1); drag(b[0], b[1], b[0] + 90, b[1] + 70, 16); wait(16); }
+            end();
+            S.unpick(); S.undo(); S.undo(); tick(400);
+            begin("f3perspetiva"); wait(3); press_(ui::Btn::Picked, -1, 4); wait(8); press_(ui::Btn::Picked, -1, 6); wait(6);
+            { auto a = corner(1, 0); drag(a[0], a[1], a[0] + 60, a[1] + 110, 18); wait(4); auto b = corner(1, 1); drag(b[0], b[1], b[0] + 60, b[1] - 90, 18); wait(20); }
+            end(); S.unpick(); off();
+
+            // forma perfeita: desenhar torto e segurar
+            page("forma", 0xFFFDF6E8); S.snapShapes = true;
+            const auto rest = [&](const Way& w, uint32_t c, int n) { S.tool = app::Tool::Pen; S.color = c; S.width = 16; S.brush = ""; auto a = scr(w[0]); glide(a[0], a[1], 7); press = 1; t += 400; S.pointer(app::Down, 1, a[0], a[1], 1.f, t); for (int i = 1; i <= n; ++i) { auto q = scr(w[(w.size() - 1) * static_cast<size_t>(i) / static_cast<size_t>(n)]); fx = q[0]; fy = q[1]; S.pointer(app::Move, 1, fx, fy, 1.f, t); wait(1); } wait(26); S.pointer(app::Up, 1, fx, fy, 1.f, t += 8); press = 0; wait(5); };
+            begin("f4forma"); wait(4);
+            { Way c; for (int i = 0; i <= 80; ++i) { const float q = 2 * PI * i / 80.f - 1.5f, r = 210 + 13 * std::sin(q * 3) + 8 * std::sin(q * 7); c.push_back({470 + r * std::cos(q), 480 + r * std::sin(q)}); } rest(c, 0xFFE4572E, 24); }
+            { const float k[5][2] = {{860, 300}, {1300, 285}, {1315, 660}, {850, 675}, {862, 305}}; Way c; for (int s = 0; s < 4; ++s) for (int i = 0; i < 20; ++i) { const float u = i / 20.f; c.push_back({mix(k[s][0], k[s + 1][0], u) + 5 * std::sin(i * .9f), mix(k[s][1], k[s + 1][1], u) + 5 * std::cos(i * .8f)}); } c.push_back({862, 305}); rest(c, 0xFF2F8FD8, 26); }
+            { Way c; for (int i = 0; i <= 50; ++i) c.push_back({mix(260, 1620, i / 50.f), 880 + 11 * std::sin(i * .5f)}); rest(c, 0xFF3FA37C, 18); }
+            wait(14); end(); S.snapShapes = false; off();
+
+            // harmonia: a cor e a que combina com ela
+            page("cor", 0xFFFFFFFF);
+            begin("f5harmonia"); wait(5); press_(ui::Btn::Swatch); wait(10);
+            { const ui::Box z = U.boxOf(S, ui::Btn::Wheel); const float cx = z.x + z.w / 2, cy = z.y + z.h / 2, r = (z.w / 2 - 8 * U.density) * .78f; const auto on = [&](float a) { return std::array<float, 2>{cx + r * std::sin(a), cy - r * std::cos(a)}; };
+              auto a = on(.3f); glide(a[0], a[1], 9); press = 1; feed(app::Down, fx, fy); for (int i = 1; i <= 34; ++i) { auto q = on(.3f + 3.4f * i / 34.f); fx = q[0]; fy = q[1]; feed(app::Move, fx, fy); wait(1); } feed(app::Up, fx, fy); press = 0; wait(12);
+              const uint32_t one = S.color; auto q = on(.3f + 3.4f + PI); glide(q[0], q[1], 10); press = 1; feed(app::Down, fx, fy); wait(2); feed(app::Up, fx, fy); press = 0; wait(16); const uint32_t two = S.color; std::printf("cores %08x %08x\n", one, two); away(); wait(3);
+              draw(wave(300, 1600, 400, 90, .2f), one, 90, "", 20); draw(wave(300, 1600, 700, 90, .2f), two, 90, "", 20); }
+            wait(16); end(); off();
+
+            // referência ao lado, e desenhar a olhar para ela
+            page("referencia", 0xFFFFF4DC);
+            std::filesystem::copy_file(out + "/referencia.png", reference::beside(S.project()->path()), std::filesystem::copy_options::overwrite_existing);
+            begin("f6referencia"); wait(5); press_(ui::Btn::Reference); for (int i = 0; i < 200 && !U.reference().shown(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); U.tick(S, t); } wait(10);
+            { const ui::Box z = U.reference().box(); drag(z.x + z.w * .3f, z.y + 14, z.x + z.w * .3f - 30, z.y + 150, 16); wait(6); const Doll d{kPoses[0]}; draw(d.body(), kInk, 13, "", 20); draw(d.stem(), kInk, 11, "", 5); draw(d.leaf(1), kInk, 9, "", 7); draw(d.leaf(-1), kInk, 9, "", 7); draw(d.eye(-1), kInk, 25, "", 3); draw(d.eye(1), kInk, 25, "", 3); draw(d.mouth(), kInk, 10, "", 4); }
+            wait(14); end(); off(); press_(ui::Btn::Reference);
+
+            // som: a camada, aparar, e o tempo da animação
+            struct Songs : media::Source {
+                std::shared_ptr<std::vector<media::Entry>> all = std::make_shared<std::vector<media::Entry>>(); std::vector<uint8_t> song;
+                bool allowed() override { return true; } void ask() override {} void browse() override {} void refresh() override {} media::List list() override { return nullptr; }
+                std::shared_ptr<const media::Thumb> thumb(int64_t) override { return nullptr; } bool news() override { return false; } bool read(int64_t, std::vector<uint8_t>*) override { return false; }
+                std::shared_ptr<media::Reel> video(const media::Entry&) override { return nullptr; } bool soundsAllowed() override { return true; } media::List sounds() override { return all; }
+                bool readSound(int64_t, std::vector<uint8_t>* f) override { *f = song; return true; }
+            } songs;
+            songs.all->push_back({1, "Batida do Broto.mp3", 0, 4000}); songs.all->push_back({2, "Passarinhos.mp3", 0, 12000}); songs.all->push_back({3, "Minha voz.m4a", 0, 7000});
+            { auto& f = songs.song; const uint32_t rate = 24000, n = rate * 4, bytes = n * 2; const auto put = [&](uint32_t v, int k) { for (int i = 0; i < k; ++i) f.push_back(static_cast<uint8_t>(v >> (8 * i))); }; const auto tag = [&](const char* s) { f.insert(f.end(), s, s + 4); };
+              tag("RIFF"); put(36 + bytes, 4); tag("WAVE"); tag("fmt "); put(16, 4); put(1, 2); put(1, 2); put(rate, 4); put(rate * 2, 4); put(2, 2); put(16, 2); tag("data"); put(bytes, 4);
+              for (uint32_t i = 0; i < n; ++i) { const float s = i / float(rate), b = std::fmod(s, .5f), c = std::fmod(s + .25f, .5f), v = std::sin(2 * PI * 110 * s) * std::exp(-b * 9) * .9f + std::sin(2 * PI * 330 * s) * std::exp(-c * 16) * .45f; put(static_cast<uint16_t>(static_cast<int16_t>(v * 30000)), 2); } }
+            page("som", 0xFFBFE3F5); for (int k = 0; k < 12; ++k) { if (k) S.addFrame(); doll(Doll{kPoses[k]}, true, true); } S.setFrame(0); tick(400); for (int i = 0; i < 20; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); tick(33); } off();
+            auto* const had = U.photos; U.photos = &songs;
+            begin("f7som"); wait(5); press_(ui::Btn::More); wait(6); press_(ui::Btn::Item, -1, 2); wait(12); press_(ui::Btn::Song, -1, 0);
+            for (int i = 0; i < 600 && (U.popup() == ui::Popup::Hearing || S.sound().working()); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(4)); if (i % 12 == 0) wait(1); else U.tick(S, t); }
+            std::printf("faixas %zu\n", S.tracks().size()); wait(14);
+            const auto part = [&](ui::tracks::Part p) { return U.boxOf(S, ui::Btn::Sound, static_cast<int>(p), 0); };
+            { const ui::Box z = part(ui::tracks::Part::Clip); glide(z.x + 60, z.y + z.h / 2, 9); press = 1; feed(app::Down, fx, fy); wait(2); feed(app::Up, fx, fy); press = 0; wait(12); }
+            { const ui::Box z = part(ui::tracks::Part::Left); if (z.w > 0) { drag(z.x + z.w / 2, z.y + z.h / 2, z.x + z.w / 2 + 110, z.y + z.h / 2, 16); wait(10); } else std::printf("sem pega\n"); }
+            press_(ui::Btn::Play, -1, -1, 9); off(); wait(50); if (S.playing()) S.play(false, t); wait(3); end(); U.photos = had;
+        }
         if (only == "w") {  // textos, passagens e grupos no Studio
             using A = ui::suite::Act;
             ui::suite::Suite& Z = U.studio(); film::Reel& R = Z.reel();

@@ -1176,7 +1176,7 @@ private:
     Box popupBox(const app::Session& S, const Layout& L) const {
         float w = dp(190), h = dp(80);
         if (popup_ == Popup::Colors) {  // ao centro (pedido do dono)
-            w = dp(226); h = dp(inks.recent.empty() ? 240 : 272);
+            w = dp(kColorsW); h = potsRest() + potHeight();
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + std::max(dp(4), (h_ - insetTop_ - insetBottom_ - h) * 0.5f)), w, h};
         }
         if (popup_ == Popup::Main) { w = dp(156); h = dp(8 + 34 * kMainCount + 18); }
@@ -2550,48 +2550,52 @@ private:
     // ---------- cor ----------
     /** Partes do painel: separadores, o que muda com eles, e as cores usadas há pouco. */
     struct Pots { Box tabs, body, recent; };
-    static constexpr float kWheelDp = 190.f, kRingDp = 19.f, kHueGapDp = 6.f, kDropDp = 31.f, kTitleDp = 20.f;
+    static constexpr float kColorsW = 268.f, kWheelDp = 222.f, kRingDp = 22.f, kHueGapDp = 7.f, kDropDp = 38.f, kTitleDp = 21.f, kCornerDp = 40.f;
+    /** O que o painel gasta à volta do miolo (separadores, margens e as cores usadas há pouco) e a altura do miolo, que encolhe se o ecrã for baixo. */
+    float potsRest() const { return dp(inks.recent.empty() ? 54 : 92); }
+    float potHeight() const { return std::max(dp(150), std::min(dp(kWheelDp), h_ - insetTop_ - insetBottom_ - dp(12) - potsRest())); }
     Pots pots(const Box& M) const {
         Pots p;
-        p.tabs = Box{M.x + dp(8), M.y + dp(8), M.w - dp(16), dp(28)};
-        p.body = Box{p.tabs.x, p.tabs.y + p.tabs.h + dp(6), p.tabs.w, dp(kWheelDp)};
-        p.recent = Box{p.tabs.x, p.body.y + p.body.h + dp(6), p.tabs.w, dp(26)};
+        p.tabs = Box{M.x + dp(8), M.y + dp(8), M.w - dp(16), dp(32)};
+        p.body = Box{p.tabs.x, p.tabs.y + p.tabs.h + dp(6), p.tabs.w, potHeight()};
+        p.recent = Box{p.tabs.x, p.body.y + p.body.h + dp(6), p.tabs.w, dp(32)};
         return p;
     }
     static constexpr int kColorTabs = 5;
+    static constexpr float kTabDp = 12.f;
     static constexpr const char* kColorNames[kColorTabs] = {"Roda", "Harmonia", "HSB", "RGB", "Paletas"};
     Box colorTabBox(const Pots& p, int i) const {  // cada separador tem a largura da palavra, e o que sobra reparte-se
         float all = 0, before = 0;
         for (int k = 0; k < kColorTabs; ++k) {
-            const float w = font_.width(tr(kColorNames[k]), dp(theme::kNote));
+            const float w = font_.width(tr(kColorNames[k]), dp(kTabDp));
             all += w;
             if (k < i) before += w;
         }
         const float gap = (p.tabs.w - all) / kColorTabs;
-        return Box{p.tabs.x + before + gap * static_cast<float>(i), p.tabs.y, font_.width(tr(kColorNames[i]), dp(theme::kNote)) + gap, p.tabs.h};
+        return Box{p.tabs.x + before + gap * static_cast<float>(i), p.tabs.y, font_.width(tr(kColorNames[i]), dp(kTabDp)) + gap, p.tabs.h};
     }
     Box recentBox(const Pots& p, int i) const {
         const float w = p.recent.w / static_cast<float>(colors::kRecents);
         return Box{p.recent.x + w * static_cast<float>(i), p.recent.y, w, p.recent.h};
     }
     /** O círculo inteiro; o quadrado de dentro (saturação e brilho) cabe no buraco do anel. */
-    Box wheelBox(const Pots& p) const { return Box{std::round(p.body.x + (p.body.w - dp(kWheelDp)) * 0.5f), std::round(p.body.y), std::round(dp(kWheelDp)), std::round(dp(kWheelDp))}; }
+    Box wheelBox(const Pots& p) const { return Box{std::round(p.body.x + (p.body.w - p.body.h) * 0.5f), std::round(p.body.y), std::round(p.body.h), std::round(p.body.h)}; }
     Box shadeBox(const Box& W) const {
         const float side = std::round((W.w * 0.5f - dp(kRingDp + kHueGapDp)) * 1.41421356f);
         return Box{std::round(W.x + (W.w - side) * 0.5f), std::round(W.y + (W.h - side) * 0.5f), side, side};
     }
     /** Harmonia: um disco cheio (matiz à volta, saturação do meio para fora) e, por baixo, a faixa do brilho. */
-    static constexpr float kDiscDp = 152.f, kDimmest = 0.3f, kTooDark = 0.12f;
-    Box discBox(const Pots& p) const { return Box{std::round(p.body.x + (p.body.w - dp(kDiscDp)) * 0.5f), std::round(p.body.y + dp(3)), std::round(dp(kDiscDp)), std::round(dp(kDiscDp))}; }
-    Box glowBox(const Pots& p) const { return Box{p.body.x, p.body.y + dp(162), p.body.w, dp(28)}; }
+    static constexpr float kGlowDp = 32.f, kDimmest = 0.3f, kTooDark = 0.12f;
+    Box discBox(const Pots& p) const { const float n = p.body.h - dp(kGlowDp + 9); return Box{std::round(p.body.x + (p.body.w - n) * 0.5f), std::round(p.body.y + dp(3)), std::round(n), std::round(n)}; }
+    Box glowBox(const Pots& p) const { return Box{p.body.x, p.body.y + p.body.h - dp(kGlowDp), p.body.w, dp(kGlowDp)}; }
     struct Spot { float x, y; };
     static Spot discSpot(const Box& W, float h, float s) {
         const float a = h * 6.2831853f, r = W.w * 0.5f * s;
         return {W.x + W.w * 0.5f + r * std::sin(a), W.y + W.h * 0.5f - r * std::cos(a)};
     }
     static colors::Hsv partner(const colors::Hsv& c) { return {c.h < 0.5f ? c.h + 0.5f : c.h - 0.5f, c.s, c.v}; }
-    Box nowBox(const Pots& p) const { return Box{p.body.x, p.body.y, p.body.w - dp(36), dp(34)}; }
-    Box channelBox(const Pots& p, int i) const { return Box{p.body.x, p.body.y + dp(62) + static_cast<float>(i) * dp(44), p.body.w, dp(28)}; }
+    Box nowBox(const Pots& p) const { return Box{p.body.x, p.body.y, p.body.w - dp(kCornerDp + 4), dp(40)}; }
+    Box channelBox(const Pots& p, int i) const { return Box{p.body.x, p.body.y + p.body.h - dp(32) - static_cast<float>(2 - i) * (p.body.h - dp(104)) * 0.5f, p.body.w, dp(32)}; }
 
     /** Percorre as casas das paletas: título (cor -1), guardadas (0..) e prontas (a partir de 1000). Devolve a altura toda. */
     template <class Each> float eachDrop(const Box& B, Each&& each) const {
@@ -2611,7 +2615,7 @@ private:
     void scrollPalettes(float dy) {
         if (colorTab_ != ColorTab::Palettes) return;
         const float all = eachDrop(Box{0, 0, dp(198), 0}, [](const char*, int, const Box&) {});
-        paletteScroll_ = std::max(0.f, std::min(paletteScroll_ + dy, all - dp(kWheelDp)));
+        paletteScroll_ = std::max(0.f, std::min(paletteScroll_ + dy, all - potHeight()));
     }
     /** eachDrop conta as guardadas a partir de -2: -2 é o botão, -1 e seguintes são as cores 0, 1, ... */
     static int dropIndex(int k) { return k + 1; }
@@ -2622,12 +2626,12 @@ private:
         if (colorTab_ == ColorTab::Wheel) {
             const Box W = wheelBox(p);
             add(W, Btn::Wheel);
-            add(Box{B.x, B.y, dp(32), dp(32)}, Btn::ColorBack);
-            add(Box{B.x + B.w - dp(32), B.y, dp(32), dp(32)}, Btn::KeepColor);
+            add(Box{B.x, B.y, dp(kCornerDp), dp(kCornerDp)}, Btn::ColorBack);
+            add(Box{B.x + B.w - dp(kCornerDp), B.y, dp(kCornerDp), dp(kCornerDp)}, Btn::KeepColor);
         } else if (colorTab_ == ColorTab::Harmony) {
             add(discBox(p).inset(-dp(8)), Btn::Wheel);  // com as bolas que ficam na beira
-            add(Box{B.x, B.y, dp(32), dp(32)}, Btn::ColorBack);
-            add(Box{B.x + B.w - dp(32), B.y, dp(32), dp(32)}, Btn::KeepColor);
+            add(Box{B.x, B.y, dp(kCornerDp), dp(kCornerDp)}, Btn::ColorBack);
+            add(Box{B.x + B.w - dp(kCornerDp), B.y, dp(kCornerDp), dp(kCornerDp)}, Btn::KeepColor);
             add(glowBox(p), Btn::Slider, 0);
         } else if (colorTab_ == ColorTab::Palettes) {
             eachDrop(B, [&](const char* name, int k, const Box& whole) {
@@ -2640,7 +2644,7 @@ private:
         } else {
             const Box n = nowBox(p);
             add(Box{n.x + n.w * 0.5f, n.y, n.w * 0.5f, n.h}, Btn::ColorBack);
-            add(Box{B.x + B.w - dp(32), n.y, dp(32), n.h}, Btn::KeepColor);
+            add(Box{B.x + B.w - dp(kCornerDp), n.y, dp(kCornerDp), n.h}, Btn::KeepColor);
             for (int i = 0; i < 3; ++i) add(channelBox(p, i), Btn::Slider, i);
         }
         for (int i = 0; i < kColorTabs; ++i) add(colorTabBox(p, i), Btn::ColorTab, -1, i);
@@ -2661,8 +2665,8 @@ private:
         const Spot a = discSpot(W, c.h, c.s), b = discSpot(W, partner(c).h, c.s);
         const float da = std::hypot(x - a.x, y - a.y), db = std::hypot(x - b.x, y - b.y);
         holdX_ = holdY_ = 0.f;
-        if (da <= dp(16) && da <= db) { holdX_ = a.x - x; holdY_ = a.y - y; }
-        else if (db <= dp(13)) { holdX_ = b.x - x; holdY_ = b.y - y; }
+        if (da <= dp(18) && da <= db) { holdX_ = a.x - x; holdY_ = a.y - y; }
+        else if (db <= dp(16)) { holdX_ = b.x - x; holdY_ = b.y - y; }
         if (c.v < kTooDark) { c.v = 1.f; setHsv(S, c); }  // quase preto, todas as matizes seriam iguais: acende
     }
     void pickDisc(app::Session& S, const Layout& L, float x, float y) {
@@ -2795,15 +2799,15 @@ private:
         };
         auto inkOn = [](uint32_t color) { return colors::light(color) > 0.55f ? theme::kNight : theme::kWhite; };
         auto keep = [&](const Box& b) {  // + guarda a cor; - tira-a
-            g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, dp(12), theme::kTint);
-            const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f, k = dp(5);
+            g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, dp(15), theme::kTint);
+            const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f, k = dp(6);
             g.line(x - k, y, x + k, y, dp(1.8f), theme::kInk);
             if (!inks.has(now)) g.line(x, y - k, x, y + k, dp(1.8f), theme::kInk);
         };
         auto backAndKeep = [&] {  // a cor que estava antes (tocar volta a ela) e guardar a de agora
             const Box back = zone(L, Btn::ColorBack);
-            drop(g, back, dp(12), before_ & 0xFFFFFFu, false);
-            g.icon(path::kUndo, back, dp(14), inkOn(before_ & 0xFFFFFFu));
+            drop(g, back, dp(15), before_ & 0xFFFFFFu, false);
+            g.icon(path::kUndo, back, dp(17), inkOn(before_ & 0xFFFFFFu));
             keep(zone(L, Btn::KeepColor));
         };
         g.rrect(p.tabs, dp(theme::kKey), theme::kTint);
@@ -2811,7 +2815,7 @@ private:
             const Box b = colorTabBox(p, i);
             const bool on = static_cast<int>(colorTab_) == i;
             if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
-            middle(tr(kColorNames[i]), b, dp(theme::kNote), on ? theme::kDark : theme::kInk);
+            middle(tr(kColorNames[i]), b, dp(kTabDp), on ? theme::kDark : theme::kInk);
         }
         if (colorTab_ == ColorTab::Wheel) {
             const Box W = wheelBox(p), Q = shadeBox(W);
@@ -2820,8 +2824,8 @@ private:
             const float lack[3] = {1.f - static_cast<float>(pure >> 16 & 255) / 255.f, 1.f - static_cast<float>(pure >> 8 & 255) / 255.f, 1.f - static_cast<float>(pure & 255) / 255.f};
             shade(g, Q, dp(5), false, [&](float u, float v) { return colors::pack((1.f - v) * (1.f - u * lack[0]), (1.f - v) * (1.f - u * lack[1]), (1.f - v) * (1.f - u * lack[2])); });
             const float a = c.h * 6.2831853f, r = W.w * 0.5f - dp(kRingDp * 0.5f);
-            knob(g, W.x + W.w * 0.5f + r * std::sin(a), W.y + W.h * 0.5f - r * std::cos(a), dp(9.5f), colors::rgb({c.h, 1.f, 1.f}));
-            knob(g, Q.x + Q.w * c.s, Q.y + Q.h * (1.f - c.v), dp(8), now);
+            knob(g, W.x + W.w * 0.5f + r * std::sin(a), W.y + W.h * 0.5f - r * std::cos(a), dp(11), colors::rgb({c.h, 1.f, 1.f}));
+            knob(g, Q.x + Q.w * c.s, Q.y + Q.h * (1.f - c.v), dp(10), now);
             backAndKeep();
         } else if (colorTab_ == ColorTab::Harmony) {
             const Box W = discBox(p), b = glowBox(p);
@@ -2829,13 +2833,13 @@ private:
             g.pixels(disc(n, std::max(kDimmest, c.v)), n, n, static_cast<int>(W.x), static_cast<int>(W.y));
             const colors::Hsv o = partner(c);
             const Spot at = discSpot(W, c.h, c.s), to = discSpot(W, o.h, o.s);
-            knob(g, to.x, to.y, dp(8), colors::rgb(o));
-            knob(g, at.x, at.y, dp(13), now);
+            knob(g, to.x, to.y, dp(10), colors::rgb(o));
+            knob(g, at.x, at.y, dp(15), now);
             const float x0 = L.popup.x + dp(20), x1 = L.popup.x + L.popup.w - dp(20), cy = b.y + b.h * 0.5f;
-            shade(g, Box{x0 - dp(10), std::round(cy - dp(10)), x1 - x0 + dp(20), std::round(dp(20))}, dp(10), true, [&](float e, float) {
-                return colors::rgb({c.h, c.s, std::max(0.f, std::min(1.f, (e * (x1 - x0 + dp(20)) - dp(10)) / (x1 - x0)))});
+            shade(g, Box{x0 - dp(12), std::round(cy - dp(12)), x1 - x0 + dp(24), std::round(dp(24))}, dp(12), true, [&](float e, float) {
+                return colors::rgb({c.h, c.s, std::max(0.f, std::min(1.f, (e * (x1 - x0 + dp(24)) - dp(12)) / (x1 - x0)))});
             });
-            knob(g, x0 + (x1 - x0) * c.v, cy, dp(9), now);
+            knob(g, x0 + (x1 - x0) * c.v, cy, dp(11), now);
             backAndKeep();
         } else if (colorTab_ == ColorTab::Palettes) {
             g.clip(B);
@@ -2844,7 +2848,7 @@ private:
                 if (name) { g.text(font_, name, b.x + dp(4), b.y + dp(14), dp(11), theme::kSoft); return; }
                 if (k == -2) { keep(b); return; }
                 const uint32_t v = k < 1000 ? inks.mine[static_cast<size_t>(dropIndex(k))] : colors::kPalettes[(k - 1000) / 12].c[(k - 1000) % 12];
-                drop(g, b, dp(12), v, v == now);
+                drop(g, b, dp(15), v, v == now);
             });
             g.unclip();
         } else {
@@ -2863,18 +2867,18 @@ private:
                 char num[16];
                 if (hsb) std::snprintf(num, sizeof num, i == 0 ? "%d°" : "%d%%", static_cast<int>(std::lround(u * (i == 0 ? 360.f : 100.f))));
                 else std::snprintf(num, sizeof num, "%d", static_cast<int>(now >> shift & 255));
-                g.text(font_, tr(kNames[hsb ? 0 : 1][i]), x0 - dp(8), b.y - dp(3), dp(11), theme::kInk);
-                g.text(font_, num, x1 + dp(8) - font_.width(num, dp(11)), b.y - dp(3), dp(11), theme::kInk);
+                g.text(font_, tr(kNames[hsb ? 0 : 1][i]), x0 - dp(9), b.y - dp(3), dp(12), theme::kInk);
+                g.text(font_, num, x1 + dp(9) - font_.width(num, dp(12)), b.y - dp(3), dp(12), theme::kInk);
                 // a faixa mostra no que a cor se torna em cada ponto
-                shade(g, Box{x0 - dp(7), std::round(cy - dp(7)), x1 - x0 + dp(14), std::round(dp(14))}, dp(7), true, [&](float e, float) {
-                    const float q = std::max(0.f, std::min(1.f, (e * (x1 - x0 + dp(14)) - dp(7)) / (x1 - x0)));
+                shade(g, Box{x0 - dp(9), std::round(cy - dp(9)), x1 - x0 + dp(18), std::round(dp(18))}, dp(9), true, [&](float e, float) {
+                    const float q = std::max(0.f, std::min(1.f, (e * (x1 - x0 + dp(18)) - dp(9)) / (x1 - x0)));
                     if (!hsb) return (now & ~(0xFFu << shift)) | static_cast<uint32_t>(std::lround(q * 255.f)) << shift;
                     return colors::rgb(i == 0 ? colors::Hsv{q, 1.f, 1.f} : i == 1 ? colors::Hsv{c.h, q, c.v} : colors::Hsv{c.h, c.s, q});
                 });
-                knob(g, x0 + (x1 - x0) * u, cy, dp(9.5f), hsb && i == 0 ? colors::rgb({c.h, 1.f, 1.f}) : now);
+                knob(g, x0 + (x1 - x0) * u, cy, dp(11), hsb && i == 0 ? colors::rgb({c.h, 1.f, 1.f}) : now);
             }
         }
-        for (size_t i = 0; i < inks.recent.size(); ++i) drop(g, recentBox(p, static_cast<int>(i)), dp(10), inks.recent[i], inks.recent[i] == now);
+        for (size_t i = 0; i < inks.recent.size(); ++i) drop(g, recentBox(p, static_cast<int>(i)), dp(12.5f), inks.recent[i], inks.recent[i] == now);
     }
 
     // ---------- pintura ----------

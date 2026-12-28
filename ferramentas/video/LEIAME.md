@@ -8,7 +8,7 @@ camiseta. É um personagem do dono (ele pediu a atitude do Satoru Gojo; o Gojo n
 | `guioes.py` | As falas, o que se vê em cada uma, o título e o gesto. Um vídeo novo é uma lista nova aqui |
 | `rec.cpp` | Conduz a app verdadeira e grava o ecrã, ferramenta a ferramenta |
 | `rec_unicas.inc` | As gravações da timeline: loop, vários frames, movimento, câmara ao vivo (`./rec raw letra.ttf u`) |
-| `rec_mais.inc` | Pincéis (`p`), efeitos (`e`), Studio (`s`), textos e passagens (`w`), exportar e definições (`x`), tempo do conta-gotas (`d`): `./rec raw letra.ttf p` |
+| `rec_mais.inc` | Pincéis (`p`), efeitos (`e`), Studio (`s`), textos e passagens (`w`), câmara, laço, forma, harmonia, referência e som (`f`; precisa de `raw/referencia.png`), mais pincéis (`b`), exportar e definições (`x`), tempo do conta-gotas (`d`): `./rec raw letra.ttf p` |
 | `parte.py` | Corta nas cenas uma narração inteira feita na ElevenLabs: `python parte.py voz.mp3 timeline 1.06` |
 | `vozes.py` | Voz de reserva, sem ligação (Kokoro, voz `pm_alex`, licença Apache) |
 | `amatch.py` | O desenho do AMATCH: bocas, gestos, olhar |

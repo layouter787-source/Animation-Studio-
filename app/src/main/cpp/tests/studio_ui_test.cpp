@@ -334,7 +334,7 @@ int main(int argc, char** argv) {
             const uint32_t was = S.color;
             CHECK(tap(U, S, Btn::ColorTab, -1, 1) && S.color == was);
             const ui::Box d = U.boxOf(S, Btn::Wheel), v = U.boxOf(S, Btn::Slider, 0);
-            const float x = d.x + d.w / 2, y = d.y + d.h / 2, R = 152.f;  // raio de 76 dp a 2 píxeis por dp
+            const float x = d.x + d.w / 2, y = d.y + d.h / 2, R = d.w / 2 - 16;  // a zona do dedo passa 8 dp para lá do disco
             auto on = [&](float u) { drag(U, S, v.x + v.w / 2, v.y + v.h / 2, u > 0.5f ? v.x + v.w + 50 : v.x - 50, v.y + v.h / 2); };
             drag(U, S, x + 20, y + 20, x, y - R - 60);  // para lá da beira: saturação toda
             CHECK(now() == 0xFF0000);

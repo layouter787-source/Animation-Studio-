@@ -14,7 +14,7 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 ## Pedido e ainda por fazer, por ordem
 
-1. Vídeos: feitos os das outras ferramentas; o que o dono pedir a seguir.
+1. Vídeos: falta a voz do `caixa` (câmara, laço, perspetiva, forma perfeita, harmonia, referência, som): guião e gravações prontos, a ElevenLabs estava ocupada. **O dos pincéis (gravações `b`) está parado por ordem do dono**: não o fazer até ele dizer.
 2. Studio: câmara com profundidade (as camadas a distâncias diferentes, a primeira peça da visão 3D: `docs/superpowers/specs/2026-12-28-visao-3d.md`).
 3. Ossos (keyframes no motor que já existe).
 4. Câmara com profundidade; céu. Máscaras e filtros.
@@ -24,7 +24,7 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 ## Feito, à espera de o dono experimentar
 
-Lupa do conta-gotas (o tempo de segurar escolhe-se em ⋮ → Configurar conta-gotas, de 0,10 a 3,00 s; encostada ao dedo; mira em +; código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
+Painel das cores maior (268 dp de largo, disco, bolas e faixas maiores; encolhe sozinho num ecrã baixo) · Lupa do conta-gotas (o tempo de segurar escolhe-se em ⋮ → Configurar conta-gotas, de 0,10 a 3,00 s; encostada ao dedo; mira em +; código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
 vertical no laço · bloquear alpha, "Dentro" e "Por trás" certos também sobre o balde · tutoriais interativos · deteção da língua (pt, en, es) · vídeo na timeline do Studio · texto, passagens entre cenas, grupos e vários pedaços no Studio · gravar o gesto · exportar GIF e transparente ·
 loop por dentro · definições avançadas dos pincéis · tema claro e cores da interface · pastas de projetos.
 
