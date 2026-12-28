@@ -115,3 +115,14 @@ V['exportar']=[
  ("E a cor? Escuro, claro, rosa, laranja. Escolhe a que combina com você.",('x4cores',0,1),"A *sua cor*",'show',0xD9573A),
  ("Tá começando? Toca em Aprender. São lições rapidinhas, e você aprende fazendo.",('x5aprende',0,1),"Aprende *fazendo*",'point',0x5A3FA8),
  ("Agora é com você! Se inscreve no canal, curte o vídeo, e comenta aqui o que você vai animar. Até a próxima!",'fim',"",'wave',0x3D55B8)]
+V['salto']=[
+ ("Como é que um desenho pula em cima de um cubo 3D, e cai no lugar certo?",('s7final',.35,1),"Desenho *no 3D*",'think',0xD9573A),
+ ("Eu sou o AMATCH, e vou te mostrar como eu fiz, passo a passo!",'amatch',"Como *eu fiz*",'wave',0x3D55B8),
+ ("Primeiro, eu trouxe um quarto 3D pro modo Studio. Com um dedo, ou com a caneta touch, eu ando em volta dele.",('s1cenario',0,1),"1. *O cenário*",'point',0x2F8F7A),
+ ("Aí eu marquei o movimento: um keyframe no começo, de lado, e outro no fim, de frente. A volta ficou gravada!",('s2volta',0,1),"2. *A volta*",'point',0x5A3FA8),
+ ("Agora o segredo. No modo Desenho, a cadeira e o cubo aparecem atrás da folha. Eu desenho o personagem já em cima da cadeira, sem adivinhar nada.",('s3desenho',0,1),"3. *O desenho*",'pen',0xD9573A),
+ ("Depois, quadro a quadro: ele agacha, pega impulso, voa, e cai em cima do cubo. São cinquenta e quatro quadros!",('s4frames',0,1),"4. *Os quadros*",'show',0x3D55B8),
+ ("Aperto o play, e confiro o pulo.",('s5reproduz',0,1),"5. *Conferir*",'thumb',0x2F8F7A),
+ ("De volta no Studio, tudo junto: o cenário, a volta, e o desenho.",('s6filme',0,1),"6. *Tudo junto*",'point',0x5A3FA8),
+ ("E olha a luz! O metal brilha, a madeira reflete, e o sol faz sombra no chão.",('s7final',0,1),"Luz *e sombra*",'show',0xD9573A),
+ ("De onde o seu personagem vai pular? Me conta nos comentários! Curte o vídeo, se inscreve no canal, e até a próxima!",'fim',"",'wave',0x3D55B8)]
