@@ -277,7 +277,13 @@ public:
         if (lifted_ >= 0) redraw = carry(S, dt) || redraw;
         else if (settling_) settle(dt);
         if (!S.strokeActive() && !S.navigating() && thumbs_.ready()) redraw = true;  // mostram-se quando a mão levanta
-        if (S.takeMissed()) { say("O laço não apanhou nada", tMs); redraw = true; }
+        if (S.takeMissed()) { say(S.lassoWand ? "Toca numa cor desta camada" : "O laço não apanhou nada", tMs); redraw = true; }
+        if (S.wandTuning()) {
+            char s[40];
+            std::snprintf(s, sizeof s, "Semelhança %d%%", static_cast<int>(std::lround(S.wandLoose * 100.f)));
+            if (toast_ != s) redraw = true;
+            say(s, tMs);
+        }
         if (S.takeRefused()) { announce(S.refusal(), tMs, kToastMs); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Brush || down_.b == Btn::Eraser)) {
             longDone_ = true;
@@ -735,7 +741,7 @@ private:
             L.picked = Box{toolsRight ? P.x - dp(6) - w : P.x + P.w + dp(6), P.y + (P.h - h) * 0.5f, w, h};
             add(L.picked, Btn::Blank);
             float y = L.picked.y + dp(4);
-            for (int i = 0; i < kPickedCount; ++i) {
+            for (const int i : {kFree, kRect, kWand, kCopy, kPaste, kAll, kNone, kLean}) {
                 if (!there(i)) continue;
                 add(Box{L.picked.x + dp(4), y, w - dp(8), dp(30)}, Btn::Picked, -1, i);
                 y += dp(33);
@@ -1367,7 +1373,7 @@ private:
                 else if (h.frame == kCopy) { if (S.copyPicked()) say("Copiado: muda de frame ou de camada e toca em Colar", t); }
                 else if (h.frame == kPaste) S.paste();
                 else if (h.frame == kAll) { if (!S.pickAll()) say("Não há nada para escolher neste frame", t); }
-                else S.lassoRect = h.frame == kRect;
+                else { S.lassoRect = h.frame == kRect; S.lassoWand = h.frame == kWand; }
                 break;
             case Btn::Fit: fit(S); break;
             case Btn::More: popup_ = Popup::LayerMenu; break;
@@ -2841,7 +2847,7 @@ private:
     }
     /** O nome do que se está a segurar; nulo se segurar serve para outra coisa ou se já está escrito. */
     const char* nameOf(const Hit& h) const {
-        static constexpr const char* kPickedNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selecionar tudo", "Largar a seleção", "Perspetiva"};
+        static constexpr const char* kPickedNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selecionar tudo", "Largar a seleção", "Perspetiva", "Varinha mágica"};
         switch (h.b) {
             case Btn::Picked: return kPickedNames[h.frame];
             case Btn::SoundAct: { static constexpr const char* kActs[3] = {"Partir aqui", "Duplicar", "Apagar"}; return kActs[h.frame]; }
@@ -2863,17 +2869,17 @@ private:
         }
     }
 
-    static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kLean = 6, kPickedCount = 7;
+    static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kLean = 6, kWand = 7, kPickedCount = 8;
     void drawPicked(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.picked.w <= 0.f) return;
         card(g, L.picked, dp(theme::kPanel));
         for (const Zone& z : L.zones) {
             if (z.hit.b != Btn::Picked) continue;
             const Box& b = z.box;
-            const bool on = z.hit.frame == (S.lassoRect ? kRect : kFree) || (z.hit.frame == kLean && S.lassoLean);
+            const bool on = z.hit.frame == (S.lassoWand ? kWand : S.lassoRect ? kRect : kFree) || (z.hit.frame == kLean && S.lassoLean);
             g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
             if (down_ == z.hit && !dragging_) g.rrect(b, dp(theme::kKey), theme::kPress);
-            static constexpr Sign kSigns[kPickedCount] = {Sign::Lasso, Sign::Rect, Sign::Copy, Sign::Paste, Sign::All, Sign::None_, Sign::Lean};
+            static constexpr Sign kSigns[kPickedCount] = {Sign::Lasso, Sign::Rect, Sign::Copy, Sign::Paste, Sign::All, Sign::None_, Sign::Lean, Sign::Wand};
             sign(g, kSigns[z.hit.frame], b, dp(16), on ? theme::kDark : theme::kInk);
         }
     }

@@ -11,7 +11,7 @@ namespace studio::ui {
 enum class Sign : int {
     Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
     Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check,
-    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many, Guides
+    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many, Guides, Wand
 };
 
 namespace path {  // ícones Material (Apache 2.0)
@@ -102,6 +102,14 @@ inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
                 g.line(kx + r * std::cos(a), ky + r * std::sin(a), kx + r * std::cos(e), ky + r * std::sin(e), s * 0.06f, c);
             }
             g.line(x + s * 0.36f, y + s * 0.77f, x + s * 0.46f, y + s * 0.64f, s * 0.06f, c);
+            break;
+        }
+        case Sign::Wand: {  // a vara e três brilhos
+            g.line(x + s * 0.1f, y + s * 0.9f, x + s * 0.56f, y + s * 0.44f, s * 0.13f, c);
+            const auto spark = [&](float cx, float cy, float r) {
+                for (int i = 0; i < 4; ++i) { const float a = static_cast<float>(i) * 0.7853982f, l = i % 2 ? r * 0.55f : r; g.line(x + s * (cx - l * std::cos(a)), y + s * (cy - l * std::sin(a)), x + s * (cx + l * std::cos(a)), y + s * (cy + l * std::sin(a)), s * 0.07f, c); }
+            };
+            spark(0.72f, 0.28f, 0.2f); spark(0.32f, 0.2f, 0.11f); spark(0.84f, 0.7f, 0.11f);
             break;
         }
         case Sign::Rect: dashed(g, frame(0.06f, 0.16f, 0.94f, 0.84f), s * 0.15f, s * 0.11f, t, c); break;

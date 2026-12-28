@@ -23,6 +23,7 @@
 #include "studio_dedit.hpp"
 #include "studio_derase.hpp"
 #include "studio_dlasso.hpp"
+#include "studio_wand.hpp"
 #include "studio_pick.hpp"
 #include "studio_snap.hpp"
 #include "studio_dfill.hpp"
@@ -923,7 +924,13 @@ public:
         if (moving_ != Moving::Off) { if (!playing_) showMotion(out); return out; }
         if (tool != Tool::Lasso) return out;
         const Xform lens = this->lens();
-        if (strokeActive_ && grab_ == pick::None) {
+        if (strokeActive_ && grab_ == pick::None && lassoWand) {
+            for (const pdoc::Loop& l : wandLoops_) {
+                std::vector<float> xy(l.xy.size());
+                for (size_t i = 0; i + 1 < xy.size(); i += 2) lens.apply(l.xy[i], l.xy[i + 1], &xy[i], &xy[i + 1]);
+                marks::line(out, xy, 0.5f * dp, 0.4f * dp, 5.f * dp, true, static_cast<float>(vw_), static_cast<float>(vh_));
+            }
+        } else if (strokeActive_ && grab_ == pick::None) {
             std::vector<float> xy = lassoLine();
             for (size_t i = 0; i + 1 < xy.size(); i += 2) lens.apply(xy[i], xy[i + 1], &xy[i], &xy[i + 1]);
             marks::line(out, xy, 0.5f * dp, 0.4f * dp, 5.f * dp, lassoRect, static_cast<float>(vw_), static_cast<float>(vh_));
@@ -940,6 +947,12 @@ public:
     bool lassoLean = false;
     /** Em vez do risco livre, um retângulo de canto a canto. */
     bool lassoRect = false;
+    /** Em vez do risco, a varinha: um toque escolhe a mancha da cor (ou larga-a), arrastar para o lado muda a semelhança. */
+    bool lassoWand = false;
+    /** Que diferença de cor a varinha aceita, de 0 a 1. */
+    float wandLoose = 0.12f;
+    /** A pessoa está agora a escolher a semelhança com o dedo. */
+    bool wandTuning() const { return strokeActive_ && lassoWand && tool == Tool::Lasso && grab_ == pick::None && roamed_ && !spot_.empty(); }
     /** Escolhe tudo o que se vê no desenho atual. */
     bool pickAll() {
         if (!idle() || blocked()) return false;
@@ -1450,12 +1463,51 @@ private:
         downX_ = x; downY_ = y;
         roamed_ = false;
         path_.clear();
+        spot_ = {};
+        wandLoops_.clear();
         followLasso(x, y);
+    }
+    /** O desenho visto pela varinha: lê-se uma vez por cada estado do desenho. */
+    const wand::Sheet& wandSheet() {
+        if (wandOf_ != drawing_ || wandVersion_ != drawingVersion(drawing_) || wandPlaced_ != placed_ || wandProject_ != projectSerial_) {
+            wandSheet_ = wand::read(*P_, drawing_, W_, H_);
+            wandOf_ = drawing_; wandVersion_ = drawingVersion(drawing_); wandPlaced_ = placed_; wandProject_ = projectSerial_;
+        }
+        return wandSheet_;
+    }
+    /** A mancha debaixo do sítio onde o dedo pousou. */
+    void aimWand() {
+        if (drawing_ < 0 || !spot_.empty()) return;
+        float cx, cy;
+        toLayer(downX_, downY_, &cx, &cy);
+        spot_ = wand::grow(wandSheet(), cx, cy, 10.f * dp / lens().scale);
+    }
+    void tuneWand(float x) {
+        if (spot_.empty()) return;
+        wandLoose = std::clamp(std::round((looseFrom_ + (x - downX_) / (300.f * dp)) * 100.f) * 0.01f, 0.f, 1.f);
+        if (!wandLoops_.empty() && wandShown_ == wandLoose) return;
+        wandShown_ = wandLoose;
+        wandLoops_ = wand::outline(wandSheet_, spot_, wandLoose);
+        screenInvalid_ = true;
+    }
+    void endWand() {
+        aimWand();
+        const bool had = picked();
+        if (spot_.empty()) {  // no vazio larga o que estava escolhido; dentro da caixa não faz nada
+            if (grab_ == pick::None) { missed_ = !had; take(drawing_, {}, {}); }
+            return;
+        }
+        const wand::Sheet& s = wandSheet();
+        const dlasso::Join join = !had ? dlasso::Join::New : !roamed_ && wand::has(s, spot_, pick_.what) ? dlasso::Join::Take : dlasso::Join::Add;
+        dlasso::Box box;
+        dlasso::Picked in = wand::select(*P_, drawing_, s, spot_, wandLoose, had ? pick_.what : dlasso::Picked{}, join, lassoWhole, &box);
+        take(drawing_, std::move(in), box);
     }
     void followLasso(float x, float y) {
         if (!roamed_ && std::hypot(x - downX_, y - downY_) > (grab_ == pick::None ? 8.f : 4.f) * dp) {
             roamed_ = true;
-            if (grab_ == pick::None) { if (lassoJoin == dlasso::Join::New) pick_ = {}; }
+            if (grab_ == pick::None && lassoWand) { aimWand(); looseFrom_ = wandLoose; downX_ = x; }
+            else if (grab_ == pick::None) { if (lassoJoin == dlasso::Join::New) pick_ = {}; }
             else if (grab_ == pick::Hinge) held_ = pick_;
             else {  // daqui para a frente mexe-se: até aqui era o dedo a pousar
                 downX_ = x; downY_ = y;
@@ -1469,6 +1521,7 @@ private:
         float cx, cy;
         toLayer(x, y, &cx, &cy);
         screenInvalid_ = true;
+        if (grab_ == pick::None && lassoWand) { if (roamed_) tuneWand(x); return; }
         if (grab_ == pick::None) {
             const size_t n = path_.size();
             if (n < 2 || std::hypot(cx - path_[n - 2], cy - path_[n - 1]) * lens().scale >= 2.f) { path_.push_back(cx); path_.push_back(cy); }
@@ -1513,6 +1566,8 @@ private:
             placedPick(move);
         } else if (grab_ == pick::Hinge && roamed_) {
             remember();
+        } else if (lassoWand) {
+            if (grab_ == pick::None || (!roamed_ && (grab_ == pick::Body || grab_ == pick::Hinge))) endWand();
         } else if (roamed_) {
             std::vector<float> line = lassoLine();
             if (lassoRect && line.size() == 8) { line.push_back(line[0]); line.push_back(line[1]); }
@@ -1539,6 +1594,8 @@ private:
         strokeActive_ = false;
         grab_ = pick::None;
         path_.clear();
+        wandLoops_.clear();
+        spot_ = {};
         screenInvalid_ = true;
     }
 
@@ -2210,6 +2267,13 @@ private:
     int64_t clipFrom_ = -1;
     pick::Grab grab_ = pick::None;
     bool dragging_ = false, roamed_ = false, missed_ = false;
+    wand::Sheet wandSheet_;             // o desenho como a varinha o vê, e de que estado é
+    int64_t wandOf_ = -1;
+    uint32_t wandVersion_ = 0;
+    uint64_t wandPlaced_ = 0, wandProject_ = 0;
+    wand::Field spot_;
+    std::vector<pdoc::Loop> wandLoops_;  // o contorno que se mostra enquanto se arrasta
+    float looseFrom_ = 0.f, wandShown_ = -1.f;
     uint64_t placed_ = 0;
     int64_t drawing_ = -1;
     size_t base_ = 0;

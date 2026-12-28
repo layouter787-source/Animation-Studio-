@@ -160,6 +160,15 @@ Tocar na camada → "Efeitos": Modo de mistura (11), Bloquear Alpha, Máscara de
   imagem, só o que se mexe. Ao largar não se repinta nada. Tudo o que se faz num gesto é um passo de desfazer, e a caixa volta com ele.
 - A GPU reaproveita a geometria dos traços pelo `uid`: desfazer não recalcula nada.
 
+### Varinha mágica (`studio_wand.hpp`)
+
+- Terceiro botão do laço. Tocar numa cor escolhe a mancha; tocar noutra junta; tocar numa já escolhida tira-a; tocar no vazio larga tudo.
+  Tocar e arrastar para o lado muda a semelhança (0 a 100%), com o contorno e o número a verem-se logo. Só olha para a camada ativa.
+- Escolhe traços, não píxeis: sabe-se quem faz cada píxel (`wand::Sheet`). O que está todo na mancha vai inteiro, sem corte nem halo; um
+  pincel de várias cores ou falhado conta como um só; o que está tapado por baixo de outra cor fica. Só se corta um traço que tenha partes à
+  vista fora da mancha, com o mesmo `pdoc::Region` do laço.
+- `wand::Field` guarda com que semelhança cada píxel entra: arrastar só compara, não volta a procurar.
+
 ## Projetos
 
 - `studio_desk.hpp` junta tudo: a lista (`studio_home.hpp`), a estante no disco (`studio_shelf.hpp`), a sessão, as capas

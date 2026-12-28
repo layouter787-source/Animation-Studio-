@@ -357,6 +357,31 @@ int main() {
         s.unpick();
         s.tool = app::Tool::Pen;
         CHECK(s.pickAll() && s.pickedCount() == 1 && s.tool == app::Tool::Lasso);
+        // a varinha: toca-se na cor; outro toque larga; no vazio não há nada; arrastar muda a semelhança
+        s.unpick();
+        s.lassoWand = true;
+        const float dpWas = s.dp;
+        s.dp = 1.f;
+        const auto touch = [&](float x, float y, float dx) {
+            s.pointer(app::Down, 1, x, y, 1.f, t += 400);
+            for (int k = 1; k <= 5 && dx != 0.f; ++k) s.pointer(app::Move, 1, x + dx * static_cast<float>(k) / 5.f, y, 1.f, t += 8);
+            const size_t lines = s.marks().size();
+            s.pointer(app::Up, 1, x + dx, y, 1.f, t += 8);
+            return lines;
+        };
+        CHECK(shown() == before && ink(before, 100, 100));
+        touch(100, 100, 0);
+        CHECK(s.pickedCount() == 1 && shown() == before);
+        touch(100, 100, 0);
+        CHECK(!s.picked());
+        const float loose = s.wandLoose;
+        CHECK(touch(100, 100, 60) > 10 && s.pickedCount() == 1 && s.wandLoose > loose);
+        touch(20, 190, 0);
+        CHECK(!s.picked() && !s.takeMissed());
+        touch(20, 190, 0);
+        CHECK(!s.picked() && s.takeMissed());
+        s.lassoWand = false;
+        s.dp = dpWas;
         // traços inteiros: meia linha não chega
         s.lassoWhole = true;
         s.unpick();
