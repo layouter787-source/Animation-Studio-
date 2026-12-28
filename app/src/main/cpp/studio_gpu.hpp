@@ -73,7 +73,7 @@ public:
             "  return clamp(min(s.x, sheet.x - s.x)*view.z + 0.5, 0.0, 1.0) * clamp(min(s.y, sheet.y - s.y)*view.z + 0.5, 0.0, 1.0); }\n"
             "void main(){\n"
             "  vec2 f = gl_FragCoord.xy; if (flipH > 0.0) f.y = flipH - f.y;\n"
-            "  if (mode == 2) { c = vec4(color.rgb, 1.0 - inside(f)); return; }\n"  // fora da folha
+            "  if (mode == 2) { c = vec4(color.rgb, color.a * (1.0 - inside(f))); return; }\n"  // fora da folha
             "  vec4 t = texelFetch(tex, ivec2(f) - origin, 0);\n"
             "  if (mode == 4) c = t * (opacity * inside(f));\n"  // um pedaço do filme, só dentro do quadro dele
             "  else if (mode == 3) { if (f.x < color.x || f.y < color.y || f.x > color.z || f.y > color.w) discard; c = t * opacity; }\n"  // só na caixa
@@ -213,6 +213,8 @@ public:
         cutter_.release();
         images_.release();
         clips_.release();
+        for (auto& t : words_) glDeleteTextures(1, &t.second.tex);
+        words_.clear();
         styles_.release();
         dabs_.papers.release();
         dabs_.release();
@@ -335,7 +337,7 @@ private:
         for (size_t i = 0; i < n; ++i) {
             const film::Part& p = now.parts[i];
             const bool styled = std::any_of(p.sheets.begin(), p.sheets.end(), [](const film::Sheet& s) { return !s.style.plain(); });
-            bool alone = styled || (!p.whole && p.sheets.size() > 1);
+            bool alone = styled || ((!p.whole || p.mixed) && p.sheets.size() > 1);
             for (const film::Sheet& s : p.sheets) { const auto had = at.emplace(s.drawing, s.view); alone = alone || (!had.second && had.first->second != s.view); }
             if (!alone) continue;
             std::vector<std::pair<GLuint, float>> list;
@@ -364,27 +366,81 @@ private:
         for (const film::Scene& c : soon) for (const film::Part& p : c.parts) for (const film::Sheet& s : p.sheets) next.push_back(s.drawing);
         ahead(S, next);
 
-        clear(out, at_.bare ? 0.f : 1.f);
         const float fh = flip ? static_cast<float>(at_.h) : 0.f;
         clip::Booth& videos = clip::booth(at_.film);
         news_ = videos.news();
         late_ = false;
         videos.turn();
-        for (size_t i = 0; i < n; ++i) {
+        const auto put = [&](size_t i, float turned) {
             const film::Part& p = now.parts[i];
-            if (p.file >= 0) {
-                if (const auto shot = at_.film ? videos.exact(p.piece, p.file, p.us) : videos.look(p.piece, p.file, p.us, &late_)) clips_.draw(p.piece, shot, p.frame, now.w, now.h, p.w, p.h, p.opacity, fh, empty_);
-                continue;
+            if (p.plain) {
+                const float all[4] = {static_cast<float>(p.rgb >> 16 & 255) / 255.f, static_cast<float>(p.rgb >> 8 & 255) / 255.f, static_cast<float>(p.rgb & 255) / 255.f, p.opacity};
+                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                window({}, -8.f, -8.f);  // tudo fica por fora
+                quad(0, 2, 0, 0, turned, 1.f, all);
+                gl::blendFor(canvas::Layer::OVER);
+                return;
             }
+            if (p.file >= 0) {
+                if (const auto shot = at_.film ? videos.exact(p.piece, p.file, p.us) : videos.look(p.piece, p.file, p.us, &late_)) clips_.draw(p.piece, shot, p.frame, now.w, now.h, p.w, p.h, p.opacity, turned, empty_);
+                return;
+            }
+            if (p.written) { words(p, now, turned); return; }
             if (!p.whole) window(p.frame, now.w, now.h);
-            if (apart[i]) { quad(apart[i], p.whole ? 0 : 4, 0, 0, fh, p.opacity, none); continue; }
+            if (apart[i]) { quad(apart[i], p.whole ? 0 : 4, 0, 0, turned, p.opacity, none); return; }
             for (size_t k = 0; k < p.sheets.size(); ++k)
-                if (direct[i][k]) quad(direct[i][k], p.whole ? 0 : 4, 0, 0, fh, p.opacity * static_cast<float>(p.sheets[k].opacity) / 100.f, none);
+                if (direct[i][k]) quad(direct[i][k], p.whole ? 0 : 4, 0, 0, turned, p.opacity * static_cast<float>(p.sheets[k].opacity) / 100.f, none);
+        };
+        // dois que se dissolvem um no outro somam-se à parte: por cima um do outro, a meio via-se o papel por trás dos dois
+        std::vector<GLuint> pair(n, 0);
+        for (size_t i = 1; i < n; ++i) if (now.parts[i].mixed) {
+            if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            pair[i] = parts_[used++];
+            clear(aim(pair[i]), 0.f);
+            put(i - 1, 0.f);
+            glBlendFunc(GL_ONE, GL_ONE);
+            put(i, 0.f);
+        }
+        clear(out, at_.bare ? 0.f : 1.f);
+        for (size_t i = 0; i < n; ++i) {
+            if (i + 1 < n && pair[i + 1]) continue;
+            if (pair[i]) quad(pair[i], 0, 0, 0, fh, 1.f, none); else put(i, fh);
         }
         clips_.trim();
+        for (auto it = words_.begin(); it != words_.end();) if (std::exchange(it->second.used, false)) ++it; else { glDeleteTextures(1, &it->second.tex); it = words_.erase(it); }
         surroundings(S, fh);
         overlay(fh);
         trim();
+    }
+
+    /** Um texto do filme. Só se volta a pintar quando muda o que diz ou o sítio de onde se vê; a imagem é a mesma da CPU. */
+    struct Words { GLuint tex = 0; int x = 0, y = 0, w = 0, h = 0, atW = 0, atH = 0; int box[2] = {0, 0}; bool used = false, empty = true; film::Part is; };
+    void words(const film::Part& p, const film::Scene& now, float fh) {
+        Words& t = words_[p.piece];
+        t.used = true;
+        if (t.atW != at_.w || t.atH != at_.h || t.is.words != p.words || !(t.is.look == p.look) || t.is.letters != p.letters || t.is.frame != p.frame) {
+            const text::Painted q = text::paint(p.words, p.look, p.letters, now.w, now.h, p.frame, at_.w, at_.h);
+            t.is = p; t.atW = at_.w; t.atH = at_.h;
+            t.empty = q.w < 1;
+            t.x = q.x; t.y = q.y;
+            if (!t.empty) {
+                if (!t.tex || t.w < q.w || t.h < q.h) {  // com folga, para um texto que cresce não pedir uma textura nova a cada imagem
+                    if (t.tex) glDeleteTextures(1, &t.tex);
+                    t.w = std::min(maxTexture_, std::max(t.w, q.w + q.w / 4)); t.h = std::min(maxTexture_, std::max(t.h, q.h + q.h / 4));
+                    t.tex = makeTexture(t.w, t.h);
+                }
+                glBindTexture(GL_TEXTURE_2D, t.tex);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, q.w, q.h, GL_RGBA, GL_UNSIGNED_BYTE, q.px.data());
+                t.box[0] = q.w; t.box[1] = q.h;
+            }
+        }
+        if (t.empty) return;
+        const float none[4] = {0, 0, 0, 0};
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(t.x, fh > 0.f ? static_cast<int>(fh) - t.y - t.box[1] : t.y, t.box[0], t.box[1]);
+        quad(t.tex, 0, t.x, t.y, fh, p.opacity, none);
+        glDisable(GL_SCISSOR_TEST);
     }
 
     void compose(app::Session& S, GLuint out, bool flip) {
@@ -1734,6 +1790,7 @@ private:
 
     Msaa ext_;
     int samples_ = 0, w_ = 0, h_ = 0, uiW_ = 0, uiH_ = 0;
+    std::map<int64_t, Words> words_;
     GLuint fill_ = 0, flat_ = 0, quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0;
     gl::BlockProgram quadAt_, fillAt_, flatAt_;
     gl::BlockBuffer uiAt_;  // onde a interface tem alguma coisa

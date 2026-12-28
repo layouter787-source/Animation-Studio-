@@ -90,6 +90,47 @@
               for (int i = 1; i <= 56; ++i) { const float u = i / 56.f; fx = b[0] + (c[0] - b[0]) * u; fy = b[1] - 150 * std::sin(u * PI * 3) * (1 - .3f * u); feed(app::Move, fx, fy); wait(1); }
               feed(app::Up, fx, fy); press = 0; wait(16); if (R.playing()) R.play(S, false, t); R.seek(0); go(A::Play); wait(66); end(); }
         }
+        if (only == "w") {  // textos, passagens e grupos no Studio
+            using A = ui::suite::Act;
+            ui::suite::Suite& Z = U.studio(); film::Reel& R = Z.reel();
+            const auto go = [&](A a, int64_t i = 0, int n = 9) { const ui::Box z = Z.boxOf(S, a, i); if (z.w <= 0) { std::printf("Studio: sem botão %d\n", (int)a); return; } tapBox(z, n); };
+            const auto center = [&](float x, float y) { float a, b; Z.view(S).apply(x, y, &a, &b); return std::array<float, 2>{a, b}; };
+            constexpr int64_t K = film::kRate;
+            S.setFrame(0); S.onion = false; tick(400);
+            press_(ui::Btn::Studio); tick(400);
+            const int64_t one = R.film().lanes[0].pieces[0].id;
+            R.chosen = one; R.twice(S); R.seek(R.length());
+            // a segunda cena: noite, com lua e montanhas
+            const int64_t n = S.newAnimation(); R.add(S, n); const int64_t night = R.chosen; (void)night;
+            Z.leave(S); S.openAnimation(n); tick(100); fit(); S.setLayer(0);
+            S.color = 0xFF1B1F4B; { auto a = scr({900, 500}); S.bucketAt(a[0], a[1]); }
+            dab(1380, 330, 0xFFFFF3D0, 420, kMoon, 0);
+            draw(wave(-20, 1940, 760, 60, .2f), 0xFF343A7A, 260, "natureza.pinheiro", 0); draw(wave(-20, 1940, 950, 30, .3f), 0xFF10132F, 330, "natureza.pinheiro", 0);
+            for (int i = 0; i < 7; ++i) { static const float q[7][2] = {{180, 160}, {420, 300}, {640, 120}, {860, 260}, {1060, 110}, {300, 480}, {1760, 160}}; dab(q[i][0], q[i][1], 0xFFFFF0BE, 60, kGlow, 0); }
+            const int64_t b = S.newAnimation(); S.openAnimation(b); fit();
+            for (int i = 0; i < 24; ++i) { if (i) S.addFrame(); bird(i % 4, 0); }
+            S.setFrame(0); tick(300);
+            Z.enter(S); R.chosen = 0; R.seek(0); tick(400); off();
+            S.color = 0xFFFFFFFF;
+            std::printf("filme %.1f s, %zu cenas\n", R.length() / double(K), R.film().lanes[0].pieces.size());
+            begin("w1escreve"); wait(5); go(A::Add); wait(14); go(A::Words); wait(8);
+            { const std::string word = "O Salto do Broto"; for (size_t i = 1; i <= word.size(); ++i) { U.typed(S, word.substr(0, i), i, false); wait(3); } } wait(8); U.endTyping(S); wait(26); end();
+            const int64_t title = R.chosen;
+            begin("w2aspeto"); wait(5); go(A::Style); wait(12); go(A::Ink, 6); wait(10); go(A::Face, 1); wait(10); go(A::Face, text::Faces::kCount); wait(16);
+            { auto a = center(960, 540), b = center(960, 210); drag(a[0], a[1], b[0], b[1], 18); } wait(18); end();
+            begin("w3letra"); wait(5); go(A::Face, text::Faces::kCount + 1); { const float x = fx, y = fy; for (int i = 0; i < 80 && R.playing(); ++i) wait(1); fx = x; fy = y; } wait(4); go(A::Done); wait(10); end(); off();
+            R.chosen = 0; { const auto& v = R.film().lanes[0].pieces; for (size_t i = 1; i < v.size(); ++i) std::printf("corte em %.1f\n", v[i].start / double(K)); }
+            const int64_t last = R.film().lanes[0].pieces.back().id; R.seek(R.piece(last)->start); tick(400); off();
+            begin("w4passa"); wait(6); go(A::Joint, last); wait(14); go(A::Passage, film::Melt); wait(44); go(A::Passage, film::Push); wait(44); go(A::Passage, film::Near); wait(40);
+            { const ui::Box z = Z.boxOf(S, A::Slider); drag(z.x + z.w * .42f, z.y + z.h / 2, z.x + z.w * .62f, z.y + z.h / 2, 14); } wait(56); go(A::Done); wait(8); end(); off();
+            R.seek(0); R.add(S, b); R.lift(S); const int64_t fly = R.chosen;
+            R.edit(S, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, fly); p->start = 0; p->base.dx = 60; p->base.dy = -60; return true; });
+            R.chosen = title; R.seek(K); tick(400); off();
+            begin("w5grupo"); wait(5); go(A::Many); wait(12); go(A::Piece, fly); wait(12); go(A::Group); wait(20);
+            { auto a = center(960, 300), c = center(1140, 430); drag(a[0], a[1], c[0], c[1], 22); wait(8); drag(c[0], c[1], a[0], a[1], 18); wait(8); }
+            { const ui::Box q = Z.boxOf(S, A::Piece, title); const float x = q.x + std::min(q.w, 500.f) * .5f, y = q.y + q.h / 2; glide(x, y, 12); press = 1; feed(app::Down, fx, fy); wait(14);
+              for (int i = 1; i <= 24; ++i) { fx = x + 260.f * i / 24; feed(app::Move, fx, fy); wait(1); } feed(app::Up, fx, fy); press = 0; } wait(20); end();
+        }
         if (only == "x") {
             S.onion = false; S.setFrame(0); tick(400); off();
             begin("x1exporta"); wait(6); press_(ui::Btn::Menu); wait(12); press_(ui::Btn::Item, -1, 3); wait(16); press_(ui::Btn::ExportKind, -1, 1); wait(12); press_(ui::Btn::ExportKind, -1, 2); wait(14); end();

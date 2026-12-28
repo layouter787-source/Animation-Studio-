@@ -110,7 +110,10 @@ inline std::vector<Take> takesOf(const film::Film& f, const pdoc::Doc& doc, cons
     const int64_t end = f.length();
     for (int64_t k = 0; sound::atFrame(k, rate) < end; ++k) {
         film::Scene now = film::sceneAt(f, doc, field, fps, sound::atFrame(k, rate), {});
-        now.parts.erase(std::remove_if(now.parts.begin(), now.parts.end(), [](const film::Part& p) { return p.sheets.empty() && p.file < 0; }), now.parts.end());  // um frame vazio é a folha em branco
+// um frame vazio é a folha em branco; quem se dissolvia nele fica a dissolver-se sozinho
+        const auto blank = [](const film::Part& p) { return p.blank(); };
+        for (size_t i = 0; i < now.parts.size(); ++i) if (now.parts[i].mixed && (i == 0 || blank(now.parts[i - 1]))) now.parts[i].mixed = false;
+        now.parts.erase(std::remove_if(now.parts.begin(), now.parts.end(), blank), now.parts.end());
         if (k > 0 && now.parts == last.parts) ++out.back().hold;
         else out.push_back({k, 1});
         last = std::move(now);

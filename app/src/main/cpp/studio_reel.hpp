@@ -32,6 +32,7 @@ public:
     const Piece* piece(int64_t id) const { return pieceOf(const_cast<Film&>(film_), id); }
     const Piece* picked() const { return piece(chosen); }
     int64_t chosen = 0;
+    std::set<int64_t> more;  // os que se escolheram com ele; não vale se ele não estiver cá dentro
     /** Sobe sempre que o filme muda. */
     uint64_t revision() const { return revision_; }
 
@@ -39,7 +40,7 @@ public:
     void open(app::Session& S) {
         pdoc::Doc& doc = S.project()->doc;
         const bool other = serial_ != S.projectSerial();
-        if (other) { undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; serial_ = S.projectSerial(); }
+        if (other) { undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; more.clear(); serial_ = S.projectSerial(); }
         held_ = playing_ = false;
         const bool known = !other || doc.film.empty() || decode(doc.film, &film_);  // um filme que não se percebe não serve para saber que vídeos sobram
         if (other && (doc.film.empty() || !known)) {
@@ -68,7 +69,7 @@ public:
         if (S.isOpen()) S.sound().changed(*S.project());
     }
     /** O projeto fechou. */
-    void drop() { clip::booth().clear(); clip::stills().clear(); film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; serial_ = 0; held_ = playing_ = false; }
+    void drop() { clip::booth().clear(); clip::stills().clear(); film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; more.clear(); serial_ = 0; held_ = playing_ = false; }
 
     // ---------- mudar ----------
     /** Uma mudança, num passo de desfazer. [how] devolve false se não deu. */
@@ -175,6 +176,37 @@ public:
             return q.length > 0 && film::insert(f, laneFor(f, Sound, q.start, q.length), q);
         });
     }
+    /** O que está escolhido, com quem anda com ele: os outros que se escolheram ([more], se o contém) e os do mesmo grupo. */
+    std::set<int64_t> picks() const {
+        if (!chosen) return {};
+        std::set<int64_t> ids{chosen};
+        if (more.count(chosen)) ids.insert(more.begin(), more.end());
+        return together(film_, ids);
+    }
+    bool several() const { return picks().size() > 1; }
+    /** Junta [id] ao que está escolhido (com o grupo dele), ou tira-o. */
+    void toggle(int64_t id) {
+        const std::set<int64_t> with = together(film_, {id});
+        more = picks();
+        if (std::all_of(with.begin(), with.end(), [&](int64_t k) { return more.count(k) > 0; })) for (const int64_t k : with) more.erase(k);
+        else more.insert(with.begin(), with.end());
+        if (!more.count(chosen)) chosen = more.empty() ? 0 : *more.begin();
+    }
+    /** São todos do mesmo grupo? */
+    bool grouped() const {
+        const std::set<int64_t> ids = picks();
+        const Piece* p = picked();
+        return p && p->group && ids.size() > 1 && std::all_of(ids.begin(), ids.end(), [&](int64_t k) { const Piece* q = piece(k); return q && q->group == p->group; });
+    }
+    /** Agrupa os escolhidos, ou desfaz o grupo. */
+    bool group(app::Session& S) {
+        const std::set<int64_t> ids = picks();
+        if (ids.size() < 2) return false;
+        const int64_t to = grouped() ? 0 : S.freshId();
+        if (!edit(S, [&](Film& f) { for (const int64_t k : ids) pieceOf(f, k)->group = to; return true; })) return false;
+        more = ids;
+        return true;
+    }
     bool cut(app::Session& S) {
         const int64_t fresh = S.freshId();
         if (!edit(S, [&](Film& f) { return split(f, chosen, needle_, fresh); })) return false;
@@ -183,6 +215,14 @@ public:
     }
     bool canCut() const { const Piece* p = picked(); return p && needle_ - p->start >= kLeast && p->end() - needle_ >= kLeast; }
     bool twice(app::Session& S) {
+        if (several()) {
+            std::vector<int64_t> made;
+            const std::set<int64_t> ids = picks();
+            if (!edit(S, [&](Film& f) { return twiceAll(f, ids, [&] { return S.freshId(); }, &made); }) || made.empty()) return false;
+            chosen = made[0];
+            more = std::set<int64_t>(made.begin(), made.end());
+            return true;
+        }
         const int64_t fresh = S.freshId();
         if (!edit(S, [&](Film& f) { return duplicate(f, chosen, fresh); })) return false;
         chosen = fresh;
@@ -199,7 +239,7 @@ public:
     }
     bool onMain() const { Where w; return find(film_, chosen, &w) && w.lane == 0; }
     bool erase(app::Session& S) {
-        if (!edit(S, [&](Film& f) { return film::remove(f, chosen); })) return false;
+        if (!edit(S, [&](Film& f) { bool any = false; for (const int64_t k : picks()) any = film::remove(f, k) || any; return any; })) return false;
         chosen = 0;
         return true;
     }

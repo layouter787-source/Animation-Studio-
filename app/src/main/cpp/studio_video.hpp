@@ -118,9 +118,9 @@ public:
     /** Onde se podem pôr ficheiros temporários. */
     static std::string& folder() { static std::string f = "/data/local/tmp"; return f; }
     bool sound(std::vector<uint8_t>* file, int64_t* late) override {
-        int64_t begin = 0;
+        int64_t begin = -1;  // fica assim se não houver som nenhum
         const bool ok = ear::lift(fd_, folder(), file, &begin);
-        *late = begin - times[0];
+        *late = ok ? begin - times[0] : begin < 0 ? 0 : sound::kUnread;
         return ok;
     }
     bool load(size_t i, media::Loaded* out) override {

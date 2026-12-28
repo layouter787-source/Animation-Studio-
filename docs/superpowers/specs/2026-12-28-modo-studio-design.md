@@ -28,7 +28,7 @@ Perform = gravar o gesto.
 | Velocidade de um pedaço | motor feito, sem botão |
 | Movimento nos pedaços, exportar o filme | feito, por ver no telemóvel |
 | Vídeo na timeline, com o som dele, que se pode separar | feito, falta ver no telemóvel |
-| Grupos, escolher vários, texto | por fazer |
+| Grupos, escolher vários, texto, passagens | feito: `studio_text.hpp`, `film::Joint`; o painel do aspeto e o das passagens ficam no lugar da fita, para não taparem o filme |
 | Gravar o gesto num pedaço; câmara em tempo real no Desenho | feito, falta ver no telemóvel |
 | Modos de mistura, máscaras, filtros (desfoque, nitidez, ruído, cor) | por fazer |
 | Ossos, dobrar membros, malha | contas feitas e com testes (`studio_rig`, `studio_skin`, `studio_mesh`), por ligar |

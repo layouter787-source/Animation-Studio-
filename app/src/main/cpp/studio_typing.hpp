@@ -42,7 +42,10 @@ struct Field {
     void draw(ui::Painter& g, const font::Font& f, const ui::Box& b, float density, const char* hint) const {
         g.rrect(b, 9.f * density, ui::theme::kDark);
         g.border(b, ui::theme::kKey * density, density, ui::theme::kAccent);
-        drawText(g, f, b, b.x + 12.f * density, 14.f * density, density, hint, true);
+        const float size = 14.f * density, room = b.w - 50.f * density;  // num texto comprido vê-se a parte onde está o cursor
+        g.clip(ui::Box{b.x + 6.f * density, b.y, b.w - (text.empty() ? 12.f : 40.f) * density, b.h});
+        drawText(g, f, b, b.x + 12.f * density - std::max(0.f, f.width(text.substr(0, caret), size) - room), size, density, hint, true);
+        g.unclip();
         if (!text.empty()) g.icon(ui::path::kClose, clearBox(b, density), 16.f * density, ui::theme::kInk);
     }
 };

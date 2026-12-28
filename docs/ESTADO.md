@@ -15,17 +15,17 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 ## Pedido e ainda por fazer, por ordem
 
 1. Vídeos: feitos os das outras ferramentas; o que o dono pedir a seguir.
-2. Studio: texto, transições, grupos, escolher vários pedaços.
+2. Studio: câmara com profundidade (as camadas a distâncias diferentes, a primeira peça da visão 3D: `docs/superpowers/specs/2026-12-28-visao-3d.md`).
 3. Ossos (keyframes no motor que já existe).
 4. Câmara com profundidade; céu. Máscaras e filtros.
 5. Arrumar o sistema de importação ("está desorganizado, vamos organizar depois").
-6. Mais tarde: opção pixelado nos pincéis, Malha no laço, arrastar frames, grade, resolução, mais línguas.
+6. Mais tarde: importar um GIF animado em quadros (hoje entra só a primeira imagem), miniaturas da fita do Studio com o cenário por trás, opção pixelado nos pincéis, Malha no laço, arrastar frames, grade, resolução, mais línguas.
 7. No fim: tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
 
 ## Feito, à espera de o dono experimentar
 
 Lupa do conta-gotas (o tempo de segurar escolhe-se em ⋮ → Configurar conta-gotas, de 0,10 a 3,00 s; encostada ao dedo; mira em +; código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
-vertical no laço · bloquear alpha, "Dentro" e "Por trás" certos também sobre o balde · tutoriais interativos · deteção da língua (pt, en, es) · vídeo na timeline do Studio · gravar o gesto · exportar GIF e transparente ·
+vertical no laço · bloquear alpha, "Dentro" e "Por trás" certos também sobre o balde · tutoriais interativos · deteção da língua (pt, en, es) · vídeo na timeline do Studio · texto, passagens entre cenas, grupos e vários pedaços no Studio · gravar o gesto · exportar GIF e transparente ·
 loop por dentro · definições avançadas dos pincéis · tema claro e cores da interface · pastas de projetos.
 
 ## O que o dono decidiu

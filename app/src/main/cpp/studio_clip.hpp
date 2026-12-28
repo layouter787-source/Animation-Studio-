@@ -146,7 +146,7 @@ public:
     virtual size_t sync(size_t i) const = 0;
     /** Lê a imagem [i]: anda para a frente a partir da última, ou salta quando compensa. */
     virtual bool shot(size_t i, Shot* out) = 0;
-    /** O som, num ficheiro só dele; [late]: quantos us começa depois da primeira imagem. false = não tem. */
+    /** O som, num ficheiro só dele; [late]: quantos us começa depois da primeira imagem. false = não tem, ou não se conseguiu tirar ([late] = sound::kUnread). */
     virtual bool lift(std::vector<uint8_t>* file, int64_t* late) { (void)file; (void)late; return false; }
 };
 using Opener = std::function<std::shared_ptr<Source>(const std::string& path)>;

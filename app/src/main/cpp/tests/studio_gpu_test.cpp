@@ -1050,6 +1050,74 @@ int main(int argc, char** argv) {
                 if (sum / (W * H) >= 1.5) std::printf("vídeo %d %d: %.2f, longe %d\n", turn, screen, sum / (W * H), far);
             }
         }
+        {   // as passagens e os textos: iguais na GPU e na CPU, no ecrã, a exportar e sem papel
+            for (const char* p : {"/system/fonts/Roboto-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"}) { font::Font f; if (f.load(p)) { text::faces().base(f); break; } }
+            CHECK(text::faces().get(0) != nullptr);
+            const auto same = [&](const film::Scene& v, const char* what) {
+                double worst = 0;
+                for (int how = 0; how < 3; ++how) {  // ecrã, papel, sem papel
+                    std::vector<uint8_t> a(static_cast<size_t>(W) * H * 4), b(a.size(), how == 2 ? 0 : 255);
+                    if (how == 0) {
+                        R.draw(s, v, {}, out.fbo, false);
+                        glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
+                        glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, a.data());
+                        for (size_t i = 0; i < b.size(); i += 4) for (size_t k = 0; k < 3; ++k) b[i + k] = s.outside[k];
+                    } else { gpu::Renderer F; CHECK(F.init(gpu::Msaa{}) && F.film(s, v, W, H, &a, how == 2)); F.release(); }
+                    cover::paintFilm(cover::shotOf(s, v), b.data(), W * 4, W, H);
+                    double sum = 0; int far = 0;
+                    for (int y = 34; y < 28 + static_cast<int>(0.8f * v.h) - 4; ++y) for (int x = 44; x < 38 + static_cast<int>(0.8f * v.w) - 4; ++x) {
+                        int m = 0; const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+                        for (size_t k = 0; k < 4; ++k) m = std::max(m, std::abs(a[i + k] - b[i + k]));
+                        sum += m; far += m > 40;
+                    }
+                    worst = std::max(worst, sum / (W * H));
+                    CHECK(sum / (W * H) < 1.5 && far < W * H / 200);
+                }
+                std::printf("%s: %.2f\n", what, worst);
+            };
+            film::Reel two;
+            two.open(s);
+            two.edit(s, [&](film::Film& f) { while (!f.lanes[0].pieces.empty()) film::remove(f, f.lanes[0].pieces[0].id); return true; });
+            CHECK(two.add(s, 0));
+            two.seek(two.length());
+            CHECK(two.add(s, second));
+            const auto& P = two.film().lanes[0].pieces;
+            CHECK(P.size() == 2);
+            const int64_t cut = P[1].start, last = P[1].id;
+            for (int j = 1; j < film::kJoints; ++j) {
+                two.edit(s, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, last); p->joint = j; p->blend = film::kRate; return true; });
+                same(two.scene(s, cut - film::kRate / 5, view), film::kJointNames[j]);
+            }
+            two.edit(s, [&](film::Film& f) { film::pieceOf(f, last)->joint = film::Melt; return true; });
+            {   // a meio de dissolver, onde os dois estão pintados não se vê o papel
+                film::Scene v = two.scene(s, cut, view);
+                CHECK(v.parts.size() == 2 && v.parts[1].mixed && !v.parts[0].mixed);
+                v.parts[1].sheets = v.parts[0].sheets;
+                v.parts[1].frame = v.parts[0].frame;
+                std::vector<uint8_t> a, one;
+                gpu::Renderer F;
+                CHECK(F.init(gpu::Msaa{}) && F.film(s, v, W, H, &a));
+                v.parts.pop_back(); v.parts[0].opacity = 1.f;
+                CHECK(F.film(s, v, W, H, &one));
+                int m = 0;
+                for (size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs(a[i] - one[i]));
+                CHECK(m <= 3);
+                F.release();
+            }
+            film::Scene v = now;
+            film::Part t;
+            t.piece = 5000; t.written = true; t.words = "Olá, Ação! Este texto dá a volta"; t.frame = view; t.look.rgb = 0xE02020u;
+            v.parts.push_back(t);
+            same(v, "texto");
+            Xform big = Xform::around(static_cast<float>(W) / 2, static_cast<float>(H) / 2, 2.3f, 0.4f);
+            v.parts.back().frame = big.after(view); v.parts.back().look = {0xFFFFFFu, 1, true, false}; v.parts.back().opacity = 0.7f;
+            same(v, "texto grande, com contorno");
+            v.parts.back().letters = 5;
+            same(v, "letra a letra");
+            v.parts.back().words = "";
+            same(v, "vazio");
+            glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
+        }
         clip::booth().clear(); clip::booth(true).clear();
         if (argc > 1) for (const auto& [name, px] : {std::pair<const char*, const Image&>{"gpu", g}, {"cpu", c}}) {
             std::ofstream f(std::string(argv[1]) + name + ".ppm", std::ios::binary);

@@ -178,7 +178,7 @@ public:
     std::vector<std::string> videos;  // e os vídeos que vieram com ele, em [project] + "." + nome
     /** Lê a imagem [i]; pedem-se por ordem, saltando algumas. */
     virtual bool load(size_t i, Loaded* out) = 0;
-    /** O som, num ficheiro só dele. [late]: quantos microssegundos começa depois da primeira imagem. false = não tem. */
+    /** O som, num ficheiro só dele. [late]: quantos microssegundos começa depois da primeira imagem. false = não tem, ou não se conseguiu tirar ([late] = sound::kUnread). */
     virtual bool sound(std::vector<uint8_t>* file, int64_t* late) { (void)file; (void)late; return false; }
     /** É só um som? */
     virtual bool tune() const { return false; }

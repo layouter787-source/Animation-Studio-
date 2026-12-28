@@ -62,12 +62,13 @@ struct Phone : media::Source {
 };
 struct Film : media::Reel {  // um vídeo com som, que começa 100 ms depois
     std::vector<uint8_t> audio;
+    bool locked = false;  // tem som, mas não se consegue tirar
     Film() { name = "praia"; w = 64; h = 48; for (int i = 0; i < 12; ++i) times.push_back(i * 41667); }
     bool load(size_t, media::Loaded* out) override {
         out->ok = true; out->file = {'C'}; out->w = 64; out->h = 48; out->img.w = 64; out->img.h = 48; out->img.rgba.assign(64 * 48 * 4, 200);
         return true;
     }
-    bool sound(std::vector<uint8_t>* f, int64_t* late) override { *f = audio; *late = 100000; return !audio.empty(); }
+    bool sound(std::vector<uint8_t>* f, int64_t* late) override { *f = audio; *late = locked ? sound::kUnread : 100000; return !audio.empty(); }
 };
 
 int main(int argc, char** argv) {
@@ -303,6 +304,17 @@ int main(int argc, char** argv) {
     U.bring(S, film, t);
     U.back(S);
     CHECK(S.layerCount() == 3 && S.tracks().size() == 2 && U.popup() == ui::Popup::None);
+    // sem som entra calado; com um som que não se consegue tirar, avisa
+    for (const bool locked : {false, true}) {
+        U.tick(S, t += 10000);
+        auto silent = std::make_shared<Film>();
+        silent->locked = locked;
+        U.bring(S, silent, t);
+        wait();
+        CHECK(S.layerCount() == 4 && S.tracks().size() == 2);
+        CHECK((U.message() == "O vídeo entrou, mas não se conseguiu ler o som dele") == locked);
+        CHECK(S.undo() && S.layerCount() == 3);
+    }
     // um som que outra app mandou vai direto para a timeline
     {
         const std::string sent = "/tmp/studio-tracks-sent.wav";

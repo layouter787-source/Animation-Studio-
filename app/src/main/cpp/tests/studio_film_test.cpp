@@ -101,6 +101,52 @@ int main() {
     Film h;
     CHECK(decode(encode(g), &h) && h.lanes[0].pieces[0].flip && h.lanes[0].pieces[0].base == q.base && h.lanes[0].pieces[0].move == kept);
 
+    // passagens: metade para cada lado do corte, nunca além do meio de um pedaço; cortar não a repete
+    {
+        Film j = three();
+        float u = -1.f;
+        CHECK(joinAt(j.lanes[0], 2 * s, &u) < 0 && !moves(j));
+        const std::vector<uint8_t> plain = encode(j);
+        CHECK(plain[0] == 2);
+        Piece& b = j.lanes[0].pieces[1];
+        b.joint = Melt; b.blend = s;
+        CHECK(halfOf(j.lanes[0], 1) == s / 2 && moves(j));
+        CHECK(joinAt(j.lanes[0], 2 * s - s / 2 - 1, &u) < 0 && joinAt(j.lanes[0], 2 * s, &u) == 1 && std::fabs(u - 0.5f) < 1e-4f && joinAt(j.lanes[0], 2 * s + s / 2, &u) < 0);
+        b.blend = 3 * s;
+        CHECK(halfOf(j.lanes[0], 1) == s);  // o primeiro só tem dois segundos
+        CHECK(encode(j)[0] == 3 && decode(encode(j), &h) && h.lanes[0].pieces[1].joint == Melt && h.lanes[0].pieces[1].blend == 3 * s);
+        CHECK(split(j, 2, 3 * s, 20) && j.lanes[0].pieces[1].joint == Melt && j.lanes[0].pieces[2].joint == Straight);
+        CHECK(move(j, 2, 0, 0) && halfOf(j.lanes[0], 0) == 0);  // o primeiro do filme não tem de onde vir
+    }
+    // vários de uma vez: um grupo com um pedaço na principal, um em cima e um som
+    {
+        Film m = three();
+        m.lanes.insert(m.lanes.begin() + 1, Lane{});
+        for (Lane& l : m.lanes) if (&l != &m.lanes[0]) l.pieces.clear();
+        m.lanes.back().sound = true;
+        const size_t up = 1, low = m.lanes.size() - 1;
+        CHECK(insert(m, up, piece(10, Text, 2 * s + s / 2, s, 0)) && insert(m, low, piece(11, Sound, 3 * s, s, s)));
+        m.lanes[0].pieces[1].group = pieceOf(m, 10)->group = pieceOf(m, 11)->group = 77;
+        CHECK(together(m, {10}) == (std::set<int64_t>{2, 10, 11}) && together(m, {1}) == std::set<int64_t>{1} && together(m, {999}).empty());
+        Film q = m;
+        CHECK(moveAll(q, together(q, {2}), 2, 0) && q.lanes[0].pieces[0].id == 2 && sound(q));
+        CHECK(pieceOf(q, 10)->start == s / 2 && pieceOf(q, 11)->start == s);  // guardam a distância
+        CHECK(moveAll(q, {10}, 10, -5 * s) && pieceOf(q, 10)->start == 0);
+        q = m;
+        int64_t next = 100;
+        std::vector<int64_t> made;
+        CHECK(twiceAll(q, together(q, {10}), [&] { return next++; }, &made) && made.size() == 3 && sound(q));
+        const Piece *a = pieceOf(q, made[0]), *b = pieceOf(q, made[1]);
+        CHECK(a && b && a->group == b->group && a->group != 77 && a->group && b->start - a->start == s / 2 && q.lanes[0].pieces.size() == 4);
+        // sem lugar na faixa, muda de faixa em vez de empurrar
+        q = m;
+        CHECK(insert(q, up, piece(12, Picture, 6 * s, 2 * s, 0)) && moveAll(q, {10}, 10, 6 * s) && pieceOf(q, 10)->start == 6 * s && pieceOf(q, 12)->start == 6 * s && sound(q));
+        CHECK(pieceOf(q, 11)->start == 3 * s && q.lanes.back().pieces.size() == 1);
+        // o aspeto de um texto grava-se
+        pieceOf(m, 10)->name = "Olá"; pieceOf(m, 10)->look = {0xFF8800u, 3, true, true};
+        CHECK(decode(encode(m), &h) && pieceOf(h, 10)->look == pieceOf(m, 10)->look && pieceOf(h, 10)->name == "Olá" && pieceOf(h, 10)->group == 77);
+    }
+
     // gestos ao acaso: as regras valem sempre, e o que se grava lê-se igual
     std::mt19937 rng(7);
     const auto any = [&](int64_t lo, int64_t hi) { return std::uniform_int_distribution<int64_t>(lo, hi)(rng); };
@@ -111,6 +157,8 @@ int main() {
         int64_t next = 1;
         for (int step = 0; step < 300; ++step) {
             const int64_t id = any(1, next), at = any(-s, 40 * s);
+            if (any(0, 5) == 0) if (Piece* p = pieceOf(r, id)) { p->group = any(0, 4); p->joint = static_cast<int32_t>(any(0, kJoints - 1)); p->blend = p->joint ? any(kShortJoint, kLongJoint) : 0; }
+            if (any(0, 9) == 0) { std::vector<int64_t> made; const std::set<int64_t> ids = together(r, {id, any(1, next)}); if (any(0, 1)) moveAll(r, ids, id, at); else if (ids.size() < 6) twiceAll(r, ids, [&] { return next++; }, &made); CHECK(sound(r)); }
             switch (any(0, 7)) {
                 case 0: case 1: { const int32_t kind = static_cast<int32_t>(any(0, kKinds - 1)); const int64_t total = kind == Picture || kind == Text ? 0 : any(1, 12 * s);
                                   Piece p = piece(next++, kind, at, total ? total : any(1, 5 * s), total); p.fadeIn = p.length / 3; p.fadeOut = p.length / 2; insert(r, static_cast<size_t>(any(0, 3)), p); break; }

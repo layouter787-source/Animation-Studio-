@@ -190,8 +190,21 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
     if (x1 <= x0 || y1 <= y0) return;
     const size_t n = static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0);
     std::vector<float> sum(n * 4, w > 0 && out[3] ? 255.f : 0.f);
+    std::vector<float> page;  // o que está por baixo de dois pedaços que se dissolvem um no outro
     for (size_t at = 0; at < c.parts.size(); ++at) {
         const film::Part& p = c.parts[at];
+        if (p.plain) {
+            const float rgb[4] = {static_cast<float>(p.rgb >> 16 & 255), static_cast<float>(p.rgb >> 8 & 255), static_cast<float>(p.rgb & 255), 255.f};
+            for (size_t i = 0; i < sum.size(); ++i) sum[i] = rgb[i & 3] * p.opacity + sum[i] * (1.f - p.opacity);
+            continue;
+        }
+        const bool pair = at + 1 < c.parts.size() && c.parts[at + 1].mixed;
+        if (pair) { page.swap(sum); sum.assign(n * 4, 0.f); }
+        const float keep = p.mixed ? 0.f : 1.f;  // a dissolver, somam-se
+        struct Join {  // no fim do par, junta-se ao que lá estava
+            std::vector<float>&sum, &page; const bool last;
+            ~Join() { if (last) for (size_t i = 0; i < sum.size(); i += 4) { const float a = std::min(1.f, sum[i + 3] / 255.f); for (size_t k = 0; k < 4; ++k) sum[i + k] += page[i + k] * (1.f - a); } }
+        } join{sum, page, p.mixed};
         if (const auto shown = at < shot.videos.size() ? shot.videos[at] : nullptr) {
             const clip::Spot b = clip::spotIn(p.w, p.h, c.w, c.h);
             const yuv::Weights k = yuv::weights(shown->bt, shown->full);
@@ -205,7 +218,17 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
                 if (a <= 0.f) continue;
                 clip::colour(*shown, k, u / b.w, v / b.h, soft, rgb);
                 float* d = &sum[(static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x - x0)) * 4];
-                for (int i = 0; i < 4; ++i) d[i] = (i < 3 ? rgb[i] : 255.f) * a + d[i] * (1.f - a);
+                for (int i = 0; i < 4; ++i) d[i] = (i < 3 ? rgb[i] : 255.f) * a + d[i] * (1.f - a * keep);
+            }
+            continue;
+        }
+        if (p.written) {
+            const text::Painted t = text::paint(p.words, p.look, p.letters, c.w, c.h, p.frame, w, h);
+            for (int y = std::max(y0, t.y); y < std::min(y1, t.y + t.h); ++y) for (int x = std::max(x0, t.x); x < std::min(x1, t.x + t.w); ++x) {
+                const uint8_t* q = &t.px[(static_cast<size_t>(y - t.y) * static_cast<size_t>(t.w) + static_cast<size_t>(x - t.x)) * 4];
+                float* d = &sum[(static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x - x0)) * 4];
+                const float a = static_cast<float>(q[3]) * p.opacity / 255.f;
+                for (int i = 0; i < 4; ++i) d[i] = static_cast<float>(q[i]) * p.opacity + d[i] * (1.f - a * keep);
             }
             continue;
         }
@@ -243,7 +266,7 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
             const size_t i = static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x - x0);
             if (part[i * 4 + 3] <= 0.f) continue;
             const float k = p.opacity * (p.whole ? 1.f : inside(p.frame, static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f)), a = part[i * 4 + 3] * k / 255.f;
-            for (size_t j = 0; j < 4; ++j) sum[i * 4 + j] = part[i * 4 + j] * k + sum[i * 4 + j] * (1.f - a);
+            for (size_t j = 0; j < 4; ++j) sum[i * 4 + j] = part[i * 4 + j] * k + sum[i * 4 + j] * (1.f - a * keep);
         }
     }
     for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {

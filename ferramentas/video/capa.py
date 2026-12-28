@@ -13,7 +13,8 @@ def recorta(p):
     y,x=np.nonzero(m); b=(y.min()-6,y.max()+7,x.min()-6,x.max()+7); al=np.clip(nd.gaussian_filter(nd.binary_erosion(m,iterations=1).astype(float),1.1),0,1)
     o=np.dstack([a,al*255]).astype(np.uint8)[b[0]:b[1],b[2]:b[3]]; print(p,o.shape,b); return o
 # nome: (título, gravação, momento 0..1, fundo claro/médio/escuro, pose da mão)
-CAPAS={'efeitos':('FAZ BRILHAR!','e7tudo',.8,(0xFF7A2BE0,0xFF3A1690,0xFF150A3E)),
+CAPAS={'titulos':('PÕE TÍTULO!','w2aspeto',.93,(0xFFF2B01E,0xFFB4560F,0xFF3A1208)),
+ 'efeitos':('FAZ BRILHAR!','e7tudo',.8,(0xFF7A2BE0,0xFF3A1690,0xFF150A3E)),
  'pinceis':('FOGO NUM TRAÇO!','p1fogo',.8,(0xFFF0622D,0xFFA82A1C,0xFF3A0A1E)),
  'timeline':('ANIMA RÁPIDO!','u2ligar',.7,(0xFF16A88C,0xFF0B5E66,0xFF062A3A)),
  'studio':('FAZ UM FILME!','s6move',.8,(0xFFE0337A,0xFF86185E,0xFF2C0A38)),

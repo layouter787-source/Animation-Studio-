@@ -30,6 +30,9 @@
 
 namespace studio::sound {
 
+/** Em [Heard::late]: o ficheiro tem som, mas não se conseguiu tirar. Avisa-se: nunca se fica mudo sem dizer nada. */
+inline constexpr int64_t kUnread = INT64_MIN;
+
 using pdoc::Clip;
 using pdoc::Track;
 using Tracks = std::vector<Track>;

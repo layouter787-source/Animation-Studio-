@@ -78,7 +78,7 @@ public:
     static constexpr float kCellMin = 14.f, kCellDefault = 34.f, kCellMax = 96.f;
     float frameWidth = kCellDefault;
 
-    bool loadFont(const std::string& path) { return font_.load(path); }
+    bool loadFont(const std::string& path) { const bool ok = font_.load(path); if (ok) text::faces().base(font_); return ok; }
     void layout(int w, int h, float insetTop = 0.f, float insetBottom = 0.f) {
         w_ = w; h_ = h; insetTop_ = insetTop; insetBottom_ = insetBottom;
     }
@@ -289,21 +289,23 @@ public:
     media::Source* photos = nullptr;
     const std::string& query() const { return find_.text; }
     /** O campo onde se está a escrever, ou nulo: enquanto houver um, o teclado do telemóvel está aberto. */
-    typing::Field* typing() { return popup_ == Popup::Rename ? &name_ : popup_ == Popup::Library && keys_ ? &find_ : nullptr; }
+    typing::Field* typing() { if (suite_.on()) if (typing::Field* f = suite_.typing()) return f; return popup_ == Popup::Rename ? &name_ : popup_ == Popup::Library && keys_ ? &find_ : nullptr; }
     void typed(const app::Session& S, const std::string& text, size_t caret, bool all) {
         typing::Field* f = typing();
         if (!f) return;
         const bool changed = f->text != text;
         f->receive(text, caret, all);
+        if (changed && f == suite_.typing()) suite_.typed();
         if (changed && f == &find_) { listScroll_ = 0.f; scrollLibrary(S, false, 0.f); }
     }
     /** Acabou-se de escrever: a tecla do teclado, o botão OK, ou o teclado fechou-se. */
     void endTyping(app::Session& S) {
+        if (suite_.on() && suite_.typing()) { suite_.endWriting(S); return; }
         if (popup_ == Popup::Rename) { applyName(S); popup_ = Popup::None; }
         else if (keys_) { keys_ = false; scrollLibrary(S, false, 0.f); }
     }
     /** Quanto do ecrã o teclado tapa, em píxeis (0 = não se sabe). */
-    void covered(float px) { keyboard_ = px; }
+    void covered(float px) { keyboard_ = px; suite_.covered(px); }
     /** As cores usadas há pouco e as guardadas: vivem num ficheiro à parte ([colors::save]). */
     colors::Lists inks;
     /** Onde está um comando (para os testes). */
@@ -1868,6 +1870,8 @@ private:
         listener_.start(std::move(h), S.sound().folder(), std::move(read));
         popup_ = Popup::Hearing;
     }
+    /** O vídeo tinha som, mas não se conseguiu tirar ou abrir. */
+    bool muted() { return !listener_.good() && (!listener_.heard()->file.empty() || listener_.heard()->late == sound::kUnread); }
     bool tickSound(app::Session& S, int64_t t) {
         bool redraw = false;
         opening_ = S.sound().working();
@@ -1890,7 +1894,7 @@ private:
         if (listener_.working()) return true;
         if (suite_.on() && came_) {
             const bool ok = suite_.video(S, *came_, listener_.good() ? listener_.heard() : nullptr);
-            const bool mute = ok && !listener_.good() && !listener_.heard()->file.empty();
+            const bool mute = ok && muted();
             came_.reset();
             listener_.drop();
             popup_ = Popup::None;
@@ -2239,7 +2243,7 @@ private:
         }
         if (loader_.finished() && !listener_.working()) {
             sound::Heard* const heard = listener_.good() ? listener_.heard() : nullptr;
-            const bool mute = listener_.active() && !heard && !listener_.heard()->file.empty();  // havia som, mas não se abriu
+            const bool mute = listener_.active() && muted();
             const int before = tracks::Rows::shown(S, false);
             const size_t got = S.images();
             loader_.stop();

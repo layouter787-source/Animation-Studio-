@@ -442,6 +442,123 @@ int main(int argc, char** argv) {
     look("i_alto");
     for (int a = 0; a < static_cast<int>(Act::kKeys); ++a) { const ui::Box b = Z.boxOf(S, static_cast<Act>(a)); CHECK(b.w <= 0 || (b.x >= 0 && b.x + b.w <= W && b.y >= 0 && b.y + b.h <= H)); }
 
+    // 13. ao baixo outra vez: escrever, dar aspeto, agrupar, mexer em vários e passagens
+    W = 1640; H = 720;
+    S.setViewport(W, H); U.layout(W, H);
+    R.chosen = 0;
+    look();
+    {
+        while (main().size() < 2) { R.seek(R.length()); CHECK(R.add(S, second)); }
+        R.chosen = 0;
+        R.seek(K);
+        // escrever: vê-se logo, e tudo é um passo de desfazer
+        const std::vector<uint8_t> was = film::encode(R.film());
+        press(Act::Add); press(Act::Words);
+        CHECK(U.typing() && U.typing()->text.empty());
+        U.typed(S, "Olá", 4, false);
+        const int64_t word = R.chosen;
+        CHECK(R.piece(word) && R.piece(word)->kind == film::Text && R.piece(word)->name == "Olá" && R.piece(word)->start == K);
+        U.covered(380);
+        look("s_escrever");
+        U.typed(S, "Olá, mundo!", 12, false);
+        U.endTyping(S);
+        CHECK(!U.typing() && R.piece(word)->name == "Olá, mundo!");
+        CHECK(R.undo(S) && film::encode(R.film()) == was && R.redo(S) && R.piece(word));
+        // sem escrever nada não fica nada
+        const size_t lanes = R.film().lanes.size();
+        R.chosen = 0;
+        press(Act::Add); press(Act::Words);
+        U.endTyping(S);
+        CHECK(R.chosen == 0 && R.film().lanes.size() == lanes);
+        // tocar fora também acaba de escrever
+        R.chosen = word;
+        press(Act::Write);
+        CHECK(U.typing() && U.typing()->text == "Olá, mundo!");
+        U.typed(S, "Era uma vez", 11, false);
+        tapAt(W * 0.5f, 250);
+        CHECK(!U.typing() && R.piece(word)->name == "Era uma vez");
+        // aspeto
+        press(Act::Style);
+        CHECK(Z.menuOpen());
+        press(Act::Ink, 4);
+        CHECK(R.piece(word)->look.rgb == 0xE5383Bu);
+        press(Act::Face, 1); press(Act::Face, text::Faces::kCount);
+        CHECK(R.piece(word)->look.face == 1 && R.piece(word)->look.line);
+        look("t_aspeto");
+        if (argc > 1) {  // sem letra não há texto para ver
+            const Xform v = Z.view(S); float x, y; v.apply(640, 360, &x, &y); const Spot s = red(px, W, H, {x - 250, y - 40, 500, 80}); CHECK(s.n > 800); }
+        press(Act::Face, text::Faces::kCount + 1);
+        CHECK(R.piece(word)->look.typed && R.playing());
+        idle(3500);
+        CHECK(!R.playing() && R.needle() == K);
+        CHECK(R.undo(S));
+        press(Act::Done);
+        CHECK(!Z.menuOpen());
+        // tocar nas letras escolhe-as; ao lado delas escolhe o que está por baixo
+        R.chosen = 0;
+        if (argc > 1) { const Xform v = Z.view(S); float x, y; v.apply(640, 360, &x, &y); tapAt(x, y); CHECK(R.chosen == word); R.chosen = 0; v.apply(640, 80, &x, &y); tapAt(x, y); CHECK(R.chosen && R.chosen != word); }
+
+        // escolher vários e agrupar
+        R.chosen = word;
+        press(Act::Many);
+        const int64_t under = [&] { for (const auto& p : main()) if (p.start <= K && p.end() > K) return p.id; return int64_t{0}; }();
+        { const ui::Box b = visible(under); tapAt(b.x + b.w * 0.5f, b.y + b.h / 2); }
+        CHECK(R.picks() == (std::set<int64_t>{word, under}));
+        for (const Act a : {Act::Draw, Act::Cut, Act::Move, Act::Left, Act::Right}) CHECK(Z.boxOf(S, a).w <= 0);
+        look("u_varios");
+        press(Act::Group);
+        CHECK(R.grouped());
+        R.chosen = 0; R.more.clear();
+        { const ui::Box b = visible(under); tapAt(b.x + b.w * 0.5f, b.y + b.h / 2); }
+        CHECK(R.picks().size() == 2);
+        // no filme mexem-se os dois
+        { const float a = R.piece(word)->base.dx, b = R.piece(under)->base.dx; drag(820, 200, 920, 200); CHECK(R.piece(word)->base.dx - a > 50 && std::fabs((R.piece(word)->base.dx - a) - (R.piece(under)->base.dx - b)) < 0.5f); }
+        // na fita também
+        const int64_t gap = R.piece(word)->start - R.piece(under)->start;
+        {
+            const ui::Box b = visible(word);
+            const float cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+            t += 500; touch(app::Down, 1, cx, cy); idle(500);
+            for (int i = 1; i <= 40; ++i) { t += 8; touch(app::Move, 1, cx + 300.f * i / 40, cy); }
+            look("v_levar_grupo");
+            t += 20; touch(app::Up, 1, cx + 300, cy); U.tick(S, t);
+        }
+        CHECK(R.piece(word)->start - R.piece(under)->start == gap);
+        const size_t n = main().size();
+        press(Act::Twice);
+        CHECK(main().size() == n + 1 && R.picks().size() == 2 && !R.picks().count(word) && R.grouped());
+        press(Act::Trash);
+        CHECK(main().size() == n && R.chosen == 0);
+        R.chosen = word;
+        press(Act::Group);
+        CHECK(!R.grouped() && !R.piece(word)->group && !R.piece(under)->group);
+        U.back(S);
+
+        // passagens
+        R.chosen = 0; R.more.clear();
+        const int64_t next = main()[1].id;
+        R.seek(main()[1].start);
+        press(Act::Joint, next);
+        look("w_passagens");
+        press(Act::Passage, film::Melt);
+        CHECK(R.piece(next)->joint == film::Melt && R.piece(next)->blend == film::kUsualJoint && R.playing());
+        idle(200);
+        look("x_a_dissolver");
+        idle(2500);
+        CHECK(!R.playing() && R.needle() == main()[1].start);
+        { const ui::Box b = Z.boxOf(S, Act::Slider); CHECK(b.w > 0); tapAt(b.x + b.w * 0.7f, b.y + b.h / 2); CHECK(R.piece(next)->blend > film::kUsualJoint); }
+        idle(6000);
+        CHECK(Z.scene(S).parts.size() >= 2);
+        look("y_passagem");
+        press(Act::Passage, film::Straight);
+        CHECK(R.piece(next)->joint == film::Straight && Z.boxOf(S, Act::Slider).w <= 0);
+        press(Act::Passage, film::Push);
+        tapAt(W * 0.5f, 100);
+        CHECK(!Z.menuOpen());
+        look("z_marca");
+        CHECK(S.save());
+    }
+
     S.close();
     std::remove(path.c_str());
     std::remove((path + ".bak").c_str());

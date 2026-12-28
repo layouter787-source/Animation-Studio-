@@ -86,6 +86,15 @@ V['studio']=[
  ("Quer que ele voe? Arrasta no começo, arrasta no fim, e o caminho se faz sozinho.",('s6move',0,1),"Começo *e fim*",'point',0x5A3FA8),
  ("Ou então toca no botão vermelho e leva ele com o dedo. O Studio grava o seu gesto!",('s7grava',0,1),"Grava *o gesto*",'pen',0xD9573A),
  ("Que filme você vai montar? Me conta nos comentários! Curte o vídeo, se inscreve no canal, e até a próxima!",'fim',"",'wave',0x3D55B8)]
+V['titulos']=[
+ ("O seu filme ainda não tem um título?",'amatch',"E o *título?*",'think',0x5A3FA8),
+ ("Eu sou o AMATCH, e hoje é dia de textos e passagens no modo Studio.",'amatch',"Textos *e passagens*",'wave',0x3D55B8),
+ ("Toca no mais, escolhe Texto, e escreve. Ele aparece no filme na hora!",('w1escreve',0,1),"Escreve *no filme*",'point',0x5A3FA8),
+ ("Escolhe a cor, deixa a letra mais forte, e liga o contorno, pra ler bem em qualquer fundo.",('w2aspeto',0,1),"Cor *e contorno*",'pen',0xD9573A),
+ ("E olha que legal: um toque, e o título se escreve sozinho, letra a letra!",('w3letra',0,1),"*Letra a letra*",'show',0x2F8F7A),
+ ("Agora, entre uma cena e outra, tem essa marquinha. Toca nela e escolhe: dissolver, empurrar, aproximar. E você decide quanto tempo dura.",('w4passa',0,1),"De *cena em cena*",'point',0x3D55B8),
+ ("Quer mexer em tudo de uma vez? Escolhe vários, agrupa, e eles andam juntos. No filme e na timeline!",('w5grupo',0,1),"Tudo *junto*",'thumb',0xD9573A),
+ ("Qual vai ser o nome do seu filme? Me conta nos comentários! Curte o vídeo, se inscreve no canal, e até a próxima!",'fim',"",'wave',0x3D55B8)]
 V['exportar']=[
  ("A sua animação ficou pronta. E agora, como você mostra pro mundo?",'amatch',"E *agora?*",'think',0x2F8F7A),
  ("Eu sou o AMATCH. Hoje você aprende a exportar, e a deixar o Animation Studio com a sua cara.",'amatch',"Exporta *e personaliza*",'wave',0x3D55B8),
