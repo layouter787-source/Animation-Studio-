@@ -1,0 +1,56 @@
+# Onde ficámos
+
+Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa (skill `continuar`).
+
+## Agora
+
+- **Efeito de Brilho travava a app** (o dono, com a versão instalada). Refazia-se em cada imagem, no ecrã inteiro. Agora guarda-se e só
+  se refaz quando algo muda: no computador, parado, de 65 para 6 ms por imagem. **Falta ele confirmar no telemóvel.**
+- **Vídeos para o YouTube**, com um apresentador que fala: ver em baixo.
+
+## Pedido e ainda por fazer, por ordem
+
+1. Vídeos: o de anúncio, com narração, e um por ferramenta, sempre com o mesmo apresentador.
+2. Studio: texto, transições, grupos, escolher vários pedaços.
+3. Ossos (keyframes no motor que já existe).
+4. Câmara com profundidade; céu. Máscaras e filtros.
+5. Arrumar o sistema de importação ("está desorganizado, vamos organizar depois").
+6. Mais tarde: opção pixelado nos pincéis, Malha no laço, arrastar frames, grade, resolução, mais línguas.
+7. No fim: tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
+
+## Feito, à espera de o dono experimentar
+
+Lupa do conta-gotas (2 segundos, mira em +, código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
+vertical no laço · tutoriais interativos · deteção da língua (pt, en, es) · vídeo na timeline do Studio · gravar o gesto · exportar GIF e transparente ·
+loop por dentro · definições avançadas dos pincéis · tema claro e cores da interface · pastas de projetos.
+
+## O que o dono decidiu
+
+**Rumo**
+- "O nosso aplicativo basicamente resume-se nisso: juntar todas as dificuldades de todos os softwares e apresentar como solução."
+- Rapidez ao nível do RoughAnimator e nunca travar. Pincéis acima do Procreate. Estudar os outros, nunca copiar: código próprio.
+- Dois modos: Desenho (quadro a quadro) e Studio ("suíte completa", como um editor de vídeo).
+
+**Interface**
+- Painéis pequenos, baixos e centrados, com leve transparência. Os do pincel abrem ao lado da ferramenta.
+- Ícones em vez de palavras a mais. Exceção: o painel das camadas e os menus dela mantêm os nomes escritos.
+- Ações dos frames são botões soltos, sem painel nem título. As miniaturas da timeline ficam.
+- Um toque na ferramenta de pincel abre os pincéis; dois abrem as definições deles.
+- Teclado, galeria e escolha de som são os do telemóvel, por cima da app.
+- A importar ou exportar só se vê o cartão do progresso. No fim fecha-se sozinho, com uma mensagem de 3 segundos.
+- As repetições do loop não copiam frames à vista. Nada com "cara de app feito por IA".
+- Nunca mostrar nomes de bibliotecas de pincéis, só o do pincel.
+
+**Trabalho**
+- Responder sempre em português simples e curto. Ser rápido. Não gastar tokens em agentes de pesquisa.
+- Enviar o APK assinado quando compilar. Não encher a conversa de fotografias.
+- Não fazer pull request sem ele pedir.
+
+**Vídeos**
+- Narração em português do Brasil, meio formal e meio informal. Um personagem apresentador fixo, que mostra a app, as ferramentas e como se usam.
+- Só o ecrã verdadeiro da app. Não prometer o que ela não faz, nem dizer que está numa loja.
+
+## Medido no telemóvel dele
+
+Redmi A5, 1 traço liso, 7 de pincel e 1 balde: 52 a 65 fps, pior 26 a 52 ms, GPU 10 a 20 ms. Nada depois disso foi medido.
+Três testes falham há muito e não estão no CI: `studio_dabs_test`, `studio_geom_test`, `studio_ink_test`.

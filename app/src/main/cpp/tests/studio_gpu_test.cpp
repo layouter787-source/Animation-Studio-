@@ -911,6 +911,18 @@ int main(int argc, char** argv) {
             s.setView(v);
             s.render();
             const Image near = out.shot(R, s);
+            // guardado: sem nada mudar não se volta a fazer; mudando o desenho, sai como se fosse do princípio
+            const int made = R.glows;
+            CHECK(out.shot(R, s) == near && R.glows == made);
+            s.tool = app::Tool::Pen;
+            swipe(s, 40, 200, 440, 120, t);
+            s.render();
+            const Image less = out.shot(R, s);
+            CHECK(R.glows > made);
+            { gpu::Renderer N; CHECK(N.init(gpu::Msaa{}) && compare(less, out.shot(N, s)).mean < 0.05); N.release(); }
+            CHECK(s.undo());
+            s.render();
+            CHECK(compare(near, out.shot(R, s)).mean < 0.05);
             if (argc > 1) for (const auto& [n, q] : {std::pair<const char*, const Image&>{"longe", all}, {"perto", near}}) { std::ofstream f(std::string(argv[1]) + n + ".ppm", std::ios::binary); f << "P6 " << W << " " << H << " 255\n"; for (size_t i = 0; i < q.size(); i += 4) f.write(reinterpret_cast<const char*>(&q[i]), 3); }
             int worst = 0, lit = 0;
             for (int y = 8; y < 140; y += 16) for (int x = 8; x < W; x += 16) {

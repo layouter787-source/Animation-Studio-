@@ -10,9 +10,11 @@
 // Não depende do Android nem do EGL: recebe um contexto já ativo (testa-se no computador).
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <list>
 #include <map>
 #include <memory>
 #include <vector>
@@ -228,7 +230,7 @@ public:
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
     /** Só para os testes: false pinta tudo pelo caminho comprido (sem quadradinhos, em dois grupos). A imagem tem de ser a mesma. */
     bool shortcuts = true;
-    int fullPaints = 0, appendPaints = 0, liftPaints = 0;
+    int fullPaints = 0, appendPaints = 0, liftPaints = 0, glows = 0;
     Stats stats;
 
 private:
@@ -480,7 +482,9 @@ private:
             const GLuint t = spare();
             clear(aim(t), 0.f);
             glDisable(GL_BLEND);
+            glViewport(0, 0, c.w, c.h);
             styles_.fold(l.tex, fine, empty_);
+            glViewport(0, 0, w_, h_);
             l.tex = t;
         }
         if (small) {
@@ -490,14 +494,15 @@ private:
             styles_.cells(l.tex, gl::Affine::of([&](float x, float y, float* u, float* v) { c.show.invert(x, y, u, v); }), c.show.scale, empty_);
             l.tex = t;
         }
-        if (style.glow && !base.bent) shine(l, k, view, base, paper);
+        if (style.glow && !base.bent) shine(l, k, view, base, paper, live ? S.liveSerial() : 0);
         return l;
     }
     /**
      * O brilho calcula-se numa folha mais pequena: esbatido, o detalhe não faz falta. Cobre o que se vê e a margem de onde ainda chega luz;
-     * o que está fora do ecrã pinta-se só para isso, para o brilho ser o mesmo em qualquer zoom.
+     * o que está fora do ecrã pinta-se só para isso, para o brilho ser o mesmo em qualquer zoom. Guarda-se: enquanto o desenho e a vista
+     * forem os mesmos não se volta a fazer. [live]: o traço em curso (0 = nenhum).
      */
-    void shine(Leaf& l, Cel& k, const Xform& view, const Xform& base, const app::Paper& paper) {
+    void shine(Leaf& l, Cel& k, const Xform& view, const Xform& base, const app::Paper& paper, uint64_t live) {
         const float sd = style::sigma(l.style), reach = sd * 3.f;
         const auto box = [&](const Xform& X, float w, float h, float b[4]) {  // na folha
             b[0] = b[1] = 1e30f; b[2] = b[3] = -1e30f;
@@ -521,20 +526,73 @@ private:
         Xform to;
         to.scale = 1.f / g; to.ox = 1.f - std::floor(left / g); to.oy = 1.f - std::floor(top / g);
         const auto screenOf = [&](float x, float y, float* u, float* v) { float a, b; to.invert(x, y, &a, &b); base.apply(a, b, u, v); };
-        GLuint far = 0;
-        if (!all) { far = spare(); whole(k, far, to.after(base.inverse().after(view))); }
-        const GLuint a = spare(), b = spare();
-        const int cells = std::max(1, std::min(6, static_cast<int>(std::ceil(g * base.scale * 0.5f))));
-        clear(aim(a), 0.f); glDisable(GL_BLEND);
-        styles_.gather(l.tex, far, gl::Affine::of(screenOf), gl::Affine::of([&](float x, float y, float* u, float* v) { paper.view.invert(x, y, u, v); }), paper.w, paper.h, cells, empty_);
-        clear(aim(b), 0.f); glDisable(GL_BLEND);
-        styles_.blur(a, true, sd / g, empty_);
-        clear(aim(a), 0.f); glDisable(GL_BLEND);
-        styles_.blur(b, false, sd / g, empty_);
-        --spared_;  // a do meio já não faz falta
         const uint32_t c = l.style.color;
-        l.glow = {a, gl::Affine::of([&](float x, float y, float* u, float* v) { float p, q; base.invert(x, y, &p, &q); to.apply(p, q, u, v); }),
+        l.glow = {0, gl::Affine::of([&](float x, float y, float* u, float* v) { float p, q; base.invert(x, y, &p, &q); to.apply(p, q, u, v); }),
                   static_cast<float>((c >> 16) & 255) / 255.f, static_cast<float>((c >> 8) & 255) / 255.f, static_cast<float>(c & 255) / 255.f, static_cast<float>(l.style.alpha) / 100.f, style::gain(l.style)};
+        const int tw = std::min(w_, static_cast<int>(std::ceil(wide / g)) + 3), th = std::min(h_, static_cast<int>(std::ceil(tall / g)) + 3);
+        Light& light = lightFor(live ? live : k.ink, live ? 2 : 1, {view, base, paper.view}, {paper.w, paper.h, static_cast<float>(l.style.size), static_cast<float>(l.style.pixel)}, tw, th);
+        l.glow.tex = light.tex;
+        if (light.ready) return;
+        light.ready = true;
+        ++glows;
+        GLuint far = 0;
+        float away = 0.f;
+        if (!all) {  // a folha toda, sem depender da vista: andar e aumentar não a voltam a pintar
+            const Xform on = paper.view.inverse().after(view);
+            away = std::min(static_cast<float>(w_) / paper.w, static_cast<float>(h_) / paper.h);
+            Light& page_ = lightFor(k.ink, 0, {on, {}, {}}, {paper.w, paper.h, 0.f, 0.f}, w_, h_);
+            far = page_.tex;
+            if (!page_.ready) {
+                page_.ready = true;
+                Xform fit;
+                fit.scale = away;
+                const GLuint t = spare();
+                whole(k, t, fit.after(on));
+                clear(aim(far), 0.f); glDisable(GL_BLEND);
+                styles_.fold(t, 1, empty_, true);
+                --spared_;
+            }
+        }
+        const GLuint a = light.tex, b = spare();
+        const int cells = std::max(1, std::min(6, static_cast<int>(std::ceil(g * base.scale * 0.5f))));
+        const auto onto = [&](GLuint t) { clear(aim(t), 0.f); glDisable(GL_BLEND); glViewport(0, 0, tw, th); };  // só a parte que se usa
+        onto(a);
+        styles_.gather(l.tex, far, away, gl::Affine::of(screenOf), gl::Affine::of([&](float x, float y, float* u, float* v) { paper.view.invert(x, y, u, v); }), paper.w, paper.h, cells, empty_);
+        onto(b);
+        styles_.blur(a, true, sd / g, empty_);
+        onto(a);
+        styles_.blur(b, false, sd / g, empty_);
+        glViewport(0, 0, w_, h_);
+        --spared_;  // a do meio já não faz falta
+    }
+    /** Um brilho guardado (um canal), ou a folha de onde se tira. [ink]: o desenho de que é; [kind]: 0 a folha, 1 o brilho, 2 com o traço em curso. */
+    struct Light { uint64_t ink = 0; int kind = 0; std::array<Xform, 3> seen; std::array<float, 4> of{}; GLuint tex = 0; int w = 0, h = 0; uint64_t used = 0; bool ready = false; };
+    static constexpr size_t kLights = size_t{32} << 20;
+    /** O que já se fez para isto, ou um lugar para o fazer. */
+    Light& lightFor(uint64_t ink, int kind, const std::array<Xform, 3>& seen, const std::array<float, 4>& of, int w, int h) {
+        size_t bytes = 0;
+        for (Light& l : lights_) {
+            if (l.ink == ink && l.kind == kind && l.of == of && l.seen == seen) { l.used = tick_; return l; }
+            bytes += static_cast<size_t>(l.w) * static_cast<size_t>(l.h);
+        }
+        const int tw = std::min(w_, (w + 63) / 64 * 64), th = std::min(h_, (h + 63) / 64 * 64);  // às dezenas, para a mesma textura servir a seguir
+        const auto old = [&](const Light& l) { return l.used != tick_; };
+        // o do traço em curso só serve uma vez: é o primeiro a dar o lugar; depois, o que não se usa há mais tempo
+        const auto before = [](const Light& a, const Light& b) { return (a.kind == 2) != (b.kind == 2) ? a.kind == 2 : a.used < b.used; };
+        while (bytes + static_cast<size_t>(tw) * static_cast<size_t>(th) > kLights || std::any_of(lights_.begin(), lights_.end(), [&](const Light& l) { return l.kind == 2 && old(l); })) {
+            auto out = lights_.end();
+            for (auto it = lights_.begin(); it != lights_.end(); ++it) if (old(*it) && (out == lights_.end() || before(*it, *out))) out = it;
+            if (out == lights_.end()) break;
+            if (out->w == tw && out->h == th) {
+                out->ink = ink; out->kind = kind; out->seen = seen; out->of = of; out->used = tick_; out->ready = false;
+                return *out;
+            }
+            bytes -= static_cast<size_t>(out->w) * static_cast<size_t>(out->h);
+            glDeleteTextures(1, &out->tex);
+            lights_.erase(out);
+        }
+        lights_.push_back({ink, kind, seen, of, makeTexture(tw, th, GL_R8), tw, th, tick_, false});
+        return lights_.back();
     }
     /** Junta-as de baixo para cima ao alvo, a textura [target] ou o framebuffer [out], que já tem o papel. */
     void stack(const std::vector<Leaf>& list, GLuint target, float fh, float paper, GLuint out = 0) {
@@ -643,6 +701,7 @@ private:
         Xform painted;
         bool valid = false;  // a textura está certa para [painted]
         uint64_t used = 0, generation = 0;
+        uint64_t ink = 0;  // muda com o que está desenhado, e não com a vista
     };
 
     /** A folha tapa o ecrã inteiro (de perto): fora dela não há nada para pintar. */
@@ -882,7 +941,7 @@ private:
 
         if (early) { c.valid = false; return c; }  // pinta-se quando se vir
         if (c.items.empty()) {  // desenho vazio: nem gasta uma textura
-            if (c.tex || !c.generation) c.generation = ++generation_;  // já vazio, nada mudou
+            if (c.tex || !c.generation) c.ink = c.generation = ++generation_;  // já vazio, nada mudou
             if (c.tex) glDeleteTextures(1, &c.tex);
             c.tex = 0;
             c.valid = false;
@@ -891,6 +950,7 @@ private:
         if (!c.tex) { c.tex = makeTexture(w_, h_); c.valid = false; }
         const Xform& X = at_.view;
         const bool sameView = c.valid && c.painted == X;
+        if (!c.valid || fresh < c.items.size()) c.ink = generation_ + 1;
         if (sameView && fresh == c.items.size()) return c;
         // Com baldes o desenho tem dois grupos, os baldes por baixo de toda a tinta. Se a tinta é toda normal, é o mesmo que pintar
         // primeiro uns e depois a outra; com borrachas (que apagam cada grupo à parte) os grupos pintam-se em separado e juntam-se.
@@ -1488,11 +1548,11 @@ private:
         quadAt_.some(*at, 0, at->count, static_cast<float>(blocks::kTile), 0.f, 0.f, m, Xform::shift(0.f, flipH), w_, h_);
     }
 
-    static GLuint makeTexture(int w, int h) {
+    static GLuint makeTexture(int w, int h, GLenum kind = GL_RGBA8) {
         GLuint t = 0;
         glGenTextures(1, &t);
         glBindTexture(GL_TEXTURE_2D, t);
-        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+        glTexStorage2D(GL_TEXTURE_2D, 1, kind, w, h);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         return t;
@@ -1583,6 +1643,8 @@ private:
         dropHold();
         for (auto& kv : cels_) drop(*kv.second);
         cels_.clear();
+        for (Light& l : lights_) glDeleteTextures(1, &l.tex);
+        lights_.clear();
         liveCel_.buf.release();
         liveCel_.shadedBuf.release();
         liveCel_.dabBuf.release();
@@ -1687,6 +1749,7 @@ private:
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     gl::Clips clips_;
     gl::Styles styles_;
+    std::list<Light> lights_;
     std::vector<GLuint> spare_;  // texturas para juntar camadas com aspeto
     size_t spared_ = 0;          // quantas esta imagem já usou
     uint64_t news_ = 0;   // quantas imagens de vídeo tinham chegado quando se pintou

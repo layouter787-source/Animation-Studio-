@@ -37,27 +37,26 @@ public:
             "void main(){ vec2 q = m * gl_FragCoord.xy + o - 0.5, i = floor(q), r = clamp((q - i - 0.5) * f + 0.5, 0.0, 1.0);\n"
             "  c = texture(t, (i + 0.5 + r) / vec2(textureSize(t, 0))); }").c_str());
         fold_ = link(kBlockVs, (head +
-            "uniform sampler2D t; uniform int n; out vec4 c;\n"
+            "uniform sampler2D t; uniform int n, only; out vec4 c;\n"  // [only]: só a transparência
             "void main(){ ivec2 g = ivec2(gl_FragCoord.xy) * n; c = vec4(0.0); if (g.x >= textureSize(t, 0).x || g.y >= textureSize(t, 0).y) return;\n"
-            "  for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) c += texelFetch(t, g + ivec2(i, j), 0); c /= float(n * n); }").c_str());
+            "  for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) c += texelFetch(t, g + ivec2(i, j), 0); c /= float(n * n); if (only == 1) c = vec4(c.a); }").c_str());
         gather_ = link(kBlockVs, (head +
-            // [m, o]: de um ponto da textura do brilho para o ecrã; [k, p]: do ecrã para a folha, de que só o que está dentro conta
-            "uniform sampler2D t, far; uniform mat2 m, k; uniform vec2 o, p, sheet; uniform int n, some; out vec4 c;\n"
-            "void main(){ float a = 0.0; vec2 size = vec2(textureSize(t, 0)), g = floor(gl_FragCoord.xy); bool out_ = false;\n"
+            // [m, o]: de um ponto da textura do brilho para o ecrã; [k, p]: do ecrã para a folha, de que só o que está dentro conta; [away]: da
+            // folha para [far], que a tem toda
+            "uniform sampler2D t, far; uniform mat2 m, k; uniform vec2 o, p, sheet; uniform float away; uniform int n; out vec4 c;\n"
+            "void main(){ float a = 0.0; vec2 size = vec2(textureSize(t, 0)), g = floor(gl_FragCoord.xy);\n"
             "  for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {\n"
             "    vec2 s = m * (g + (vec2(i, j) + 0.5) / float(n)) + o, d = k * s + p;\n"
             "    if (d.x < 0.0 || d.y < 0.0 || d.x > sheet.x || d.y > sheet.y) continue;\n"
-            "    if (s.x < 0.0 || s.y < 0.0 || s.x > size.x || s.y > size.y) { out_ = true; continue; }\n"
+            "    if (s.x < 0.0 || s.y < 0.0 || s.x > size.x || s.y > size.y) { if (away > 0.0) a += texture(far, d * away / vec2(textureSize(far, 0))).r; continue; }\n"
             "    a += texture(t, s / size).a; }\n"
-            "  a /= float(n * n);\n"
-            "  if (out_ && some == 1) a = max(a, texelFetch(far, ivec2(g), 0).a);\n"
-            "  c = vec4(a); }").c_str());
+            "  c = vec4(a / float(n * n)); }").c_str());
         blur_ = link(kBlockVs, (head +
-            "uniform sampler2D t; uniform vec2 step_; uniform float sd; uniform int r; out vec4 c;\n"
-            "void main(){ vec2 size = vec2(textureSize(t, 0)); float a = 0.0, all = 0.0;\n"
-            "  for (int i = -r; i <= r; ++i) { float w = exp(-0.5 * float(i * i) / max(1e-4, sd * sd)); all += w;\n"
-            "    ivec2 q = ivec2(gl_FragCoord.xy) + ivec2(step_) * i; if (q.x >= 0 && q.y >= 0 && q.x < int(size.x) && q.y < int(size.y)) a += w * texelFetch(t, q, 0).r; }\n"
-            "  c = vec4(a / all); }").c_str());
+            // cada leitura entre dois píxeis traz os dois, já com o peso de cada um: metade das leituras, a mesma conta
+            "uniform sampler2D t; uniform vec2 step_; uniform vec2 at[8]; uniform int n; out vec4 c;\n"
+            "void main(){ vec2 one = 1.0 / vec2(textureSize(t, 0)), q = gl_FragCoord.xy * one; float a = at[0].y * texture(t, q).r;\n"
+            "  for (int i = 1; i < n; ++i) { vec2 d = step_ * one * at[i].x; a += at[i].y * (texture(t, q + d).r + texture(t, q - d).r); }\n"
+            "  c = vec4(a); }").c_str());
         mix_ = link(kBlockVs, (head +
             "uniform sampler2D t, glow, under; uniform float flipH, opacity, gain; uniform vec4 shine; uniform mat2 m; uniform vec2 o; uniform int mode, inside; out vec4 c;\n"
             "float one(float b, float s) {\n"
@@ -108,32 +107,46 @@ public:
         glBindSampler(0, 0);
     }
     /** Cada píxel é a média de [n] x [n] de [tex]. */
-    void fold(GLuint tex, int n, GLuint vao) {
+    void fold(GLuint tex, int n, GLuint vao, bool only = false) {
         glUseProgram(fold_);
         bind(0, tex, 0);
         glUniform1i(u(fold_, "n"), n);
+        glUniform1i(u(fold_, "only"), only ? 1 : 0);
         atFold_.whole(vao);
     }
-    /** A transparência de [tex], reduzida; [far]: a do que está fora do ecrã (0 = não falta nada). */
-    void gather(GLuint tex, GLuint far, const Affine& toScreen, const Affine& toSheet, float w, float h, int n, GLuint vao) {
+    /** A transparência de [tex], reduzida; [far]: a da folha toda, a [away] píxeis por cada um da folha, para o que está fora do ecrã (0 = não falta nada). */
+    void gather(GLuint tex, GLuint far, float away, const Affine& toScreen, const Affine& toSheet, float w, float h, int n, GLuint vao) {
         glUseProgram(gather_);
-        bind(1, far, 0);
+        bind(1, far, soft_);
         bind(0, tex, soft_);
         toScreen.send(u(gather_, "m"), u(gather_, "o"));
         toSheet.send(u(gather_, "k"), u(gather_, "p"));
         glUniform2f(u(gather_, "sheet"), w, h);
         glUniform1i(u(gather_, "n"), n);
-        glUniform1i(u(gather_, "some"), far ? 1 : 0);
+        glUniform1f(u(gather_, "away"), far ? away : 0.f);
         atGather_.whole(vao);
+        glBindSampler(1, 0);
         glBindSampler(0, 0);
     }
     void blur(GLuint tex, bool across, float sd, GLuint vao) {
+        const int r = std::min(14, std::max(1, static_cast<int>(std::ceil(sd * 3.f))));
+        const auto weight = [&](int i) { return i > r ? 0.f : std::exp(-0.5f * static_cast<float>(i * i) / std::max(1e-4f, sd * sd)); };
+        float at[16] = {0.f, weight(0)}, all = weight(0);
+        int n = 1;
+        for (int i = 1; i <= r; i += 2, ++n) {
+            const float a = weight(i), b = weight(i + 1);
+            at[n * 2] = static_cast<float>(i) + (a + b > 0.f ? b / (a + b) : 0.f);
+            at[n * 2 + 1] = a + b;
+            all += 2.f * (a + b);
+        }
+        for (int i = 0; i < n; ++i) at[i * 2 + 1] /= all;
         glUseProgram(blur_);
-        bind(0, tex, 0);
+        bind(0, tex, soft_);
         glUniform2f(u(blur_, "step_"), across ? 1.f : 0.f, across ? 0.f : 1.f);
-        glUniform1f(u(blur_, "sd"), sd);
-        glUniform1i(u(blur_, "r"), std::max(1, static_cast<int>(std::ceil(sd * 3.f))));
+        glUniform2fv(u(blur_, "at"), n, at);
+        glUniform1i(u(blur_, "n"), n);
         atBlur_.whole(vao);
+        glBindSampler(0, 0);
     }
     /** Uma camada com o seu brilho. No modo normal mistura a própria GPU; nos outros sai já junta com [under] e o alvo é outro. */
     void mix(GLuint tex, const Glow& g, float opacity, int mode, GLuint under, bool inside, float flipH, GLuint vao) {

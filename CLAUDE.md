@@ -4,6 +4,8 @@ App Android de animação 2D (quadro a quadro e, no futuro, com ossos) para anim
 primeira ou a segunda melhor app de animação no telemóvel, ao nível de Toon Boom Harmony / Blender no que faz, com a rapidez
 do RoughAnimator. Fala com o dono em português.
 
+**Onde ficámos, o que o dono decidiu e o que falta: `docs/ESTADO.md`.** Lê-se ao começar e atualiza-se ao acabar (skill `continuar`).
+
 ## Regras do dono (não negociáveis)
 
 - A app é 100% C++ (NativeActivity). Zero Kotlin/Java. Não propor híbridos nem pontes.
@@ -101,7 +103,8 @@ Tocar na camada → "Efeitos": Modo de mistura (11), Bloquear Alpha, Máscara de
 - Bloquear Alpha: os traços e o balde só pintam onde já há tinta (`mode = 1`); a borracha recusa e diz porquê.
 - Máscara de corte: prende-se à primeira camada de baixo que não esteja também presa; se essa está escondida, esconde-se. Um desenho não se prende ao cenário; a de baixo de todas ignora.
 - Efeito pixel: pinta-se em pequeno (média de 4x4 na GPU) e mostra-se aumentado, por isso é nítido em qualquer zoom.
-- Brilho: tamanho em píxeis da folha, igual com qualquer zoom, mesmo quando o traço que brilha está fora do ecrã.
+- Brilho: tamanho em píxeis da folha, igual com qualquer zoom, mesmo quando o traço que brilha está fora do ecrã. Guarda-se
+  (`Renderer::lightFor`) e só se refaz quando o desenho ou a vista mudam; antes refazia-se em cada imagem e a app travava.
 
 ## O tempo das camadas e vários frames
 
@@ -342,21 +345,6 @@ aumenta-se pelo canto, dois dedos ampliam a imagem, três opacidades. Fica em `r
   prova e lê-se, para saber a ordem das cores que este telemóvel quer. Sem teste no computador.
 - Um projeto exportado é um ZIP com `projeto.studio` lá dentro: volta pelo mesmo caminho das sequências (Partilhar ou Abrir com) e fica
   como um projeto novo (`Desk::adopt`).
-
-## Estado em 27/12/2026
-
-O dono mediu na versão f382e75 16 fps e 120 ms de GPU com 11 traços, e viu um fio branco pontilhado dentro de um traço
-grosso muito ampliado. As versões seguintes reescrevem a forma como o traço vai para a GPU, passam os pincéis com textura para a
-GPU e trazem a biblioteca nova. Verificado só no computador, com OpenGL por programa. **Falta o dono testar no Redmi A5** e mandar
-o aviso do medidor.
-
-Numa versão seguinte mediu, com 18 traços lisos, 10 de pincel e um balde: 23 fps, pior 339 ms, 124 ms de GPU. Os quadradinhos, a
-passagem única e as miniaturas à parte respondem a isso; no computador o mesmo desenho passou de 52/75/83/52 ms por imagem para
-26/50/52/40 (zoom 0,35/0,6/1,2/3). No telemóvel o dono mediu depois, com outro desenho (1 liso, 7 pincel, 1 balde): 52 a 65 fps, pior 26
-a 52 ms, GPU 10 a 20 ms. A causa dos 339 ms não está provada: suspeita-se das miniaturas.
-
-O dono achou o laço incompleto e estranho (só pegava em traços inteiros) e pediu que separasse exatamente pelo risco. Foi refeito em
-27/12/2026; falta ele experimentar no telemóvel.
 
 ## Modo Studio
 
