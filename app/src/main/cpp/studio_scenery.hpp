@@ -122,6 +122,7 @@ struct Shot {
     Xform place;             // no filme, que tem [fw] x [fh]
     Xform frame;             // do filme para a imagem
     float fw = 1.f, fh = 1.f;
+    bool operator==(const Shot& o) const { return time == o.time && turn == o.turn && tilt == o.tilt && place == o.place && frame == o.frame && fw == o.fw && fh == o.fh; }
 };
 struct View {
     std::vector<Mat> pose;   // onde está cada coisa do cenário
@@ -162,7 +163,7 @@ inline View view(const Ready& r, const Shot& s) {
     if (s.place.flip) flip.m[0] = -1.f;
     v.back = move({(x - cx) / (unit * grow), -(y - cy) / (unit * grow), far - far / grow}) * spin({0, 0, 1}, -s.place.angle) * flip * world::inverse(eye);
     v.eye = world::inverse(v.back).point({});
-    v.mirrored = s.place.flip;
+    v.mirrored = s.place.flip != s.frame.flip;
     return v;
 }
 /** De diante da câmara para a imagem de [w] x [h]: a primeira linha é a de cima, e a profundidade vai de -1 ([near]) a 1 ([far]). */

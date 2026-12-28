@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "studio_lang.hpp"
+#include "studio_backdrop.hpp"
 #include "studio_intake.hpp"
 #include "studio_dedit.hpp"
 #include "studio_derase.hpp"
@@ -75,6 +76,7 @@ public:
     float stabilizer = 0.25f; // corda: a ponta segue o dedo puxada por 40 px * valor (tira o tremor)
     bool snapShapes = true;   // segurar no fim do traço vira a forma que parece ser (studio_snap.hpp)
     float smoothing = 0.4f;   // alisamento dos pontos, igual durante o desenho e no fim
+    film::Backdrop backdrop;  // o 3D do filme, por trás da folha
     bool onion = true;        // frames vizinhos transparentes (nunca durante a reprodução nem na exportação)
     int onionBefore = 1, onionAfter = 1;  // 0 a 3 de cada lado
     bool rotationEnabled = true;
@@ -1781,6 +1783,7 @@ private:
     void start(int w, int h, int fps) {
         static uint64_t opened = 0;
         projectSerial_ = ++opened;
+        backdrop = {};
         W_ = w; H_ = h; fps_ = std::max(1, fps);
         field_ = field::fromMeta(P_->doc.meta, W_, H_);
         rend_ = std::make_unique<dpaint::DocRenderer>(P_.get(), W_, H_);

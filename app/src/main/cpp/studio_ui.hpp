@@ -982,7 +982,7 @@ private:
             } else if (popup_ == Popup::FrameMenu) {
                 for (int i = 0; i < frames::kActs; ++i) add(Box{M.x + static_cast<float>(i) * M.w / frames::kActs, M.y, M.w / frames::kActs, M.h}, Btn::Item, -1, i);
             } else if (popup_ == Popup::Main || popup_ == Popup::LayerMenu)
-                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : kLayerCount); ++i) add(popup_ == Popup::Main ? mainRow(M, i) : Box{M.x + dp(4), M.y + dp(4) + i * dp(32), M.w - dp(8), dp(32)}, Btn::Item, -1, i);
+                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : layerRows(S)); ++i) add(popup_ == Popup::Main ? mainRow(M, i) : Box{M.x + dp(4), M.y + dp(4) + i * dp(32), M.w - dp(8), dp(32)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Colors)
                 colorZones(M, add);
             else if (popup_ == Popup::Library)
@@ -1227,7 +1227,7 @@ private:
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + std::max(dp(4), (h_ - insetTop_ - insetBottom_ - h) * 0.5f)), w, h};
         }
         if (popup_ == Popup::Main) { w = dp(156); h = dp(8 + 34 * kMainCount + 18); }
-        if (popup_ == Popup::LayerMenu) h = dp(8 + 32 * kLayerCount);
+        if (popup_ == Popup::LayerMenu) h = dp(8.f + 32.f * static_cast<float>(layerRows(S)));
         if (popup_ == Popup::FrameMenu) {  // ao meio do ecrã, com as medidas do Kotlin antigo, mas botões soltos, sem painel nem título (pedido do dono)
             w = std::min(w_ - dp(8), dp(52 * frames::kActs)); h = dp(45);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
@@ -1739,7 +1739,8 @@ private:
                     if (h.frame == 2) { openSongs(S, t); break; }
                     if (h.frame == 3) { popup_ = Popup::Onion; break; }
                     if (h.frame == 4) { popup_ = Popup::Dropper; break; }
-                    if (h.frame == 0) S.addLayer(); else S.addScenery();
+                    if (h.frame == 5) S.backdrop.shown = !S.backdrop.shown;
+                    else if (h.frame == 0) S.addLayer(); else S.addScenery();
                 }
                 else if (popup_ == Popup::LayerProps) {
                     const int l = S.layer();
@@ -3138,7 +3139,7 @@ private:
     }
     const char* itemName(app::Session& S, int i) const {
         static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
-        static constexpr const char* kLayer[kLayerCount] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas"};
+        const char* const kLayer[kLayerCount] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Apagar", "Novo", "Colar"};
         const char* const props[kPropCount] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos"};
         return tr(popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i]);
@@ -3336,7 +3337,9 @@ private:
     std::vector<uint32_t> ring_;
     int ringN_ = 0;
     std::vector<uint8_t> shade_;
-    static constexpr int kMainCount = 5, kMainOut = 3, kLayerCount = 5;
+    static constexpr int kMainCount = 5, kMainOut = 3, kLayerCount = 6;
+    /** A última linha só existe quando o filme tem cenários 3D. */
+    static int layerRows(const app::Session& S) { return S.isOpen() && S.backdrop.any(S.document()) ? kLayerCount : kLayerCount - 1; }
     bool leaving_ = false;
     typing::Field name_;             // o nome que se está a escrever
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;

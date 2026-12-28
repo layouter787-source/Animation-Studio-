@@ -178,9 +178,8 @@ public:
         for (GLuint& t : parts_) glDeleteTextures(1, &t);  // eram do modo Studio
         parts_.clear();
         clips_.trim();
-        worlds_.trim();
         late_ = unmade_ = false;
-        at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper()};
+        at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper(), false, true};
         compose(S, out, flip);
     }
     /** O mesmo no modo Studio: o filme, tal como está em [now]. [soon]: o que vem a seguir, para se ir preparando. */
@@ -198,7 +197,7 @@ public:
     }
     /** O que está no ecrã, só o desenho, para o conta-gotas. Junta o que já está pintado: não se pinta nada de novo, nem se espera por imagens. */
     bool screen(app::Session& S, std::vector<uint8_t>* rgba) {
-        return photograph(S, Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), true, S.paper()}, [&] { compose(S, filmFbo_, false); missing_ = false; }, rgba);
+        return photograph(S, Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), true, S.paper(), false, true}, [&] { compose(S, filmFbo_, false); missing_ = false; }, rgba);
     }
     /** O mesmo para o filme do modo Studio, tal como está em [now]. */
     bool film(app::Session& S, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba, bool clear = false) {
@@ -245,7 +244,7 @@ public:
 
 private:
     /** O que se está a pintar: o ecrã, ou uma imagem para exportar. */
-    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; bool bare = false; };  // [bare]: sem papel
+    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; bool bare = false, behind = false; };  // [bare]: sem papel; [behind]: com o 3D do filme por trás da folha
 
     void begin(app::Session& S) {
         resize(at_.w, at_.h);
@@ -332,6 +331,7 @@ private:
      */
     void compose(app::Session& S, const film::Scene& now, const std::vector<film::Scene>& soon, GLuint out, bool flip) {
         begin(S);
+        dropBehind();
         const float none[4] = {0, 0, 0, 0};
         const auto painted = [&](const film::Sheet& s) { at_.view = s.view; return cel(S, s.drawing).tex; };
         const size_t n = now.parts.size();
@@ -458,6 +458,38 @@ private:
         glDisable(GL_SCISSOR_TEST);
     }
 
+    /** Um cenário 3D por trás da folha. Só se volta a pintar quando muda: enquanto se desenha, é sempre a mesma imagem. */
+    struct Behind { int64_t id = -1; std::shared_ptr<const scenery::Ready> is; scenery::Shot shot; float opacity = 1.f; GLuint tex = 0; };
+    void dropBehind() {
+        for (Behind& b : behind_) glDeleteTextures(1, &b.tex);
+        behind_.clear();
+    }
+    void setBehind(app::Session& S) {
+        const film::Scene now = at_.behind ? S.backdrop.at(project_->doc, S.field(), S.fps(), at_.frame, at_.view) : film::Scene{};
+        if (!at_.behind && !behind_.empty()) dropBehind();
+        if (now.parts.empty()) {
+            dropBehind();
+            worlds_.trim();
+            return;
+        }
+        cover::shelve(S);
+        made_ = scenery::cabinet().news();
+        std::vector<Behind> next;
+        for (const film::Part& p : now.parts)
+            if (auto is = scenery::cabinet().look(p.world, &unmade_)) next.push_back({p.world, std::move(is), cover::sightOf(p, now.w, now.h), p.opacity, 0});
+        bool same = next.size() == behind_.size();
+        for (size_t i = 0; same && i < next.size(); ++i) same = next[i].is == behind_[i].is && next[i].shot == behind_[i].shot;
+        for (size_t i = 0; i < next.size(); ++i) {
+            if (i < behind_.size()) std::swap(next[i].tex, behind_[i].tex);
+            if (same) continue;
+            if (!next[i].tex) next[i].tex = makeTexture(w_, h_);
+            if (!worlds_.draw(next[i].id, next[i].is, next[i].shot, next[i].tex, w_, h_)) clear(aim(next[i].tex), 0.f);
+        }
+        dropBehind();
+        behind_ = std::move(next);
+        if (!same) worlds_.trim();
+        clear(plainFbo_, 0.f, false);
+    }
     void compose(app::Session& S, GLuint out, bool flip) {
         begin(S);
         const int w = at_.w, h = at_.h;
@@ -504,6 +536,8 @@ private:
         }
 
         at_.view = seen;
+        setBehind(S);
+        if (styled) for (size_t i = behind_.size(); i-- > 0;) { Leaf f; f.tex = behind_[i].tex; f.opacity = behind_[i].opacity; leaves.insert(leaves.begin(), f); }
         if (!S.lifted() && hold_.drawing >= 0) dropHold();
         missing_ = waiting_;
         if (!live && !S.lifted() && !S.navigating()) ahead(S);
@@ -512,7 +546,10 @@ private:
         clear(out, at_.bare ? 0.f : 1.f);
         const float fh = flip ? static_cast<float>(h) : 0.f;
         if (styled) stack(leaves, 0, fh, at_.bare ? 0.f : 1.f, out);
-        else for (const Shown& s : list) if (s.tex) ghost(s.tex, s.tint, fh, static_cast<float>(s.opacity) / 100.f);
+        else {
+            for (const Behind& b : behind_) if (b.tex) ghost(b.tex, 0, fh, b.opacity);
+            for (const Shown& s : list) if (s.tex) ghost(s.tex, s.tint, fh, static_cast<float>(s.opacity) / 100.f);
+        }
         if (at_.film) { trim(); return; }
         surroundings(S, fh);
         marks_.draw(S.marks(), w, h, flip);
@@ -1700,6 +1737,7 @@ private:
         sets_.clear();
         for (GLuint& t : parts_) glDeleteTextures(1, &t);
         parts_.clear();
+        dropBehind();
         for (GLuint& t : spare_) glDeleteTextures(1, &t);
         spare_.clear();
         tip_.stroke = 0;
@@ -1861,6 +1899,7 @@ private:
     size_t spared_ = 0;          // quantas esta imagem já usou
     uint64_t news_ = 0;   // quantas imagens de vídeo tinham chegado quando se pintou
     bool late_ = false;   // e se alguma ainda não era a certa
+    std::vector<Behind> behind_;
     std::vector<GLuint> parts_;  // os pedaços do filme que se juntam à parte
     std::map<int64_t, std::unique_ptr<Cel>> cels_;
     Cel liveCel_;

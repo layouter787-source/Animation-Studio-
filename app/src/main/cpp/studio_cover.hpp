@@ -167,6 +167,11 @@ inline Picture paint(const Scene& c, bool clear = false) {
 struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; std::vector<std::shared_ptr<const clip::Shot>> videos; std::vector<std::shared_ptr<const scenery::Ready>> worlds; };
 /** Um cenário 3D do filme, visto numa imagem. */
 inline scenery::Shot sightOf(const film::Part& p, float w, float h) { scenery::Shot s; s.time = static_cast<float>(static_cast<double>(p.us) * 1e-6); s.turn = p.turn; s.tilt = p.tilt; s.place = p.place; s.frame = p.frame; s.fw = w; s.fh = h; return s; }
+/** De onde se leem os cenários: do projeto aberto. */
+inline void shelve(app::Session& S) {
+    scenery::cabinet().project = S.projectSerial();
+    scenery::cabinet().read = [&S](int64_t file, std::vector<uint8_t>* out) { return S.isOpen() && S.project()->openFile(file, out); };
+}
 /** [exact]: para exportar, com a imagem certa de cada vídeo; se não, a que houver. */
 inline Shot shotOf(app::Session& S, film::Scene c, bool exact = false) {
     Shot s;

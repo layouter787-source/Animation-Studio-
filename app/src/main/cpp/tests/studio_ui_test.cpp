@@ -223,6 +223,34 @@ int main(int argc, char** argv) {
     CHECK(S.undo() && S.layerCount() == 2);
     S.setLayer(1);
 
+    // ⋮: o 3D do filme por trás da folha: a linha só existe quando há cenários
+    {
+        CHECK(tap(U, S, Btn::More) && U.boxOf(S, Btn::Item, -1, 5).w <= 0.f && U.boxOf(S, Btn::Item, -1, 4).w > 0.f);
+        const float tall = U.boxOf(S, Btn::Item, -1, 4).y;
+        U.back(S);
+        const std::vector<uint8_t> had = S.document().film;
+        const std::vector<int64_t> files = S.document().filmBlobs;
+        film::Film f;
+        f.w = S.field().fw; f.h = S.field().fh;
+        f.lanes.resize(2);
+        f.lanes[0].id = 1; f.lanes[1].id = 2;
+        film::Piece world, a, b;
+        world.id = 10; world.kind = film::World; world.source = 77; world.length = film::kRate * 20;
+        // a mesma animação cortada em dois: a segunda metade está noutro instante e noutro sítio
+        const int64_t one = sound::atFrame(1, S.fps());
+        a.id = 11; a.kind = film::Animation; a.source = S.document().number; a.total = one * 4; a.length = one * 2;
+        b = a; b.id = 12; b.start = one * 10; b.from = one * 2; b.base.dx = 50;
+        f.lanes[0].pieces = {world}; f.lanes[1].pieces = {a, b};
+        S.keepFilm(film::encode(f), {});
+        const auto at = [&](int64_t frame) { film::Backdrop q; q.piece = 11; pdoc::Doc d; d.number = S.document().number; d.film = S.document().film; d.sceneLength = 4; d.layers.resize(1); return q.at(d, S.field(), S.fps(), frame, {}); };
+        CHECK(at(1).parts.size() == 1 && at(1).parts[0].us == film::microseconds(one) && std::fabs(at(1).view.ox) < 1e-3f);
+        CHECK(at(3).parts.size() == 1 && at(3).parts[0].us == film::microseconds(one * 11) && std::fabs(at(3).view.ox + 50.f) < 1e-3f);
+        CHECK(tap(U, S, Btn::More) && U.boxOf(S, Btn::Item, -1, 5).w > 0.f && U.boxOf(S, Btn::Item, -1, 5).y > tall);
+        CHECK(tap(U, S, Btn::Item, -1, 5) && !S.backdrop.shown && U.popup() == ui::Popup::None);
+        CHECK(tap(U, S, Btn::More) && tap(U, S, Btn::Item, -1, 5) && S.backdrop.shown);
+        S.keepFilm(had, files);
+    }
+
     // ⋮: o tempo do conta-gotas: cursor, um centésimo de cada vez, e OK
     CHECK(tap(U, S, Btn::More) && tap(U, S, Btn::Item, -1, 4) && U.popup() == ui::Popup::Dropper && S.dropMs == 500);
     { const ui::Box b = U.boxOf(S, Btn::Slider, 0); drag(U, S, b.x + b.w / 2, b.y + b.h / 2, b.x - 60, b.y + b.h / 2); }

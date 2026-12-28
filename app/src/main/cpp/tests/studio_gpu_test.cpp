@@ -1183,6 +1183,49 @@ int main(int argc, char** argv) {
                 same(three.scene(s, film::kRate / 2, view), "cenário 3D com a câmara");
                 three.edit(s, [&](film::Film& f) { film::pieceOf(f, id)->flip = true; return true; });
                 same(three.scene(s, film::kRate / 2, view), "cenário 3D ao espelho");
+                {   // no Desenho, o 3D está por trás da folha, exatamente onde o filme o mostra
+                    three.edit(s, [&](film::Film& f) {
+                        film::Piece* p = film::pieceOf(f, id); p->flip = false;
+                        for (film::Lane& l : f.lanes) for (film::Piece& q : l.pieces) if (q.source == s.document().number && q.kind != film::World) { q.base = {25, -15, 0.8f, 0.2f, 1}; q.flip = true; }
+                        return true;
+                    });
+                    const auto far = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) { double n = 0; for (size_t i = 0; i < a.size(); ++i) n += std::abs(a[i] - b[i]); return n / static_cast<double>(std::max<size_t>(1, a.size())); };
+                    std::vector<uint8_t> with, bare, film, alone;
+                    CHECK(R.screen(s, &with));
+                    // o filme visto pela folha: a vista dela, desfeito o sítio onde o pedaço está
+                    film::Scene v = s.backdrop.at(s.document(), s.field(), s.fps(), s.frame(), s.seen());
+                    CHECK(v.parts.size() == 1 && v.parts[0].world >= 0);
+                    film::Scene all;
+                    for (const film::Lane& l : three.film().lanes) for (const film::Piece& q : l.pieces) if (q.source == s.document().number && q.kind != film::World)
+                        all = three.scene(s, q.start + sound::atFrame(s.frame(), s.fps()), Xform{});
+                    bool met = false;
+                    for (const film::Part& p : all.parts) if (const film::Piece* of = three.piece(p.piece); of && of->source == s.document().number) for (const film::Sheet& q : p.sheets) {  // o caminho do filme para o ecrã tem de pôr a folha onde ela está
+                        const Xform back = v.view.after(q.base);
+                        met = true;
+                        for (const float x : {0.f, 300.f}) for (const float y : {0.f, 200.f}) {
+                            float ax, ay, bx, by; back.apply(x, y, &ax, &ay); s.seen().apply(x, y, &bx, &by);
+                            CHECK(std::hypot(ax - bx, ay - by) < 0.05f);
+                        }
+                    }
+                    CHECK(met);
+                    s.backdrop.shown = false;
+                    CHECK(R.screen(s, &bare) && far(with, bare) > 1.);
+                    s.backdrop.shown = true;
+                    CHECK(R.film(s, s.frame(), s.seen(), s.viewportW(), s.viewportH(), &alone));  // exportar a animação sozinha não o leva
+                    CHECK(far(alone, bare) < 0.01);
+                    CHECK(R.screen(s, &film) && far(film, with) == 0.);
+                    // enquanto se desenha não se volta a pintar o cenário
+                    R.draw(s, out.fbo, false);
+                    const auto from = std::chrono::steady_clock::now();
+                    for (int i = 0; i < 20; ++i) R.draw(s, out.fbo, false);
+                    glFinish();
+                    std::printf("no Desenho com 3D: %.1f ms por imagem\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count() / 20);
+                    if (argc > 1) {
+                        std::ofstream f(std::string(argv[1]) + "flip3d.ppm", std::ios::binary);
+                        f << "P6 " << s.viewportW() << " " << s.viewportH() << " 255\n";
+                        for (size_t i = 0; i < with.size(); i += 4) f.write(reinterpret_cast<const char*>(&with[i]), 3);
+                    }
+                }
                 scenery::cabinet().clear();  // como quando se abre o projeto: pinta-se sem ele e avisa-se que falta
                 R.draw(s, three.scene(s, 0, view), {}, out.fbo, false);
                 for (int i = 0; i < 500 && !R.wants(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));

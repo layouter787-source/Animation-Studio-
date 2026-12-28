@@ -381,6 +381,10 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
   no projeto (`keepFile`). É a mesma câmara das folhas: uma folha no plano dela e o ponto do cenário que lá está andam juntos (studio_scenery_test mede-o).
   Entra na faixa principal, por trás dos desenhos, que passam para cima (`film::behind`). Um dedo anda à volta (`Piece::turn`, `tilt`; nos keyframes `Pose::turn`, `tilt`, que nas folhas são
   sempre zero), dois levam a câmara. Sem cenários o filme grava-se exatamente como dantes (só com eles é a versão 5, e 6 se andar à volta tiver keyframes).
+  No Desenho, o 3D do filme vê-se por trás da folha (`studio_backdrop.hpp`, `Session::backdrop`), no sítio exato em que o filme o mostra nesse frame
+  (pedido do dono: não se adivinha onde está a cadeira). É só para ver: não sai ao exportar a animação sozinha, nem entra no balde. Liga-se e
+  desliga-se nos 3 pontos das camadas, linha que só existe com cenários. Só com GPU (sem ela, o Desenho fica com o papel branco); a GPU só o volta
+  a pintar quando ele muda (`setBehind`), para o traço não abrandar.
 - **Câmara com profundidade**: `Film::camera` é um pedaço que dura o filme todo (`film::kCamera`), com os mesmos keyframes e a mesma gravação; entra-se por +, Câmara, ou pela
   linha dela na fita. `Piece::depth` e `Piece::depths` (por camada): -100 perto, 0 o plano da câmara, 100 o horizonte, que não se mexe. As contas são só `film::seenFrom`/`lensAt`; com a
   câmara parada a distância não muda nada, e a ordem de quem tapa continua a ser a das camadas. O dedo mexe no que se vê: `Suite::within` passa o gesto para trás da câmara.

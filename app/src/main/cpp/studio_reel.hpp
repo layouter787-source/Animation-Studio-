@@ -11,6 +11,7 @@
 
 #include "studio_app.hpp"
 #include "studio_clip.hpp"
+#include "studio_cover.hpp"
 #include "studio_film.hpp"
 #include "studio_scene.hpp"
 #include "studio_scenery.hpp"
@@ -49,8 +50,7 @@ public:
             film_.lanes.resize(1);
             film::insert(film_, 0, pieceFor(S, doc.number, 0));
         }
-        scenery::cabinet().project = S.projectSerial();
-        scenery::cabinet().read = [&S](int64_t file, std::vector<uint8_t>* out) { return S.isOpen() && S.project()->openFile(file, out); };
+        cover::shelve(S);
         clip::booth().folder = clip::booth(true).folder = clip::folderOf(S.project()->path());
         if (other && known) {
             std::set<int64_t> files;
@@ -68,6 +68,8 @@ public:
     void close(app::Session& S) {
         play(S, false, 0);
         end(S, true);
+        S.backdrop.piece = chosen;  // no Desenho, o 3D vê-se como neste pedaço; sem nenhum escolhido, como no que está na agulha
+        if (!chosen) for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == Animation && holds(p, shown())) S.backdrop.piece = p.id;
         clip::booth().clear();
         if (S.isOpen()) S.sound().changed(*S.project());
     }
