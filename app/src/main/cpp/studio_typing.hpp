@@ -34,9 +34,9 @@ struct Field {
     /** O texto a partir de [x], com o cursor. */
     void drawText(ui::Painter& g, const font::Font& f, const ui::Box& b, float x, float size, float density, const char* hint, bool active) const {
         const float base = b.y + b.h * 0.5f + size * 0.36f;
-        if (active && all) g.rrect(ui::Box{x - 3.f * density, b.y + 6.f * density, f.width(text, size) + 6.f * density, b.h - 12.f * density}, 4.f * density, 0xFF3E63DDu);
-        if (text.empty() && hint) g.text(f, hint, x, base, size, 0xFFA9ADB4u);
-        g.text(f, text, x, base, size, ui::theme::kWhite);
+        if (active && all) g.rrect(ui::Box{x - 3.f * density, b.y + 6.f * density, f.width(text, size) + 6.f * density, b.h - 12.f * density}, 4.f * density, (ui::theme::kBlue & 0xFFFFFFu) | 0x80000000u);
+        if (text.empty() && hint) g.text(f, hint, x, base, size, ui::theme::kSoft);
+        g.text(f, text, x, base, size, ui::theme::kStrong);
         if (active && !all) g.rrect(ui::Box{x + f.width(text.substr(0, caret), size) + density, b.y + 7.f * density, 1.5f * density, b.h - 14.f * density}, 0.f, ui::theme::kAccent);
     }
     void draw(ui::Painter& g, const font::Font& f, const ui::Box& b, float density, const char* hint) const {

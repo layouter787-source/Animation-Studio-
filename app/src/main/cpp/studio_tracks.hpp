@@ -109,15 +109,15 @@ public:
             g.clip(v.names);
             g.rrect(name, dp(theme::kKey), on ? theme::kTintOn : theme::kTint);
             if (on) g.border(name, dp(theme::kKey), dp(1.5f), theme::kAccent);
-            g.text(font_, shorten(one.name, ts, name.w - dp(38)), name.x + dp(8), y + name.h * 0.5f + ts * 0.36f, ts, one.muted ? 0xFF8B9098u : theme::kWhite);
-            sign(g, one.muted ? Sign::Muted : Sign::Speaker, Box{name.x + name.w - dp(26), y, dp(24), name.h}, dp(15), one.muted ? 0xFF8B9098u : theme::kInk);
+            g.text(font_, shorten(one.name, ts, name.w - dp(38)), name.x + dp(8), y + name.h * 0.5f + ts * 0.36f, ts, one.muted ? theme::kSoft : theme::kStrong);
+            sign(g, one.muted ? Sign::Muted : Sign::Speaker, Box{name.x + name.w - dp(26), y, dp(24), name.h}, dp(15), one.muted ? theme::kSoft : theme::kInk);
             g.clip(Box{v.strip.x, v.names.y, v.strip.w, v.names.h});
             g.rrect(Box{v.strip.x, y, v.strip.w, dp(kLine)}, dp(theme::kCel), theme::kTint);
             for (const pdoc::Clip& c : one.clips) wave(g, S, v, one, c, y);
         }
         const float px = std::round(v.strip.x - v.scroll + static_cast<float>(S.frame()) * v.cell);  // o frame em que se está
         g.clip(Box{v.strip.x, v.names.y, v.strip.w, v.names.h});
-        g.rect(Box{px + dp(1.5f), v.names.y, v.cell - dp(3), v.names.h - dp(3)}, 0x30FFFFFFu);
+        g.rect(Box{px + dp(1.5f), v.names.y, v.cell - dp(3), v.names.h - dp(3)}, theme::kPress);
         g.unclip();
         const float all = static_cast<float>(S.tracks().size()) * dp(kRow);
         if (all > v.names.h + dp(4)) g.rrect(Box{v.names.x - dp(2.25f), v.names.y + v.names.h * scrolled(S, v) / all, dp(1.5f), v.names.h * v.names.h / all}, dp(1), theme::kInk);

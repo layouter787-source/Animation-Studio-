@@ -1,5 +1,5 @@
-// A cor da interface: temas prontos e uma cor própria. Muda a matiz dos painéis, das teclas e da cor de ação, e guarda a claridade de cada uma:
-// a letra é clara e lê-se sempre, seja qual for a cor. O que está à volta da folha não muda, para não enganar as cores do desenho.
+// A cor da interface: temas prontos, escuros e claros, e uma cor própria. Muda a matiz dos painéis, das teclas e da cor de ação, e guarda a claridade
+// de cada uma: a letra lê-se sempre, seja qual for a cor. O que está à volta da folha não muda, para não enganar as cores do desenho.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -11,12 +11,12 @@ namespace studio::tones {
 
 namespace theme = ui::theme;
 
-struct Preset { const char* name; float hue, soft, light; };  // matiz (graus), saturação e claridade em relação ao tema de origem
+struct Preset { const char* name; float hue, soft, light; bool day = false; };  // matiz (graus), saturação e claridade em relação ao tema de origem; [day]: claro
 constexpr Preset kPresets[] = {
-    {"Grafite", 0, 0, 1}, {"Preto", 0, 0, 0.5f}, {"Azul", 220, 0.38f, 0.95f}, {"Petróleo", 188, 0.42f, 0.88f},
+    {"Grafite", 0, 0, 1}, {"Preto", 0, 0, 0.5f}, {"Claro", 0, 0, 1, true}, {"Papel", 34, 0.42f, 1, true}, {"Azul", 220, 0.38f, 0.95f}, {"Petróleo", 188, 0.42f, 0.88f},
     {"Verde", 152, 0.30f, 0.86f}, {"Café", 26, 0.27f, 0.90f}, {"Vinho", 342, 0.32f, 0.90f}, {"Violeta", 265, 0.30f, 0.98f},
 };
-constexpr int kOwn = 8;  // a cor própria: só se escolhe a matiz
+constexpr int kOwn = 10;  // a cor própria: só se escolhe a matiz
 
 struct Tone {
     int which = 0, hue = 200;  // a matiz só conta na cor própria
@@ -42,17 +42,25 @@ inline float contrast(uint32_t a, uint32_t b) {
     const float x = light(a), y = light(b);
     return (std::max(x, y) + 0.05f) / (std::min(x, y) + 0.05f);
 }
-struct Colors { uint32_t bar, cell, outline, active, accent, act, dark, back, paper; };
-constexpr Colors kFirst{0xFF3C4149u, 0xFF4F545Bu, 0xFF666A71u, 0xFF585D64u, 0xFFC8CCD4u, 0xFF5279F0u, 0xFF1B1E24u, 0xFF25282Du, 0xFF31353Bu};
+struct Colors { uint32_t bar, cell, outline, active, accent, act, dark, back, paper, ink, strong, soft, dim, danger, press, track, tint, tintOn, around; };  // [around]: à volta da folha
+constexpr Colors kFirst{0xFF3C4149u, 0xFF4F545Bu, 0xFF666A71u, 0xFF585D64u, 0xFFC8CCD4u, 0xFF5279F0u, 0xFF1B1E24u, 0xFF25282Du, 0xFF31353Bu,
+                        0xFFF1F2F5u, 0xFFFFFFFFu, 0xFFA9ADB4u, 0x80A9ADB4u, 0xFFFF8A85u, 0x28FFFFFFu, 0x0EFFFFFFu, 0x19FFFFFFu, 0x2CFFFFFFu, 0xFF272A2Fu};
+constexpr Colors kDay{0xFFEEF0F3u, 0xFFCFD3DAu, 0xFFA7ADB7u, 0xFFBFC4CCu, 0xFF3C424Du, 0xFF3D66E6u, 0xFFFFFFFFu, 0xFFE2E5EAu, 0xFFCDD1D8u,
+                      0xFF2A2E36u, 0xFF14171Cu, 0xFF565C67u, 0x80565C67u, 0xFFC0322Du, 0x24000000u, 0x0A000000u, 0x16000000u, 0x2A000000u, 0xFFB4B9C2u};
 inline Colors colors(const Tone& t) {
-    if (t.which == 0) return kFirst;
     const Preset p = t.is();
+    const Colors& from = p.day ? kDay : kFirst;
+    if (p.soft == 0 && p.light == 1) return from;
     const auto dye = [&](uint32_t c, float soft, float light) {
         const uint32_t hi = std::max({c >> 16 & 0xFF, c >> 8 & 0xFF, c & 0xFF}), lo = std::min({c >> 16 & 0xFF, c >> 8 & 0xFF, c & 0xFF});
         return fromHsl(p.hue, soft, static_cast<float>(hi + lo) / 510.f * light);
     };
-    Colors k{dye(kFirst.bar, p.soft, p.light), dye(kFirst.cell, p.soft * 0.8f, p.light), dye(kFirst.outline, p.soft * 0.6f, p.light), dye(kFirst.active, p.soft * 0.8f, p.light),
-             dye(kFirst.accent, p.soft * 0.6f, 1), kFirst.act, dye(kFirst.dark, p.soft, p.light), dye(kFirst.back, p.soft, p.light), dye(kFirst.paper, p.soft, p.light)};
+    Colors k = from;
+    k.bar = dye(from.bar, p.soft, p.light); k.cell = dye(from.cell, p.soft * 0.8f, p.light); k.outline = dye(from.outline, p.soft * 0.6f, p.light);
+    k.active = dye(from.active, p.soft * 0.8f, p.light); k.accent = dye(from.accent, p.soft * 0.6f, 1); k.dark = dye(from.dark, p.soft, p.light);
+    k.back = dye(from.back, p.soft, p.light); k.paper = dye(from.paper, p.soft, p.light);
+    if (p.day) k.around = dye(from.around, p.soft * 0.5f, 1);  // nos escuros fica o cinzento neutro
+    else { k.soft = 0xFFB9BDC5u; k.danger = 0xFFFF9C98u; }  // um painel com cor é mais claro à vista: a letra pequena acompanha
     if (p.soft > 0) for (float l = 0.63f; l > 0.2f; l -= 0.01f) if (k.act = fromHsl(p.hue, 0.66f, l); contrast(k.act, 0xFFFFFFFFu) >= 3.9f) break;  // branco por cima lê-se sempre
     return k;
 }
@@ -61,6 +69,8 @@ inline void wear(const Tone& t) {
     const Colors c = colors(t);
     theme::kBar = c.bar; theme::kCell = c.cell; theme::kOutline = c.outline; theme::kActive = c.active; theme::kAccent = c.accent;
     theme::kBlue = c.act; theme::kDark = c.dark; theme::kBack = c.back; theme::kPaper = c.paper;
+    theme::kInk = c.ink; theme::kStrong = c.strong; theme::kSoft = c.soft; theme::kDim = c.dim; theme::kDanger = c.danger;
+    theme::kPress = c.press; theme::kTrack = c.track; theme::kTint = c.tint; theme::kTintOn = c.tintOn;
 }
 
 }  // namespace studio::tones

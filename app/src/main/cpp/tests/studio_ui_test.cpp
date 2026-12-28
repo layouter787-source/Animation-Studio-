@@ -110,7 +110,21 @@ int main(int argc, char** argv) {
     CHECK(tap(U, S, Btn::Undo) && !S.canUndo() && S.canRedo());
     CHECK(tap(U, S, Btn::Redo) && S.canUndo());
     CHECK(tap(U, S, Btn::Eraser) && S.tool == app::Tool::Eraser);
-    CHECK(tap(U, S, Btn::Brush) && S.tool == app::Tool::Pen);
+    {   // um toque no pincel abre os pincéis, dois as configurações; tocar outra vez mais tarde fecha
+        const ui::Box q = U.boxOf(S, Btn::Brush);
+        const auto touch = [&](int64_t wait) { U.touch(S, app::Down, 1, q.x + q.w / 2, q.y + q.h / 2, t += wait); U.touch(S, app::Up, 1, q.x + q.w / 2, q.y + q.h / 2, t += 30); };
+        touch(500);
+        CHECK(S.tool == app::Tool::Pen && U.popup() == ui::Popup::Library);
+        touch(120);
+        CHECK(U.popup() == ui::Popup::Size);
+        CHECK(U.back(S));
+        touch(500);
+        CHECK(U.popup() == ui::Popup::Library);
+        touch(500);
+        CHECK(U.popup() == ui::Popup::None);
+        touch(120);
+        CHECK(U.popup() == ui::Popup::Library && U.back(S));
+    }
 
     // "+" acrescenta um frame só na camada ativa
     CHECK(tap(U, S, Btn::AddFrame));
@@ -360,7 +374,7 @@ int main(int argc, char** argv) {
 
     // biblioteca: do nome do pincel às categorias, às amostras e à escolha
     {
-        CHECK(tap(U, S, Btn::Brush));
+        CHECK(tap(U, S, Btn::Brush) && U.popup() == ui::Popup::Library && U.back(S));
         const ui::Box b0 = U.boxOf(S, Btn::Brush);
         U.touch(S, app::Down, 1, b0.x + 30, b0.y + 30, t += 100);
         U.tick(S, t += 500);
@@ -904,7 +918,7 @@ int main(int argc, char** argv) {
         U.back(S);
         tap(U, S, Btn::Lasso);
         // tudo continua a funcionar no sítio novo, e o que se abre abre junto do botão
-        CHECK(tap(U, S, Btn::Brush) && S.tool == app::Tool::Pen && tap(U, S, Btn::Menu) && U.popup() == ui::Popup::Main);
+        CHECK(tap(U, S, Btn::Brush) && S.tool == app::Tool::Pen && U.back(S) && tap(U, S, Btn::Menu) && U.popup() == ui::Popup::Main);
         U.back(S);
         U.setLook(organize::Look{});
         U.fit(S);

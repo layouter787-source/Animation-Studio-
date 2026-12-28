@@ -25,11 +25,14 @@ struct Box {
 
 /** Cores (0xAARRGGBB) do tema cinzento. */
 namespace theme {
-// Estas mudam com a cor da interface (studio_tones.hpp); a letra é sempre clara, por isso as outras nunca deixam de ser escuras.
+// Estas mudam com a cor da interface (studio_tones.hpp). Num tema claro trocam-se os papéis: a letra é escura e kDark (o fundo de um campo e a letra
+// em cima do que está escolhido) é branco. kWhite é branco de verdade: a folha, e a letra em cima da cor de ação.
 inline uint32_t kBar = 0xFF3C4149u, kCell = 0xFF4F545Bu, kOutline = 0xFF666A71u, kActive = 0xFF585D64u, kAccent = 0xFFC8CCD4u,
                 kBlue = 0xFF5279F0u, kDark = 0xFF1B1E24u, kBack = 0xFF25282Du, kPaper = 0xFF31353Bu;  // os dois últimos: o fundo da lista dos projetos e um cartão
-constexpr uint32_t kInk = 0xFFF1F2F5u, kWhite = 0xFFFFFFFFu, kDim = 0x80A9ADB4u,
-                   kTint = 0x19FFFFFFu, kTintOn = 0x2CFFFFFFu;  // células sobre um painel que deixa ver um pouco o que está por baixo
+inline uint32_t kInk = 0xFFF1F2F5u, kStrong = 0xFFFFFFFFu, kSoft = 0xFFA9ADB4u, kDim = 0x80A9ADB4u, kDanger = 0xFFFF8A85u,  // a letra: normal, forte, nota, apagada, perigo
+                kPress = 0x28FFFFFFu, kTrack = 0x0EFFFFFFu,  // por cima do que se carrega; o fundo de uma linha sem frames
+                kTint = 0x19FFFFFFu, kTintOn = 0x2CFFFFFFu;  // células sobre um painel que deixa ver um pouco o que está por baixo
+constexpr uint32_t kWhite = 0xFFFFFFFFu, kNight = 0xFF1B1E24u;  // não mudam: para cima da folha ou de uma cor
 // Uma só regra em toda a app. Cantos (dp): um painel, uma tecla, um frame (quase reto, como uma folha de animação). Letras: título, texto, nota.
 // Sem contornos nas teclas nem nos painéis. O que está escolhido é claro (kAccent): a tecla enche-se, um objeto (frame, camada, pincel, formato) leva um
 // contorno. A cor de ação (kBlue: azul no tema de origem) é só da ação principal, do que se arrasta e do que está ligado.

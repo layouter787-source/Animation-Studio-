@@ -301,6 +301,18 @@ public:
             const Layout L = arrange(S);
             const Hit h = hitAt(L, x, y);
             if ((loader_.active() && h.b != Btn::PhotoStop) || (popup_ == Popup::Exporting && h.b != Btn::ExportStop) || (popup_ == Popup::Hearing && h.b != Btn::SongStop)) { ptr_ = id; down_ = Hit{Btn::Swallow}; downT_ = tMs; dragging_ = false; return true; }  // a folha é da importação
+            if (popup_ == Popup::Library && lastTap_ == Btn::Brush) {
+                // o painel dos pincéis abriu-se com um toque na ferramenta: o segundo, logo a seguir, passa para as configurações; mais tarde, fecha-o
+                const bool soon = tMs - lastTapT_ < kTwiceMs && std::hypot(x - lx_, y - ly_) < dp(24);
+                if (soon || (h.b == Btn::Brush && !L.popup.has(x, y))) {
+                    popup_ = soon ? Popup::Size : Popup::None;
+                    sizeFrom_ = Btn::Brush;
+                    lastTap_ = Btn::None;
+                    ptr_ = id; down_ = Hit{Btn::Blank}; downT_ = tMs; dragging_ = false; longDone_ = true;
+                    dx0_ = lx_ = x; dy0_ = ly_ = y;
+                    return true;
+                }
+            }
             if (popup_ != Popup::None && !L.popup.has(x, y)) {  // tocar fora fecha, sem desenhar
                 if (popup_ == Popup::Rename) applyName(S);
                 popup_ = Popup::None;
@@ -730,20 +742,20 @@ private:
         const bool loop = l.timing == pdoc::TimeLoop, start = !loop && placed(l), live = loop || start;  // sem loop, o resto fica apagado
         const auto word = [&](int i, const std::string& s, bool on) {
             const Box b = timeBox(M, i), c{b.x + dp(1), b.y + dp(2), b.w - dp(2), b.h - dp(4)};
-            g.rrect(c, dp(theme::kKey), on ? theme::kAccent : live ? theme::kTint : 0x0CFFFFFFu);
-            if (down_ == Hit{Btn::Time, -1, i} && !dragging_) g.rrect(c, dp(theme::kKey), 0x28FFFFFFu);
+            g.rrect(c, dp(theme::kKey), on ? theme::kAccent : live ? theme::kTint : theme::kTrack);
+            if (down_ == Hit{Btn::Time, -1, i} && !dragging_) g.rrect(c, dp(theme::kKey), theme::kPress);
             g.text(font_, s, c.x + (c.w - font_.width(s, ts)) * 0.5f, c.y + c.h * 0.5f + ts * 0.36f, ts, on ? theme::kDark : live ? theme::kInk : theme::kDim);
         };
         const Box z = timeBox(M, 0), less = timeBox(M, 1), more = timeBox(M, 2);
         const float cy = z.y + z.h * 0.5f, sx = z.x + z.w - dp(42);
         g.text(font_, "Loop", z.x + dp(8), cy + ts * 0.36f, ts, theme::kInk);
         g.rrect(Box{sx, cy - dp(10), dp(38), dp(20)}, dp(10), loop ? theme::kBlue : theme::kOutline);
-        g.circle(sx + (loop ? dp(28) : dp(10)), cy, dp(8), theme::kInk);
+        g.circle(sx + (loop ? dp(28) : dp(10)), cy, dp(8), theme::kWhite);
         g.text(font_, start ? "Começa no frame" : "Repetições", less.x + dp(8), less.y - dp(6), dp(theme::kNote), live ? theme::kAccent : theme::kDim);
         word(1, "−", false);
         word(2, "+", false);
         const std::string n = start ? std::to_string(l.timing == pdoc::TimeFree ? l.start + 1 : 1) : loop && l.repeats ? std::to_string(l.repeats) : "–";
-        g.text(font_, n, (less.x + less.w + more.x - font_.width(n, ts)) * 0.5f, less.y + less.h * 0.5f + ts * 0.36f, ts, live ? theme::kWhite : theme::kDim);
+        g.text(font_, n, (less.x + less.w + more.x - font_.width(n, ts)) * 0.5f, less.y + less.h * 0.5f + ts * 0.36f, ts, live ? theme::kStrong : theme::kDim);
         word(3, start ? "No frame atual" : "Até ao fim", loop && l.repeats == 0);
     }
 
@@ -934,7 +946,7 @@ private:
     void say(const char* text, int64_t t) { toast_ = text; toastUntil_ = t + kToastMs; }
 
     void tap(app::Session& S, const Hit& h, int64_t t) {
-        const bool twice = h.b == lastTap_ && t - lastTapT_ < 320;
+        const bool twice = h.b == lastTap_ && t - lastTapT_ < kTwiceMs;
         lastTap_ = h.b; lastTapT_ = t;
         switch (h.b) {
             case Btn::Menu: popup_ = Popup::Main; break;
@@ -1000,7 +1012,7 @@ private:
             case Btn::MyColor: takeColor(S, inks.mine, h.frame); break;
             case Btn::Brush:
                 S.tool = app::Tool::Pen;
-                if (twice) { popup_ = Popup::Size; sizeFrom_ = h.b; }
+                openLibrary(S);  // um toque: os pincéis; dois: as configurações (ver [touch])
                 break;
             case Btn::Eraser:
                 S.tool = app::Tool::Eraser;
@@ -1182,7 +1194,7 @@ private:
         const bool on = S.followsSound();
         const float cy = m.follow.y + m.follow.h * 0.5f, x = m.follow.x + dp(5);
         g.rrect(Box{x, cy - dp(9), dp(34), dp(18)}, dp(9), on ? theme::kBlue : theme::kOutline);
-        g.circle(x + (on ? dp(25) : dp(9)), cy, dp(7), theme::kInk);
+        g.circle(x + (on ? dp(25) : dp(9)), cy, dp(7), theme::kWhite);
         g.text(font_, "Animar até ao fim do som", x + dp(42), cy + ts * 0.36f, ts, theme::kInk);
         static constexpr Sign kActs[3] = {Sign::Split, Sign::Copy, Sign::Trash};
         for (int i = 0; i < 3; ++i) {
@@ -1740,7 +1752,7 @@ private:
             if (v[i].kind == Cell::Keep) {
                 g.rrect(b, dp(theme::kKey), theme::kDark);
                 g.icon(path::kAdd, Box{b.x, b.y + dp(3), b.w, dp(24)}, dp(18), theme::kInk);
-                middle("Guardar o atual", Box{b.x, b.y + dp(26), b.w, dp(16)}, dp(11), theme::kWhite);
+                middle("Guardar o atual", Box{b.x, b.y + dp(26), b.w, dp(16)}, dp(11), theme::kStrong);
                 continue;
             }
             const brushlist::Mine* mine = v[i].kind == Cell::Mine ? &lists(S).mine[static_cast<size_t>(v[i].index)] : nullptr;
@@ -1754,26 +1766,26 @@ private:
                 m->x0 += x; m->y0 += y;
                 if (m->tone.empty()) g.mask(*m, theme::kInk);
                 else {
-                    static constexpr uint8_t white[3] = {theme::kInk >> 16 & 0xFF, theme::kInk >> 8 & 0xFF, theme::kInk & 0xFF}, green[3] = {128, 196, 96};
+                    const uint8_t white[3] = {static_cast<uint8_t>(theme::kInk >> 16), static_cast<uint8_t>(theme::kInk >> 8), static_cast<uint8_t>(theme::kInk)}; static constexpr uint8_t green[3] = {128, 196, 96};
                     const library::Brush& brush = library::kBrushes[index];
                     g.mask(*m, tone::Palette(brush.preset.tip.dye, brush.category == library::NATURE ? green : white));
                 }
                 m->x0 = x0; m->y0 = y0;
             }
-            g.text(font_, ellipsize(titleOf(S, index), dp(11), b.w - dp(mine ? 34 : 14)), b.x + dp(8), b.y + dp(14), dp(11), theme::kWhite);
+            g.text(font_, ellipsize(titleOf(S, index), dp(11), b.w - dp(mine ? 34 : 14)), b.x + dp(8), b.y + dp(14), dp(11), theme::kStrong);
             if (mine) {
                 char note[32];
                 std::snprintf(note, sizeof note, "%.4g, %d%%", static_cast<double>(mine->width), static_cast<int>(std::lround(mine->opacity * 100.f)));
                 const float size = dp(9.5f), wide = font_.width(note, size) + dp(8);
                 g.rrect(Box{b.x + b.w - wide - dp(4), b.y + b.h - dp(16), wide, dp(13)}, dp(5), 0xC01B1E24u);
-                g.text(font_, note, b.x + b.w - wide, b.y + b.h - dp(6.3f), size, theme::kInk);
+                g.text(font_, note, b.x + b.w - wide, b.y + b.h - dp(6.3f), size, theme::kWhite);
                 g.icon(path::kClose, forgetBox(b), dp(12), theme::kInk);
             }
         }
         if (v.empty() || (v.size() == 1 && v[0].kind == Cell::Keep)) {
             const char* why = !find_.text.empty() ? "Nenhum pincel encontrado" : tab_ == LibraryTab::Recent ? "Os pincéis que escolher aparecem aqui" : "Guarda o pincel com o seu tamanho e opacidade";
             const float top = v.empty() ? 0.f : dp(kRowDp);
-            middle(why, Box{s.list.x, s.list.y + top, s.list.w, std::min(dp(60), s.list.h - top)}, dp(12), 0xFFA9ADB4u);
+            middle(why, Box{s.list.x, s.list.y + top, s.list.w, std::min(dp(60), s.list.h - top)}, dp(12), theme::kSoft);
         }
         g.unclip();
     }
@@ -2031,7 +2043,7 @@ private:
         auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
         };
-        auto inkOn = [](uint32_t color) { return colors::light(color) > 0.55f ? theme::kDark : theme::kWhite; };
+        auto inkOn = [](uint32_t color) { return colors::light(color) > 0.55f ? theme::kNight : theme::kWhite; };
         auto keep = [&](const Box& b) {  // + guarda a cor; - tira-a
             g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, dp(12), theme::kTint);
             const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f, k = dp(5);
@@ -2079,7 +2091,7 @@ private:
             g.clip(B);
             eachDrop(B, [&](const char* name, int k, const Box& b) {
                 if (inside(b, B).h <= 0) return;
-                if (name) { g.text(font_, name, b.x + dp(4), b.y + dp(14), dp(11), 0xFFA9ADB4u); return; }
+                if (name) { g.text(font_, name, b.x + dp(4), b.y + dp(14), dp(11), theme::kSoft); return; }
                 if (k == -2) { keep(b); return; }
                 const uint32_t v = k < 1000 ? inks.mine[static_cast<size_t>(dropIndex(k))] : colors::kPalettes[(k - 1000) / 12].c[(k - 1000) % 12];
                 drop(g, b, dp(12), v, v == now);
@@ -2135,7 +2147,7 @@ private:
     /** Célula de botão; devolve a cor do ícone. */
     uint32_t cellBg(Painter& g, const Box& b, Btn id, bool selected = false, bool enabled = true, float k = 1.f) const {
         g.rrect(b, dp(theme::kKey) * k, selected ? theme::kAccent : theme::kTint);
-        if (id != Btn::None && down_.b == id && !dragging_) g.rrect(b, dp(theme::kKey) * k, 0x28FFFFFFu);
+        if (id != Btn::None && down_.b == id && !dragging_) g.rrect(b, dp(theme::kKey) * k, theme::kPress);
         return selected ? theme::kDark : enabled ? theme::kInk : theme::kDim;
     }
     static Box zone(const Layout& L, Btn id) {
@@ -2189,15 +2201,15 @@ private:
             const bool marked = l.kind == 0 && l.timing != pdoc::TimeNormal;  // selo: loop, ou um vídeo que começa mais à frente
             if (marked) g.icon(l.timing == pdoc::TimeLoop ? path::kLoop : path::kPin, Box{b.x + dp(4), b.y, dp(10), b.h}, dp(10), theme::kBlue);
             const float in = dp(marked ? 16 : 8);
-            g.text(font_, ellipsize(l.name, ts, b.w - in - dp(grip ? marked ? 15 : 18 : 8)), b.x + in, b.y + b.h * 0.5f + ts * 0.36f, ts, l.visible ? theme::kWhite : 0xFF8B9098u);
+            g.text(font_, ellipsize(l.name, ts, b.w - in - dp(grip ? marked ? 15 : 18 : 8)), b.x + in, b.y + b.h * 0.5f + ts * 0.36f, ts, l.visible ? theme::kStrong : theme::kSoft);
             if (grip)  // pega: seis pontos
                 for (int i = 0; i < 6; ++i)
-                    g.circle(b.x + b.w - dp(i % 2 ? 7.f : 11.f), b.y + b.h * 0.5f + static_cast<float>(i / 2 - 1) * dp(4.5f), dp(1.1f), up ? theme::kWhite : 0xFFA9ADB4u);
+                    g.circle(b.x + b.w - dp(i % 2 ? 7.f : 11.f), b.y + b.h * 0.5f + static_cast<float>(i / 2 - 1) * dp(4.5f), dp(1.1f), up ? theme::kStrong : theme::kSoft);
         }
         g.clip(L.strip);
         int64_t backed = -1;
         Box track{};  // o resto da linha da camada, para lá dos frames dela: um fundo seguido, sem divisões, para não parecer que há lá frames
-        const auto lay = [&] { if (track.w > 0) g.rrect(track, dp(theme::kCel), 0x0EFFFFFFu); track.w = 0; };
+        const auto lay = [&] { if (track.w > 0) g.rrect(track, dp(theme::kCel), theme::kTrack); track.w = 0; };
         for (const Zone& z : L.zones) {
             if (z.hit.b != Btn::Frame) continue;
             const pdoc::Layer& l = doc.layers[static_cast<size_t>(z.hit.layer)];
@@ -2226,7 +2238,7 @@ private:
             const int every = std::max(1, static_cast<int>(std::ceil(dp(22) / cellW())));
             if (i % every != 0) continue;
             const float ns = dp(8.5f);  // pequeno, no canto de cima: não tapa o desenho
-            g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, drawn ? theme::kDark : theme::kWhite);
+            g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, drawn ? theme::kNight : theme::kStrong);
         }
         lay();
         const bool some = frames_.on(S) && lifted_ < 0;
@@ -2255,7 +2267,7 @@ private:
         const float end = L.strip.x + (S.holdEnd() + 1) * cellW() - scroll_;
         const Box b{std::max(dp(4), std::min(end - tw * 0.5f, w_ - tw - dp(4))), timelineBottom ? L.bar.y - dp(36) : L.bar.y + L.bar.h + dp(14), tw, dp(28)};
         card(g, b, dp(10));
-        g.text(font_, text, b.x + dp(10), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kWhite);
+        g.text(font_, text, b.x + dp(10), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
     }
 
     std::string ellipsize(std::string s, float size, float max) const {
@@ -2337,7 +2349,7 @@ private:
             const Box& b = z.box;
             const bool on = z.hit.frame == (S.lassoRect ? kRect : kFree) || (z.hit.frame == kLean && S.lassoLean);
             g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
-            if (down_ == z.hit && !dragging_) g.rrect(b, dp(theme::kKey), 0x28FFFFFFu);
+            if (down_ == z.hit && !dragging_) g.rrect(b, dp(theme::kKey), theme::kPress);
             static constexpr Sign kSigns[kPickedCount] = {Sign::Lasso, Sign::Rect, Sign::Copy, Sign::Paste, Sign::All, Sign::None_, Sign::Lean};
             sign(g, kSigns[z.hit.frame], b, dp(16), on ? theme::kDark : theme::kInk);
         }
@@ -2380,7 +2392,7 @@ private:
                 if (z.hit.frame == 0) {  // interruptor
                     const float cy = z.box.y + z.box.h * 0.5f, x = z.box.x + dp(6);
                     g.rrect(Box{x, cy - dp(10), dp(38), dp(20)}, dp(10), S.onion ? theme::kBlue : theme::kOutline);
-                    g.circle(x + (S.onion ? dp(28) : dp(10)), cy, dp(8), theme::kInk);
+                    g.circle(x + (S.onion ? dp(28) : dp(10)), cy, dp(8), theme::kWhite);
                     g.text(font_, "Onion skin", x + dp(48), cy + ts * 0.36f, ts, theme::kInk);
                 } else {
                     g.rrect(z.box, dp(theme::kKey), theme::kBlue);
@@ -2411,7 +2423,7 @@ private:
             } else if (z.hit.b == Btn::OpenLibrary) {  // o pincel escolhido: tocar abre a biblioteca
                 cellBg(g, z.box, Btn::OpenLibrary);
                 const float cx = z.box.x + z.box.w - dp(14), cy = z.box.y + z.box.h * 0.5f;
-                g.text(font_, ellipsize(brushName(S), ts, z.box.w - dp(38)), z.box.x + dp(10), cy + ts * 0.36f, ts, theme::kWhite);
+                g.text(font_, ellipsize(brushName(S), ts, z.box.w - dp(38)), z.box.x + dp(10), cy + ts * 0.36f, ts, theme::kStrong);
                 g.line(cx - dp(3), cy - dp(5), cx + dp(2), cy, dp(1.8f), theme::kAccent);
                 g.line(cx + dp(2), cy, cx - dp(3), cy + dp(5), dp(1.8f), theme::kAccent);
             } else if (z.hit.b == Btn::Slider) {
@@ -2472,6 +2484,7 @@ private:
     Popup popup_ = Popup::None;
     int ptr_ = -1;
     Hit down_;
+    static constexpr int64_t kTwiceMs = 320;
     int64_t downT_ = 0, lastTapT_ = 0, toastUntil_ = 0;
     Btn lastTap_ = Btn::None;
     bool dragging_ = false, longDone_ = false;

@@ -109,7 +109,7 @@ public:
     void draw(Painter& g) {
         g.rrect(Box{0, 0, w_, h_}, 0, theme::kBack);
         g.icon("M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z", backBox(), dp(20), down_.b == Btn::Back ? theme::kAccent : theme::kInk);
-        g.text(font_, "Definições", dp(54), dp(33), dp(18), theme::kWhite);
+        g.text(font_, "Definições", dp(54), dp(33), dp(18), theme::kStrong);
         key(g, resetBox(), "Repor", Sign::Reset, Btn::Reset, theme::kCell);
         key(g, doneBox(), "Confirmar", Sign::Check, Btn::Done, theme::kBlue);
 
@@ -128,12 +128,12 @@ public:
         g.line(x0, cy, at, cy, dp(4), theme::kBlue);
         g.circle(at, cy, dp(9), theme::kInk);
         title(g, "Cor", tone_.is().name, dp(184));
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < tones::kOwn; ++i) {
             const Box b = toneBox(i);
             const tones::Colors c = tones::colors(tones::Tone{i, tone_.hue});
             g.rrect(b, dp(theme::kKey), c.bar);
             g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, dp(6), c.act);
-            g.border(b, dp(theme::kKey), tone_.which == i ? dp(2) : dp(1), tone_.which == i ? theme::kAccent : 0x26FFFFFFu);
+            g.border(b, dp(theme::kKey), tone_.which == i ? dp(2) : dp(1), tone_.which == i ? theme::kAccent : theme::kPress);
         }
         const Box h = hueBox();
         const float hy = h.y + h.h * 0.5f;
@@ -167,7 +167,7 @@ private:
     Box four(int i, float y, float h) const { const float w = (dp(kSide) - 3 * dp(6)) / 4.f; return Box{column() + static_cast<float>(i) * (w + dp(6)), y, w, h}; }
     Box sideBox(int i) const { return four(i, dp(80), dp(34)); }
     Box opacityBox() const { return Box{column(), dp(142), dp(kSide), dp(30)}; }
-    Box toneBox(int i) const { return four(i % 4, dp(202) + static_cast<float>(i / 4) * dp(38), dp(32)); }
+    Box toneBox(int i) const { const float w = (dp(kSide) - 4 * dp(6)) / 5.f; return Box{column() + static_cast<float>(i % 5) * (w + dp(6)), dp(202) + static_cast<float>(i / 5) * dp(38), w, dp(32)}; }
     Box hueBox() const { return Box{column(), dp(280), dp(kSide), dp(32)}; }
     Box room() const { const float w = column() - dp(16 + 16); return Box{dp(16), dp(66), w, std::min(h_ - dp(66 + 14), w * h_ / std::max(1.f, w_))}; }  // encostada em cima, como a coluna ao lado
     void place() { board_.layout(room(), w_, h_, density_); }
@@ -175,7 +175,7 @@ private:
     std::vector<Zone> zones() const {
         std::vector<Zone> z{{room(), Btn::Board}, {backBox(), Btn::Back}, {resetBox(), Btn::Reset}, {doneBox(), Btn::Done}, {opacityBox(), Btn::Opacity}, {hueBox(), Btn::Hue}};
         for (int i = 0; i < 4; ++i) z.push_back({sideBox(i), Btn::Side, i});
-        for (int i = 0; i < 8; ++i) z.push_back({toneBox(i), Btn::Tone, i});
+        for (int i = 0; i < tones::kOwn; ++i) z.push_back({toneBox(i), Btn::Tone, i});
         return z;
     }
     void slide(float x) {
@@ -187,12 +187,12 @@ private:
 
     void title(Painter& g, const char* s, const std::string& value, float y) const {
         const float ts = dp(theme::kNote);
-        g.text(font_, s, column(), y + ts, ts, 0xFFA9ADB4u);
+        g.text(font_, s, column(), y + ts, ts, theme::kSoft);
         if (!value.empty()) g.text(font_, value, column() + dp(kSide) - font_.width(value, ts), y + ts, ts, theme::kInk);
     }
     void key(Painter& g, const Box& b, const char* s, Sign icon, Btn k, uint32_t color) const {
         const bool on = down_.b == k;
-        const uint32_t ink = on ? theme::kDark : theme::kWhite;
+        const uint32_t ink = on ? theme::kDark : color == theme::kBlue ? theme::kWhite : theme::kStrong;
         const float ts = dp(theme::kText), wide = font_.width(s, ts) + dp(22), x = b.x + (b.w - wide) * 0.5f;
         g.rrect(b, dp(theme::kKey), on ? theme::kAccent : color);
         ui::sign(g, icon, Box{x - dp(2), b.y, dp(18), b.h}, dp(17), ink);
@@ -206,13 +206,13 @@ private:
         const float k = b.k();
         const Box& s = b.screen();
         g.clip(s);
-        g.rrect(s, 0.f, 0xFF5A5A5Au);
+        g.rrect(s, 0.f, tones::colors(tone_).around);
         const float ph = s.h * 0.92f, pw = std::min(s.w * 0.86f, ph * 16.f / 9.f);
         g.rrect(Box{s.x + (s.w - pw) * 0.5f, s.y + (s.h - ph) * 0.5f, pw, ph}, 0.f, theme::kWhite);
         float px = 0, py = 0;
         for (int i = 0; i <= 60; ++i) {
             const float u = static_cast<float>(i) / 60.f, x = s.x + s.w * (0.02f + 0.96f * u), y = s.y + s.h * (0.5f + 0.42f * std::sin(u * 12.6f));
-            if (i) g.line(px, py, x, y, dp(5) * k, 0xFF26282Cu);
+            if (i) g.line(px, py, x, y, dp(5) * k, 0xFF4A4E56u);
             px = x; py = y;
         }
         const uint32_t back = (theme::kBar & 0xFFFFFFu) | static_cast<uint32_t>(b.look.opacity * 255 / 100) << 24;
@@ -222,7 +222,7 @@ private:
             const float y = B.y + (dp(4) + static_cast<float>(row) * dp(33)) * k, right = B.x + B.w - dp(70) * k;
             const Box n{B.x + dp(37) * k, y, dp(92) * k, dp(30) * k};
             g.rrect(n, dp(theme::kKey) * k, row ? theme::kTint : theme::kTintOn);
-            g.text(font_, row ? "Camada 1" : "Camada 2", n.x + dp(8) * k, n.y + n.h * 0.5f + dp(4) * k, dp(11) * k, theme::kWhite);
+            g.text(font_, row ? "Camada 1" : "Camada 2", n.x + dp(8) * k, n.y + n.h * 0.5f + dp(4) * k, dp(11) * k, theme::kStrong);
             for (float x = B.x + dp(133.5f) * k; x + dp(38) * k <= right; x += dp(41) * k) g.rrect(Box{x, y, dp(38) * k, dp(30) * k}, dp(theme::kCel) * k, theme::kTint);
         }
         const int to = b.target();
@@ -242,7 +242,7 @@ private:
             const float hs = dp(theme::kNote), hw = font_.width(hint, hs) + dp(20);
             const Box h{s.x + (s.w - hw) * 0.5f, s.y + (s.h - dp(26)) * 0.5f, hw, dp(26)};
             g.rrect(h, dp(theme::kKey), 0xE01B1E24u);
-            g.text(font_, hint, h.x + dp(10), h.y + h.h * 0.5f + hs * 0.36f, hs, theme::kInk);
+            g.text(font_, hint, h.x + dp(10), h.y + h.h * 0.5f + hs * 0.36f, hs, theme::kWhite);
         }
     }
     void button(Painter& g, int which, const Box& b, float k) const {

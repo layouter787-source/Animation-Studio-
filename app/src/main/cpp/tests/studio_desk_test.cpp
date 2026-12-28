@@ -215,8 +215,8 @@ int main(int argc, char** argv) {
         const ui::Box op = o.boxOf(K::Opacity);
         pull({op.x + 30, op.y + 20}, {op.x + op.w + 50, op.y + 20});
         CHECK(o.choice().look.opacity == organize::kLeast);
-        hit(K::Tone, 6);
-        CHECK(o.choice().tone.which == 6 && ui::theme::kBar != bar);
+        hit(K::Tone, 8);
+        CHECK(o.choice().tone.which == 8 && ui::theme::kBar != bar);
         shot(h, "definicoes-vinho");
         CHECK(U.look() == before && U.tone == tones::Tone{});  // sem confirmar nada muda
         CHECK(h.back() && h.page() == home::Page::Projects && ui::theme::kBar == bar && U.look() == before);
@@ -253,11 +253,47 @@ int main(int argc, char** argv) {
         hit(K::Reset); hit(K::Done);
         CHECK(U.look() == organize::Look{} && U.tone == tones::Tone{} && ui::theme::kBar == bar);
         // em todas as cores a letra lê-se, nos painéis e em cima da cor de ação
-        for (int i = 0; i < 8 + 36; ++i) {
-            const tones::Colors c = tones::colors(i < 8 ? tones::Tone{i, 0} : tones::Tone{tones::kOwn, (i - 8) * 10});
-            CHECK(tones::contrast(c.bar, ui::theme::kInk) > 7 && tones::contrast(c.cell, ui::theme::kInk) > 5 && tones::contrast(c.back, 0xFFA9ADB4u) > 4.5f &&
-                  tones::contrast(c.act, 0xFFFFFFFFu) > 3.8f && tones::contrast(c.accent, c.dark) > 7);
+        for (int i = 0; i < tones::kOwn + 36; ++i) {
+            const tones::Colors c = tones::colors(i < tones::kOwn ? tones::Tone{i, 0} : tones::Tone{tones::kOwn, (i - tones::kOwn) * 10});
+            const auto on = [](uint32_t a, uint32_t b) { return tones::contrast(a, b); };
+            CHECK(on(c.bar, c.ink) > 7 && on(c.cell, c.strong) > 5 && on(c.back, c.strong) > 7 && on(c.paper, c.ink) > 5 && on(c.dark, c.strong) > 7 && on(c.bar, c.soft) > 4 &&
+                  on(c.back, c.soft) > 4.5f && on(c.bar, c.danger) > 4 && on(c.act, ui::theme::kWhite) > 3.8f && on(c.accent, c.dark) > 7 && on(c.accent, c.bar) > 4.5f);
         }
+        // o tema claro, por dentro e por fora
+        for (const int day : {2, 3}) {
+            U.setTone(tones::Tone{day, 0});
+            const std::string n = day == 2 ? "claro" : "papel";
+            h.recover();
+            shot(h, (n + "-lista").c_str());
+            CHECK(tap(h, Btn::Settings));
+            shot(h, (n + "-definicoes").c_str());
+            CHECK(h.back() && tap(h, Btn::New));
+            shot(h, (n + "-novo").c_str());
+            CHECK(h.back() && tap(h, Btn::Card, 0));
+            run(*D, S);
+            const auto inside = [&](const char* what) {
+                if (shots.empty()) return;
+                std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 90);
+                S.render();
+                std::copy(S.screen().begin(), S.screen().end(), px.begin());
+                do U.draw(px.data(), W * 4, S); while (U.pending());
+                std::ofstream f(shots + "/" + n + "-" + what + ".ppm", std::ios::binary);
+                f << "P6\n" << W << " " << H << "\n255\n";
+                for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
+            };
+            const auto go = [&](ui::Btn b, int l = -1, int fr = -1, int64_t wait = 500) { const auto m = mid(U.boxOf(S, b, l, fr)); U.touch(S, app::Down, 1, m.first, m.second, t += wait); U.touch(S, app::Up, 1, m.first, m.second, t += 30); };
+            S.render();
+            CHECK(S.screen()[(static_cast<size_t>(H) - 3) * W * 4 + 4] > 150);  // à volta da folha também é claro
+            inside("desenho");
+            go(ui::Btn::Brush); inside("pinceis"); go(ui::Btn::Brush, -1, -1, 100); inside("tamanho"); U.back(S);
+            go(ui::Btn::Swatch); inside("cores"); U.back(S);
+            go(ui::Btn::Menu); inside("menu"); U.back(S);
+            go(ui::Btn::Layer, S.layer()); inside("camada"); U.back(S);
+            U.askExport(S); inside("exportar"); U.back(S);
+            CHECK(D->leave(t));
+        }
+        U.setTone(tones::Tone{});
+        h.recover();
     }
     D->finish();
     run(*D, S);

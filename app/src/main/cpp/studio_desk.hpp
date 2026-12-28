@@ -218,6 +218,7 @@ private:
         id_ = id;
         shot_ = session_.revision();
         warnAt_ = 0;
+        session_.setOutside(tones::colors(ui_.tone).around);
         ui_.enter(session_);
     }
 

@@ -582,6 +582,12 @@ public:
      * Compõe o que mudou e atualiza o buffer do ecrã. Devolve o retângulo do ecrã que mudou (vazio se nada).
      * Os desenhos pintam-se sempre em vetor à resolução do ecrã, também durante o zoom e a rotação.
      */
+    /** A cor à volta da folha (0xAARRGGBB). */
+    void setOutside(uint32_t c) {
+        for (int k = 0; k < 3; ++k) outside[k] = static_cast<uint8_t>(c >> (16 - 8 * k));
+        screenInvalid_ = true;
+    }
+
     canvas::Rect render() {
         canvas::Rect none;
         if (gpu_) return renderGpu();
