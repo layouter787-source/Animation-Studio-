@@ -9,6 +9,7 @@
 #include "studio_export.hpp"
 #include "studio_home.hpp"
 #include "studio_shelf.hpp"
+#include "studio_stills.hpp"
 #include "studio_ui.hpp"
 
 namespace studio::desk {
@@ -130,11 +131,18 @@ private:
             ui_.rest(session_, t);
             const auto name = session_.project()->doc.meta.find("name");
             const std::string called = out::fileName(name == session_.project()->doc.meta.end() ? "" : name->second);
-            if (o == ui::Ui::Out::Film && ui_.studio().on()) exporter_.film(session_, ui_.studio().reel().film(), ui_.exportSide, device->film(called));
-            else if (o == ui::Ui::Out::Film) exporter_.film(session_, ui_.exportSide, device->film(called));
-            else if (!session_.save()) { ui_.exported("Não foi possível guardar: liberta espaço no telemóvel", t); return true; }
+            if (o != ui::Ui::Out::Project) {
+                std::unique_ptr<out::Sink> to;
+                const auto still = [&](const char* leaf, const char* end) { return std::make_pair(device->room() + leaf, [d = device, path = device->room() + leaf, whole = called + end] { return d->keep(path, whole); }); };
+                if (o == ui::Ui::Out::Film) to = device->film(called);
+                else if (o == ui::Ui::Out::Gif) { const auto at = still("/imagem.gif", ".gif"); to = std::make_unique<stills::Gif>(at.first, ui_.exportClear, at.second); }
+                else { const auto at = still("/frames.zip", ".zip"); to = std::make_unique<stills::Sequence>(at.first, ui_.exportClear, at.second); }
+                const int side = ui_.exportHeight();
+                if (ui_.studio().on()) exporter_.film(session_, ui_.studio().reel().film(), side, std::move(to), ui_.exportGuides);
+                else exporter_.film(session_, side, std::move(to), ui_.exportGuides);
+            } else if (!session_.save()) { ui_.exported("Não foi possível guardar: liberta espaço no telemóvel", t); return true; }
             else exporter_.task([d = device, file = shelf_.file(id_), called] { return d->project(file, called); });
-            film_ = o == ui::Ui::Out::Film;
+            sent_ = o;
             ui_.exporting(0, exporter_.total());
             return true;
         }
@@ -144,7 +152,7 @@ private:
         const out::Exporter::End end = exporter_.poll();
         if (end != out::Exporter::End::None) {
             if (painted) painted();
-            ui_.exported(end != out::Exporter::End::Done ? "Não se conseguiu exportar" : film_ ? "Vídeo guardado na galeria" : "Projeto guardado em Transferências", t);
+            ui_.exported(end != out::Exporter::End::Done ? "Não se conseguiu exportar" : sent_ == ui::Ui::Out::Film ? "Vídeo guardado na galeria" : sent_ == ui::Ui::Out::Gif ? "GIF guardado na galeria" : sent_ == ui::Ui::Out::Images ? "Imagens guardadas em Transferências" : "Projeto guardado em Transferências", t);
             return true;
         }
         if (t - told_ < 200 && t >= told_) return false;  // o cartão só se pinta de vez em quando: o tempo é para o vídeo
@@ -234,7 +242,7 @@ private:
     ui::Ui& ui_;
     media::Finder finder_;
     out::Exporter exporter_;
-    bool film_ = false;   // o que se está a exportar é um vídeo
+    ui::Ui::Out sent_ = ui::Ui::Out::None;  // o que se está a exportar
     int64_t told_ = 0;    // quando se disse à interface quanto falta
     bool toHome_ = false;  // o que se está a ler é para um projeto novo, pedido na lista
     shelf::Shelf shelf_;

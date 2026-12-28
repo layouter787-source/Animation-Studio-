@@ -108,10 +108,11 @@ inline Scene sceneOf(app::Session& S) {
     return sceneAt(S, frame, S.through(field::onFrame(view, S.field()), frame), std::max(1, static_cast<int>(std::lround(S.field().fw * view.scale))), std::max(1, static_cast<int>(std::lround(S.field().fh * view.scale))));
 }
 
-inline Picture paint(const Scene& c) {
+/** Pinta-o sobre o papel ou, com [clear], sem ele (cores multiplicadas pela transparência). */
+inline Picture paint(const Scene& c, bool clear = false) {
     Picture p;
     p.w = c.w; p.h = c.h;
-    p.rgba.assign(static_cast<size_t>(c.w) * c.h * 4, 255);
+    p.rgba.assign(static_cast<size_t>(c.w) * c.h * 4, clear ? 0 : 255);
     for (const Scene::Sheet& s : c.sheets) {
         canvas::Layer L(c.w, c.h);
         dpaint::paintLoaded(L, s.items, &s.view);
@@ -123,7 +124,7 @@ inline Picture paint(const Scene& c) {
                 if (!q[3]) continue;
                 uint8_t* d = &p.rgba[(static_cast<size_t>(y) * c.w + x) * 4];
                 const int a = q[3] * s.opacity / 100;
-                for (int k = 0; k < 3; ++k) d[k] = static_cast<uint8_t>(std::min(255, q[k] * s.opacity / 100 + (d[k] * (255 - a) + 127) / 255));
+                for (int k = 0; k < 4; ++k) d[k] = static_cast<uint8_t>(std::min(255, q[k] * s.opacity / 100 + (d[k] * (255 - a) + 127) / 255));
             }
     }
     return p;
@@ -137,7 +138,7 @@ inline Shot shotOf(app::Session& S, film::Scene c) {
     s.scene = std::move(c);
     return s;
 }
-/** Pinta-o na CPU, por cima de [out] ([w] x [h], RGBA opaco): só mexe no que está dentro do quadro dele. */
+/** Pinta-o na CPU, por cima de [out] ([w] x [h]: opaco, ou todo transparente para o ter sem papel): só mexe no que está dentro do quadro dele. */
 inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) {
     const film::Scene& c = shot.scene;
     const auto inside = [&](const Xform& X, float x, float y) {
@@ -151,7 +152,7 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
     const int x0 = std::max(0, static_cast<int>(ax)), y0 = std::max(0, static_cast<int>(ay)), x1 = std::min(w, static_cast<int>(bx) + 1), y1 = std::min(h, static_cast<int>(by) + 1);
     if (x1 <= x0 || y1 <= y0) return;
     const size_t n = static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0);
-    std::vector<float> sum(n * 3, 255.f);
+    std::vector<float> sum(n * 4, w > 0 && out[3] ? 255.f : 0.f);
     for (const film::Part& p : c.parts) {
         std::vector<float> part(n * 4, 0.f);
         for (const film::Sheet& s : p.sheets) {
@@ -174,14 +175,14 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
             const size_t i = static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x - x0);
             if (part[i * 4 + 3] <= 0.f) continue;
             const float k = p.opacity * (p.whole ? 1.f : inside(p.frame, static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f)), a = part[i * 4 + 3] * k / 255.f;
-            for (size_t j = 0; j < 3; ++j) sum[i * 3 + j] = part[i * 4 + j] * k + sum[i * 3 + j] * (1.f - a);
+            for (size_t j = 0; j < 4; ++j) sum[i * 4 + j] = part[i * 4 + j] * k + sum[i * 4 + j] * (1.f - a);
         }
     }
     for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
         const size_t i = static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x - x0);
         const float k = inside(c.view, static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f);
         uint8_t* d = out + static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x) * 4;
-        for (size_t j = 0; j < 3; ++j) d[j] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, sum[i * 3 + j] * k + static_cast<float>(d[j]) * (1.f - k) + 0.5f)));
+        for (size_t j = 0; j < 4; ++j) d[j] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, sum[i * 4 + j] * k + static_cast<float>(d[j]) * (1.f - k) + 0.5f)));
     }
 }
 

@@ -231,8 +231,13 @@ int main(int argc, char** argv) {
     CHECK(near(a.w, first.w / k, 3) && near(b.w, 1.414f * a.w, a.w * 0.1f));
     CHECK(near(flat.w, first.w, 3));
     S.setFrame(6);
+    CHECK(S.marks().empty());
+    S.showGuides(true);
+    const size_t rules = S.marks().size();
     S.play(true, t);
     CHECK(S.playing());
+    CHECK(rules > 8 && S.marks().size() == rules);  // as guias ficam à vista a reproduzir
+    S.showGuides(false);
     look();
     CHECK(S.frame() == 6 && near(seen().w, 1.414f * first.w, first.w * 0.1f));
     S.play(false, t);
@@ -252,8 +257,60 @@ int main(int argc, char** argv) {
     tap(Btn::Camera);
     press(Act::Reset);
     CHECK(S.document().camera.empty());
+    // a câmara em tempo real: vê-se por ela, o tempo anda enquanto o dedo a leva, e fica gravado
+    {
+        using Shoot = app::Session::Shoot;
+        const Xform still = S.view();
+        S.setFrame(0);
+        press(Act::Fade);
+        CHECK(S.shoot() == Shoot::Ready && !S.playing() && S.seen() == still);
+        idle(300);
+        CHECK(S.frame() == 0);  // só começa com o dedo
+        const float x = W * 0.5f, y = H * 0.6f;
+        const auto go = [&](int id, float ax, float ay, float bx, float by, int ms) { for (int i = 16; i <= ms; i += 16) { U.tick(S, t += 16); S.tick(t); const float u = static_cast<float>(i) / static_cast<float>(ms); touch(app::Move, id, ax + (bx - ax) * u, ay + (by - ay) * u); } };
+        touch(app::Down, 1, x, y);
+        CHECK(S.shoot() == Shoot::Rolling && S.playing());
+        go(1, x, y, x + 160, y, 512);
+        CHECK(near(S.seen().ox, still.ox + 160, 1) && near(S.seen().scale, still.scale, 1e-3f) && S.frame() == 6 && S.view() == still);
+        look("j_ao_vivo");
+        touch(app::Up, 1, x + 160, y);
+        idle(200);
+        CHECK(S.shoot() == Shoot::Rolling);  // tempo de trocar de dedos
+        idle(400);
+        CHECK(S.shoot() == Shoot::Off && !S.playing() && S.frame() == 0);
+        const motion::Motion got = S.document().camera;
+        CHECK(got.keys.size() >= 2 && got.keys.size() <= 5 && got.keys.front().at == 0 && got.keys.back().at == 6 && S.length() == 13);
+        CHECK(near(S.through(still, 6).ox, still.ox + 160, 3) && near(S.through(still, 3).ox, still.ox + 80, 20));
+        look("k_gravado");
+        // continua do que já havia, com dois dedos, até ao fim da animação: aí pára sozinha
+        S.setFrame(6);
+        press(Act::Fade);
+        touch(app::Down, 1, x - 50, y); touch(app::Down, 2, x + 50, y);
+        for (int i = 1; i <= 25; ++i) { U.tick(S, t += 16); S.tick(t); touch(app::Move, 1, x - 50 - 2.f * i, y); touch(app::Move, 2, x + 50 + 2.f * i, y); }
+        CHECK(near(S.seen().scale, still.scale * 2, 0.02f) && near(S.seen().angle, 0, 1e-3f));
+        idle(400);
+        CHECK(S.shoot() == Shoot::Off && S.frame() == 6 && S.length() == 13 && S.document().camera.keys.back().at == 12);
+        CHECK(near(S.through(still, 12).scale, still.scale * 2, 0.05f) && near(S.through(still, 0).ox, still.ox, 1));
+        touch(app::Move, 1, x, y); touch(app::Up, 1, x, y); touch(app::Up, 2, x, y);  // os dedos ainda lá estavam: já não fazem nada
+        CHECK(S.document().camera.keys.back().at == 12);
+        press(Act::Undo);
+        CHECK(S.document().camera == got);
+        press(Act::Undo);
+        CHECK(S.document().camera.empty());
+        // tocar sem mexer não grava nada; e pode-se parar no botão, ou sair a meio
+        S.setFrame(0);
+        press(Act::Fade); touch(app::Down, 1, x, y); idle(200); touch(app::Up, 1, x, y); idle(600);
+        CHECK(S.shoot() == Shoot::Off && S.document().camera.empty());
+        press(Act::Fade); touch(app::Down, 1, x, y); go(1, x, y, x, y + 90, 304);
+        touch(app::Up, 1, x, y + 90);
+        press(Act::Fade);
+        CHECK(S.shoot() == Shoot::Off && !S.document().camera.empty());
+        press(Act::Undo);
+        press(Act::Fade);
+        CHECK(S.shoot() == Shoot::Ready);
+    }
     U.back(S);
-    CHECK(S.moving() == Moving::Off);
+    CHECK(S.moving() == Moving::Off && S.shoot() == app::Session::Shoot::Off);
     idle(100);
     std::remove(path.c_str());
     if (!fails) std::printf("studio_moves_test OK\n");

@@ -28,6 +28,7 @@ struct Fake : out::Sink {
     }
     bool finish() override { return log->finished = true; }
 };
+struct Bare : Fake { using Fake::Fake; bool clear() const override { return true; } };
 static void line(app::Session& s, float y, int64_t& t) {
     s.pointer(app::Down, 1, 40, y, 1.f, t += 500);
     for (int i = 1; i <= 20; ++i) s.pointer(app::Move, 1, 40.f + 12 * i, y, 1.f, t += 8);
@@ -88,7 +89,7 @@ int main() {
         Log log; out::Exporter e;
         int calls = 0;
         e.film(S, 720, std::make_unique<Fake>(&log));
-        CHECK(run(e, [&](app::Session&, int64_t, const Xform&, int w, int h, std::vector<uint8_t>* p) { p->assign(static_cast<size_t>(w) * h * 4, 7); return ++calls == 1; }) == out::Exporter::End::Done);
+        CHECK(run(e, [&](app::Session&, int64_t, const Xform&, int w, int h, bool, std::vector<uint8_t>* p) { p->assign(static_cast<size_t>(w) * h * 4, 7); return ++calls == 1; }) == out::Exporter::End::Done);
         CHECK(calls == 2 && log.pictures.size() == 3 && log.pictures[0][0] == 7 && log.pictures[1][0] == 255);
     }
     for (const int at : {0, 1, 3}) {  // sem espaço, sem codificador...
@@ -133,7 +134,22 @@ int main() {
         CHECK(reel.edit(S, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, id); if (p) { motion::put(p->move, 0, {}); motion::put(p->move, 15, {100.f, 0.f, 1.f, 0.f, 1.f}); p->move.keys[0].ease = motion::Linear; } return p != nullptr; }));
         Log two; int calls = 0;
         e.film(S, reel.film(), 720, std::make_unique<Fake>(&two));
-        CHECK(run2(e, [&](app::Session& s, const film::Scene& now, int w, int h, std::vector<uint8_t>* px) { px->assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 255); cover::paintFilm(cover::shotOf(s, now), px->data(), w * 4, w, h); return ++calls < 4; }) == out::Exporter::End::Done);
+        CHECK(run2(e, [&](app::Session& s, const film::Scene& now, int w, int h, bool, std::vector<uint8_t>* px) { px->assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 255); cover::paintFilm(cover::shotOf(s, now), px->data(), w * 4, w, h); return ++calls < 4; }) == out::Exporter::End::Done);
+        // sem o papel e com as guias
+        const auto pixel = [](const std::vector<uint8_t>& px, int x, int y) { return &px[(static_cast<size_t>(y) * 1280 + static_cast<size_t>(x)) * 4]; };
+        for (const bool studio : {false, true}) for (const bool guides : {false, true}) {
+            Log bare, paper;
+            for (Log* l : {&bare, &paper}) {
+                std::unique_ptr<out::Sink> to;
+                if (l == &bare) to = std::make_unique<Bare>(l); else to = std::make_unique<Fake>(l);
+                if (studio) e.film(S, reel.film(), 720, std::move(to), guides); else e.film(S, 720, std::move(to), guides);
+                CHECK(run(e, nullptr) == out::Exporter::End::Done && l->pictures.size() > 1);
+            }
+            const int x = redAt(paper.pictures[0], 160);
+            CHECK(x > 0 && std::abs(x - redAt(bare.pictures[0], 160)) < 4 && pixel(bare.pictures[0], x + 4, 160)[3] == 255);
+            CHECK(pixel(bare.pictures[0], 900, 600)[3] == 0 && pixel(paper.pictures[0], 900, 600)[3] == 255 && pixel(paper.pictures[0], 900, 600)[0] == 255);
+            CHECK((pixel(bare.pictures[0], 900, 0)[3] > 200) == guides && (pixel(paper.pictures[0], 900, 0)[0] < 120) == guides);  // a linha do quadro
+        }
         CHECK(calls == 4 && two.pictures.size() >= 8 && two.holds[0] == 1);
         for (int i = 0; i < 6; ++i) CHECK(std::abs(redAt(two.pictures[static_cast<size_t>(i)], 160) - home - i * 1280 * 100 / 320 / 6) < 8);
         int sum = 0;

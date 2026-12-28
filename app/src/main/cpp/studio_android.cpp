@@ -531,8 +531,8 @@ void android_main(android_app* a) {
         s.film = std::make_unique<gpu::Renderer>();
         return s.film->init(s.egl.msaa());
     };
-    s.desk->paint = [&s, camera](app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba) { return camera() && s.film->film(S, frame, view, w, h, rgba); };
-    s.desk->paintFilm = [&s, camera](app::Session& S, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba) { return camera() && s.film->film(S, now, w, h, rgba); };
+    s.desk->paint = [&s, camera](app::Session& S, int64_t frame, const Xform& view, int w, int h, bool clear, std::vector<uint8_t>* rgba) { return camera() && s.film->film(S, frame, view, w, h, rgba, clear); };
+    s.desk->paintFilm = [&s, camera](app::Session& S, const film::Scene& now, int w, int h, bool clear, std::vector<uint8_t>* rgba) { return camera() && s.film->film(S, now, w, h, rgba, clear); };
     s.desk->painted = [&s] { if (s.film) { s.film->release(); s.film.reset(); } };
     const std::string mode = startGpu(a, s);
     __android_log_print(ANDROID_LOG_INFO, "animstudio", "%s", mode.c_str());

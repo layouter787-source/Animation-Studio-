@@ -239,7 +239,7 @@ toque, sem esperar pelo segundo. Dali escolhe-se também desenhar Normal, Dentro
 
 **Folha** (`studio_field.hpp`): Simples, Com guias ou Animação, escolhida em Novo projeto. Na de animação a folha (`w`×`h`) é maior do que o quadro
 (`fx fy fw fh`): desenha-se na folha toda, mas vídeo, capa e miniaturas são só o quadro (`field::onFrame`). As guias (quadro, zona segura, cruz, furos) são
-marcas por cima (`Session::marks`), nunca desenho: não vão para o vídeo, não param o balde, e somem ao reproduzir. Menu, Guias mostra-as ou esconde-as em qualquer projeto.
+marcas por cima (`Session::marks`), nunca desenho: não param o balde, ficam à vista ao reproduzir, e só vão para o vídeo se ao exportar se disser que sim. Menu, Guias mostra-as ou esconde-as em qualquer projeto.
 
 **Definições avançadas** (`studio_tune.hpp`, `studio_tuning.hpp`): a tabela `tune::kFields` diz o que se pode afinar, entre que valores e em que pincéis (`brushspec::tunable`); o painel,
 a gravação e a leitura saem dela. O número de cada campo fica nos projetos: **os novos entram no fim, nunca se trocam**. O painel só mostra o que mexe mesmo no pincel escolhido.
@@ -259,6 +259,10 @@ Um motor só (`studio_motion.hpp`) para as camadas e a câmara; os ossos entram 
 - Abre-se em Movimento, no menu da camada, e no botão da câmara. A barra (`studio_motionbar.hpp`) toma o lugar da timeline; arrastar na folha marca
   sozinho. Sem keyframes, o frame de onde se veio fica marcado também: muda-se de frame, arrasta-se, e já anda. Um passo de desfazer por gesto.
 - O ponto de rodar só se leva depois de parar o dedo em cima dele: arrastar pelo meio do desenho tem de o mover.
+- Na barra e na timeline não há espaços cinzentos (pedido do dono): um desenho que continua a ver-se mostra a miniatura em cada frame; onde não há nada
+  não se pinta faixa. Só as repetições de um loop ficam numa faixa, porque ele as quis "por dentro".
+- **Câmara em tempo real** (`Session::Shoot`): o botão vermelho, na câmara. Vê-se por ela; ao pousar o dedo a animação anda, um dedo arrasta o que se vê, dois
+  aproximam e rodam. Pára no fim da animação (uma imagem parada não tem fim) ou 450 ms depois de levantar. O gesto fica em poucos keyframes (`motion::record`).
 - Falta o dono ver no telemóvel.
 
 ## Som
@@ -284,8 +288,11 @@ aumenta-se pelo canto, dois dedos ampliam a imagem, três opacidades. Fica em `r
 
 ## Exportar
 
-- Menu do projeto, ou ⋮ da lista: painel pequeno com 720p ou 1080p, **Vídeo** (MP4 em Filmes) e **Projeto** (ZIP em Transferências). No fim o
-  painel fecha-se sozinho e fica uma mensagem pequena 3 s (pedido do dono: sem Fechar nem Partilhar). Durante a exportação só se vê o cartão do progresso; Parar não deixa nada para trás. Falta: GIF, imagens soltas.
+- Menu do projeto, ou ⋮ da lista: painel pequeno: **Vídeo** (MP4 em Filmes), **GIF** (em Imagens), **PNG** (ZIP com um por frame) e **Projeto** (ZIP em Transferências). No vídeo
+  pergunta-se com ou sem guias; no GIF e no PNG também com ou sem fundo. No fim o
+  painel fecha-se sozinho e fica uma mensagem pequena 3 s (pedido do dono: sem Fechar nem Partilhar). Durante a exportação só se vê o cartão do progresso; Parar não deixa nada para trás.
+- `studio_stills.hpp`: os destinos GIF e PNG, com escritores nossos (`studio_gif.hpp`, `studio_deflate.hpp`, `zip::Writer`). O GIF vai a 480 ou 720 e, até 255 cores por imagem, não perde nada.
+  Sem fundo, quem pinta não põe o papel (`Sink::clear`, `Look::bare`) e o fio que escreve desfaz a multiplicação pela transparência. As guias pintam-se também nesse fio.
 - `studio_export.hpp` (`Exporter`): o fio principal pinta uma imagem por volta e outro fio escreve. Frames seguidos com os mesmos desenhos
   pintam-se uma vez (`takesOf`). Sem GPU pinta-se na CPU. `Desk::deliver` liga-o à interface; `out::Device` é o que só o telemóvel faz.
 - Pinta-se com `Renderer::film`, num segundo Renderer, para o do ecrã não perder nada: o mesmo código do ecrã, ao tamanho do vídeo (nunca
@@ -320,6 +327,7 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
 - `studio_suite.hpp`: o ecrã e os dedos. Enquanto está ligado é ele que recebe os toques; `Ui` só lhe serve a galeria, os sons e abrir a animação para desenhar.
 - Movimento de um pedaço (`Piece::move`): botão com dois losangos. Ligado, o dedo na folha marca o keyframe da agulha (o primeiro marca-se sozinho onde se entrou);
   desligado, leva o pedaço inteiro com os keyframes (`film::carry`). Os keyframes contam-se no tempo da origem: cortar, aparar e mover não mudam o que se vê.
+- Gravar o gesto (`studio_take.hpp`): botão vermelho dentro de Movimento; o filme só corre enquanto o dedo mexe, e o gesto reduz-se a poucos keyframes. O cursor Suavizar refaz o último.
 - Exportar o filme: `Exporter::film(S, Film, ...)`. Com desenhos abaixo de 24 por segundo o vídeo e a reprodução usam o múltiplo seguinte (`film::smooth`): 12 passa
   a 24, os desenhos trocam quando devem e o movimento não anda aos saltos. Imagens iguais seguidas pintam-se uma vez.
 - A placa pinta o filme (`Renderer::draw` com `film::Scene`); sem ela, `cover::paintFilm`. `studio_gpu_test` compara as duas.
@@ -330,6 +338,6 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
 
 **Faixas avançadas, como num editor de vídeo (CapCut, YouCut)** (pedido do dono em 27/12/2026): editar tudo sem sair da app, "uma suíte completa": vídeo, imagens,
 som e desenho em pedaços que se cortam, movem e sobrepõem. O desenho está em `docs/superpowers/specs/2026-12-28-modo-studio-design.md` (com o sim dele)
-e a ordem do que falta também. Já há o ecrã (secção Modo Studio); o movimento nos pedaços e exportar o filme; a seguir: vídeo na timeline.
+e a ordem do que falta também. Já há o ecrã (secção Modo Studio); o movimento nos pedaços, gravar o gesto e exportar o filme; a seguir: vídeo na timeline.
 Keyframes dos ossos, no motor que já serve a camada e a câmara.
 Medir abertura, muitas camadas, reprodução, importar e exportar; ossos; arrastar frames. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

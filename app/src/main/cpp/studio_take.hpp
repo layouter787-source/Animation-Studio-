@@ -49,12 +49,12 @@ inline std::vector<Key> steady(const std::vector<Key>& take, float reach) {
 
 /**
  * Põe o gesto [take] em [m] com os keyframes que forem precisos. [size]: a que distância do ponto de rodar está a beira do que se mexe;
- * [slack]: quanto se pode afastar do gesto, na mesma medida; [smooth], de 0 a 1: quanto se alisa.
+ * [slack]: quanto se pode afastar do gesto, na mesma medida; [smooth], de 0 a 1: quanto se alisa; [reach]: até que distância, no máximo.
  */
-inline void record(Motion& m, const std::vector<Key>& take, float smooth, float size, float slack) {
+inline void record(Motion& m, const std::vector<Key>& take, float smooth, float size, float slack, float reach = 30.f) {
     if (take.size() < 2) return;
     smooth = std::max(0.f, std::min(1.f, smooth));
-    const std::vector<Key> want = steady(take, smooth * 30.f);
+    const std::vector<Key> want = steady(take, smooth * reach);
     slack = std::max(1e-3f, slack * (1.f + 3.f * smooth));
     const auto away = [&](const Pose& a, const Pose& b) {
         return (std::hypot(a.dx - b.dx, a.dy - b.dy) + size * (std::fabs(std::log(a.scale / b.scale)) + std::fabs(a.angle - b.angle))) / slack + std::fabs(a.alpha - b.alpha) * 60.f;

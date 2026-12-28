@@ -398,7 +398,7 @@ int main(int argc, char** argv) {
         press(Act::Export);
         CHECK(U.takeExport() == ui::Ui::Out::None);
         look("m_exportar");
-        tap(Btn::ExportFilm);
+        tap(Btn::ExportGo);
         CHECK(U.takeExport() == ui::Ui::Out::Film);
         U.exporting(3, 10);
         look("n_a_exportar");

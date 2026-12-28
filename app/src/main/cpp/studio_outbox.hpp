@@ -1,4 +1,4 @@
-// O que se exporta, no telemóvel: fazer o MP4 com o codificador do aparelho (NDK), pôr o ficheiro onde a pessoa o encontra (Filmes ou
+// O que se exporta, no telemóvel: fazer o MP4 com o codificador do aparelho (NDK), pôr o ficheiro onde a pessoa o encontra (galeria ou
 // Transferências, pelo MediaStore) e mandá-lo para outra app.
 #pragma once
 #include <fcntl.h>
@@ -225,7 +225,7 @@ public:
         gallery_ = gallery;
         folder_ = std::string(activity->internalDataPath) + "/exportados";
         mkdir(folder_.c_str(), 0700);
-        for (const char* left : {"/video.mp4", "/video.mp4.prova", "/projeto.zip"}) std::remove((folder_ + left).c_str());  // de uma vez que não acabou
+        for (const char* left : {"/video.mp4", "/video.mp4.prova", "/projeto.zip", "/imagem.gif", "/frames.zip"}) std::remove((folder_ + left).c_str());  // de uma vez que não acabou
     }
     bool ready() override {
         if (activity_->sdkVersion >= 29 || gallery_->allowed()) return true;  // desde o Android 10 não é preciso autorização para guardar
@@ -234,40 +234,24 @@ public:
     }
     std::unique_ptr<out::Sink> film(const std::string& name) override {
         const std::string path = folder_ + "/video.mp4";
-        return std::make_unique<Film>(path, [this, path, name] { return publish(path, name + ".mp4", true); });
+        return std::make_unique<Film>(path, [this, path, name] { return keep(path, name + ".mp4"); });
     }
     bool project(const std::string& file, const std::string& name) override {
         const std::string path = folder_ + "/projeto.zip";
-        const bool ok = zip::pack(path, media::ZipReel::kProject, file) && publish(path, name + ".zip", false);
+        const bool ok = zip::pack(path, media::ZipReel::kProject, file) && keep(path, name + ".zip");
         std::remove(path.c_str());
         return ok;
     }
-
-private:
-    static bool copy(const std::string& path, int to) {
-        const int in = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        const bool ok = in >= 0 && gallery::pour(in, to);
-        if (in >= 0) close(in);
-        return ok;
-    }
-    static bool put(java::Java& j, jobject values, const char* key, const std::string& value) {
-        j.run(values, "put", "(Ljava/lang/String;Ljava/lang/String;)V", j.e->NewStringUTF(key), text(j, value));
-        return j.ok;
-    }
-    /** Um texto qualquer em UTF-8 (NewStringUTF não aceita todos). */
-    static jstring text(java::Java& j, const std::string& s) {
-        jbyteArray b = j.e->NewByteArray(static_cast<jsize>(s.size()));
-        if (!b) { j.good(); return nullptr; }
-        j.e->SetByteArrayRegion(b, 0, static_cast<jsize>(s.size()), reinterpret_cast<const jbyte*>(s.data()));
-        return static_cast<jstring>(j.make(j.cls("java/lang/String"), "([BLjava/lang/String;)V", b, j.e->NewStringUTF("UTF-8")));
-    }
-    /** Põe uma cópia na galeria (Filmes) ou nas Transferências, na pasta Animation Studio. */
-    bool publish(const std::string& path, const std::string& name, bool film) {
+    std::string room() override { return folder_; }
+    /** Na galeria (Filmes ou Imagens) ou nas Transferências, sempre na pasta Animation Studio. */
+    bool keep(const std::string& path, const std::string& name) override {
+        const std::string end = name.substr(std::min(name.size(), name.rfind('.')));
+        const bool film = end == ".mp4", picture = end == ".gif";
         JNIEnv* e = java::here();
         java::Frame frame(e, 64);
         if (!frame.ok) return false;
         java::Java j{e};
-        const std::string mime = film ? "video/mp4" : "application/zip", where = std::string(film ? "Movies" : "Download") + "/Animation Studio";
+        const std::string mime = film ? "video/mp4" : picture ? "image/gif" : "application/zip", where = std::string(film ? "Movies" : picture ? "Pictures" : "Download") + "/Animation Studio";
         const bool modern = activity_->sdkVersion >= 29;
         jobject r = j.get(activity_->clazz, "getContentResolver", "()Landroid/content/ContentResolver;");
         jobject values = j.make(j.cls("android/content/ContentValues"), "()V");
@@ -289,7 +273,7 @@ private:
             if (close(to) != 0 || !ok) { std::remove(file.c_str()); return false; }
             put(j, values, "_data", file);
         }
-        jobject into = gallery::parse(j, film ? "content://media/external/video/media" : modern ? "content://media/external/downloads" : "content://media/external/file");
+        jobject into = gallery::parse(j, film ? "content://media/external/video/media" : picture ? "content://media/external/images/media" : modern ? "content://media/external/downloads" : "content://media/external/file");
         jobject uri = j.get(r, "insert", "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;", into, values);
         if (!j.ok || !uri) return false;
         if (modern) {
@@ -308,6 +292,24 @@ private:
         return true;
     }
 
+private:
+    static bool copy(const std::string& path, int to) {
+        const int in = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        const bool ok = in >= 0 && gallery::pour(in, to);
+        if (in >= 0) close(in);
+        return ok;
+    }
+    static bool put(java::Java& j, jobject values, const char* key, const std::string& value) {
+        j.run(values, "put", "(Ljava/lang/String;Ljava/lang/String;)V", j.e->NewStringUTF(key), text(j, value));
+        return j.ok;
+    }
+    /** Um texto qualquer em UTF-8 (NewStringUTF não aceita todos). */
+    static jstring text(java::Java& j, const std::string& s) {
+        jbyteArray b = j.e->NewByteArray(static_cast<jsize>(s.size()));
+        if (!b) { j.good(); return nullptr; }
+        j.e->SetByteArrayRegion(b, 0, static_cast<jsize>(s.size()), reinterpret_cast<const jbyte*>(s.data()));
+        return static_cast<jstring>(j.make(j.cls("java/lang/String"), "([BLjava/lang/String;)V", b, j.e->NewStringUTF("UTF-8")));
+    }
     ANativeActivity* activity_ = nullptr;
     gallery::Gallery* gallery_ = nullptr;
     std::string folder_;

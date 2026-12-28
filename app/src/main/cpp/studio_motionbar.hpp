@@ -11,6 +11,7 @@
 
 #include "studio_app.hpp"
 #include "studio_glyphs.hpp"
+#include "studio_thumbs.hpp"
 
 namespace studio::ui::moves {
 
@@ -21,7 +22,8 @@ class Bar {
 public:
     Bar(const float& density, const font::Font& letters) : d_(density), font_(letters) {}
     enum class Open : int { None, Curve, Fade };
-    static constexpr float kTall = 77.f;
+    using Face = std::function<const thumbs::Thumb&(int64_t)>;
+    static constexpr float kTall = 84.f;
 
     /** Onde cabe; chama-se antes de tudo o resto, quando o ecrã muda. */
     void layout(float w, float h, float top, float bottom, bool below) {
@@ -86,7 +88,7 @@ public:
             if (h.first == Act::None) return false;
             take(id, h.first, x, y, t);
             index_ = h.second;
-            if (S.playing() && act_ != Act::Play && act_ != Act::Done) act_ = Act::Card;
+            if (S.playing() && act_ != Act::Play && act_ != Act::Done && !(act_ == Act::Fade && S.shoot() == app::Session::Shoot::Rolling)) act_ = Act::Card;
             if (act_ == Act::Ruler) S.setFrame(frameAt(x));
             if (act_ == Act::Slider) slide(S, x);
             return true;
@@ -117,12 +119,13 @@ public:
     /** true = há algo novo a desenhar. [say]: o nome do que se está a segurar. */
     bool tick(app::Session& S, int64_t t, float dt, std::string* say) {
         follow(S);
+        if (hint_) { hint_ = false; *say = "Arrasta para mover, dois dedos para aproximar"; return true; }
         if (ptr_ < 0) return false;
         const int a = static_cast<int>(act_);
         if (!roamed_ && !told_ && t - t0_ >= 420 && a >= 0 && a < kActs) {
             static constexpr const char* kNames[kActs] = {"Desfazer", "Refazer", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Reproduzir", "Ritmo", "Transparência", "Tirar os keyframes todos", "Pronto"};
             told_ = true;
-            *say = kNames[a];
+            *say = act_ == Act::Fade && S.moving() == app::Session::Moving::Camera ? "Câmara em tempo real" : kNames[a];
             return true;
         }
         if (two_ < 0 && roamed_ && onStrip()) {  // junto à beira a fita anda
@@ -137,7 +140,7 @@ public:
         return false;
     }
 
-    void draw(Painter& g, app::Session& S, const std::function<void(Painter&, const Box&, float)>& back) const {
+    void draw(Painter& g, app::Session& S, const std::function<void(Painter&, const Box&, float)>& back, const Face& face) const {
         back(g, bar_, dp(14));
         const motion::Motion m = S.motionNow();
         const bool idle = !S.playing(), camera = S.moving() == app::Session::Moving::Camera, here = m.find(S.frame()) >= 0;
@@ -151,15 +154,22 @@ public:
         }
         for (int i = 0; i < kActs; ++i) {
             const Act a = static_cast<Act>(i);
-            if (a == Act::Fade && camera) continue;
             const Box b = boxOf(a);
-            const bool can = a == Act::Play || a == Act::Done ? true : !idle ? false : a == Act::Undo ? S.canUndo() : a == Act::Redo ? S.canRedo() : a == Act::Prev ? beside(m, S.frame(), -1) :
+            const bool live = a == Act::Fade && camera, ready = S.shoot() != app::Session::Shoot::Off;  // a câmara não fica transparente: ali grava-se em tempo real
+            const bool can = a == Act::Play || a == Act::Done || (live && ready) ? true : !idle ? false : a == Act::Undo ? S.canUndo() : a == Act::Redo ? S.canRedo() : a == Act::Prev ? beside(m, S.frame(), -1) :
                              a == Act::Next ? beside(m, S.frame(), 1) : a == Act::Curve ? S.easeNow() >= 0 : a == Act::Reset ? !m.empty() : true;
-            const bool on = (a == Act::Key && here) || (a == Act::Play && !idle) || a == Act::Done || (a == Act::Curve && open_ == Open::Curve) || (a == Act::Fade && open_ == Open::Fade);
+            const bool on = (a == Act::Key && here) || (a == Act::Play && !idle) || a == Act::Done || (a == Act::Curve && open_ == Open::Curve) || (a == Act::Fade && open_ == Open::Fade) || (live && ready);
             g.rrect(b, dp(theme::kKey), on && can ? theme::kAccent : theme::kTint);
             if (ptr_ >= 0 && act_ == a && !roamed_) g.rrect(b, dp(theme::kKey), theme::kPress);
             const uint32_t c = !can ? theme::kDim : on ? theme::kDark : theme::kInk;
             const float s = dp(16), cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
+            if (live) {  // o botão de gravar: uma bola, que a gravar é um quadrado de parar
+                const uint32_t red = can ? 0xFFE5483Du : theme::kDim;
+                g.border(Box{cx - dp(9), cy - dp(9), dp(18), dp(18)}, dp(9), dp(1.6f), c);
+                if (S.shoot() == app::Session::Shoot::Rolling) g.rrect(Box{cx - dp(4), cy - dp(4), dp(8), dp(8)}, dp(1.5f), red);
+                else g.circle(cx, cy, dp(5.5f), red);
+                continue;
+            }
             switch (a) {
                 case Act::Undo: glyph(g, Tool::Undo, b, s, d_, c); break;
                 case Act::Redo: glyph(g, Tool::Redo, b, s, d_, c); break;
@@ -185,7 +195,7 @@ public:
                 default: break;
             }
         }
-        time(g, S, m);
+        time(g, S, m, face);
         if (open_ == Open::Curve) {
             for (int i = 0; i < motion::kEases; ++i) {  // botões soltos, como os das ações dos frames
                 const Box z = boxOf(Act::Ease, i), b{z.x + dp(2), z.y, z.w - dp(4), z.h};
@@ -212,7 +222,7 @@ public:
 private:
     static constexpr float kRuler = 15.f;
     float dp(float v) const { return v * d_; }
-    Box strip() const { return Box{bar_.x + dp(5), bar_.y + dp(39), bar_.w - dp(10), dp(34)}; }
+    Box strip() const { return Box{bar_.x + dp(5), bar_.y + dp(39), bar_.w - dp(10), dp(41)}; }
     /** O que se abriu, ao centro, encostado à barra. */
     Box card() const {
         if (open_ == Open::None) return {};
@@ -265,7 +275,11 @@ private:
             case Act::Play: open_ = Open::None; S.play(!S.playing(), t); break;
             case Act::Curve: if (S.easeNow() >= 0) open_ = Open::Curve; break;
             case Act::Ease: S.setEase(i); open_ = Open::None; break;
-            case Act::Fade: if (S.moving() == app::Session::Moving::Layer) open_ = Open::Fade; break;
+            case Act::Fade:
+                if (S.moving() == app::Session::Moving::Layer) { open_ = Open::Fade; break; }
+                S.aim(S.shoot() == app::Session::Shoot::Off);
+                hint_ = S.shoot() == app::Session::Shoot::Ready;
+                break;
             case Act::Reset: S.resetMotion(); break;
             case Act::Done: open_ = Open::None; if (S.playing()) S.play(false, t); S.endMoving(); break;
             default: break;
@@ -301,37 +315,56 @@ public:  // também os usa o modo Studio
     }
 
 private:
-    void time(Painter& g, const app::Session& S, const motion::Motion& m) const {
+    /** O desenho que o frame [f] mostra: o da camada, ou o de cima para a câmara. Para lá do fim, o último: é o que lá fica se a animação crescer. */
+    static int64_t faceOf(const app::Session& S, int f) {
+        const pdoc::Doc& doc = S.document();
+        const auto of = [&](const pdoc::Layer& l, bool last) {
+            int64_t id = doc.drawingAt(l, f);
+            if (id < 0 && last && f >= S.length() && !l.frames.empty()) id = l.frames.back();
+            const auto d = doc.drawings.find(id);
+            return id >= 0 && d != doc.drawings.end() && !d->second.strokes.empty() ? id : -1;
+        };
+        if (S.moving() == app::Session::Moving::Layer) return of(doc.layers[static_cast<size_t>(S.layer())], true);
+        for (const bool last : {false, true}) for (size_t i = doc.layers.size(); i-- > 0;) if (doc.layers[i].visible) if (const int64_t id = of(doc.layers[i], last); id >= 0) return id;
+        return -1;
+    }
+    void time(Painter& g, const app::Session& S, const motion::Motion& m, const Face& face) const {
         const Box s = strip();
         const float ruler = dp(kRuler), c = cell(), low = s.y + ruler, tall = s.h - ruler, ts = dp(8.5f);
-        g.rrect(s, dp(theme::kKey), theme::kTrack);
+        g.rrect(s, dp(theme::kKey), theme::kTint);
         g.clip(s);
-        const float end = s.x + static_cast<float>(S.length()) * c - scroll_;  // até aqui há animação
-        if (end > s.x) g.rrect(Box{s.x - scroll_, s.y, static_cast<float>(S.length()) * c, s.h}, dp(theme::kKey), theme::kTint);
-        const Box now{s.x + static_cast<float>(S.frame()) * c - scroll_, s.y, c, s.h};
-        g.rect(now, theme::kPress);
+        const int first = std::max(0, frameAt(s.x)), last = frameAt(s.x + s.w);
+        // as miniaturas, seguidas, da primeira à última: uma por frame, ou de tantos em tantos quando não cabem
+        const int each = std::max(1, static_cast<int>(std::ceil(tall * static_cast<float>(S.field().fw) / static_cast<float>(std::max(1, S.field().fh)) / c - 0.01f)));
+        for (int f = first / each * each; f <= last; f += each) {
+            const Box b{s.x + static_cast<float>(f) * c - scroll_, low, static_cast<float>(each) * c, tall};
+            g.rect(b, theme::kWhite);
+            if (const int64_t id = faceOf(S, f); id >= 0) if (const thumbs::Thumb& t = face(id); !t.empty) g.thumbnail(t.px, t.w, t.h, b, 0.f);
+            g.rect(Box{b.x + b.w - dp(0.5f), b.y, dp(0.5f), b.h}, theme::kCell);
+        }
+        if (const float end = s.x + static_cast<float>(S.length()) * c - scroll_; end < s.x + s.w) g.rect(Box{std::max(s.x, end), low, s.x + s.w - std::max(s.x, end), tall}, (theme::kTrack & 0xFFFFFFu) | 0x99000000u);  // ainda não há animação aqui
         static constexpr int kSteps[] = {1, 2, 5, 10, 20, 50, 100, 200};
         int every = 200;
         for (const int k : kSteps) if (static_cast<float>(k) * c >= dp(24)) { every = k; break; }
-        const int first = std::max(0, frameAt(s.x)), last = frameAt(s.x + s.w);
         for (int f = first; f <= last; ++f) {
             const bool named = (f + 1) % every == 0 || f == 0;
             const float x = middle(f);
             if (named) { const std::string n = std::to_string(f + 1); g.text(font_, n, x - font_.width(n, ts) * 0.5f, s.y + dp(10.5f), ts, f < S.length() ? theme::kStrong : theme::kSoft); }
             else if (c >= dp(5) || (f + 1) % std::max(1, every / 5) == 0) g.rrect(Box{x - dp(0.5f), s.y + dp(8), dp(1), dp(3)}, 0.f, theme::kSoft);
         }
-        const float cy = low + tall * 0.5f;
+        const float x = middle(S.frame());  // a agulha, com uma cabeça para o dedo
+        g.rect(Box{x - dp(1), s.y + dp(2), dp(2), s.h - dp(2)}, theme::kBlue);
+        g.rrect(Box{x - dp(5), s.y, dp(10), dp(5)}, dp(2.5f), theme::kBlue);
+        if (S.shoot() == app::Session::Shoot::Rolling) { const float from = middle(S.shootFrom()); g.rect(Box{from, low, std::max(0.f, x - from), tall}, 0x80E5483Du); }
+        const float cy = low + tall - dp(9);
         for (size_t i = 0; i + 1 < m.keys.size(); ++i) g.line(middle(m.keys[i].at), cy, middle(m.keys[i + 1].at), cy, dp(2), m.keys[i].ease == motion::Cut ? theme::kOutline : theme::kBlue);
         for (const motion::Key& k : m.keys) {
-            const float x = middle(k.at);
-            if (x < s.x - dp(12) || x > s.x + s.w + dp(12)) continue;
+            const float at = middle(k.at);
+            if (at < s.x - dp(12) || at > s.x + s.w + dp(12)) continue;
             const bool on = k.at == S.frame();
-            diamond(g, x, cy, dp(on ? 8.5f : 7.f), on ? theme::kAccent : theme::kBar);
-            diamond(g, x, cy, dp(on ? 6.f : 5.2f), on ? theme::kAccent : theme::kInk);
+            diamond(g, at, cy, dp(on ? 8.5f : 7.f), theme::kBar);
+            diamond(g, at, cy, dp(on ? 6.5f : 5.2f), on ? theme::kBlue : theme::kInk);
         }
-        const float x = middle(S.frame());  // a agulha, com uma cabeça para o dedo
-        g.rrect(Box{x - dp(1), s.y + dp(2), dp(2), ruler - dp(2)}, dp(1), theme::kAccent);
-        g.rrect(Box{x - dp(5), s.y, dp(10), dp(5)}, dp(2.5f), theme::kAccent);
         g.unclip();
     }
 
@@ -345,7 +378,7 @@ private:
     Act act_ = Act::None;
     float x_ = 0.f, x0_ = 0.f, y0_ = 0.f, x2_ = 0.f, span_ = 1.f, was_ = 1.f, mid_ = 0.f;
     int64_t t0_ = 0;
-    bool roamed_ = false, told_ = false, found_ = false;
+    bool roamed_ = false, told_ = false, found_ = false, hint_ = false;
 };
 
 }  // namespace studio::ui::moves

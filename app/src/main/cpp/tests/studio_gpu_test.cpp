@@ -702,6 +702,13 @@ int main(int argc, char** argv) {
         s.onion = true;
         CHECK(F.film(s, 1, Xform{}, W, H, &again) && again == other);  // sem fantasmas
         s.onion = false;
+        {   // sem o papel: posto sobre branco dá a mesma imagem, e onde não há desenho não há nada
+            Image bare;
+            CHECK(F.film(s, 1, Xform{}, W, H, &bare, true) && bare.size() == other.size());
+            int worst = 0, none = 0;
+            for (size_t i = 0; i < bare.size(); i += 4) { none += bare[i + 3] == 0; for (size_t k = 0; k < 3; ++k) worst = std::max(worst, std::abs(bare[i + k] + 255 - bare[i + 3] - other[i + k])); }
+            CHECK(worst <= 3 && none > W * H / 2 && none < W * H);
+        }
         Xform two; two.scale = 2;
         CHECK(F.film(s, 0, two, 2 * W, 2 * H, &again));
         Image half(screen.size(), 255);
@@ -820,6 +827,12 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < px.size() && px.size() == cpu.size(); ++i) total += std::abs(px[i] - cpu[i]);
             std::printf("filme, a exportar: diferença média %.2f\n", total / static_cast<double>(px.size()));
             CHECK(total / static_cast<double>(px.size()) < 1.);
+            std::vector<uint8_t> bare, none(px.size(), 0);  // e sem o papel, nos dois
+            CHECK(F.film(s, big, 2 * W, 2 * H, &bare, true));
+            cover::paintFilm(cover::shotOf(s, big), none.data(), W * 8, 2 * W, 2 * H);
+            total = 0; int worst = 0;
+            for (size_t i = 0; i < bare.size(); ++i) { total += std::abs(bare[i] - none[i]); worst = std::max(worst, std::abs(bare[i / 4 * 4 + 3] < 255 && i % 4 < 3 ? bare[i] + 255 - bare[i / 4 * 4 + 3] - px[i] : 0)); }
+            CHECK(total / static_cast<double>(bare.size()) < 1. && worst <= 4);
             F.release();
         }
         if (argc > 1) for (const auto& [name, px] : {std::pair<const char*, const Image&>{"gpu", g}, {"cpu", c}}) {

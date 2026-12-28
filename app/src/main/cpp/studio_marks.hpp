@@ -78,6 +78,7 @@ inline void paint(uint8_t* px, int stride, int w, int h, const std::vector<Mark>
                 if (a <= 0.f) continue;
                 uint8_t* p = px + static_cast<size_t>(y) * stride + static_cast<size_t>(x) * 4;
                 for (int k = 0; k < 3; ++k) p[k] = static_cast<uint8_t>(std::lround(p[k] + (static_cast<float>((m.argb >> (16 - 8 * k)) & 255) - p[k]) * a));
+                if (p[3] < 255) p[3] = static_cast<uint8_t>(std::lround(p[3] + (255.f - p[3]) * a));
             }
     }
 }

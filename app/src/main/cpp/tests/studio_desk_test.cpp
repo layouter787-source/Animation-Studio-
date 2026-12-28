@@ -2,6 +2,7 @@
 // Com argumentos <letras.ttf> <pasta> guarda imagens dos ecrãs em .ppm.
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -535,12 +536,16 @@ int main(int argc, char** argv) {
         std::string zip, name; int frames = 0; bool can = true;
         bool ready() override { return can; }
         std::unique_ptr<out::Sink> film(const std::string& n) override { name = n; frames = 0; return std::make_unique<Box9>(&frames); }
+        std::string room() override { return dir; }
+        bool keep(const std::string& path, const std::string& n) override { name = n; kept = path + ".copia"; std::ifstream a(path, std::ios::binary); std::ofstream b(kept, std::ios::binary); b << a.rdbuf(); return true; }
+        std::string dir, kept;
         bool project(const std::string& file, const std::string& n) override { name = n; return zip::pack(zip, media::ZipReel::kProject, file); }
     } phone;
     phone.zip = root + "/saida.zip";
+    phone.dir = root;
     D->device = &phone;
     int painted = 0, ended = 0;
-    D->paint = [&](app::Session&, int64_t, const Xform&, int w, int hh, std::vector<uint8_t>* p) { ++painted; p->assign(static_cast<size_t>(w) * hh * 4, 9); return true; };
+    D->paint = [&](app::Session&, int64_t, const Xform&, int w, int hh, bool, std::vector<uint8_t>* p) { ++painted; p->assign(static_cast<size_t>(w) * hh * 4, 9); return true; };
     D->painted = [&] { ++ended; };
     const auto press = [&](ui::Btn b, int frame = -1) {
         const ui::Box z = U.boxOf(S, b, -1, frame);
@@ -563,14 +568,14 @@ int main(int argc, char** argv) {
     screen("exportar");
     CHECK(press(ui::Btn::ExportSide, 0) && U.exportSide == 720 && press(ui::Btn::ExportSide, 1) && U.exportSide == 1080);
     phone.can = false;
-    CHECK(press(ui::Btn::ExportFilm));
+    CHECK(U.exportKind == ui::Ui::Out::Film && !press(ui::Btn::ExportClear) && press(ui::Btn::ExportGo));
     run(*D, S, 1);
     CHECK(U.popup() == ui::Popup::None && !D->exporting());
     phone.can = true;
     U.askExport(S);
     const uint64_t untouched = S.revision();
     const int64_t at0 = S.frame();
-    CHECK(press(ui::Btn::ExportFilm));
+    CHECK(press(ui::Btn::ExportGo));
     run(*D, S, 1);
     CHECK(D->exporting() && U.popup() == ui::Popup::Exporting);
     screen("a-exportar");
@@ -587,18 +592,33 @@ int main(int argc, char** argv) {
     CHECK(told(t + 2900) && !told(t + 3100));  // sai sozinha ao fim de 3 s
     // parar
     U.askExport(S);
-    CHECK(press(ui::Btn::ExportFilm));
+    CHECK(press(ui::Btn::ExportGo));
     run(*D, S, 3);
     CHECK(D->exporting() && D->back(t));
     run(*D, S, 1);
     CHECK(!D->exporting() && U.popup() == ui::Popup::None && !D->atHome() && ended == 2);
+    // em imagens: um GIF e um ZIP de PNG, sem o papel e com as guias
+    U.askExport(S);
+    CHECK(press(ui::Btn::ExportKind, 1) && U.exportHeight() == 720 && press(ui::Btn::ExportSide, 0) && U.exportHeight() == 480 && press(ui::Btn::ExportClear) && U.exportClear);
+    screen("exportar-gif");
+    CHECK(press(ui::Btn::ExportGo));
+    settle([&] { return !D->exporting() && U.popup() == ui::Popup::None; });
+    CHECK(phone.name == "Praia.gif" && std::filesystem::file_size(phone.kept) > 500 && !std::filesystem::exists(root + "/imagem.gif"));
+    U.askExport(S);
+    CHECK(press(ui::Btn::ExportKind, 2) && press(ui::Btn::ExportGuides) && U.exportGuides && press(ui::Btn::ExportGo));
+    settle([&] { return !D->exporting() && U.popup() == ui::Popup::None; });
+    {
+        zip::Archive a;
+        CHECK(phone.name == "Praia.zip" && a.open(phone.kept) && a.list().size() == 60 && a.list()[59].name == "frame_0060.png");
+    }
+    U.exportSide = 1080; U.exportGuides = U.exportClear = false;
     // o projeto, a partir da lista
     CHECK(D->leave(t));
     run(*D, S, 2);
     const size_t before9 = D->shelf().list().size();
     CHECK(tap(h, Btn::More, at("Praia")) && tap(h, Btn::Item, 4));
     run(*D, S, 4);
-    CHECK(!D->atHome() && U.popup() == ui::Popup::Export && press(ui::Btn::ExportProject));
+    CHECK(!D->atHome() && U.popup() == ui::Popup::Export && press(ui::Btn::ExportKind, 3) && press(ui::Btn::ExportGo));
     settle([&] { return !D->exporting() && U.popup() == ui::Popup::None; });
     CHECK(D->leave(t));
     D->receive([&] { return media::ZipReel::open(phone.zip, "Praia de volta"); }, t);

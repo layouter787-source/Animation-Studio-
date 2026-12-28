@@ -34,6 +34,7 @@
 #include "studio_rescue.hpp"
 #include "studio_smooth.hpp"
 #include "studio_stage.hpp"
+#include "studio_take.hpp"
 #include "studio_xform.hpp"
 
 namespace studio::app {
@@ -540,6 +541,7 @@ public:
 
     void play(bool on, int64_t nowMs) {
         if (!P_ || strokeActive_) return;
+        if (shoot_ != Shoot::Off) { const bool rolling = shoot_ == Shoot::Rolling; aim(false); if (rolling) return; }
         endMotion(true);
         if (on && frame_ >= length()) frame_ = 0;
         playing_ = on;
@@ -628,6 +630,7 @@ public:
     // ---------- toques ----------
     void pointer(int action, int id, float x, float y, float pressure, int64_t tMs) {
         if (!P_) return;
+        if (shoot_ != Shoot::Off) { shootTouch(action, id, x, y, tMs); return; }
         if (action == Down) onDown(id, x, y, pressure, tMs);
         else if (action == Move) onMove(id, x, y, pressure, tMs);
         else if (action == Up) onUp(id, x, y, pressure, tMs);
@@ -642,7 +645,8 @@ public:
         else if (r.action == gesture::Redo) redo();
         holdStill(tMs);
         holdPivot(tMs);
-        if (playing_) {
+        if (shoot_ == Shoot::Rolling) shootOn(tMs);
+        else if (playing_) {
             const int n = length();
             if (n != playLength_) { frame_ = std::min(frame_, n - 1); play(true, tMs); }
             const int64_t heard = byEar_ ? stage_.heard(tMs) : -1;
@@ -877,7 +881,8 @@ public:
     std::vector<marks::Mark> marks() const {
         std::vector<marks::Mark> out;
         if (!P_) return out;
-        if (field_.shown && !playing_) field::show(out, field_, view_, dp, static_cast<float>(vw_), static_cast<float>(vh_));
+        if (field_.shown) field::show(out, field_, view_, dp, static_cast<float>(vw_), static_cast<float>(vh_));
+        if (shoot_ != Shoot::Off) { showShot(out); return out; }
         if (moving_ != Moving::Off) { if (!playing_) showMotion(out); return out; }
         if (tool != Tool::Lasso) return out;
         const Xform lens = this->lens();
@@ -929,6 +934,7 @@ public:
     }
     void endMoving() {
         if (moving_ == Moving::Off || strokeActive_) return;
+        aim(false);
         endMotion(true);
         moving_ = Moving::Off;
         frame_ = std::min(frame_, length() - 1);
@@ -1011,13 +1017,29 @@ public:
         touched();
     }
 
+    // ---------- a câmara em tempo real ----------
+    /** Pronta: vê-se por ela, à espera do dedo. A rodar: a animação anda, o dedo leva a câmara, e tudo o que se vê fica gravado. */
+    enum class Shoot : int { Off, Ready, Rolling };
+    struct Finger { int id; float x, y; };
+    Shoot shoot() const { return shoot_; }
+    /** O frame em que se começou a gravar. */
+    int shootFrom() const { return shot_.empty() ? frame_ : shot_.front().at; }
+    void aim(bool on) {
+        if (shoot_ == Shoot::Rolling) { cut(true); return; }
+        if (on && !(canMove() && moving_ == Moving::Camera)) return;
+        endMotion(true);
+        shoot_ = on ? Shoot::Ready : Shoot::Off;
+        shotFingers_.clear();
+        screenInvalid_ = true;
+    }
+
     /** [view] mostrava a folha; passa a mostrá-la pela câmara, no frame [frame]. Sem keyframes de câmara fica igual. */
     Xform through(const Xform& view, int64_t frame) const { return !P_ || P_->doc.camera.empty() ? view : view.after(motion::xformAt(P_->doc.camera, frame).inverse()); }
     /** Por onde se vê a folha: a vista e, a reproduzir, a câmara. */
-    Xform seen() const { return playing_ ? through(view_, frame_) : view_; }
+    Xform seen() const { return shoot_ != Shoot::Off ? view_.after(shotXform().inverse()) : playing_ ? through(view_, frame_) : view_; }
     /** O papel no ecrã. A reproduzir com câmara vê-se só o quadro do vídeo, que não sai do sítio. */
     Paper paper() const {
-        if (!playing_ || P_->doc.camera.empty()) return {view_, static_cast<float>(W_), static_cast<float>(H_)};
+        if (shoot_ == Shoot::Off && (!playing_ || P_->doc.camera.empty())) return {view_, static_cast<float>(W_), static_cast<float>(H_)};
         return {view_.after(Xform::shift(static_cast<float>(field_.fx), static_cast<float>(field_.fy))), static_cast<float>(field_.fw), static_cast<float>(field_.fh)};
     }
 
@@ -1093,6 +1115,116 @@ private:
         return m.empty() ? view_ : view_.after(motion::xformAt(m, frame_));
     }
     void toLayer(float x, float y, float* cx, float* cy) const { lens().invert(x, y, cx, cy); }
+
+    // ---------- a câmara em tempo real ----------
+    /** Onde está a câmara: onde o dedo a pôs ou, antes de se começar, onde está marcada neste frame. */
+    Xform shotXform() const { const motion::Motion m = motionNow(); return motion::xform(shoot_ == Shoot::Rolling ? shotPose_ : motion::at(m, static_cast<float>(frame_)), m.px, m.py); }
+    /** Até onde se grava: o fim do que está animado. Uma imagem parada não tem fim: grava-se enquanto houver dedo. */
+    int shotEnd() const {
+        pdoc::Animation a;
+        a.layers = P_->doc.layers;
+        a.sceneLength = P_->doc.sceneLength;
+        const int n = a.length();
+        return n > 1 && frame_ < n - 1 ? n - 1 : motion::kLastFrame;
+    }
+    void shootTouch(int action, int id, float x, float y, int64_t t) {
+        if (action == Cancel) { if (shoot_ == Shoot::Rolling) cut(true); shotFingers_.clear(); return; }
+        const auto f = std::find_if(shotFingers_.begin(), shotFingers_.end(), [&](const Finger& k) { return k.id == id; });
+        if (action == Down) {
+            if (f != shotFingers_.end() || shotFingers_.size() >= 2) return;
+            shotFingers_.push_back({id, x, y});
+            shotTurn_ = 0.f; shotTurning_ = false;
+            if (shoot_ == Shoot::Ready) roll(t);
+            return;
+        }
+        if (f == shotFingers_.end()) return;
+        if (action == Move) {
+            const std::vector<Finger> was = shotFingers_;
+            f->x = x; f->y = y;
+            follow(was);
+            return;
+        }
+        shotFingers_.erase(f);
+        shotTurn_ = 0.f; shotTurning_ = false;
+        if (shotFingers_.empty()) {
+            shotLeft_ = t; shotRest_ = frame_;
+            if (!shot_.empty() && shot_.back().at == frame_) shot_.back().pose = shotPose_;  // fica onde o dedo a deixou
+        }
+    }
+    /** O que se vê acompanha os dedos, como uma fotografia em cima da mesa: um arrasta, dois também aproximam e rodam. */
+    void follow(const std::vector<Finger>& was) {
+        if (shoot_ != Shoot::Rolling) return;
+        const std::vector<Finger>& now = shotFingers_;
+        Xform by;
+        float turn = 0.f;
+        if (now.size() == 1) by = Xform::shift(now[0].x - was[0].x, now[0].y - was[0].y);
+        else {
+            const float ax = was[1].x - was[0].x, ay = was[1].y - was[0].y, bx = now[1].x - now[0].x, b_y = now[1].y - now[0].y, near = 24.f * dp;
+            const float cx = (was[0].x + was[1].x) * 0.5f, cy = (was[0].y + was[1].y) * 0.5f;
+            turn = std::remainder(std::atan2(b_y, bx) - std::atan2(ay, ax), 6.2831853f);
+            if (!shotTurning_) {  // aproximar nunca é bem a direito: só roda quando se vê que é isso que se quer
+                shotTurn_ += turn;
+                turn = 0.f;
+                if (std::fabs(shotTurn_) > 0.2f) shotTurning_ = true;
+            }
+            by = Xform::shift((now[0].x + now[1].x) * 0.5f - cx, (now[0].y + now[1].y) * 0.5f - cy).after(Xform::around(cx, cy, std::max(near, std::hypot(bx, b_y)) / std::max(near, std::hypot(ax, ay)), turn));
+        }
+        const Xform cam = by.after(seen()).inverse().after(view_);
+        if (cam.scale < 0.05f || cam.scale > 8.f) return;
+        const motion::Motion m = motionNow();
+        shotPose_ = motion::poseOf(cam, m.px, m.py, shotPose_.angle - turn, 1.f);
+        shotMoved_ = true;
+        screenInvalid_ = true;
+    }
+    void roll(int64_t t) {
+        shotPose_ = poseNow();
+        shot_.assign(1, motion::Key{});
+        shot_[0].at = frame_; shot_[0].pose = shotPose_;
+        shotEnd_ = shotEnd();
+        shotMoved_ = false;
+        shotLeft_ = t; shotRest_ = frame_;
+        shoot_ = Shoot::Rolling;
+        playing_ = true;
+        playStartMs_ = t;
+        playStartFrame_ = frame_;
+        byEar_ = stage_.play(sound::atFrame(frame_, fps_), sound::atFrame(std::max(length(), shotEnd_ < motion::kLastFrame ? shotEnd_ + 1 : 0), fps_), t);
+    }
+    void shootOn(int64_t t) {
+        const int64_t heard = byEar_ ? stage_.heard(t) : -1;
+        if (heard < 0 && byEar_) { byEar_ = false; playStartMs_ = t; playStartFrame_ = frame_; }
+        const int64_t f = heard >= 0 ? sound::frameAt(sound::atFrame(playStartFrame_, fps_) + heard, fps_) : playStartFrame_ + (t - playStartMs_) * fps_ / 1000;
+        const int to = static_cast<int>(std::min<int64_t>(shotEnd_, f));
+        if (to > shot_.back().at) { motion::Key k; k.at = to; k.pose = shotPose_; shot_.push_back(k); }
+        frame_ = std::max(frame_, to);
+        if (to >= shotEnd_) cut(true);
+        else if (shotFingers_.empty() && t - shotLeft_ > 450) cut(true);  // há tempo de trocar de dedos sem parar de gravar
+    }
+    /** Corta: o que se gravou fica com poucos keyframes, num só passo de desfazer, e volta-se ao princípio para o ver. */
+    void cut(bool keep) {
+        stage_.stop();
+        byEar_ = playing_ = false;
+        shoot_ = Shoot::Off;
+        if (shotFingers_.empty()) while (shot_.size() > 1 && shot_.back().at > shotRest_) shot_.pop_back();
+        else if (shot_.back().at == frame_) shot_.back().pose = shotPose_;
+        shotFingers_.clear();
+        frame_ = shot_.front().at;
+        screenInvalid_ = true;
+        if (keep && shotMoved_ && shot_.size() > 1) {
+            motion::Motion m = motionNow();
+            const float size = std::hypot(static_cast<float>(field_.fw), static_cast<float>(field_.fh)) * 0.5f;
+            motion::record(m, shot_, 0.5f, size, size * 0.004f, static_cast<float>(fps_) * 0.5f);
+            previewMotion(std::move(m));
+            endMotion(true);
+        }
+        shot_.clear();
+    }
+    /** O quadro do vídeo: branco à espera, vermelho a gravar. */
+    void showShot(std::vector<marks::Mark>& out) const {
+        const float x = static_cast<float>(field_.fx), y = static_cast<float>(field_.fy), w = static_cast<float>(field_.fw), h = static_cast<float>(field_.fh);
+        float q[8];
+        view_.apply(x, y, &q[0], &q[1]); view_.apply(x + w, y, &q[2], &q[3]); view_.apply(x + w, y + h, &q[4], &q[5]); view_.apply(x, y + h, &q[6], &q[7]);
+        for (int i = 0; i < 4; ++i) { const int j = (i + 1) % 4; out.push_back({q[2 * i], q[2 * i + 1], q[2 * j], q[2 * j + 1], 1.2f * dp, shoot_ == Shoot::Rolling ? 0xFFE5483Du : 0xFF6E96FFu}); }
+    }
 
     // ---------- movimento ----------
     bool canMove() const { return idle() && moving_ != Moving::Off; }
@@ -1389,6 +1521,9 @@ private:
         picks_.clear();
         moving_ = Moving::Off;
         moveHeld_ = false;
+        shoot_ = Shoot::Off;
+        shot_.clear();
+        shotFingers_.clear();
         boxOf_ = -1;
         clip_ = {};
         cels_.clear();
@@ -1998,6 +2133,14 @@ private:
     Tool used_ = Tool::Pen;  // a ferramenta com que o gesto em curso começou (outro dedo pode trocá-la a meio)
     // movimento
     Moving moving_ = Moving::Off;
+    Shoot shoot_ = Shoot::Off;
+    std::vector<Finger> shotFingers_;
+    std::vector<motion::Key> shot_;  // onde a câmara esteve em cada frame, desde que se começou
+    motion::Pose shotPose_;
+    int shotEnd_ = 0, shotRest_ = 0;  // o último frame que se grava; onde se levantou o dedo
+    int64_t shotLeft_ = 0;            // e quando
+    float shotTurn_ = 0.f;
+    bool shotTurning_ = false, shotMoved_ = false;
     bool moveHeld_ = false;            // o documento mostra um movimento que ainda não conta
     motion::Motion moveFrom_, moveBase_;
     motion::Pose movePose_;

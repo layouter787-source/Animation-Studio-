@@ -27,7 +27,8 @@ Perform = gravar o gesto.
 | Várias animações no projeto, ecrã do Studio com animações, imagens e som: aparar, cortar, duplicar, mover, transparência, volume | feito, por ver no telemóvel |
 | Velocidade de um pedaço | motor feito, sem botão |
 | Movimento nos pedaços, exportar o filme | feito, por ver no telemóvel |
-| Grupos, escolher vários, texto, vídeo na timeline, gravar o gesto | por fazer |
+| Grupos, escolher vários, texto, vídeo na timeline | por fazer |
+| Gravar o gesto num pedaço; câmara em tempo real no Desenho | feito, falta ver no telemóvel |
 | Modos de mistura, máscaras, filtros (desfoque, nitidez, ruído, cor) | por fazer |
 | Ossos, dobrar membros, malha | contas feitas e com testes (`studio_rig`, `studio_skin`, `studio_mesh`), por ligar |
 | Câmara com profundidade, céu, grade | por fazer |
@@ -85,7 +86,7 @@ Cada passo compila, tem testes e deixa o Desenho a funcionar como estava. Os tes
 6. Texto, transições, grupos, escolher vários. TL-011.
 7. Personagem: ossos, dobrar membros, malha.
 8. Palco: câmara com profundidade, céu, grade.
-9. Gravar o gesto, modos de mistura, máscaras, filtros. TL-010.
+9. ✔ Gravar o gesto. Modos de mistura, máscaras, filtros. TL-010.
 
 ## Gravar o gesto: o que se aprendeu com o Procreate Dreams
 Pedido do dono em 28/12/2026. A app só existe para iPad e iPhone, não se pôde experimentar; isto vem do manual oficial, lido por resumos de pesquisa.

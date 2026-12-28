@@ -31,7 +31,9 @@ public:
     /** O que se ouve, e durante quantas amostras. Antes de [start]; não se chama se não houver som. */
     virtual void sound(std::shared_ptr<const sound::Mix> mix, int64_t length) { (void)mix; (void)length; }
     virtual bool start(int w, int h, int fps) = 0;
-    /** Uma imagem opaca que dura [hold] frames. */
+    /** Querem-se as imagens sem o papel? Então vêm com transparência, com as cores por multiplicar; se não, opacas. */
+    virtual bool clear() const { return false; }
+    /** Uma imagem que dura [hold] frames. */
     virtual bool frame(const std::vector<uint8_t>& rgba, int hold) = 0;
     virtual bool finish() = 0;
 };
@@ -45,6 +47,10 @@ public:
     virtual std::unique_ptr<Sink> film(const std::string& name) = 0;
     /** Guarda uma cópia do projeto [file] onde a pessoa a encontre. Corre noutro fio. */
     virtual bool project(const std::string& file, const std::string& name) = 0;
+    /** Onde se pode ir escrevendo o que ainda não está pronto. */
+    virtual std::string room() = 0;
+    /** Põe uma cópia de [path] onde a pessoa a encontre, com o nome [name] (já com a terminação). Corre noutro fio. */
+    virtual bool keep(const std::string& path, const std::string& name) = 0;
 };
 
 /** Um nome que serve para um ficheiro. */
@@ -111,31 +117,34 @@ inline std::vector<Take> takesOf(const film::Film& f, const pdoc::Doc& doc, cons
     return out;
 }
 
-/** Pinta o frame [frame] visto por [view], com [w] x [h]. false = não conseguiu (pinta-se na CPU). */
-using Paint = std::function<bool(app::Session&, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba)>;
-using PaintFilm = std::function<bool(app::Session&, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba)>;
+/** Pinta o frame [frame] visto por [view], com [w] x [h]; [clear]: sem o papel (cores multiplicadas pela transparência). false = não conseguiu (pinta-se na CPU). */
+using Paint = std::function<bool(app::Session&, int64_t frame, const Xform& view, int w, int h, bool clear, std::vector<uint8_t>* rgba)>;
+using PaintFilm = std::function<bool(app::Session&, const film::Scene& now, int w, int h, bool clear, std::vector<uint8_t>* rgba)>;
 
 class Exporter {
 public:
     enum class End : int { None, Done, Failed };
     ~Exporter() { stop(); }
 
-    void film(app::Session& S, int side, std::unique_ptr<Sink> to) {
+    /** [guides]: com as guias por cima. */
+    void film(app::Session& S, int side, std::unique_ptr<Sink> to, bool guides = false) {
         stop();
         takes_ = takesOf(S.project()->doc);
         montage_ = false;
         size_ = frameFor(S.field().fw, S.field().fh, side);
+        rule(S, guides);
         size_.view = field::onFrame(size_.view, S.field());
         begin(S, S.length(), S.fps(), sound::atFrame(S.length(), S.fps()), std::move(to));
     }
     /** O filme do modo Studio. O som é o que se ouve nele: está aberto. */
-    void film(app::Session& S, const film::Film& what, int side, std::unique_ptr<Sink> to) {
+    void film(app::Session& S, const film::Film& what, int side, std::unique_ptr<Sink> to, bool guides = false) {
         stop();
         rate_ = film::smooth(S.fps());
         montage_ = true;
         movie_ = what;
         takes_ = takesOf(what, S.project()->doc, S.field(), S.fps(), rate_);
         size_ = frameFor(S.field().fw, S.field().fh, side);
+        rule(S, guides);
         int total = 0;
         for (const Take& t : takes_) total += t.hold;
         begin(S, total, rate_, what.length(), std::move(to));
@@ -174,11 +183,11 @@ public:
         s.hold = t.hold;
         if (montage_) {
             film::Scene now = film::sceneAt(movie_, S.project()->doc, S.field(), S.fps(), sound::atFrame(t.frame, rate_), size_.view);
-            cpu_ = cpu_ || !paintFilm || !paintFilm(S, now, size_.w, size_.h, &s.rgba);
+            cpu_ = cpu_ || !paintFilm || !paintFilm(S, now, size_.w, size_.h, clear_, &s.rgba);
             if (cpu_) { s.rgba.clear(); s.film = cover::shotOf(S, std::move(now)); }
         } else {
             const Xform view = S.through(size_.view, t.frame);
-            cpu_ = cpu_ || !paint || !paint(S, t.frame, view, size_.w, size_.h, &s.rgba);
+            cpu_ = cpu_ || !paint || !paint(S, t.frame, view, size_.w, size_.h, clear_, &s.rgba);
             if (cpu_) { s.rgba.clear(); s.scene = cover::sceneAt(S, t.frame, view, size_.w, size_.h); }
         }
         ++next_;
@@ -199,10 +208,16 @@ public:
     }
 
 private:
+    /** As guias, já no sítio e na grossura do que se exporta: finas, como no ecrã. */
+    void rule(const app::Session& S, bool on) {
+        over_.clear();
+        if (on) field::show(over_, S.field(), field::onFrame(size_.view, S.field()), static_cast<float>(std::min(size_.w, size_.h)) / 360.f, static_cast<float>(size_.w), static_cast<float>(size_.h));
+    }
     void begin(app::Session& S, int total, int fps, int64_t length, std::unique_ptr<Sink> to) {
         total_ = total;
         next_ = 0; written_ = 0;
         quit_ = full_ = cpu_ = false;
+        clear_ = to->clear();
         end_ = End::None;
         worker_ = std::thread([this, fps, mix = S.sound().mix(), length, sink = std::shared_ptr<Sink>(std::move(to))]() mutable {
             if (mix) sink->sound(mix, length);
@@ -232,9 +247,11 @@ private:
                 ready_.pop_front();
             }
             if (s.rgba.empty() && montage_) {
-                s.rgba.assign(static_cast<size_t>(size_.w) * static_cast<size_t>(size_.h) * 4, 255);
+                s.rgba.assign(static_cast<size_t>(size_.w) * static_cast<size_t>(size_.h) * 4, clear_ ? 0 : 255);
                 cover::paintFilm(s.film, s.rgba.data(), size_.w * 4, size_.w, size_.h);
-            } else if (s.rgba.empty()) s.rgba = cover::paint(s.scene).rgba;
+            } else if (s.rgba.empty()) s.rgba = cover::paint(s.scene, clear_).rgba;
+            marks::paint(s.rgba.data(), size_.w * 4, size_.w, size_.h, over_);
+            if (clear_) loosen(s.rgba);
             if (!sink.frame(s.rgba, s.hold)) return false;
             written_ += s.hold;
             std::lock_guard<std::mutex> g(m_);
@@ -243,7 +260,18 @@ private:
         return sink.finish();
     }
 
+    /** As cores deixam de vir multiplicadas pela transparência. */
+    static void loosen(std::vector<uint8_t>& px) {
+        for (size_t i = 0; i + 3 < px.size(); i += 4) {
+            const int a = px[i + 3];
+            if (a == 0 || a == 255) continue;
+            for (size_t k = 0; k < 3; ++k) px[i + k] = static_cast<uint8_t>(std::min(255, (px[i + k] * 255 + a / 2) / a));
+        }
+    }
+
     std::vector<Take> takes_;
+    std::vector<marks::Mark> over_;
+    bool clear_ = false;
     Frame size_;
     film::Film movie_;
     bool montage_ = false;  // o que se exporta é [movie_], a [rate_] imagens por segundo

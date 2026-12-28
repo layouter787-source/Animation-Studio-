@@ -118,40 +118,90 @@ private:
     std::vector<Entry> list_;
 };
 
-/** Faz um ZIP com um só ficheiro, sem comprimir. Um que ficou a meio não fica no disco. */
+/** Faz um ZIP, um ficheiro de cada vez e sem comprimir. Um que não chega ao fim não fica no disco. */
+class Writer {
+public:
+    ~Writer() { if (f_) drop(); }
+    bool open(const std::string& path) {
+        path_ = path;
+        at_ = 0; list_.clear(); ok_ = true;
+        f_.reset(std::fopen(path.c_str(), "wb"));
+        return f_ != nullptr;
+    }
+    bool begin(const std::string& name) {
+        ok_ = ok_ && f_ && list_.size() < 65535;
+        list_.push_back({name, 0, 0, static_cast<uint32_t>(at_), 0});
+        crc_.push_back(0);
+        head();
+        return put(name.data(), name.size());
+    }
+    bool write(const void* data, size_t n) {
+        crc_.back() = pfile::crc32(crc_.back(), data, n);
+        list_.back().size += static_cast<uint32_t>(n);
+        return put(data, n);
+    }
+    /** A soma e o tamanho só agora se sabem: volta-se ao princípio dele. */
+    bool end() {
+        const uint64_t here = at_;
+        ok_ = ok_ && fseeko(f_.get(), static_cast<off_t>(list_.back().at), SEEK_SET) == 0;
+        head();
+        at_ = here;
+        ok_ = ok_ && fseeko(f_.get(), static_cast<off_t>(here), SEEK_SET) == 0;
+        return ok_;
+    }
+    bool finish() {
+        const uint64_t index = at_;
+        for (size_t i = 0; i < list_.size(); ++i) {
+            say(0x02014b50, 4); say(20, 2); common(i); say(0, 2); say(0, 2); say(0, 2); say(0, 4); say(list_[i].at, 4);
+            h_.insert(h_.end(), list_[i].name.begin(), list_[i].name.end());
+        }
+        const uint32_t n = static_cast<uint32_t>(list_.size()), size = static_cast<uint32_t>(h_.size());
+        say(0x06054b50, 4); say(0, 4); say(n, 2); say(n, 2); say(size, 4); say(static_cast<uint32_t>(index), 4); say(0, 2);
+        flush();
+        if (!f_ || !ok_) { drop(); return false; }
+        if (std::fclose(f_.release()) != 0) { std::remove(path_.c_str()); return false; }
+        return true;
+    }
+
+private:
+    struct Close { void operator()(FILE* f) const { if (f) std::fclose(f); } };
+    void say(uint32_t v, int n) { while (n--) { h_.push_back(static_cast<uint8_t>(v)); v >>= 8; } }
+    bool put(const void* data, size_t n) {
+        ok_ = ok_ && at_ + n < 0xFFF00000u && std::fwrite(data, 1, n, f_.get()) == n;
+        at_ += n;
+        return ok_;
+    }
+    void flush() { put(h_.data(), h_.size()); h_.clear(); }
+    /** O que se repete no princípio e no índice: versão, nomes em UTF-8, sem comprimir, 1/1/1980, soma, tamanhos. */
+    void common(size_t i) {
+        const Entry& e = list_[i];
+        say(20, 2); say(0x800, 2); say(0, 2); say(0, 2); say(0x21, 2); say(crc_[i], 4); say(e.size, 4); say(e.size, 4); say(static_cast<uint32_t>(e.name.size()), 2); say(0, 2);
+    }
+    void head() { say(0x04034b50, 4); common(list_.size() - 1); flush(); }
+    void drop() { f_.reset(); std::remove(path_.c_str()); }
+
+    std::unique_ptr<FILE, Close> f_;
+    std::string path_;
+    std::vector<Entry> list_;
+    std::vector<uint32_t> crc_;
+    std::vector<uint8_t> h_;
+    uint64_t at_ = 0;
+    bool ok_ = true;
+};
+
+/** Um ZIP com um só ficheiro. */
 inline bool pack(const std::string& path, const std::string& name, const std::string& file) {
     struct Close { void operator()(FILE* f) const { if (f) std::fclose(f); } };
-    std::unique_ptr<FILE, Close> in(std::fopen(file.c_str(), "rb")), to(std::fopen(path.c_str(), "wb"));
-    bool ok = in && to;
-    std::vector<uint8_t> h, part(1 << 18);
-    const auto put = [&](uint32_t v, int n) { while (n--) { h.push_back(static_cast<uint8_t>(v)); v >>= 8; } };
-    const auto flush = [&] { ok = ok && std::fwrite(h.data(), 1, h.size(), to.get()) == h.size(); h.clear(); };
-    uint32_t crc = 0;
-    uint64_t size = 0;
-    // o que se repete no princípio e no índice: versão, nomes em UTF-8, sem comprimir, 1/1/1980, soma, tamanhos
-    const auto common = [&] { put(20, 2); put(0x800, 2); put(0, 2); put(0, 2); put(0x21, 2); put(crc, 4); put(static_cast<uint32_t>(size), 4); put(static_cast<uint32_t>(size), 4); put(static_cast<uint32_t>(name.size()), 2); put(0, 2); };
-    const auto start = [&] { put(0x04034b50, 4); common(); };
-    start(); flush();
-    ok = ok && std::fwrite(name.data(), 1, name.size(), to.get()) == name.size();
+    std::unique_ptr<FILE, Close> in(std::fopen(file.c_str(), "rb"));
+    Writer to;
+    bool ok = in && to.open(path) && to.begin(name);
+    std::vector<uint8_t> part(1 << 18);
     while (ok) {
         const size_t n = std::fread(part.data(), 1, part.size(), in.get());
         if (n == 0) { ok = std::ferror(in.get()) == 0; break; }
-        crc = pfile::crc32(crc, part.data(), n);
-        size += n;
-        ok = size < 0xFFF00000u && std::fwrite(part.data(), 1, n, to.get()) == n;
+        ok = to.write(part.data(), n);
     }
-    put(0x02014b50, 4); put(20, 2); common(); put(0, 2); put(0, 2); put(0, 2); put(0, 4); put(0, 4);
-    h.insert(h.end(), name.begin(), name.end());
-    const uint32_t index = static_cast<uint32_t>(h.size());
-    put(0x06054b50, 4); put(0, 4); put(1, 2); put(1, 2); put(index, 4); put(static_cast<uint32_t>(30 + name.size() + size), 4); put(0, 2);
-    flush();
-    // a soma e o tamanho só agora se sabem: volta-se ao princípio
-    start();
-    ok = ok && std::fseek(to.get(), 0, SEEK_SET) == 0;
-    flush();
-    if (to && std::fclose(to.release()) != 0) ok = false;
-    if (!ok) std::remove(path.c_str());
-    return ok;
+    return ok && to.end() && to.finish();
 }
 
 }  // namespace studio::zip

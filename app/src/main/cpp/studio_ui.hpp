@@ -40,7 +40,7 @@ namespace studio::ui {
 enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
-    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, FilmLayer, FilmProject, ExportSide, ExportFilm, ExportProject, ExportStop,
+    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, FilmLayer, FilmProject, ExportKind, ExportSide, ExportGuides, ExportClear, ExportGo, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
     Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop,
@@ -142,8 +142,13 @@ public:
     void stopImport(app::Session& S) { if (loader_.active()) cancelImport(S); listener_.finish(); }
 
     // ---------- exportar ----------
-    enum class Out : int { None, Film, Project };
-    int exportSide = 1080;  // o lado menor do vídeo
+    enum class Out : int { None, Film, Gif, Images, Project };
+    Out exportKind = Out::Film;
+    int exportSide = 1080;  // o tamanho escolhido, 720 ou 1080: o lado menor da imagem
+    bool exportGuides = false, exportClear = false;  // com as guias por cima; sem o papel (só nas imagens)
+    /** O lado menor do que se exporta. Um GIF não comprime como um vídeo: os dois tamanhos dele são mais pequenos. */
+    int sideOf(int i) const { return exportKind == Out::Gif ? (i ? 720 : 480) : (i ? 1080 : 720); }
+    int exportHeight() const { return sideOf(exportSide == 1080 ? 1 : 0); }
     /** Mostra o que se pode exportar. */
     void askExport(app::Session& S) { release(); S.unpick(); popup_ = Popup::Export; }
     /** O que se pediu; lê-se uma vez. Quem exporta responde com [exporting] e, no fim, [exported]. */
@@ -445,7 +450,7 @@ public:
         Painter g(dst, stride, w_, h_, &masks_);
         if (S.moving() != app::Session::Moving::Off) {  // a marcar keyframes: só a barra do movimento e a folha
             place();
-            moves_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); });
+            moves_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); }, [&](int64_t id) -> const thumbs::Thumb& { return thumb(S, id); });
             drawToast(g);
             return;
         }
@@ -759,9 +764,13 @@ private:
                 else if (film_) { add(filmButton(M, 0), Btn::FilmLayer); add(filmButton(M, 1), Btn::FilmProject); }
             }
             else if (popup_ == Popup::Export) {
-                for (int i = 0; i < 2; ++i) add(sideBox(M, i), Btn::ExportSide, -1, i);
-                add(filmButton(M, 0), Btn::ExportProject);
-                add(filmButton(M, 1), Btn::ExportFilm);
+                for (int i = 0; i < kOuts; ++i) add(kindBox(M, i), Btn::ExportKind, -1, i);
+                if (exportKind != Out::Project) {
+                    for (int i = 0; i < 2; ++i) add(sideBox(M, i), Btn::ExportSide, -1, i);
+                    if (exportKind == Out::Film) for (int i = 0; i < 2; ++i) add(askBox(M, i), Btn::ExportGuides, -1, i);
+                    else { add(guidesBox(M), Btn::ExportGuides, -1, exportGuides ? 0 : 1); add(clearBox(M), Btn::ExportClear); }
+                }
+                add(goBox(M), Btn::ExportGo);
             }
             else if (popup_ == Popup::Exporting) add(stopBox(M), Btn::ExportStop);
             else if (popup_ == Popup::Hearing) add(stopImportBox(M), Btn::SongStop);
@@ -888,7 +897,7 @@ private:
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Export || popup_ == Popup::Exporting) {
-            w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(244)); h = popup_ == Popup::Export ? dp(144) : dp(98);
+            w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(284)); h = popup_ == Popup::Exporting ? dp(98) : exportKind == Out::Project ? dp(124) : dp(158);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Photos) {  // pequeno, ao centro
@@ -1208,8 +1217,10 @@ private:
             case Btn::ZipFiles: if (photos) photos->browse(); break;
             case Btn::FilmLayer: bring(S, std::move(film_), t, room ? room() : -1); break;
             case Btn::ExportSide: exportSide = h.frame ? 1080 : 720; break;
-            case Btn::ExportFilm: out_ = Out::Film; break;
-            case Btn::ExportProject: out_ = Out::Project; break;
+            case Btn::ExportKind: exportKind = static_cast<Out>(h.frame + 1); break;
+            case Btn::ExportGuides: exportGuides = h.frame == 1; break;
+            case Btn::ExportClear: exportClear = !exportClear; break;
+            case Btn::ExportGo: out_ = exportKind; break;
             case Btn::ExportStop: stop_ = true; popup_ = Popup::None; break;
             case Btn::FilmProject: wantsProject_ = true; popup_ = Popup::None; break;
             case Btn::PhotoDone:
@@ -1852,10 +1863,14 @@ private:
         layerName_.clear();
         popup_ = Popup::None;
     }
-    Box sideBox(const Box& M, int i) const {
-        const float w = (M.w - dp(16)) * 0.5f;  // as duas metades de um só botão
-        return Box{M.x + dp(8) + static_cast<float>(i) * w, M.y + dp(58), w, dp(30)};
-    }
+    // exportar: em cima o quê, por baixo como, e o botão
+    static constexpr int kOuts = 4;
+    Box kindBox(const Box& M, int i) const { const float w = (M.w - dp(16)) / kOuts; return Box{M.x + dp(8) + static_cast<float>(i) * w, M.y + dp(50), w, dp(30)}; }
+    Box sideBox(const Box& M, int i) const { return Box{M.x + dp(8) + static_cast<float>(i) * dp(54), M.y + dp(84), dp(54), dp(30)}; }
+    Box clearBox(const Box& M) const { return Box{M.x + M.w - dp(8 + 90), M.y + dp(84), dp(90), dp(30)}; }
+    Box guidesBox(const Box& M) const { const float x = M.x + dp(8 + 108 + 6); return Box{x, M.y + dp(84), (exportKind == Out::Film ? M.x + M.w - dp(8) : clearBox(M).x - dp(6)) - x, dp(30)}; }
+    Box askBox(const Box& M, int i) const { const Box b = guidesBox(M); return Box{b.x + static_cast<float>(i) * b.w * 0.5f, b.y, b.w * 0.5f, b.h}; }  // num vídeo pergunta-se
+    Box goBox(const Box& M) const { return Box{M.x + dp(8), M.y + M.h - dp(38), M.w - dp(16), dp(30)}; }
     Box stopBox(const Box& M) const { return stopImportBox(M); }
     void drawExport(Painter& g, const app::Session& S, const Box& M) {
         const auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
@@ -1881,16 +1896,23 @@ private:
         const std::string time = tenths < 600 ? std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s" : std::to_string(tenths / 600) + " min " + std::to_string(tenths % 600 / 10) + " s";
         g.text(font_, std::to_string(many) + (many == 1 ? " frame a " : " frames a ") + std::to_string(rate) + " por segundo", M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
         g.text(font_, time, M.x + M.w - dp(14) - font_.width(time, dp(theme::kNote)), M.y + dp(43), dp(theme::kNote), theme::kAccent);
-        const Box a = sideBox(M, 0), z = sideBox(M, 1);
-        g.rrect(Box{a.x, a.y, z.x + z.w - a.x, a.h}, dp(theme::kKey), theme::kTint);
-        for (int i = 0; i < 2; ++i) {
-            const Box b = sideBox(M, i);
-            const bool on = exportSide == (i ? 1080 : 720);
+        const auto part = [&](const std::string& text, const Box& b, float size, bool on) {
             if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
-            middle(i ? "1080p" : "720p", b, dp(13), on ? theme::kDark : theme::kInk);
+            middle(text, b, dp(size), on ? theme::kDark : theme::kInk);
+        };
+        const auto under = [&](const Box& a, const Box& z) { g.rrect(Box{a.x, a.y, z.x + z.w - a.x, a.h}, dp(theme::kKey), theme::kTint); };
+        static constexpr const char* kKinds[kOuts] = {"Vídeo", "GIF", "PNG", "Projeto"};
+        under(kindBox(M, 0), kindBox(M, kOuts - 1));
+        for (int i = 0; i < kOuts; ++i) part(kKinds[i], kindBox(M, i), 13, exportKind == static_cast<Out>(i + 1));
+        if (exportKind != Out::Project) {
+            under(sideBox(M, 0), sideBox(M, 1));
+            for (int i = 0; i < 2; ++i) part(std::to_string(sideOf(i)) + "p", sideBox(M, i), 12, (exportSide == 1080) == (i == 1));
+            const Box b = guidesBox(M), c = clearBox(M);
+            under(b, b);
+            if (exportKind == Out::Film) for (int i = 0; i < 2; ++i) part(i ? "Com guias" : "Sem guias", askBox(M, i), 12, exportGuides == (i == 1));
+            else { part("Guias", b, 12, exportGuides); under(c, c); part("Transparente", c, 12, exportClear); }
         }
-        button("Projeto", filmButton(M, 0), false);
-        button("Vídeo", filmButton(M, 1), true);
+        button("Exportar", goBox(M), true);
     }
     void drawFilm(Painter& g, const Box& M) {
         const auto middle = [&](std::string text, const Box& b, float size, uint32_t color) {
@@ -2537,15 +2559,18 @@ private:
             const float radius = dp(theme::kCel);
             const int64_t local = doc.localOf(l, i);
             const bool own = frames::Pick::real(S, z.hit.layer, i);
-            if (!own) {  // também as repetições de um loop: são por dentro, não se copiam para a fita (pedido do dono)
-                if (track.w > 0 && track.y == b.y && b.x > track.x) track.w = b.x + b.w - track.x; else { lay(); track = b; }
+            // o desenho que continua a ver-se para lá dos frames da camada mostra-se em cada um; onde não há nada, não há faixa (pedido do dono)
+            const bool inner = !own && pdoc::Doc::loops(l) && local >= 0;
+            const int64_t id = own || !inner ? l.drawingAt(local) : -1;
+            const thumbs::Thumb* t = id >= 0 ? &thumb(S, id) : nullptr;
+            const bool drawn = t && !t->empty;
+            if (!own && !drawn) {  // as repetições de um loop são por dentro: uma faixa seguida, sem copiar os frames (pedido do dono)
+                if (inner) { if (track.w > 0 && track.y == b.y && b.x > track.x) track.w = b.x + b.w - track.x; else { lay(); track = b; } }
                 if (i == S.frame()) g.rrect(Box{b.x + b.w * 0.5f - dp(1), b.y, dp(2), b.h}, dp(1), theme::kAccent);  // por aqui passa o frame atual
                 continue;
             }
             lay();
-            const int64_t id = l.drawingAt(local);
-            const thumbs::Thumb* t = id >= 0 ? &thumb(S, id) : nullptr;
-            const bool drawn = t && !t->empty, current = i == (pdoc::Doc::loops(l) ? doc.localOf(l, S.frame()) : S.frame());  // numa repetição acende-se o frame do ciclo que se está a ver
+            const bool current = i == (pdoc::Doc::loops(l) ? doc.localOf(l, S.frame()) : S.frame());  // numa repetição acende-se o frame do ciclo que se está a ver
             if (drawn) g.thumbnail(t->px, t->w, t->h, b, radius);
             else g.rrect(b, radius, theme::kTint);
             if (current) g.border(b, radius, dp(2), theme::kAccent);

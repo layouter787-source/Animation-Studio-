@@ -182,14 +182,14 @@ public:
     }
     /**
      * Para exportar: o frame [frame] visto por [view] numa imagem de [w] x [h], só com o que é desenho (nem fantasmas, nem interface).
-     * Usa-se noutro Renderer, para o do ecrã não perder o que tem guardado. false = não conseguiu.
+     * [clear]: sem o papel, com as cores multiplicadas pela transparência. Usa-se noutro Renderer, para o do ecrã não perder o que tem guardado. false = não conseguiu.
      */
-    bool film(app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba) {
-        return photograph(S, Look{frame, view, w, h, true, {}}, [&] { compose(S, filmFbo_, false); }, rgba);
+    bool film(app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba, bool clear = false) {
+        return photograph(S, Look{frame, view, w, h, true, {}, clear}, [&] { compose(S, filmFbo_, false); }, rgba);
     }
     /** O mesmo para o filme do modo Studio, tal como está em [now]. */
-    bool film(app::Session& S, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba) {
-        return photograph(S, Look{0, now.view, w, h, true, {now.view, now.w, now.h}}, [&] { at_.view = now.view; compose(S, now, {}, filmFbo_, false); }, rgba);
+    bool film(app::Session& S, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba, bool clear = false) {
+        return photograph(S, Look{0, now.view, w, h, true, {now.view, now.w, now.h}, clear}, [&] { at_.view = now.view; compose(S, now, {}, filmFbo_, false); }, rgba);
     }
 
     /** Liberta tudo (com o contexto ainda ativo). */
@@ -227,7 +227,7 @@ public:
 
 private:
     /** O que se está a pintar: o ecrã, ou uma imagem para exportar. */
-    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; };
+    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; bool bare = false; };  // [bare]: sem papel
 
     void begin(app::Session& S) {
         resize(at_.w, at_.h);
@@ -264,7 +264,7 @@ private:
         glUniform2f(uRot_, std::cos(X.angle), std::sin(X.angle));
     }
     void surroundings(app::Session& S, float fh) {
-        if (sheetCovers()) return;
+        if (at_.bare || sheetCovers()) return;
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
         window(at_.paper.view, at_.paper.w, at_.paper.h);
@@ -341,7 +341,7 @@ private:
         for (const film::Scene& c : soon) for (const film::Part& p : c.parts) for (const film::Sheet& s : p.sheets) next.push_back(s.drawing);
         ahead(S, next);
 
-        clear(out, 1.f);
+        clear(out, at_.bare ? 0.f : 1.f);
         const float fh = flip ? static_cast<float>(at_.h) : 0.f;
         for (size_t i = 0; i < n; ++i) {
             const film::Part& p = now.parts[i];
@@ -397,7 +397,7 @@ private:
         if (!live && !S.lifted() && !S.navigating()) ahead(S);
 
         // 3. juntar no ecrã
-        clear(out, 1.f);
+        clear(out, at_.bare ? 0.f : 1.f);
         const float fh = flip ? static_cast<float>(h) : 0.f;
         for (const Shown& s : list) {
             if (!s.tex) continue;
