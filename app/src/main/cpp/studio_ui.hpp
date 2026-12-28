@@ -22,6 +22,7 @@
 #include "studio_typing.hpp"
 #include "studio_brushlist.hpp"
 #include "studio_colors.hpp"
+#include "studio_dropper.hpp"
 #include "studio_frames.hpp"
 #include "studio_learn.hpp"
 #include "studio_library.hpp"
@@ -46,7 +47,7 @@ enum class Btn : int {
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
     Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop,
-    Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode
+    Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode, Loose
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
@@ -161,6 +162,7 @@ public:
             case P::Hold: return boxOf(S, Btn::Hold);
             case P::Menu: return boxOf(S, Btn::Menu);
             case P::Wand: return boxOf(S, Btn::Picked, -1, kWand);
+            case P::AreaFill: return boxOf(S, Btn::Picked, -1, kFill);
             case P::Studio: return boxOf(S, Btn::Studio);
             default: return {};
         }
@@ -349,9 +351,10 @@ public:
         if (lifted_ >= 0) redraw = carry(S, dt) || redraw;
         else if (settling_) settle(dt);
         if (!S.strokeActive() && !S.navigating() && thumbs_.ready()) redraw = true;  // mostram-se quando a mão levanta
-        if (S.takeMissed()) { say(S.lassoWand ? tr("Toca numa cor desta camada") : tr("O laço não apanhou nada"), tMs); redraw = true; }
+        if (dropper_.tick(S, [&](uint32_t was, uint32_t now) { inks.used(was); inks.used(now); })) redraw = true;
+        if (S.takeMissed()) { say(S.lassoWand ? tr("Toca dentro da folha") : tr("O laço não apanhou nada"), tMs); redraw = true; }
         if (S.wandTuning()) {
-            const std::string s = lang::with(tr("Semelhança %"), {std::to_string(std::lround(S.wandLoose * 100.f)) + "%"});
+            const std::string s = looseness(S);
             if (toast_ != s) redraw = true;
             say(s, tMs);
         }
@@ -464,6 +467,7 @@ public:
             if (h.b == Btn::Layer || h.b == Btn::LayerGrip) { settling_ = false; vspeed_ = 0.f; moveT_ = tMs; }  // o dedo pára a lista
             pickFrom_ = S.color;
             if (h.b == Btn::Slider || h.b == Btn::Tune) slide(S, L, h, x);
+            if (h.b == Btn::Loose) loosen(S, L, y, tMs);
             if (h.b == Btn::Wheel) {
                 onRing_ = ringAt(L, x, y);
                 if (colorTab_ == ColorTab::Harmony) holdDisc(S, L, x, y);
@@ -557,6 +561,7 @@ private:
         drawPanel(g, S, L);
         drawPicked(g, S, L);
         ref_.draw(g);
+        dropper_.draw(g, static_cast<float>(w_), density, insetTop_, S.color);
         if (dragging_ && down_.b == Btn::Hold) drawHoldBubble(g, S, L);
         if (popup_ != Popup::None) drawPopup(g, S, L);
         if (dragging_ && down_.b == Btn::Swatch) {
@@ -589,7 +594,7 @@ private:
         n.zoom = S.view().scale;
         const app::Tool tool = S.tool;
         n.pen = tool == app::Tool::Pen; n.eraser = tool == app::Tool::Eraser; n.lasso = tool == app::Tool::Lasso;
-        n.wand = S.lassoWand;
+        n.wand = S.lassoWand; n.area = S.area() != nullptr; n.drops = S.drops();
         n.width = n.eraser ? S.eraserWidth : S.width;
         n.color = S.color; n.brush = S.brush;
         n.playing = n.film ? suite_.reel().playing() : S.playing();
@@ -679,7 +684,7 @@ private:
     int unread_ = 0;
     struct Zone { Box box; Hit hit; };
     struct Layout {
-        Box bar, names, strip, panel, barTab, panelTab, expand, popup, picked;
+        Box bar, names, strip, panel, barTab, panelTab, expand, popup, picked, loose;
         std::vector<Zone> zones;  // por ordem de desenho: a última ganha o toque
         std::vector<float> y;     // onde começa a linha de cada camada (de baixo para cima)
         int rows = 2, frames = 1;
@@ -872,19 +877,36 @@ private:
         L.panelTab = Box{P.x + (P.w - dp(32)) * 0.5f, P.y - dp(13), dp(32), dp(14)};
         add(L.panelTab, Btn::PanelTab);
 
-        // como o laço escolhe (risco, retângulo, tudo); com alguma coisa escolhida, copiar e largar; com alguma coisa copiada, colar
-        if (S.tool == app::Tool::Lasso && !S.playing()) {
-            const auto there = [&](int i) { return i == kAll || (i == kPaste ? S.canPaste() : (i == kCopy || i == kNone || i == kLean) == S.picked()); };
-            int n = 0;
-            for (int i = 0; i < kPickedCount; ++i) n += there(i);
-            const float w = dp(38), h = dp(5) + n * dp(33);
-            L.picked = Box{toolsRight ? P.x - dp(6) - w : P.x + P.w + dp(6), P.y + (P.h - h) * 0.5f, w, h};
+        // como o laço escolhe (risco, retângulo, varinha, tudo) e o que se faz ao que está escolhido; uma área da varinha fica marcada com
+        // qualquer ferramenta, e aí só se mostra como a largar
+        const bool lasso = S.tool == app::Tool::Lasso, area = S.area() != nullptr;
+        if (!S.playing() && (lasso || area)) {
+            const bool had = S.picked();
+            const auto there = [&](int i) {
+                if (!lasso) return i == kNone;
+                switch (i) {
+                    case kAll: return true;
+                    case kPaste: return S.canPaste();
+                    case kCopy: case kLean: case kErase: return had;
+                    case kNone: return had || area;
+                    case kFill: case kInvert: return area;
+                    default: return !had && !area;
+                }
+            };
+            std::vector<int> keys;
+            for (const int i : {kFree, kRect, kWand, kFill, kErase, kInvert, kCopy, kPaste, kAll, kNone, kLean}) if (there(i)) keys.push_back(i);
+            const int cols = keys.size() > 5 ? 2 : 1, lines = (static_cast<int>(keys.size()) + cols - 1) / cols;
+            const float w = dp(5) + static_cast<float>(cols) * dp(33), h = dp(5) + static_cast<float>(lines) * dp(33);
+            const float low = std::max(insetTop_ + dp(4), h_ - insetBottom_ - dp(4) - h);
+            L.picked = Box{toolsRight ? P.x - dp(6) - w : P.x + P.w + dp(6), std::clamp(P.y + (P.h - h) * 0.5f, std::min(areaTop + dp(4), low), low), w, h};
             add(L.picked, Btn::Blank);
-            float y = L.picked.y + dp(4);
-            for (const int i : {kFree, kRect, kWand, kCopy, kPaste, kAll, kNone, kLean}) {
-                if (!there(i)) continue;
-                add(Box{L.picked.x + dp(4), y, w - dp(8), dp(30)}, Btn::Picked, -1, i);
-                y += dp(33);
+            for (size_t k = 0; k < keys.size(); ++k)
+                add(Box{L.picked.x + dp(4) + static_cast<float>(static_cast<int>(k) % cols) * dp(33), L.picked.y + dp(4) + static_cast<float>(static_cast<int>(k) / cols) * dp(33), dp(30), dp(30)}, Btn::Picked, -1, keys[k]);
+            if (lasso && S.lassoWand && (area || !had)) {
+                const float lw = dp(34), lh = std::max(h, dp(120));
+                const float at = std::max(insetTop_ + dp(4), h_ - insetBottom_ - dp(4) - lh);
+                L.loose = Box{toolsRight ? L.picked.x - dp(4) - lw : L.picked.x + L.picked.w + dp(4), std::min(L.picked.y + (h - lh) * 0.5f, at), lw, lh};
+                add(L.loose, Btn::Loose);
             }
         }
 
@@ -1255,6 +1277,7 @@ private:
                 showEnd(S);
                 break;
             case Btn::Slider: case Btn::Tune: slide(S, arrange(S), down_, x); break;
+            case Btn::Loose: loosen(S, arrange(S), y, tMs); break;
             case Btn::Wheel: pick(S, arrange(S), x, y); break;
             case Btn::Category: case Btn::BrushItem: case Btn::MyBrush: case Btn::KeepBrush: case Btn::ForgetBrush: case Btn::Blank: case Btn::Photo: case Btn::Song:
                 if (popup_ == Popup::Sounds) { const Box M = popupBox(S, arrange(S)); songAt_ = songScroll(M, songScroll(M, songAt_) + ly_ - y); }
@@ -1441,6 +1464,16 @@ private:
         }
     }
 
+    /** A semelhança da varinha, na régua ao lado dos botões: em cima aceita mais. */
+    void loosen(app::Session& S, const Layout& L, float y, int64_t t) {
+        if (L.loose.h <= 0.f) return;
+        const Box r = looseRail(L.loose);
+        S.setWandLoose(1.f - (y - r.y) / r.h);
+        say(looseness(S), t);
+    }
+    Box looseRail(const Box& b) const { return Box{b.x + b.w * 0.5f, b.y + dp(16), 0.f, b.h - dp(32)}; }
+    static std::string looseness(const app::Session& S) { return lang::with(tr("Semelhança %"), {std::to_string(std::lround(S.wandLoose * 100.f)) + "%"}); }
+
     void slide(app::Session& S, const Layout& L, const Hit& h, float x) {
         if (h.b == Btn::Tune) {
             for (const Zone& z : L.zones) {
@@ -1513,6 +1546,9 @@ private:
                 else if (h.frame == kCopy) { if (S.copyPicked()) say(tr("Copiado: muda de frame ou de camada e toca em Colar"), t); }
                 else if (h.frame == kPaste) S.paste();
                 else if (h.frame == kAll) { if (!S.pickAll()) say(tr("Não há nada para escolher neste frame"), t); }
+                else if (h.frame == kFill) S.fillArea();
+                else if (h.frame == kErase) S.eraseHere();
+                else if (h.frame == kInvert) S.invertArea();
                 else { S.lassoRect = h.frame == kRect; S.lassoWand = h.frame == kWand; }
                 break;
             case Btn::Fit: fit(S); break;
@@ -2987,9 +3023,10 @@ private:
     }
     /** O nome do que se está a segurar; nulo se segurar serve para outra coisa ou se já está escrito. */
     const char* nameOf(const Hit& h) const {
-        static constexpr const char* kPickedNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selecionar tudo", "Largar a seleção", "Perspetiva", "Varinha mágica"};
+        static constexpr const char* kPickedNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selecionar tudo", "Largar a seleção", "Perspetiva", "Varinha mágica", "Encher com a cor", "Apagar o que está escolhido", "Inverter a seleção"};
         switch (h.b) {
             case Btn::Picked: return tr(kPickedNames[h.frame]);
+            case Btn::Loose: return tr("Semelhança");
             case Btn::SoundAct: { static constexpr const char* kActs[3] = {"Partir aqui", "Duplicar", "Apagar"}; return tr(kActs[h.frame]); }
             case Btn::Menu: return tr("Menu");
             case Btn::More: return tr("Camadas");
@@ -3009,7 +3046,7 @@ private:
         }
     }
 
-    static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kLean = 6, kWand = 7, kPickedCount = 8;
+    static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kLean = 6, kWand = 7, kFill = 8, kErase = 9, kInvert = 10, kPickedCount = 11;
     void drawPicked(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.picked.w <= 0.f) return;
         card(g, L.picked, dp(theme::kPanel));
@@ -3019,9 +3056,16 @@ private:
             const bool on = z.hit.frame == (S.lassoWand ? kWand : S.lassoRect ? kRect : kFree) || (z.hit.frame == kLean && S.lassoLean);
             g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
             if (down_ == z.hit && !dragging_) g.rrect(b, dp(theme::kKey), theme::kPress);
-            static constexpr Sign kSigns[kPickedCount] = {Sign::Lasso, Sign::Rect, Sign::Copy, Sign::Paste, Sign::All, Sign::None_, Sign::Lean, Sign::Wand};
+            static constexpr Sign kSigns[kPickedCount] = {Sign::Lasso, Sign::Rect, Sign::Copy, Sign::Paste, Sign::All, Sign::None_, Sign::Lean, Sign::Wand, Sign::Bucket, Sign::Trash, Sign::Invert};
             sign(g, kSigns[z.hit.frame], b, dp(16), on ? theme::kDark : theme::kInk);
         }
+        if (L.loose.h <= 0.f) return;
+        card(g, L.loose, dp(theme::kPanel));
+        const Box r = looseRail(L.loose);
+        const float y = r.y + r.h * (1.f - S.wandLoose);
+        g.capsule(r.x, r.y, r.x, r.y + r.h, dp(4), theme::kTint);
+        g.capsule(r.x, y, r.x, r.y + r.h, dp(4), theme::kAccent);
+        g.circle(r.x, y, dp(8), theme::kInk);
     }
 
     /** As ações dos frames: cada uma é um botão solto, com o desenho e o nome por baixo. */
@@ -3185,6 +3229,7 @@ private:
     bool dragging_ = false, longDone_ = false;
     float dx0_ = 0, dy0_ = 0, lx_ = 0, ly_ = 0, acc_ = 0;
     std::string toast_;
+    dropper::Dropper dropper_;
     thumbs::Thumbs thumbs_;
     int category_ = library::INK;
     LibraryTab tab_ = LibraryTab::All;

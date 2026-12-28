@@ -393,6 +393,43 @@ int main(int argc, char** argv) {
         if (now.mean > was.mean + 2 || now.far > was.far + 0.05) std::printf("cortado %-16s média %.1f (antes %.1f), longe %.3f (%.3f)\n", brush, now.mean, was.mean, now.far, was.far);
         CHECK(now.mean < was.mean + 2.5 && now.far < was.far + 0.06);
     }
+    // ---- com uma área da varinha marcada: o risco ao vivo já sai cortado, é o que fica, e a GPU dá o mesmo que a CPU ----
+    for (const char* brush : {"", "oil", "lapis.6b", "airbrush", "natureza.grama"}) {
+        Image live[2], done[2];
+        for (const bool gpu : {true, false}) {
+            app::Session s;
+            open(s, gpu);
+            int64_t t = 1000;
+            auto look = [&]() { s.render(); return gpu ? out.shot(R, s) : s.screen(); };
+            s.snapShapes = false;
+            s.brush = ""; s.width = 60.f; s.color = 0xFF202020u;
+            swipe(s, 100, 120, 380, 120, t);
+            s.tool = app::Tool::Lasso; s.lassoWand = true;
+            s.pointer(app::Down, 1, 240, 120, 1.f, t += 400);
+            s.pointer(app::Up, 1, 240, 120, 1.f, t += 8);
+            CHECK(s.area());
+            s.tool = app::Tool::Pen;
+            const Image before = look();  // já com o tracejado, que é a GPU que pinta
+            s.brush = brush; s.width = 40.f; s.color = 0xFFC03010u;
+            swipe(s, 240, 30, 240, 120, t, false);
+            look();  // a meio: a imagem seguinte só refaz o que mudou
+            for (int k = 1; k <= 10; ++k) s.pointer(app::Move, 1, 240, 120 + 10.f * static_cast<float>(k), 0.7f, t += 8);
+            live[gpu] = look();
+            s.pointer(app::Up, 1, 240, 220, 0.7f, t += 8);
+            done[gpu] = look();
+            size_t outside = 0;
+            for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) if (y < 85 || y > 155) { const size_t i = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4; outside += std::abs(live[gpu][i + 1] - before[i + 1]) > 1 || std::abs(done[gpu][i + 1] - before[i + 1]) > 1; }
+            const Diff same = compare(live[gpu], done[gpu]);
+            CHECK(!outside && same.mean < 0.6 && compare(done[gpu], before).worst > 80);
+            s.unpick();
+            done[gpu] = look();
+            if (outside || same.mean >= 0.6) std::printf("área %s gpu %d: fora %zu, vivo-fica %d\n", brush, gpu, outside, same.worst);
+        }
+        const Diff e = compare(done[1], done[0]);
+        CHECK(e.mean < 6);
+        if (e.mean >= 6) std::printf("área %s: média %.1f\n", brush, e.mean);
+    }
+
     // ---- esticar e pôr em perspetiva: a GPU leva os pontos, a CPU os píxeis; tem de dar o mesmo desenho ----
     for (const char* brush : {"", "caneta-b", "oil", "airbrush", "lapis.6b", "natureza.grama", "ceu.nuvens", "bristle_eraser", "balde"}) {
         const bool fill = std::string(brush) == "balde";

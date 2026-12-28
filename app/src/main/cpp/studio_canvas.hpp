@@ -280,6 +280,7 @@ public:
     int tileRows() const { return ty_; }
 
     const Rect& dirty() const { return dirty_; }
+    void markDirty(const Rect& r) { dirty_.add(r); }  // o que se pintou pelos métodos ...Tiles
     void clearDirty() { dirty_ = Rect{}; }
 
     // Termina o traço: devolve os tiles antes do traço, para o desfazer.

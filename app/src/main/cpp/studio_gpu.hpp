@@ -978,10 +978,15 @@ private:
                 dabs_.beginPage(gl::Dabs::kLive, false);
                 dabs_.cover(liveCel_.dabBuf, run, at, X, it.el.spec.width);
             }
-            // o pedaço do ecrã: o desenho por baixo e o traço por cima
-            glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, live_, 0);
-            glViewport(0, 0, w_, h_);
+            // o pedaço do ecrã: o desenho por baixo e o traço por cima. Com uma área marcada precisa do stencil, e da beira suave que
+            // o traço largado também tem
+            const bool cut = !it.cuts.empty();
+            if (cut) beginTarget(live_, !anew, anew ? base.tex : 0);
+            else {
+                glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, live_, 0);
+                glViewport(0, 0, w_, h_);
+            }
             glDisable(GL_STENCIL_TEST);
             glDisable(GL_BLEND);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -990,8 +995,15 @@ private:
             const float none[4] = {0, 0, 0, 0};
             if (base.tex) quad(base.tex, 0, 0, 0, 0.f, 1.f, none);
             else { glClearColor(0.f, 0.f, 0.f, 0.f); glClear(GL_COLOR_BUFFER_BIT); }
+            if (cut) {
+                cutter_.hide(it.cuts, X, w_, h_);
+                cutter_.guard();
+                glEnable(GL_SCISSOR_TEST);
+            }
             dabs_.ink(at, it.el.spec, X, dpaint::inkOp(it.el.spec));
             glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_STENCIL_TEST);
+            if (cut) endTarget(live_);
         }
         ++stats.textured;
         // a caixa da ponta: é o que a próxima imagem tem de limpar
@@ -1009,7 +1021,8 @@ private:
         const Xform& X = at_.view;
         const stroke::Spec& spec = it.el.spec;
         std::vector<shapes::Cast> all = stroke::shapeCasts(spec, it.el.pts);
-        const bool anew = !(sameBase && tip_.stroke == S.liveStroke() && tip_.view == X && tip_.seed == spec.seed && !tip_.casts.empty());
+        // cortado por uma área, o stencil já está ocupado com o recorte: pinta-se inteiro
+        const bool anew = !(it.cuts.empty() && sameBase && tip_.stroke == S.liveStroke() && tip_.view == X && tip_.seed == spec.seed && !tip_.casts.empty());
         auto boxOf = [&](const shapes::Cast& c) {
             gl::DabStroke d;
             const float r = c.reach();

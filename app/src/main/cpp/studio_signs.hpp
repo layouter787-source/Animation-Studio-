@@ -11,7 +11,7 @@ namespace studio::ui {
 enum class Sign : int {
     Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
     Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check,
-    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many, Guides, Wand
+    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many, Guides, Wand, Bucket, Invert
 };
 
 namespace path {  // ícones Material (Apache 2.0)
@@ -110,6 +110,19 @@ inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
                 for (int i = 0; i < 4; ++i) { const float a = static_cast<float>(i) * 0.7853982f, l = i % 2 ? r * 0.55f : r; g.line(x + s * (cx - l * std::cos(a)), y + s * (cy - l * std::sin(a)), x + s * (cx + l * std::cos(a)), y + s * (cy + l * std::sin(a)), s * 0.07f, c); }
             };
             spark(0.72f, 0.28f, 0.2f); spark(0.32f, 0.2f, 0.11f); spark(0.84f, 0.7f, 0.11f);
+            break;
+        }
+        case Sign::Bucket: {  // o balde a entornar e a gota
+            const float p[4][2] = {{0.42f, 0.1f}, {0.78f, 0.46f}, {0.42f, 0.82f}, {0.06f, 0.46f}};
+            for (int i = 0; i < 4; ++i) g.line(x + s * p[i][0], y + s * p[i][1], x + s * p[(i + 1) % 4][0], y + s * p[(i + 1) % 4][1], t, c);
+            for (float v = 0.5f; v < 0.8f; v += 0.05f) g.line(x + s * (0.42f - (0.82f - v)), y + s * v, x + s * (0.42f + (0.82f - v)), y + s * v, s * 0.07f, c);
+            g.circle(x + s * 0.88f, y + s * 0.78f, s * 0.1f, c);
+            g.line(x + s * 0.88f, y + s * 0.6f, x + s * 0.88f, y + s * 0.76f, s * 0.07f, c);
+            break;
+        }
+        case Sign::Invert: {  // o que era fundo passa a escolhido
+            g.border(Box{x + s * 0.08f, y + s * 0.08f, s * 0.84f, s * 0.84f}, s * 0.1f, t, c);
+            for (float v = 0.f; v < 0.84f; v += 0.04f) g.line(x + s * (0.92f - v), y + s * (0.08f + v), x + s * 0.9f, y + s * (0.08f + v), s * 0.055f, c);
             break;
         }
         case Sign::Rect: dashed(g, frame(0.06f, 0.16f, 0.94f, 0.84f), s * 0.15f, s * 0.11f, t, c); break;

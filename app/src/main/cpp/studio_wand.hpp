@@ -1,4 +1,7 @@
-// Varinha mágica do laço: um toque numa cor escolhe a mancha dessa cor; arrastar para o lado aceita mais ou menos cores parecidas.
+// Varinha mágica do laço: um toque escolhe uma área, a mancha dessa cor ou o espaço vazio fechado por linhas ([Area]). A área fica
+// marcada: pinta-se, enche-se, apaga-se ou inverte-se só ali, e o que está desenhado dentro dela mexe-se com o laço ([select]).
+//
+// No vazio, quem diz até onde vai é o balde (dfill): as mesmas paredes, as mesmas frestas fechadas, por mais fina que seja a linha.
 //
 // O que a faz mais certa do que uma varinha de imagem: sabe-se de que traço é cada píxel.
 //  - A mancha segue pelo mesmo traço mesmo que a tinta dele seja falhada (lápis) ou tenha várias cores (fogo); para passar a outro traço tem de se ver igual.
@@ -11,6 +14,7 @@
 #pragma once
 #include <array>
 
+#include "studio_dfill.hpp"
 #include "studio_dlasso.hpp"
 
 namespace studio::wand {
@@ -47,7 +51,7 @@ template <class F> inline void eachInk(const canvas::Layer& L, F&& f) {
 inline Sheet read(pstore::Project& P, int64_t drawing, int W, int H) {
     Sheet s;
     const auto d = P.doc.drawings.find(drawing);
-    if (d == P.doc.drawings.end() || W < 1 || H < 1) return s;
+    if (W < 1 || H < 1) return s;
     s.scale = std::min(2.f, std::sqrt(1.6e6f / (static_cast<float>(W) * static_cast<float>(H))));
     s.w = std::max(1, static_cast<int>(std::ceil(static_cast<float>(W) * s.scale)));
     s.h = std::max(1, static_cast<int>(std::ceil(static_cast<float>(H) * s.scale)));
@@ -55,12 +59,14 @@ inline Sheet read(pstore::Project& P, int64_t drawing, int W, int H) {
     Xform X;
     X.scale = s.scale;
     s.rgba.assign(n * 4, 0);
+    for (int k = 0; k < 2; ++k) { s.own[k].assign(n, 0); s.share[k].assign(n, 0); }
+    s.painted.assign(1, 0);
+    if (d == P.doc.drawings.end()) return s;  // ainda não há desenho: é tudo vazio
     {
         canvas::Layer L(s.w, s.h);
         dpaint::paintDrawing(P, drawing, L, true, &X);
         detail::eachInk(L, [&](int x, int y, const uint8_t* p) { std::copy_n(p, 4, &s.rgba[s.at(x, y) * 4]); });
     }
-    for (int k = 0; k < 2; ++k) { s.own[k].assign(n, 0); s.share[k].assign(n, 0); }
     dlasso::Box page;
     page.add(0.f, 0.f); page.add(static_cast<float>(W), static_cast<float>(H));
     const auto& v = d->second.strokes;
@@ -99,6 +105,8 @@ inline Sheet read(pstore::Project& P, int64_t drawing, int W, int H) {
 struct Field {
     std::vector<uint16_t> level;
     int x = 0, y = 0;     // o píxel da mancha onde começou
+    bool blank = false;   // começou no vazio
+    std::vector<uint8_t> under;  // no vazio: até onde o balde enche, já por baixo das linhas
     bool empty() const { return level.empty(); }
 };
 
@@ -166,6 +174,57 @@ inline Field grow(const Sheet& s, float x, float y, float radius) {
                 }
         }
         std::vector<uint32_t>().swap(now);
+    }
+    return f;
+}
+
+/** No vazio, com menos semelhança do que isto nunca se passa por uma fresta nem por uma linha apagada. */
+constexpr int kClosed = 100;
+
+/** O espaço vazio à volta de (x, y) da folha de [W] x [H], fechado como o balde o fecha. Com muita semelhança também passa a tinta fraca. */
+inline Field growBlank(pstore::Project& P, int64_t drawing, const Sheet& s, int W, int H, float x, float y) {
+    Field f;
+    const int px = static_cast<int>(std::floor(x)), py = static_cast<int>(std::floor(y));
+    if (s.empty() || px < 0 || py < 0 || px >= W || py >= H) return f;
+    const std::vector<uint8_t> room = dfill::region(dfill::flatten(P, drawing, W, H), W, H, px, py, FillParams{});
+    if (room.empty()) return f;
+    const size_t n = static_cast<size_t>(s.w) * static_cast<size_t>(s.h);
+    f.blank = true;
+    f.x = std::min(s.w - 1, static_cast<int>(x * s.scale)); f.y = std::min(s.h - 1, static_cast<int>(y * s.scale));
+    f.under.assign(n, 0);
+    for (int j = 0; j < s.h; ++j)
+        for (int i = 0; i < s.w; ++i) {
+            const int u = std::min(W - 1, static_cast<int>((static_cast<float>(i) + 0.5f) / s.scale)), v = std::min(H - 1, static_cast<int>((static_cast<float>(j) + 0.5f) / s.scale));
+            f.under[s.at(i, j)] = room[static_cast<size_t>(v) * static_cast<size_t>(W) + static_cast<size_t>(u)] != 0;
+        }
+    f.level.assign(n, 256);
+    std::vector<std::vector<uint32_t>> wait(256);
+    const size_t from = s.at(f.x, f.y);
+    f.level[from] = 0;
+    wait[0].push_back(static_cast<uint32_t>(from));
+    for (size_t at = 0; at < 256; ++at) {
+        auto& now = wait[at];
+        for (size_t k = 0; k < now.size(); ++k) {
+            const size_t q = now[k];
+            if (f.level[q] != at) continue;
+            const int qx = static_cast<int>(q % static_cast<size_t>(s.w)), qy = static_cast<int>(q / static_cast<size_t>(s.w));
+            const auto visit = [&](int i, int j) {
+                if (i < 0 || j < 0 || i >= s.w || j >= s.h) return;
+                const size_t p = s.at(i, j);
+                const auto to = std::max<uint16_t>(static_cast<uint16_t>(at), s.rgba[p * 4 + 3]);
+                if (to >= f.level[p]) return;
+                f.level[p] = to;
+                wait[to].push_back(static_cast<uint32_t>(p));
+            };
+            visit(qx - 1, qy); visit(qx + 1, qy); visit(qx, qy - 1); visit(qx, qy + 1);
+        }
+        std::vector<uint32_t>().swap(now);
+    }
+    // a beira da área entra um pouco na borda macia da linha: pintar encostado a ela não deixa um fio de papel
+    constexpr int kEdge = 190;
+    for (size_t q = 0; q < n; ++q) {
+        if (f.under[q] && s.rgba[q * 4 + 3] < kEdge) f.level[q] = 0;
+        else if (f.level[q] < 256) f.level[q] = std::max<uint16_t>(f.level[q], kClosed);
     }
     return f;
 }
@@ -261,7 +320,113 @@ inline std::vector<float> soften(const std::vector<uint8_t>& in, int w, int h) {
     for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) b[q(x, y)] = (a[q(x, std::max(0, y - 1))] + 2.f * a[q(x, y)] + a[q(x, std::min(h - 1, y + 1))]) * 0.25f;
     return b;
 }
+/** O contorno de uma grelha da folha (0 a 1, metade é a beira), em píxeis da folha. As manchinhas que ninguém vê ficam de fora. */
+inline pdoc::Region regionOf(const Sheet& s, const std::vector<float>& f) {
+    pdoc::Region r;
+    r.loops = outline(f, s.w, s.h, 0.15f, 8.f * static_cast<float>(std::max(s.w, s.h)));
+    constexpr size_t kMost = 48;
+    size_t keep = 0;
+    for (; keep < r.loops.size() && keep < kMost; ++keep) {
+        const std::vector<float>& xy = r.loops[keep].xy;
+        float area = 0.f;
+        for (size_t n = xy.size() / 2, i = 0, j = n - 1; i < n; j = i++) area += xy[2 * j] * xy[2 * i + 1] - xy[2 * i] * xy[2 * j + 1];
+        if (keep && std::abs(area) * 0.5f < 4.f * s.scale * s.scale) break;  // estão do maior para o menor
+    }
+    r.loops.resize(keep);
+    for (pdoc::Loop& l : r.loops) for (float& c : l.xy) c /= s.scale;
+    return r;
+}
 }  // namespace detail
+
+/** Uma área marcada da folha. */
+struct Area {
+    std::shared_ptr<const pdoc::Region> seen;   // o que se vê escolhido: aí se pinta e se apaga
+    std::shared_ptr<const pdoc::Region> under;  // o mesmo, a entrar por baixo das linhas à volta: até aí se enche
+    std::vector<pdoc::Loop> edge;               // o contorno a mostrar, sem sair da folha
+    bool empty() const { return !seen; }
+    bool has(float x, float y) const { return seen && cut::inside(*seen, x, y); }
+};
+namespace detail {
+inline Area areaOf(pdoc::Region seen, pdoc::Region under, float W, float H) {
+    Area a;
+    if (!seen.all && seen.loops.empty()) return a;
+    if (seen.all) a.edge.push_back({false, {0.f, 0.f, W, 0.f, W, H, 0.f, H}});
+    for (const pdoc::Loop& l : seen.loops) {
+        a.edge.push_back(l);
+        for (size_t i = 0; i + 1 < l.xy.size(); i += 2) {
+            a.edge.back().xy[i] = std::clamp(l.xy[i], 0.f, W);
+            a.edge.back().xy[i + 1] = std::clamp(l.xy[i + 1], 0.f, H);
+        }
+    }
+    a.seen = std::make_shared<const pdoc::Region>(std::move(seen));
+    a.under = std::make_shared<const pdoc::Region>(std::move(under));
+    return a;
+}
+}  // namespace detail
+
+/** A mancha [f] com a semelhança [loose], sozinha, junta à área [had] ou tirada dela. */
+inline Area area(const Sheet& s, const Field& f, float loose, const Area& had = {}, dlasso::Join join = dlasso::Join::New) {
+    if (f.empty()) return join == dlasso::Join::New ? Area{} : had;
+    const int top = limit(loose);
+    const size_t n = f.level.size();
+    std::vector<uint8_t> in(n), under;
+    for (size_t q = 0; q < n; ++q) in[q] = f.level[q] <= top;
+    under = in;
+    if (f.blank && top < kClosed) { for (size_t q = 0; q < n; ++q) under[q] = under[q] || f.under[q]; }
+    else {  // para debaixo das linhas à volta, até ao meio delas
+        std::vector<uint32_t> edge, next;
+        for (size_t q = 0; q < n; ++q) if (in[q]) edge.push_back(static_cast<uint32_t>(q));
+        for (int step = static_cast<int>(std::ceil(2.f * s.scale)); step > 0 && !edge.empty(); --step, edge.swap(next), next.clear())
+            for (const uint32_t q : edge) {
+                const int x = static_cast<int>(q % static_cast<uint32_t>(s.w)), y = static_cast<int>(q / static_cast<uint32_t>(s.w));
+                for (int j = std::max(0, y - 1); j <= std::min(s.h - 1, y + 1); ++j)
+                    for (int i = std::max(0, x - 1); i <= std::min(s.w - 1, x + 1); ++i) {
+                        const size_t p = s.at(i, j);
+                        if (under[p] || !s.painted[s.own[0][p]] || (!in[q] && s.share[0][p] < s.share[0][q])) continue;
+                        under[p] = 1;
+                        next.push_back(static_cast<uint32_t>(p));
+                    }
+            }
+    }
+    const auto joined = [&](const std::vector<uint8_t>& mine, const pdoc::Region* was) {
+        std::vector<float> g = detail::soften(mine, s.w, s.h);
+        if (was) {
+            Xform X;
+            X.scale = s.scale;
+            const std::vector<uint8_t> old = cut::shown(cut::trim(*was, true, X, s.w, s.h), 0, 0, s.w, s.h);
+            for (size_t q = 0; q < n; ++q) { const float o = static_cast<float>(old[q]) / 255.f; g[q] = join == dlasso::Join::Take ? std::min(o, 1.f - g[q]) : std::max(o, g[q]); }
+        }
+        return detail::regionOf(s, g);
+    };
+    const bool fresh = join == dlasso::Join::New || had.empty();
+    if (fresh && join == dlasso::Join::Take) return {};
+    // ao tirar, sai também o que ia por baixo das linhas
+    return detail::areaOf(joined(in, fresh ? nullptr : had.seen.get()), joined(under, fresh ? nullptr : had.under.get()), static_cast<float>(s.w) / s.scale, static_cast<float>(s.h) / s.scale);
+}
+
+inline pdoc::Region inverse(pdoc::Region r) {
+    r.all = !r.all;
+    for (pdoc::Loop& l : r.loops) l.off = !l.off;
+    return r;
+}
+/** Tudo o que está fora da área, numa folha de [W] x [H]. */
+inline Area inverse(const Area& a, int W, int H) {
+    return a.empty() ? Area{} : detail::areaOf(inverse(*a.seen), inverse(*a.seen), static_cast<float>(W), static_cast<float>(H));
+}
+/** A área levada por [by]. */
+inline Area moved(const Area& a, const Xform& by) {
+    if (a.empty() || by.identity()) return a;
+    const auto go = [&](std::vector<float>& xy) { for (size_t i = 0; i + 1 < xy.size(); i += 2) by.apply(xy[i], xy[i + 1], &xy[i], &xy[i + 1]); };
+    pdoc::Region seen = *a.seen, under = *a.under;
+    Area out;
+    out.edge = a.edge;
+    for (pdoc::Loop& l : seen.loops) go(l.xy);
+    for (pdoc::Loop& l : under.loops) go(l.xy);
+    for (pdoc::Loop& l : out.edge) go(l.xy);
+    out.seen = std::make_shared<const pdoc::Region>(std::move(seen));
+    out.under = std::make_shared<const pdoc::Region>(std::move(under));
+    return out;
+}
 
 /** O contorno da mancha na folha, para a mostrar enquanto se escolhe a semelhança. */
 inline std::vector<pdoc::Loop> outline(const Sheet& s, const Field& f, float loose) {
@@ -426,6 +591,82 @@ inline dlasso::Picked select(pstore::Project& P, int64_t drawing, const Sheet& s
     if (!out.split()) out.part.clear();
     if (box) *box = seen;
     return out;
+}
+
+/**
+ * O que está desenhado dentro da área, em qualquer desenho (não só naquele onde se tocou). Uma linha que só encosta à área não conta;
+ * o que não sai dela, contando com o que fica por baixo das linhas, vai inteiro.
+ */
+inline dlasso::Picked inside(pstore::Project& P, int64_t drawing, const Area& a, dlasso::Box* box) {
+    dlasso::Picked out;
+    const auto d = P.doc.drawings.find(drawing);
+    if (d == P.doc.drawings.end() || a.empty()) return out;
+    struct Try { size_t i; bool keep; dlasso::Picked::Part part; dlasso::Box box; };
+    std::vector<Try> all;
+    for (size_t i = 0; i < d->second.strokes.size(); ++i) if (dlasso::pickable(d->second.strokes[i])) all.push_back({i, false, nullptr, {}});
+    pool::parallelFor(all.size(), [&](size_t k) {
+        Try& t = all[k];
+        const dlasso::Look in = dlasso::look(P, drawing, t.i, a.seen.get());
+        if (!in.any()) return;
+        // há tinta a sério lá dentro, ou é só a beira macia de uma linha, ou a ponta fina onde ela acaba?
+        const pdoc::Stroke& s = d->second.strokes[t.i];
+        const bool ink = s.fillBlob < 0 && s.imageBlob < 0;
+        if (ink) {
+            bool deep = false;
+            float length = 0.f;
+            for (const std::vector<pdoc::Pt>& piece : cut::pieces(s)) {
+                for (size_t i = 1; i < piece.size(); ++i) length += std::hypot(piece[i].x - piece[i - 1].x, piece[i].y - piece[i - 1].y);
+                float run = 0.f;
+                const pdoc::Pt* last = nullptr;  // o ponto anterior, se também estava dentro
+                for (const pdoc::Pt& p : piece) {
+                    float x, y;
+                    s.place.apply(p.x, p.y, &x, &y);
+                    if (!a.has(x, y)) { last = nullptr; run = 0.f; continue; }
+                    if (last) run += std::hypot(p.x - last->x, p.y - last->y);
+                    deep = deep || run > 1.5f * s.width;
+                    last = &p;
+                }
+            }
+            // na ponta fina o meio da linha também está dentro, mas quase não há tinta
+            deep = deep && in.in / (in.in + in.out) * length > s.width;
+            if (!deep && in.in < 0.25f * in.out) return;
+        }
+        t.keep = true; t.box = in.box;
+        if (!dlasso::look(P, drawing, t.i, a.under.get()).whole()) t.part = a.seen;
+    });
+    dlasso::Box seen;
+    for (Try& t : all) {
+        if (!t.keep) continue;
+        out.seen.push_back(t.i);
+        out.part.push_back(t.part);
+        if (!t.box.empty()) { seen.add(t.box.x0, t.box.y0); seen.add(t.box.x1, t.box.y1); }
+    }
+    if (!out.split()) out.part.clear();
+    if (box) *box = seen;
+    return out;
+}
+/** O contrário exato de [p]: os outros traços, e dos que estão partidos a outra parte. */
+inline dlasso::Picked others(const pstore::Project& P, int64_t drawing, const dlasso::Picked& p) {
+    dlasso::Picked out;
+    const auto d = P.doc.drawings.find(drawing);
+    if (d == P.doc.drawings.end()) return out;
+    for (size_t i = 0; i < d->second.strokes.size(); ++i) {
+        if (!dlasso::pickable(d->second.strokes[i])) continue;
+        const auto at = std::lower_bound(p.seen.begin(), p.seen.end(), i);
+        const bool in = at != p.seen.end() && *at == i;
+        const pdoc::Region* r = in ? p.partOf(static_cast<size_t>(at - p.seen.begin())) : nullptr;
+        if (in && !r) continue;
+        out.seen.push_back(i);
+        out.part.push_back(r ? std::make_shared<const pdoc::Region>(inverse(*r)) : nullptr);
+    }
+    if (!out.split()) out.part.clear();
+    return out;
+}
+
+/** Enche a área com [argb], por baixo da tinta que lá está. */
+inline bool fill(dedit::Editor& ed, pstore::Project& P, int64_t drawing, const std::shared_ptr<const pdoc::Cut>& where, int W, int H, uint32_t argb, bool lock = false) {
+    const std::vector<int32_t> page = {0, 0, W, H, 0x3F800000, 0, W * H};  // a folha toda; o recorte faz o resto, nítido em qualquer zoom
+    return P.doc.drawings.count(drawing) && where && dfill::addFill(ed, P, drawing, page, argb, lock, {where});
 }
 
 }  // namespace studio::wand

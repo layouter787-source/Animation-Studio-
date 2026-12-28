@@ -179,7 +179,7 @@ inline std::vector<int32_t> regionSmooth(const std::vector<uint32_t>& img, int W
     return out.empty() ? encode(m, W, H) : out;
 }
 
-inline bool addFill(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, const std::vector<int32_t>& data, uint32_t argb, bool inside = false) {
+inline bool addFill(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, const std::vector<int32_t>& data, uint32_t argb, bool inside = false, cut::Cuts cuts = {}) {
     if (data.empty()) return false;
     pstore::StrokeIn in;
     in.color = argb;
@@ -188,15 +188,16 @@ inline bool addFill(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, co
     pdoc::Stroke s;
     P.makeStroke(in, &s);
     if (inside) s.mode = 1;  // só onde já há tinta
+    s.cuts = std::move(cuts);
     return ed.addStroke(drawingId, std::move(s));
 }
 
 /** Um toque: preenche a região de (sx, sy) com [argb]. false se não há região (parede, fora da folha). */
-inline bool bucket(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, int sx, int sy, uint32_t argb, const FillParams& params = FillParams{}, bool inside = false) {
+inline bool bucket(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, int sx, int sy, uint32_t argb, const FillParams& params = FillParams{}, bool inside = false, cut::Cuts cuts = {}) {
     if (P.doc.drawings.find(drawingId) == P.doc.drawings.end()) return false;
     const std::vector<uint32_t> img = flatten(P, drawingId, W, H);
     const std::vector<fillaa::Seg> segs = wallSegments(P, drawingId);
-    return addFill(ed, P, drawingId, regionSmooth(img, W, H, sx, sy, params, &segs), argb, inside);
+    return addFill(ed, P, drawingId, regionSmooth(img, W, H, sx, sy, params, &segs), argb, inside, std::move(cuts));
 }
 
 /**

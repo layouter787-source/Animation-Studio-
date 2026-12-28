@@ -1,3 +1,5 @@
+#include <chrono>
+#include <thread>
 // Os tutoriais: um aprendiz faz todas as lições a seguir só o que o ecrã lhe mostra (o botão marcado e o dedo animado). Se um botão mudar
 // de sítio ou um passo deixar de se poder cumprir, falha aqui. Com <letras.ttf> <pasta> guarda imagens.
 #include <cstdio>
@@ -102,6 +104,7 @@ int main(int argc, char** argv) {
                     if (id == "studio" && s == 2) { run(80); tapBox(U.spotBox(S, step.spot)); }  // primeiro "animações", depois uma delas
                     break;
                 case Show::Twice: tap(bx, by); tap(bx, by); break;
+                case Show::Still: { float x, y; at(step.way[0], step.way[1], &x, &y); const int had = S.drops(); feed(app::Down, 1, x, y); run(2400); feed(app::Up, 1, x, y); for (int k = 0; k < 100 && S.drops() == had; ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); run(20); } run(200); break; }
                 case Show::Pull: drag(bx, by, bx + 220.f, by); break;
                 case Show::Fill: { float x, y; at(step.way[0], step.way[1], &x, &y); drag(bx, by, x, y); break; }
                 case Show::Two: case Show::Three: {

@@ -357,7 +357,7 @@ int main() {
         s.unpick();
         s.tool = app::Tool::Pen;
         CHECK(s.pickAll() && s.pickedCount() == 1 && s.tool == app::Tool::Lasso);
-        // a varinha: toca-se na cor; outro toque larga; no vazio não há nada; arrastar muda a semelhança
+        // a varinha: toca-se na cor e fica a área; outro toque tira-a; o vazio também se marca; fora da folha larga; arrastar muda a semelhança
         s.unpick();
         s.lassoWand = true;
         const float dpWas = s.dp;
@@ -371,14 +371,51 @@ int main() {
         };
         CHECK(shown() == before && ink(before, 100, 100));
         touch(100, 100, 0);
-        CHECK(s.pickedCount() == 1 && shown() == before);
+        CHECK(s.pickedCount() == 1 && s.area() && shown() == before);
         touch(100, 100, 0);
-        CHECK(!s.picked());
+        CHECK(!s.picked() && !s.area());
         const float loose = s.wandLoose;
         CHECK(touch(100, 100, 60) > 10 && s.pickedCount() == 1 && s.wandLoose > loose);
+        s.unpick();
         touch(20, 190, 0);
-        CHECK(!s.picked() && !s.takeMissed());
+        CHECK(!s.picked() && s.area() && s.area()->has(20, 190) && !s.area()->has(100, 100) && !s.takeMissed());
+        // inverter: passa a ser o que lá está desenhado
+        CHECK(s.invertArea() && s.area() && !s.area()->has(20, 190) && s.area()->has(100, 100) && s.pickedCount() == 1);
+        CHECK(s.eraseHere() && !ink(shown(), 100, 100));
+        CHECK(s.undo() && shown() == before);
+        // com a área marcada, encher e pintar é só lá dentro, e o risco ao vivo é o que fica
+        s.unpick();
         touch(20, 190, 0);
+        {
+            const uint32_t ink_ = s.color;
+            s.color = 0xFF20A040u;
+            const size_t had = s.document().drawings.at(s.drawingShown()).strokes.size();
+            CHECK(s.fillArea() && s.document().drawings.at(s.drawingShown()).strokes.size() == had + 1 && s.area());
+            CHECK(ink(shown(), 20, 190) && s.undo() && shown() == before && s.area());
+            s.invertArea();
+            s.tool = app::Tool::Pen;
+            s.pointer(app::Down, 1, 100, 60, 1.f, t += 400);
+            for (int k = 1; k <= 20; ++k) s.pointer(app::Move, 1, 100, 60 + 4.f * static_cast<float>(k), 1.f, t += 8);
+            s.setView(s.view()); s.render();
+            const auto live = s.screen();
+            s.pointer(app::Up, 1, 100, 140, 1.f, t += 8);
+            const auto done = shown();
+            CHECK(!ink(live, 100, 70) && !ink(done, 100, 70) && ink(done, 100, 100) && done != before);
+            size_t off = 0;
+            for (size_t i = 0; i < live.size(); ++i) off += std::abs(static_cast<int>(live[i]) - static_cast<int>(done[i])) > 8;
+            CHECK(off < 12);
+            // e larga-se sem deixar nada para trás
+            s.pointer(app::Down, 1, 100, 60, 1.f, t += 400);
+            for (int k = 1; k <= 20; ++k) s.pointer(app::Move, 1, 100, 60 + 4.f * static_cast<float>(k), 1.f, t += 8);
+            s.render();
+            s.pointer(app::Cancel, 1, 100, 140, 1.f, t += 8);
+            CHECK(shown() == done && s.undo() && shown() == before && s.area());
+            s.color = ink_;
+            s.tool = app::Tool::Lasso;
+        }
+        touch(-50, 190, 0);
+        CHECK(!s.picked() && !s.area() && !s.takeMissed());
+        touch(-50, 190, 0);
         CHECK(!s.picked() && s.takeMissed());
         s.lassoWand = false;
         s.dp = dpWas;

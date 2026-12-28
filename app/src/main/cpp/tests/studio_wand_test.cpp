@@ -67,6 +67,50 @@ int main() {
         const auto show = wand::outline(s, f, 0.12f);
         CHECK(show.size() == 1 && !show[0].off && show[0].xy.size() < 400);
     }
+    {   // uma área: o vazio fechado por linhas, e o que se faz só ali
+        Page p(400, 300);
+        for (const auto& l : {line(100, 60, 300, 60, kBlack, 6), line(300, 60, 300, 240, kBlack, 6), line(300, 240, 100, 240, kBlack, 6), line(100, 240, 100, 60, kBlack, 6)}) p.ed->addStroke(p.d, l);
+        const wand::Sheet s = wand::read(p.P, p.d, p.w, p.h);
+        const wand::Field room = wand::growBlank(p.P, p.d, s, p.w, p.h, 200, 150);
+        const wand::Area in = wand::area(s, room, 0.12f);
+        CHECK(in.has(200, 150) && in.has(106, 66) && !in.has(100, 150) && !in.has(50, 150) && !in.has(200, 30));
+        CHECK(wand::inside(p.P, p.d, in, nullptr).seen.empty());       // as linhas à volta não são de dentro
+        const Pixels before = p.shot();
+        const auto cut = [](const std::shared_ptr<const pdoc::Region>& r) { return std::make_shared<const pdoc::Cut>(pdoc::Cut{true, *r}); };
+        CHECK(wand::fill(*p.ed, p.P, p.d, cut(in.under), p.w, p.h, kRed));
+        const Pixels full = p.shot();
+        int gaps = 0, leaks = 0;
+        for (int y = 0; y < p.h; ++y) for (int x = 0; x < p.w; ++x) {
+            const bool room_ = x > 100 && x < 300 && y > 60 && y < 240;
+            if (room_ && at(full, p.w, x, y)[3] < 250) ++gaps;               // nem um fio de papel junto à linha
+            if ((x < 95 || x > 305 || y < 55 || y > 245) && at(full, p.w, x, y)[3]) ++leaks;
+        }
+        CHECK(!gaps && !leaks && at(full, p.w, 200, 150)[0] > 150 && at(full, p.w, 100, 150)[0] < 60);
+        CHECK(p.ed->undo() && p.shot() == before);
+        // pintar com a área marcada só pinta lá dentro
+        pdoc::Stroke k = line(20, 150, 380, 150, kBlue, 30);
+        k.cuts = {cut(in.seen)};
+        p.ed->addStroke(p.d, k);
+        const Pixels drawn = p.shot();
+        CHECK(at(drawn, p.w, 200, 150)[2] > 150 && !at(drawn, p.w, 50, 150)[3] && !at(drawn, p.w, 350, 150)[3]);
+        CHECK(p.ed->undo());
+        // juntar o de fora, tirar o de dentro, inverter
+        const wand::Field out = wand::growBlank(p.P, p.d, s, p.w, p.h, 20, 20);
+        const wand::Area both = wand::area(s, out, 0.12f, in, dlasso::Join::Add);
+        CHECK(both.has(200, 150) && both.has(20, 20) && !both.has(100, 150));
+        const wand::Area rest = wand::area(s, room, 0.12f, both, dlasso::Join::Take);
+        CHECK(!rest.has(200, 150) && rest.has(20, 20));
+        const wand::Area other = wand::inverse(in, p.w, p.h);
+        CHECK(!other.has(200, 150) && other.has(100, 150) && other.has(20, 20) && wand::inside(p.P, p.d, other, nullptr).seen.size() == 4);
+        const wand::Area same = wand::inverse(other, p.w, p.h);
+        CHECK(same.has(200, 150) && !same.has(20, 20));
+        Xform go; go.ox = 50;
+        CHECK(wand::moved(in, go).has(330, 150) && !wand::moved(in, go).has(120, 150));
+        // sem desenho nenhum: a folha toda
+        const wand::Sheet none = wand::read(p.P, -1, p.w, p.h);
+        const wand::Area all = wand::area(none, wand::growBlank(p.P, -1, none, p.w, p.h, 5, 5), 0.12f);
+        CHECK(all.has(1, 1) && all.has(399, 299));
+    }
     {   // a tinta falhada de um lápis ou de uma aguarela é uma só mancha
         for (const char* brush : {"pencil_hb", "oil", "airbrush", "lapis.6b", "aquarela.redondo", "luz.fogo", "ceu.nuvens"}) {
             Page p(400, 300);

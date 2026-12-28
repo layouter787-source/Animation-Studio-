@@ -97,6 +97,7 @@ inline bool inkItem(const pdoc::Stroke& s, bool taperEnds, Item* out, bool live 
     stroke::Spec S;
     if (!brushspec::make(info, pts, taperEnds, live, &S)) return false;
     out->place = s.place;
+    out->cuts = s.cuts;
     render::Element& e = out->el;
     e = render::Element{};
     e.kind = render::Element::INK;
@@ -282,18 +283,18 @@ inline Prepared prepareItem(const Item& it, int W, int H, const Xform* X) {
     return p;
 }
 
-/** Pinta as linhas [from, to) de um item preparado. [from] e [to] são limites de tiles: faixas diferentes não se tocam. */
-inline void paintRows(canvas::Layer& L, const Prepared& p, int from, int to) {
-    if (p.kind == Prepared::NONE || p.y1 <= from || p.y0 >= to) return;
+/** Pinta as linhas [from, to) de um item preparado e diz o que mudou. [from] e [to] são limites de tiles: faixas diferentes não se tocam. */
+inline canvas::Rect paintRows(canvas::Layer& L, const Prepared& p, int from, int to) {
+    if (p.kind == Prepared::NONE || p.y1 <= from || p.y0 >= to) return {};
     const Item& it = *p.it;
     if (p.kind == Prepared::SHAPE) {
         raster::Mask m = raster::cover(p.shape, from, to);
-        if (m.empty()) return;
+        if (m.empty()) return {};
         const stroke::Spec& S = it.el.spec;
         if (p.twice)
             for (auto& v : m.cov) v = static_cast<uint8_t>(255 - ((255 - v) * (255 - v) + 127) / 255);
         cut::apply(p.trims, m.x0, m.y0, m.w, m.h, m.cov.data());
-        L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, inkOp(S));
+        return L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), S.rgb, S.alpha, inkOp(S));
     } else if (p.kind == Prepared::MASK) {
         const int a = std::max(from, p.y0), b = std::min(to, p.y1);
         const uint8_t* cov = p.mask.cov.data() + static_cast<size_t>(a - p.mask.y0) * p.mask.w;
@@ -303,30 +304,31 @@ inline void paintRows(canvas::Layer& L, const Prepared& p, int from, int to) {
             cut::apply(p.trims, p.mask.x0, a, p.mask.w, b - a, left.data());
             cov = left.data();
         }
-        if (it.el.kind == render::Element::INK) L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.spec.rgb, it.el.spec.alpha, inkOp(it.el.spec), stroke::dyeOf(it.el.spec, p.mask, static_cast<size_t>(a - p.mask.y0) * p.mask.w));
-        else L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.rgb, it.el.alpha, render::fillOp(it.el));
+        if (it.el.kind == render::Element::INK) return L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.spec.rgb, it.el.spec.alpha, inkOp(it.el.spec), stroke::dyeOf(it.el.spec, p.mask, static_cast<size_t>(a - p.mask.y0) * p.mask.w));
+        else return L.blendCoverageTiles(p.mask.x0, a, p.mask.w, b - a, cov, it.el.rgb, it.el.alpha, render::fillOp(it.el));
     } else if (p.kind == Prepared::FILL_VIEW) {
         raster::Mask m = render::fillViewCover(it.el, p.fill, p.view, from, to);
-        if (m.empty()) return;
+        if (m.empty()) return {};
         cut::apply(p.trims, m.x0, m.y0, m.w, m.h, m.cov.data());
-        L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), it.el.rgb, it.el.alpha, render::fillOp(it.el));
+        return L.blendCoverageTiles(m.x0, m.y0, m.w, m.h, m.cov.data(), it.el.rgb, it.el.alpha, render::fillOp(it.el));
     } else if (p.kind == Prepared::PIXELS) {
         const int a = std::max(from, p.y0), b = std::min(to, p.y1);
         const auto line = [&](int y) { return p.rgba.begin() + static_cast<long>(y - p.y0) * p.mask.w * 4; };
         std::vector<uint8_t> px(line(a), line(b));
         cut::applyAlpha(p.trims, p.mask.x0, a, p.mask.w, b - a, px.data());
-        L.blendPixelsTiles(p.mask.x0, a, p.mask.w, b - a, px.data(), 1.f, canvas::Layer::OVER);
+        return L.blendPixelsTiles(p.mask.x0, a, p.mask.w, b - a, px.data(), 1.f, canvas::Layer::OVER);
     } else {
         const int a = std::max(from, p.y0), b = std::min(to, p.y1);
         std::vector<uint8_t> px = image::rows(p.img, a, b);
         cut::applyAlpha(p.trims, p.img.x0, a, p.img.x1 - p.img.x0, b - a, px.data());
-        L.blendPixelsTiles(p.img.x0, a, p.img.x1 - p.img.x0, b - a, px.data(), 1.f, canvas::Layer::OVER);
+        return L.blendPixelsTiles(p.img.x0, a, p.img.x1 - p.img.x0, b - a, px.data(), 1.f, canvas::Layer::OVER);
     }
+    return {};
 }
 
 /** Pinta um item; com [X], diretamente à resolução do ecrã. É o caminho de um só traço (o traço em curso, o balde). */
 inline void paintItem(canvas::Layer& L, const Item& it, const Xform* X = nullptr) {
-    if (!it.cuts.empty() || it.seen(X).bent) { paintRows(L, prepareItem(it, L.width(), L.height(), X), 0, L.height()); return; }
+    if (!it.cuts.empty() || it.seen(X).bent) { L.markDirty(paintRows(L, prepareItem(it, L.width(), L.height(), X), 0, L.height())); return; }
     const Xform V = it.seen(X);
     if (!it.isImage) { render::paint(L, it.el, X || !V.identity() ? &V : nullptr); return; }
     image::draw(L, it.img.rgba.data(), it.img.w, it.img.h, imageMatrix(it, V));

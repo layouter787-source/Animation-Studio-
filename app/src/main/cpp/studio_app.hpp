@@ -568,7 +568,7 @@ public:
         if (sx < 0 || sy < 0 || sx >= W_ || sy >= H_) return false;
         if (blocked()) { refused_ = true; return false; }
         const int64_t d = currentDrawing();
-        if (d < 0 || !dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color, {}, alphaLocked())) return false;
+        if (d < 0 || !dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color, {}, alphaLocked(), within(true))) return false;
         touched();
         return true;
     }
@@ -684,6 +684,8 @@ public:
         else if (r.action == gesture::Redo) redo();
         holdStill(tMs);
         holdPivot(tMs);
+        holdDrop(tMs);
+        grip();
         if (shoot_ == Shoot::Rolling) shootOn(tMs);
         else if (playing_) {
             const int n = length();
@@ -790,7 +792,7 @@ public:
     size_t pickedCount() const { return picked() ? pick_.what.seen.size() : 0; }
     const pick::Frame& pickedFrame() const { return pick_.frame; }
     bool canPaste() const { return P_ && !clip_.empty() && !blocked(); }
-    void unpick() { if (!P_ || strokeActive_) return; lassoLean = false; pick_ = {}; lassoJoin = dlasso::Join::New; remember(); screenInvalid_ = true; }
+    void unpick() { if (!P_ || strokeActive_) return; lassoLean = false; pick_ = {}; area_ = nullptr; lassoJoin = dlasso::Join::New; remember(); screenInvalid_ = true; }
     /** O laço corta pelo risco, ou leva os traços inteiros que têm pelo menos metade dentro. */
     bool lassoWhole = false;
     /** O próximo risco (ou toque) escolhe de novo, junta ou tira. */
@@ -909,8 +911,71 @@ public:
         pick_.drawing = d;
         pick_.what = std::move(what);
         pick_.frame = clipFrame_;
+        area_ = nullptr;
         return placedPick(by);
     }
+    // ---------- conta-gotas ----------
+    /**
+     * Segurar o dedo parado na folha, com qualquer ferramenta, abre a lupa: a cor que está debaixo do dedo passa a ser a do pincel, e
+     * ao arrastar vai mudando. [warm]: já falta pouco, prepare-se a imagem. [done]: largou-se agora. Quem lê a cor é a interface.
+     */
+    static constexpr int64_t kDropMs = 2000;
+    struct Dropper { bool warm = false, on = false, done = false; float x = 0.f, y = 0.f; uint32_t before = 0; int id = -1; };
+    const Dropper& dropper() const { return dropper_; }
+    void dropped() { dropper_.done = false; ++drops_; }
+    /** Quantas cores já se apanharam. */
+    int drops() const { return drops_; }
+
+    // ---------- a área da varinha ----------
+    /** A área marcada neste frame (nula se não há). Fica até se largar: noutra camada é a mesma. */
+    const wand::Area* area() const { return P_ && area_ && areaFrame_ == frame_ && !playing_ && moving_ == Moving::Off && shoot_ == Shoot::Off ? area_.get() : nullptr; }
+    /** Enche a área com a cor. */
+    bool fillArea() {
+        if (!idle() || !area()) return false;
+        if (blocked()) { refused_ = true; return false; }
+        const bool had = picked();
+        const Pick was = pick_;
+        const int64_t d = currentDrawing();
+        if (d < 0 || !wand::fill(*ed_, *P_, d, within(true)[0], W_, H_, color, alphaLocked())) return false;
+        touched();
+        if (had && was.drawing == d) {  // a tinta nova vai com o que já estava escolhido
+            dlasso::Picked what = was.what;
+            what.all.clear();
+            what.seen.push_back(P_->doc.drawings.at(d).strokes.size() - 1);
+            if (!what.part.empty()) what.part.push_back(nullptr);
+            const dlasso::Box box = dlasso::seenBox(*P_, d, what);
+            take(d, std::move(what), box, area_);
+        } else grip();
+        return true;
+    }
+    /** Apaga o que está escolhido; com uma área, só o que está dentro dela. */
+    bool eraseHere() {
+        if (alphaLocked()) { refused_ = lockedOut_ = true; return false; }
+        grip();
+        return erasePicked();
+    }
+    /** Passa a estar escolhido tudo o que não estava. */
+    bool invertArea() {
+        if (!idle() || !area()) return false;
+        const auto next = std::make_shared<const wand::Area>(wand::inverse(*area_, W_, H_));
+        const int64_t d = drawingHere();
+        dlasso::Box box;
+        dlasso::Picked what;
+        if (d >= 0 && !blocked()) {
+            if (picked()) { what = wand::others(*P_, d, pick_.what); box = dlasso::seenBox(*P_, d, what); }
+            else what = wand::inside(*P_, d, local(*next), &box);
+        }
+        take(d, std::move(what), box, next);
+        return true;
+    }
+    /** Muda a semelhança; o último toque da varinha refaz-se com ela. */
+    void setWandLoose(float v) {
+        v = std::clamp(std::round(v * 100.f) * 0.01f, 0.f, 1.f);
+        if (v == wandLoose) return;
+        wandLoose = v;
+        if (idle() && !last_.spot.empty() && area() && last_.gave == area_ && last_.drawing == drawingHere() && last_.version == drawingVersion(last_.drawing)) markArea();
+    }
+
     bool erasePicked() {
         if (!idle() || !picked() || !dlasso::erase(*ed_, *P_, pick_.drawing, pick_.what)) return false;
         pick_ = {};
@@ -925,6 +990,14 @@ public:
         if (field_.shown) field::show(out, field_, view_, dp, static_cast<float>(vw_), static_cast<float>(vh_));
         if (shoot_ != Shoot::Off) { showShot(out); return out; }
         if (moving_ != Moving::Off) { if (!playing_) showMotion(out); return out; }
+        if (const wand::Area* a = area()) {
+            const Xform to = dragging_ ? view_.after(onSheet(lifted_.move)) : view_;
+            for (const pdoc::Loop& l : a->edge) {
+                std::vector<float> xy(l.xy.size());
+                for (size_t i = 0; i + 1 < xy.size(); i += 2) to.apply(l.xy[i], l.xy[i + 1], &xy[i], &xy[i + 1]);
+                marks::line(out, xy, 0.5f * dp, 0.4f * dp, 5.f * dp, true, static_cast<float>(vw_), static_cast<float>(vh_));
+            }
+        }
         if (tool != Tool::Lasso) return out;
         const Xform lens = this->lens();
         if (strokeActive_ && grab_ == pick::None && lassoWand) {
@@ -950,7 +1023,7 @@ public:
     bool lassoLean = false;
     /** Em vez do risco livre, um retângulo de canto a canto. */
     bool lassoRect = false;
-    /** Em vez do risco, a varinha: um toque escolhe a mancha da cor (ou larga-a), arrastar para o lado muda a semelhança. */
+    /** Em vez do risco, a varinha: um toque marca a área dessa cor ou o vazio fechado por linhas (ou tira-a), arrastar para o lado muda a semelhança. */
     bool lassoWand = false;
     /** Que diferença de cor a varinha aceita, de 0 a 1. */
     float wandLoose = 0.12f;
@@ -1148,6 +1221,8 @@ private:
         uint32_t version = 0;
         dlasso::Picked what;
         pick::Frame frame;
+        std::shared_ptr<const wand::Area> area;  // a área da varinha nessa altura, e o frame dela
+        int areaFrame = 0;
     };
     /** Por onde se corta (na folha): o risco em curva, ou o retângulo direito no ecrã. O que se vê é isto. */
     std::vector<float> lassoLine() const {
@@ -1428,6 +1503,8 @@ private:
     bool placedPick(const Xform& by) {
         pick_.frame.pose = by.after(pick_.frame.pose);
         pick_.version = drawingVersion(pick_.drawing);
+        if (area_) area_ = std::make_shared<const wand::Area>(wand::moved(*area_, onSheet(by)));
+        gripped_ = {pick_.drawing, pick_.version};
         remember();
         touched();
         screenInvalid_ = true;
@@ -1435,7 +1512,8 @@ private:
     }
     /** Guarda o que está escolhido neste ponto do histórico: desfazer e refazer voltam a mostrá-lo. */
     void remember() {
-        if (pick_.drawing < 0) picks_.erase(ed_->state());
+        pick_.area = area_; pick_.areaFrame = areaFrame_;
+        if (pick_.drawing < 0 && !area_) picks_.erase(ed_->state());
         else picks_[ed_->state()] = pick_;
         while (picks_.size() > 200) picks_.erase(picks_.begin());
     }
@@ -1443,9 +1521,14 @@ private:
         const auto it = picks_.find(ed_->state());
         pick_ = it == picks_.end() ? Pick{} : it->second;
         pick_.version = drawingVersion(pick_.drawing);
+        if (it != picks_.end()) { area_ = pick_.area; areaFrame_ = pick_.areaFrame; }  // o que se pintou dentro dela não a larga
+        gripped_ = {};
     }
-    void take(int64_t drawing, dlasso::Picked what, const dlasso::Box& box) {
+    /** [area]: o que se marcou com a varinha; o laço e o resto escolhem sem área nenhuma. */
+    void take(int64_t drawing, dlasso::Picked what, const dlasso::Box& box, std::shared_ptr<const wand::Area> area = nullptr) {
         pick_ = {};
+        area_ = std::move(area); areaFrame_ = frame_;
+        gripped_ = {drawing, drawingVersion(drawing)};
         if (!what.seen.empty() && !box.empty()) {
             pick_.drawing = drawing;
             pick_.version = drawingVersion(drawing);
@@ -1480,10 +1563,12 @@ private:
     }
     /** A mancha debaixo do sítio onde o dedo pousou. */
     void aimWand() {
-        if (drawing_ < 0 || !spot_.empty()) return;
+        if (!spot_.empty()) return;
         float cx, cy;
         toLayer(downX_, downY_, &cx, &cy);
-        spot_ = wand::grow(wandSheet(), cx, cy, 10.f * dp / lens().scale);
+        if (cx < 0.f || cy < 0.f || cx >= static_cast<float>(W_) || cy >= static_cast<float>(H_)) return;
+        spot_ = wand::grow(wandSheet(), cx, cy, 4.f * dp / lens().scale);
+        if (spot_.empty()) spot_ = wand::growBlank(*P_, drawing_, wandSheet_, W_, H_, cx, cy);
     }
     void tuneWand(float x) {
         if (spot_.empty()) return;
@@ -1495,16 +1580,71 @@ private:
     }
     void endWand() {
         aimWand();
-        const bool had = picked();
-        if (spot_.empty()) {  // no vazio larga o que estava escolhido; dentro da caixa não faz nada
-            if (grab_ == pick::None) { missed_ = !had; take(drawing_, {}, {}); }
+        if (spot_.empty()) {  // fora da folha larga o que estava escolhido
+            if (grab_ == pick::None) { missed_ = !picked() && !area(); take(drawing_, {}, {}); }
             return;
         }
+        const bool had = area() != nullptr;
+        last_ = {};
+        last_.drawing = drawing_;
+        last_.was = had ? area_ : nullptr;
+        if (had && picked()) last_.picked = pick_.what;
+        const float x = (static_cast<float>(spot_.x) + 0.5f) / wandSheet_.scale, y = (static_cast<float>(spot_.y) + 0.5f) / wandSheet_.scale;
+        last_.join = !had ? dlasso::Join::New : !roamed_ && local(*area_).has(x, y) ? dlasso::Join::Take : dlasso::Join::Add;
+        last_.spot = std::move(spot_);
+        markArea();
+    }
+    /** Marca a área do último toque, com a semelhança que está. */
+    void markArea() {
+        const int64_t d = last_.drawing;
+        drawing_ = d;
         const wand::Sheet& s = wandSheet();
-        const dlasso::Join join = !had ? dlasso::Join::New : !roamed_ && wand::has(s, spot_, pick_.what) ? dlasso::Join::Take : dlasso::Join::Add;
+        const wand::Area was = last_.was ? local(*last_.was) : wand::Area{};
+        const wand::Area here = wand::area(s, last_.spot, wandLoose, was, last_.join);
         dlasso::Box box;
-        dlasso::Picked in = wand::select(*P_, drawing_, s, spot_, wandLoose, had ? pick_.what : dlasso::Picked{}, join, lassoWhole, &box);
-        take(drawing_, std::move(in), box);
+        dlasso::Picked what = last_.picked;
+        if (here.empty()) what = {};
+        else if (!last_.spot.blank && d >= 0) what = wand::select(*P_, d, s, last_.spot, wandLoose, last_.picked, last_.join, lassoWhole, &box);
+        else if (last_.join != dlasso::Join::New && wand::limit(wandLoose) < wand::kClosed) box = dlasso::seenBox(*P_, d, what);  // vazio a mais ou a menos: a tinta é a mesma
+        else what = wand::inside(*P_, d, here, &box);
+        const Xform m = placeOfLayer();
+        take(d, std::move(what), box, here.empty() ? nullptr : std::make_shared<const wand::Area>(wand::moved(here, m)));
+        last_.gave = area_;
+        last_.version = drawingVersion(d);
+    }
+    /** Onde o movimento pôs a camada ativa neste frame. */
+    Xform placeOfLayer() const {
+        const motion::Motion& m = P_->doc.layers[static_cast<size_t>(layer_)].move;
+        return m.empty() ? Xform{} : motion::xformAt(m, frame_);
+    }
+    /** Uma mudança feita na camada, vista na folha. */
+    Xform onSheet(const Xform& by) const {
+        const Xform m = placeOfLayer();
+        return m.identity() ? by : m.after(by.after(m.inverse()));
+    }
+    /** A área no sistema da camada ativa. */
+    wand::Area local(const wand::Area& a) const { return wand::moved(a, placeOfLayer().inverse()); }
+    /** O recorte para o que se pinta agora: dentro da área, ou nenhum. Os traços seguidos partilham-no. [filling]: por baixo das linhas também. */
+    cut::Cuts within(bool filling) {
+        if (!area()) return {};
+        const Xform m = placeOfLayer();
+        if (trimOf_ != area_ || !(trimAt_ == m)) {
+            const wand::Area a = local(*area_);
+            trimOf_ = area_; trimAt_ = m;
+            trim_[0] = std::make_shared<const pdoc::Cut>(pdoc::Cut{true, *a.seen});
+            trim_[1] = std::make_shared<const pdoc::Cut>(pdoc::Cut{true, *a.under});
+        }
+        return {trim_[filling ? 1 : 0]};
+    }
+    /** Com uma área marcada, tem-se na mão o que está desenhado dentro dela: noutra camada, ou depois de se pintar, é outra coisa. */
+    void grip() {
+        if (!idle() || tool != Tool::Lasso || !area() || picked() || blocked()) return;
+        const int64_t d = drawingHere();
+        const std::pair<int64_t, uint32_t> now{d, drawingVersion(d)};
+        if (d < 0 || gripped_ == now) return;
+        dlasso::Box box;
+        dlasso::Picked what = wand::inside(*P_, d, local(*area_), &box);
+        take(d, std::move(what), box, area_);
     }
     void followLasso(float x, float y) {
         if (!roamed_ && std::hypot(x - downX_, y - downY_) > (grab_ == pick::None ? 8.f : 4.f) * dp) {
@@ -1615,6 +1755,10 @@ private:
         refusing_ = refused_ = false;
         origin_.clear();
         pick_ = {};
+        area_ = nullptr;
+        last_ = {};
+        gripped_ = {};
+        dropper_ = {};
         picks_.clear();
         moving_ = Moving::Off;
         moveHeld_ = false;
@@ -1806,7 +1950,9 @@ private:
         const gesture::Result g = rec_.down(id, x, y, t);
         if (g.cancelStroke) cancelStroke();
         ptrs_[id] = Ptr{x, y, p, t};
+        if (ptrs_.size() == 1) { pressX_ = x; pressY_ = y; pressT_ = t; strayed_ = false; dropper_ = {}; }
         if (ptrs_.size() >= 2) {
+            letDrop();
             cancelStroke();
             navigating_ = true;
             ignoreSingle_ = true;
@@ -1823,6 +1969,8 @@ private:
         if (it == ptrs_.end()) return;
         it->second = Ptr{x, y, p, t};
         if (navigating_ && ptrs_.size() >= 2) { navUpdate(); return; }
+        if (dropper_.on) { if (id == dropper_.id) { dropper_.x = x; dropper_.y = y; } return; }
+        if (std::hypot(x - pressX_, y - pressY_) > 8.f * dp) strayed_ = true;
         if (ignoreSingle_) return;
         if (strokeActive_ && id == strokeId_) {
             if (used_ == Tool::Move) { followMove(x, y); return; }
@@ -1845,6 +1993,8 @@ private:
         else if (g.action == gesture::Redo) redo();
         auto it = ptrs_.find(id);
         if (it == ptrs_.end()) return;
+        dropper_.warm = false;
+        if (dropper_.on && id == dropper_.id) { dropper_.x = x; dropper_.y = y; dropper_.on = false; dropper_.done = true; }
         if (refusing_ && !ignoreSingle_) refused_ = true;  // um dedo só: queria desenhar, não mexer a vista
         refusing_ = false;
         if (strokeActive_ && id == strokeId_ && !ignoreSingle_) {
@@ -1866,6 +2016,7 @@ private:
 
     void onCancel() {
         rec_.reset();
+        letDrop();
         cancelStroke();
         ptrs_.clear();
         navigating_ = false;
@@ -1902,6 +2053,7 @@ private:
             cur_.erase = rubber;
             cur_.mode = rubber ? 0 : alphaLocked() ? 1 : drawMode;
             cur_.tune = rubber ? eraserTune : penTune;
+            cur_.cuts = within(false);
             t0_ = t;
             base_ = P_->doc.drawings[drawing_].strokes.size();
             livePatched_ = false;
@@ -1914,6 +2066,18 @@ private:
             path_.clear();
             path_.push_back(cx); path_.push_back(cy);
         }
+    }
+
+    // ---------- conta-gotas ----------
+    /** Com o dedo parado na folha: ao fim de [kDropMs] larga-se a ferramenta e abre-se a lupa da cor. */
+    void holdDrop(int64_t t) {
+        if (dropper_.on || !strokeActive_ || strayed_ || ptrs_.size() != 1 || moving_ != Moving::Off || playing_ || used_ == Tool::Move) return;
+        dropper_.warm = t - pressT_ >= kDropMs / 2;
+        if (t - pressT_ < kDropMs) return;
+        const Ptr at = ptrs_.begin()->second;
+        cancelStroke();
+        dropper_ = {true, true, false, at.x, at.y, color, ptrs_.begin()->first};
+        screenInvalid_ = true;
     }
 
     // ---------- desenhar e segurar ----------
@@ -2043,6 +2207,8 @@ private:
         if (livePatched_) { vrend_->strokesTruncated(drawing_, base_); livePatched_ = false; }
     }
 
+    /** Outro dedo ou uma chamada: fica a cor que estava. */
+    void letDrop() { if (dropper_.on) color = dropper_.before; dropper_ = {}; }
     void cancelStroke() {
         if (!strokeActive_) return;
         if (used_ == Tool::Pen || used_ == Tool::Eraser) dropLive();
@@ -2073,7 +2239,7 @@ private:
                 float cx, cy;
                 toLayer(x, y, &cx, &cy);
                 const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
-                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color, {}, alphaLocked())) touched();
+                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color, {}, alphaLocked(), within(true))) touched();
             }
         } else if (used_ == Tool::EraseStroke) {
             if (!path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f) * view_.scale / lens().scale) > 0) touched();
@@ -2275,6 +2441,20 @@ private:
     uint32_t wandVersion_ = 0;
     uint64_t wandPlaced_ = 0, wandProject_ = 0;
     wand::Field spot_;
+    std::shared_ptr<const wand::Area> area_;  // a área marcada, na folha (fora do movimento das camadas)
+    int areaFrame_ = 0;
+    struct Last {                       // o último toque da varinha, para lhe mudar a semelhança depois
+        wand::Field spot;
+        int64_t drawing = -1;
+        uint32_t version = 0;
+        std::shared_ptr<const wand::Area> was, gave;
+        dlasso::Picked picked;
+        dlasso::Join join = dlasso::Join::New;
+    } last_;
+    std::pair<int64_t, uint32_t> gripped_{-1, 0};  // o desenho em que já se viu o que está dentro da área
+    std::shared_ptr<const wand::Area> trimOf_;
+    Xform trimAt_;
+    std::shared_ptr<const pdoc::Cut> trim_[2];
     std::vector<pdoc::Loop> wandLoops_;  // o contorno que se mostra enquanto se arrasta
     float looseFrom_ = 0.f, wandShown_ = -1.f;
     uint64_t placed_ = 0;
@@ -2285,6 +2465,11 @@ private:
     int64_t t0_ = 0;
     std::vector<float> path_;
     float downX_ = 0, downY_ = 0;
+    Dropper dropper_;
+    int drops_ = 0;
+    float pressX_ = 0.f, pressY_ = 0.f;
+    int64_t pressT_ = 0;
+    bool strayed_ = false;  // o dedo já saiu de onde pousou
     bool bucketMoved_ = false;
     int64_t styling_ = -1;     // a camada cujo aspeto se está a mudar com o dedo
     style::Style styledFrom_;

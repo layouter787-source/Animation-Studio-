@@ -25,24 +25,24 @@ namespace theme = ui::theme;
 
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
-    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Layer, Effects, Motion, Clip, AddFrame, Play, Hold, Menu, Export, Wand,
+    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Layer, Effects, Motion, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
     Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, MoveNext, MoveKey, MovePlay, MoveDone
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
-enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull };
+enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still };
 /** Com que começa a folha. */
 enum class Paper : int { Blank, Shapes, Ball };
 
 /** O que se passa na app, num instante. */
 struct Now {
     int ink = 0, rubbed = 0, fills = 0;  // no desenho do frame atual
-    int layers = 0, frames = 0, frame = 0, keys = 0, sounds = 0, pieces = 0;
+    int layers = 0, frames = 0, frame = 0, keys = 0, sounds = 0, pieces = 0, drops = 0;
     size_t picked = 0;
     uint64_t placed = 0;
     float zoom = 1.f, width = 0.f;
     uint32_t color = 0;
     std::string brush;
-    bool pen = false, eraser = false, lasso = false, wand = false, playing = false, moving = false, film = false, touching = false, styled = false;
+    bool pen = false, eraser = false, lasso = false, wand = false, area = false, playing = false, moving = false, film = false, touching = false, styled = false;
     bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
 };
 
@@ -94,6 +94,7 @@ inline const std::vector<Lesson>& lessons() {
             {"Arrasta na roda até encontrares uma cor bonita.", Spot::None, Show::None, {}, [](N a, N b) { return !b.touching && b.color != a.color; }},
             {"Toca fora para fechar. Depois desenha uma bola bem fechada.", Spot::None, Show::Draw, ring(0.5f, 0.52f, 0.12f, 0.2f), [](N a, N b) { return b.ink > a.ink; }},
             {"Arrasta a cor até ao meio da bola e larga: fica cheia.", Spot::Swatch, Show::Fill, {0.5f, 0.52f}, [](N a, N b) { return b.fills > a.fills; }},
+            {"Para apanhares uma cor da folha, segura o dedo parado 2 segundos em cima dela e larga.", Spot::None, Show::Still, {0.5f, 0.52f}, [](N a, N b) { return b.drops > a.drops; }},
         }},
         {"borracha", "Borracha", "Apagar só o que queres", Tool::Eraser, Sign::Check, false, Paper::Shapes, {
             {"Toca na borracha.", Spot::Eraser, Show::Press, {}, [](N, N b) { return b.eraser; }},
@@ -106,8 +107,9 @@ inline const std::vector<Lesson>& lessons() {
             {"Dá a volta a um dos desenhos com o dedo.", Spot::None, Show::Draw, ring(0.3f, 0.52f, 0.15f, 0.27f), [](N, N b) { return b.picked > 0; }},
             {"Arrasta-o para outro sítio. Os cantos aumentam, a pega de cima roda.", Spot::None, Show::Draw, {0.3f, 0.52f, 0.42f, 0.44f}, [](N a, N b) { return !b.touching && b.placed != a.placed; }},
             {"Toca num sítio vazio para o largares.", Spot::None, Show::Press, {0.07f, 0.25f}, [](N, N b) { return b.picked == 0; }},
-            {"Agora a varinha: escolhe pela cor. Toca nela.", Spot::Wand, Show::Press, {}, [](N, N b) { return b.wand; }},
-            {"Toca num desenho e ele fica logo escolhido.", Spot::None, Show::Press, {0.68f, 0.36f}, [](N, N b) { return b.picked > 0; }},
+            {"Agora a varinha: marca uma área inteira com um toque. Toca nela.", Spot::Wand, Show::Press, {}, [](N, N b) { return b.wand; }},
+            {"Toca num desenho, ou num espaço fechado por linhas: fica marcado.", Spot::None, Show::Press, {0.68f, 0.36f}, [](N, N b) { return b.area; }},
+            {"Toca aqui para encheres a área com a tua cor.", Spot::AreaFill, Show::Press, {}, [](N a, N b) { return b.fills > a.fills; }},
         }},
         {"camadas", "Camadas", "Desenhar sem estragar", Tool::More, Sign::Check, false, Paper::Shapes, {
             {"As camadas são folhas transparentes empilhadas. Toca nos 3 pontos.", Spot::More, Show::Press, {}, [](N, N b) { return b.layerMenu; }},
@@ -321,6 +323,12 @@ private:
                 if (target.w > 0) dab(g, cx, cy, tapping(u, 0.35f));
                 else if (s.way.size() >= 2) { float x, y; at(s.way[0], s.way[1], &x, &y); dab(g, x, y, tapping(u, 0.35f)); }
                 return;
+            case Show::Still: {
+                float x, y;
+                at(s.way[0], s.way[1], &x, &y);
+                dab(g, x, y, u > 0.15f && u < 0.85f ? 1.f : 0.f);
+                return;
+            }
             case Show::Twice: if (target.w > 0) dab(g, cx, cy, std::max(tapping(u, 0.3f), tapping(u, 0.5f))); return;
             case Show::Pull: if (target.w > 0) dab(g, cx + dp(70) * ease, cy, 1.f); return;
             case Show::Fill: {
