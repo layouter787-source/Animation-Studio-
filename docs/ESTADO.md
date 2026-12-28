@@ -31,7 +31,7 @@ loop por dentro · definições avançadas dos pincéis · tema claro e cores da
 ## O que o dono decidiu
 
 **Vídeos** (28/12)
-- Parados: "ainda não faz os vídeos". Só gerar vozes ou montar quando o dono mandar. Os guiões `pinceis`, `efeitos`, `studio` e `exportar` são rascunhos.
+- Retomados ("faz já os outros vídeos"). No fim, o AMATCH pede sempre para se inscrever no canal, curtir o vídeo e comentar.
 - Os próximos são das outras ferramentas, as melhores. Não apresentar o conta-gotas nem o virar (já existem em muitas apps); a varinha pode.
 
 **Rumo**

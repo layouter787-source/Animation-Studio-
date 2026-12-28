@@ -9,6 +9,7 @@
 #include "studio_ui.hpp"
 
 using namespace studio;
+constexpr float kFrame = 2.f * ui::Ui::kCellDefault;  // um frame da fita, em píxeis (densidade 2)
 using ui::Btn;
 using tracks_part = ui::tracks::Part;
 static int failures = 0;
@@ -213,7 +214,7 @@ int main(int argc, char** argv) {
     S.setFrame(5); draw(); S.setFrame(0); draw();
     CHECK(tap(Btn::Sound, part(tracks_part::Clip), 0) && U.popup() == ui::Popup::None && U.sounds().chosen == clip(0, 0).id);
     b = U.boxOf(S, Btn::Sound, part(tracks_part::Clip), 0);
-    dragTo(b.x + 200, b.y + 10, b.x + 200 + 82 * 3 + 4, b.y + 10);
+    dragTo(b.x + 200, b.y + 10, b.x + 200 + kFrame * 3 + 4, b.y + 10);
     CHECK(clip(0, 0).start == sound::atFrame(3, 24));  // encostou ao frame
     CHECK(S.followsSound() && S.length() >= 51);        // e a animação continua a durar o que dura o som
     CHECK(S.undo() && clip(0, 0).start == 0 && S.length() <= 49 && S.redo() && S.undo());
@@ -228,7 +229,7 @@ int main(int argc, char** argv) {
     b = U.boxOf(S, Btn::Sound, part(tracks_part::Left), 0);
     CHECK(b.w >= 54 && b.h >= 78);  // do tamanho de um dedo, como a pega dos frames
     shot("som-pegas");
-    dragTo(b.x + 6, b.y + 10, b.x + 6 + 82 * 2, b.y + 10);
+    dragTo(b.x + 6, b.y + 10, b.x + 6 + kFrame * 2, b.y + 10);
     CHECK(clip(0, 0).start == sound::atFrame(2, 24) && clip(0, 0).from == clip(0, 0).start);
     CHECK(S.undo() && clip(0, 0).from == 0);
     // aparar o fim, e depois voltar a esticar: a timeline cresce debaixo do dedo e a pega não lhe foge
@@ -246,14 +247,14 @@ int main(int argc, char** argv) {
         const float off = b.x + b.w - x;
         U.touch(S, app::Down, 1, x, y, t += 400);
         for (int i = 1; i <= 3; ++i) {
-            U.touch(S, app::Move, 1, x + 82.f * i, y, t += 16);
+            U.touch(S, app::Move, 1, x + kFrame * i, y, t += 16);
             draw();
             CHECK(clip(0, 0).length == sound::atFrame(6 + i, 24) && S.length() == 6 + i);
             const ui::Box r = U.boxOf(S, Btn::Sound, part(tracks_part::Right), 0);
-            CHECK(std::fabs(r.x + r.w - off - (x + 82.f * i)) < 4.f);
+            CHECK(std::fabs(r.x + r.w - off - (x + kFrame * i)) < 4.f);
         }
         shot("som-esticar");
-        U.touch(S, app::Up, 1, x + 82.f * 3, y, t += 16);
+        U.touch(S, app::Up, 1, x + kFrame * 3, y, t += 16);
         draw();
         CHECK(S.length() == 9 && S.followsSound() && S.undo() && S.length() == 6);
         // o sistema tira o toque a meio: a duração também volta

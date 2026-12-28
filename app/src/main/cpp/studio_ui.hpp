@@ -854,7 +854,12 @@ private:
             const float gx = gripPad() <= 0 ? end - grip + dp(1) : S.holdEnd() + 1 >= S.length() ? end - dp(1) : end - grip * 0.5f;
             const Box h{gx, mine, grip, dp(30)};
             if (end > L.strip.x + dp(4) && end <= L.strip.x + L.strip.w + dp(2))
-                add(Box{h.x + h.w * 0.5f - dp(20), h.y - dp(5), dp(40), dp(40)}, Btn::Hold, S.layer());
+            {
+                // entre dois frames, a zona não chega ao meio de nenhum: aí o dedo escolhe ou desliza, não estica
+                const bool between = S.holdEnd() + 1 < S.length() && cellW() >= dp(28);
+                const float reach = between ? std::min(dp(20), cellW() * 0.45f) : dp(20);
+                add(Box{h.x + h.w * 0.5f - reach, h.y - dp(5), 2.f * reach, dp(40)}, Btn::Hold, S.layer());
+            }
         }
         if (frames_.on(S) && lifted_ < 0) {
             const frames::View v = framesView(S, L);

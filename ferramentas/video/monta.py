@@ -170,6 +170,16 @@ for i,s in enumerate(sc):
             u=back((f-34)/12)
             if f>34: 
                 yy=cy+(490 if UP else 470); c.save(); c.translate(cx,yy); k=u*(1+.03*math.sin(f*.25)); c.scale(k,k); c.drawRoundRect(RR(-190,-50,380,100),50,50,fill(0xF0324B)); ft=skia.Font(XB,50); w=ft.measureText('Inscreva-se'); c.drawString('Inscreva-se',-w/2,18,ft,fill(0xFFFFFF)); c.restore()
+                for k,(dx,h) in enumerate(((-262,0x3D7BF0),(262,0x22B07D))):  # curtir e comentar, logo a seguir
+                    u=back((f-42-k*8)/12)
+                    if f-42-k*8<=0: continue
+                    c.save(); c.translate(cx+dx,yy); z=u*(1+.05*math.sin(f*.25+1+k)); c.scale(z,z); c.drawCircle(0,0,52,fill(h)); q=skia.Path(); wh=fill(0xFFFFFF)
+                    if k==0:  # polegar
+                        c.drawRoundRect(RR(-29,-6,13,32),4,4,wh); q.moveTo(-11,-5); q.lineTo(1,-30); q.cubicTo(12,-30,14,-20,11,-9); q.lineTo(24,-9); q.cubicTo(32,-9,32,-1,30,5); q.lineTo(25,20); q.cubicTo(23,26,18,26,14,26); q.lineTo(-2,26); q.lineTo(-11,22); q.close(); c.drawPath(q,wh)
+                    else:  # balão
+                        c.drawRoundRect(RR(-29,-26,58,42),14,14,wh); q.moveTo(-15,10); q.lineTo(-15,30); q.lineTo(5,12); q.close(); c.drawPath(q,wh)
+                        for x in (-14,0,14): c.drawCircle(x,-5,4,fill(h))
+                    c.restore()
         caption(c,s,f)
         sur.readPixels(skia.ImageInfo.Make(W,H,skia.kRGBA_8888_ColorType,skia.kPremul_AlphaType),buf); ff.stdin.write(buf.tobytes()); gf+=1
     prev=s['bg'] or 0x3D55B8; was=kind

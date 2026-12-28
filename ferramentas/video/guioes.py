@@ -10,10 +10,9 @@ V['anuncio']=[
  ("Pra pintar, é só arrastar a cor pra dentro. Pronto, tá pintado!",('3cor',0,1),"Arrasta *a cor*",'thumb',0x2F8F7A),
  ("Tem pincel de grama, de nuvem, de estrela, e até uma lua cheia de crateras.",('4cenario',0,1),"Pincéis *com vida*",'pen',0xD9573A),
  ("Tem varinha mágica, que marca a área com um toque.",('8varinha',0,1),"*Varinha* mágica",'point',0x5A3FA8),
- ("E o conta-gotas com lupa? Segura, e a cor é sua.",('7contagotas',0.1,1),"Conta-gotas *com lupa*",'pen',0x3D55B8),
  ("Depois é só apertar o play, e o seu desenho ganha vida.",('5play',0,1),"Aperta *o play*",'show',0x2F8F7A),
  ("No final, você exporta em vídeo ou em GIF, e mostra pra todo mundo!",'filme',"Vídeo *ou GIF*",None,0),
- ("Animation Studio. Desenha, anima e compartilha. Se inscreve no canal, que no próximo vídeo eu te ensino a fazer a sua primeira animação!",'fim',"",'wave',0x3D55B8)]
+ ("Animation Studio. Desenha, anima e compartilha. Se inscreve no canal, curte o vídeo, e comenta aqui o que você quer animar!",'fim',"",'wave',0x3D55B8)]
 V['primeira-animacao']=[
  ("Hoje você vai fazer a sua primeira animação. E eu prometo: é mais fácil do que parece.",'amatch',"Sua *primeira* animação",'wave',0x3D55B8),
  ("Eu sou o AMATCH, e o resultado vai ser esse aqui: um bichinho que pula sem parar.",'filme',"Vamos *fazer isso*",None,0),
@@ -26,7 +25,7 @@ V['primeira-animacao']=[
  ("Passo quatro. Na camada de cenário, pinta o céu, a grama, e o que mais você quiser.",('4cenario',0,1),"4. *Cenário*",'pen',0xD9573A),
  ("E agora, o momento mais legal: aperta o play!",('5play',0,1),"5. *Play!*",'show',0x2F8F7A),
  ("Olha aí! Você acabou de dar vida a um desenho.",'filme',"*Ganhou vida!*",None,0),
- ("Agora é com você. Faz o seu e me conta nos comentários o que você animou. Até o próximo vídeo!",'fim',"",'wave',0x3D55B8)]
+ ("Agora é com você. Faz o seu, e comenta aqui o que você animou! Curte o vídeo, se inscreve no canal, e até a próxima!",'fim',"",'wave',0x3D55B8)]
 V['ferramentas']=[
  ("Três ferramentas do Animation Studio que vão te economizar muito tempo. A última é a minha favorita.",'amatch',"*3* ferramentas que *poupam tempo*",'show',0x5A3FA8),
  ("Número um: o conta-gotas.",'amatch',"1. *Conta-gotas*",'pen',0x3D55B8),
@@ -54,7 +53,7 @@ V['timeline']=[
  ("E lá vai ele, batendo as asas sem parar.",('u5mover',.62,1),"O loop *voa*",'show',0x5A3FA8),
  ("E pra fechar, a câmera ao vivo. Toca no botão vermelho, abre os dois dedos, e ela grava o seu gesto na hora.",('u6camara',0,.64),"Câmera *ao vivo*",'point',0x3D55B8),
  ("Junta tudo, e olha o resultado: poucos desenhos, e uma cena cheia de vida.",'voo',"*Cheia de vida*",None,0),
- ("Desenha menos, anima mais. Se inscreve no canal, e me conta: o que você vai colocar em loop primeiro?",'fim',"",'wave',0x3D55B8)]
+ ("Desenha menos, anima mais. Se inscreve no canal, curte o vídeo, e comenta: o que você vai colocar em loop primeiro?",'fim',"",'wave',0x3D55B8)]
 
 V['pinceis']=[
  ("E se, com um traço só, você desenhasse fogo?",'amatch',"Um traço *de fogo?*",'think',0xD9573A),
@@ -65,7 +64,7 @@ V['pinceis']=[
  ("E no céu? A lua já vem com crateras. As estrelas, você vai tocando. E a nuvem sai fofinha, com luz e sombra.",('p4ceu',0,1),"Lua, estrelas *e nuvens*",'show',0x3D55B8),
  ("Precisa de uma tempestade? O raio já nasce com os ramos. É só puxar pra baixo!",('p5raio',0,1),"*Raio!*",'point',0x5A3FA8),
  ("E dá pra deixar do seu jeito. Dois toques no pincel, e você muda o tamanho, a opacidade e a suavização. Nas avançadas, ajusta até as pontas do traço.",('p6meu',0,1),"Do *seu jeito*",'thumb',0x2F8F7A),
- ("Agora me conta: qual pincel você vai testar primeiro? Deixa nos comentários, e até o próximo vídeo!",'fim',"",'wave',0x3D55B8)]
+ ("Qual pincel você vai testar primeiro? Me conta nos comentários! Curte o vídeo, se inscreve no canal, e até a próxima!",'fim',"",'wave',0x3D55B8)]
 V['efeitos']=[
  ("Quer fazer o seu desenho brilhar? Vem comigo.",'amatch',"Faz o desenho *brilhar*",'think',0x5A3FA8),
  ("Eu sou o AMATCH, e hoje é dia de efeitos nas camadas do Animation Studio.",'amatch',"*Efeitos* nas camadas",'wave',0x3D55B8),
@@ -76,7 +75,7 @@ V['efeitos']=[
  ("E o bloquear alfa? Você risca à vontade, e a tinta só pega onde já tem desenho.",('e5alfa',0,1),"Só pinta *por dentro*",'pen',0x5A3FA8),
  ("Esse aqui é divertido: o efeito pixel. Seu desenho vira videogame antigo!",('e6pixel',0,1),"Efeito *pixel*",'show',0x2F8F7A),
  ("E o melhor: o efeito vale pra animação inteira. Não precisa repetir em cada quadro.",('e7tudo',0,1),"Vale *pra tudo*",'show',0x3D55B8),
- ("Qual efeito combina com o seu personagem? Me conta nos comentários, e se inscreve no canal!",'fim',"",'wave',0x3D55B8)]
+ ("Qual efeito combina com o seu personagem? Comenta aqui embaixo! Curte o vídeo, se inscreve no canal, e até a próxima!",'fim',"",'wave',0x3D55B8)]
 V['studio']=[
  ("Uma animação é legal. Mas e um filme inteiro?",'amatch',"E um *filme inteiro?*",'think',0x3D55B8),
  ("Eu sou o AMATCH, e esse é o modo Studio.",'amatch',"O modo *Studio*",'wave',0x5A3FA8),
@@ -86,13 +85,13 @@ V['studio']=[
  ("Esse passarinho eu fiz à parte. Sobe ele de faixa, e ele aparece por cima da cena.",('s5sobe',0,1),"Por cima *da cena*",'thumb',0x3D55B8),
  ("Quer que ele voe? Arrasta no começo, arrasta no fim, e o caminho se faz sozinho.",('s6move',0,1),"Começo *e fim*",'point',0x5A3FA8),
  ("Ou então toca no botão vermelho e leva ele com o dedo. O Studio grava o seu gesto!",('s7grava',0,1),"Grava *o gesto*",'pen',0xD9573A),
- ("Que filme você vai montar? Me conta nos comentários, e até o próximo vídeo!",'fim',"",'wave',0x3D55B8)]
+ ("Que filme você vai montar? Me conta nos comentários! Curte o vídeo, se inscreve no canal, e até a próxima!",'fim',"",'wave',0x3D55B8)]
 V['exportar']=[
  ("A sua animação ficou pronta. E agora, como você mostra pro mundo?",'amatch',"E *agora?*",'think',0x2F8F7A),
  ("Eu sou o AMATCH. Hoje você aprende a exportar, e a deixar o Animation Studio com a sua cara.",'amatch',"Exporta *e personaliza*",'wave',0x3D55B8),
  ("Abre o menu e toca em Exportar. Pode ser vídeo, GIF, ou uma imagem por quadro.",('x1exporta',0,1),"Vídeo, GIF *ou PNG*",'point',0x3D55B8),
- ("Vai usar em outro programa? Escolhe PNG e liga o Transparente. O desenho sai sem fundo.",('x2limpo',0,1),"Sem *fundo*",'thumb',0x5A3FA8),
+ ("Vai usar em outro programa? Escolhe PNG e liga o Transparente. O papel branco some, e sai só o que você desenhou.",('x2limpo',0,1),"Sem *papel*",'thumb',0x5A3FA8),
  ("Agora, a sua cara. Nas definições, a timeline vai pra cima ou pra baixo, e as ferramentas pra esquerda ou pra direita.",('x3arruma',0,1),"Tudo *no seu lugar*",'point',0x2F8F7A),
  ("E a cor? Escuro, claro, rosa, laranja. Escolhe a que combina com você.",('x4cores',0,1),"A *sua cor*",'show',0xD9573A),
  ("Tá começando? Toca em Aprender. São lições rapidinhas, e você aprende fazendo.",('x5aprende',0,1),"Aprende *fazendo*",'point',0x5A3FA8),
- ("Exporta a sua, posta, e me conta nos comentários! Até o próximo vídeo.",'fim',"",'wave',0x3D55B8)]
+ ("Agora é com você! Se inscreve no canal, curte o vídeo, e comenta aqui o que você vai animar. Até a próxima!",'fim',"",'wave',0x3D55B8)]
