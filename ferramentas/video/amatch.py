@@ -1,4 +1,4 @@
-# O Kai, o apresentador: desenhado por contas, com boca, olhos, braços e respiração.
+# O AMATCH, o apresentador: desenhado por contas, com boca, olhos, braços e respiração.
 import math, skia
 P=skia.Paint
 def col(h,a=255): return skia.Color((h>>16)&255,(h>>8)&255,h&255,a)
@@ -131,4 +131,4 @@ if __name__=='__main__':
     c.save(); c.translate(330,985); draw(c,0,'A',0,(.3,0),1,left=('open',-300,-420),right=('pen',290,-330)); c.restore()
     c.save(); c.translate(960,985); draw(c,1,'X',0,(0,0),0); c.restore()
     c.save(); c.translate(1570,985); draw(c,2,'O',0,(-1,0),.5,tilt=5,left=('point',-320,-330),right=('thumb',270,-260)); c.restore()
-    s.makeImageSnapshot().save('kai.png')
+    s.makeImageSnapshot().save('amatch.png')

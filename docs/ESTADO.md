@@ -6,11 +6,11 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 - **Efeito de Brilho travava a app** (o dono, com a versão instalada). Refazia-se em cada imagem, no ecrã inteiro. Agora guarda-se e só
   se refaz quando algo muda: no computador, parado, de 65 para 6 ms por imagem. **Falta ele confirmar no telemóvel.**
-- **Vídeos para o YouTube**, narrados pelo Kai (`ferramentas/video/`): anúncio (deitado e ao alto), primeira animação, três ferramentas, timeline (loop, vários frames, movimento, câmara).
+- **Vídeos para o YouTube**, narrados pelo AMATCH (`ferramentas/video/`): anúncio (deitado e ao alto), primeira animação, três ferramentas, timeline (loop, vários frames, movimento, câmara).
 
 ## Pedido e ainda por fazer, por ordem
 
-1. Vídeos: os das outras ferramentas (pincéis, camadas e efeitos, keyframes, Studio, exportar), sempre com o Kai.
+1. Vídeos: os das outras ferramentas (pincéis, camadas e efeitos, keyframes, Studio, exportar), sempre com o AMATCH.
 2. Studio: texto, transições, grupos, escolher vários pedaços.
 3. Ossos (keyframes no motor que já existe).
 4. Câmara com profundidade; céu. Máscaras e filtros.
@@ -47,11 +47,11 @@ loop por dentro · definições avançadas dos pincéis · tema claro e cores da
 - Não fazer pull request sem ele pedir.
 
 **Vídeos**
-- Narração em português do Brasil, meio formal e meio informal. O apresentador é sempre o Kai, um homem ("Personagem
+- Narração em português do Brasil, meio formal e meio informal. O apresentador é sempre o AMATCH, um homem ("Personagem
   homem, fique na memória tá!"), que mostra a app, as ferramentas e como se usam.
 - Só o ecrã verdadeiro da app. Não prometer o que ela não faz, nem dizer que está numa loja. Não dizer que mais nenhum app tem: "é só nós mostrar".
 - Mostrar sobretudo timeline, camadas e frames; saltar o que qualquer app já tem (virar na horizontal, etc.).
-- Voz natural: ElevenLabs, voz autorizada (`ferramentas/video/LEIAME.md`). A do Gojo não se clona.
+- Voz fixa do AMATCH: "Otto de La Luna", na ElevenLabs ("Gostei da voz") (`ferramentas/video/LEIAME.md`). A do Gojo não se clona.
 
 ## Medido no telemóvel dele
 

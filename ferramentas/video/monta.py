@@ -1,7 +1,7 @@
 # Monta um vídeo: python monta.py <guião> [v]   (v = ao alto)
 import sys,math,wave,subprocess,numpy as np,skia,soundfile as sf
 sys.path.insert(0,'.')
-from guioes import V; import kai; from kai import col,fill,line,INK,GOLD
+from guioes import V; import amatch; from amatch import col,fill,line,INK,GOLD
 N=sys.argv[1]; UP=len(sys.argv)>2 and sys.argv[2]=='v'; W,H=(1080,1920) if UP else (1920,1080); R=30; SR=48000
 OUT=f'{N}{"-ao-alto" if UP else ""}'
 TF=lambda w:skia.Typeface.MakeFromFile(f'/usr/share/fonts/opentype/inter/InterDisplay-{w}.otf')
@@ -101,7 +101,7 @@ def rich(c,s,cx,y,size,f,align='c',maxw=1e9,shade=False):
         y+=size*1.08
     return len(lines)*size*1.08
 def caption(c,s,j):
-    q=s['ch'][s['cap'][j]]; size=54 if UP else 42; ft=skia.Font(BD,size); w=ft.measureText(q); k=s['see'] if isinstance(s['see'],str) else 'clip'; cx=W/2 if UP else {'clip':696,'filme':1240,'voo':960}.get(k,560); y={'kai':820,'pulo':1062,'filme':1390,'fim':1035,'clip':1165,'voo':1165}[k] if UP else 1030
+    q=s['ch'][s['cap'][j]]; size=54 if UP else 42; ft=skia.Font(BD,size); w=ft.measureText(q); k=s['see'] if isinstance(s['see'],str) else 'clip'; cx=W/2 if UP else {'clip':696,'filme':1240,'voo':960}.get(k,560); y={'amatch':820,'pulo':1062,'filme':1390,'fim':1035,'clip':1165,'voo':1165}[k] if UP else 1030
     if w>W-110: size*=(W-110)/w; ft=skia.Font(BD,size); w=ft.measureText(q)
     c.drawRoundRect(RR(cx-w/2-28,y-size*1.02,w+56,size*1.5),size*.42,size*.42,fill(INK,235)); c.drawString(q,cx-w/2,y,ft,fill(0xFFFFFF))
 def ground(c,s,f,prev,fx,fy):
@@ -124,7 +124,7 @@ def him(c,s,j,x,y,k,f,enter=False):
     elif pose=='thumb': Q=('thumb',*to(1,285,-350+sw)); look=(0,0)
     elif pose=='pen': Q=('pen',*to(1,290,-350+sw)); L=('open',*to(-1,-300,-260-sw)) if late else ('rest',)
     c.save(); c.translate(x,y+(1-(back(f/13) if enter else 1))*420); c.scale(k,k)
-    kai.draw(c,t,s['mouth'][j],bl,look,brow,1.,nod=-e*7,tilt=tilt,left=L,right=Q); c.restore()
+    amatch.draw(c,t,s['mouth'][j],bl,look,brow,1.,nod=-e*7,tilt=tilt,left=L,right=Q); c.restore()
 def card(c,im,x,y,w,h,f,r=34):
     u=back(f/12); c.save(); c.translate(x+w/2,y+h/2+(1-u)*80); z=.9+.1*u; c.scale(z,z); c.translate(-w/2,-h/2)
     c.drawRoundRect(RR(-12+8,-12+16,w+24,h+24),r+10,r+10,fill(INK,90)); c.drawRoundRect(RR(-12,-12,w+24,h+24),r+10,r+10,fill(INK))
@@ -148,7 +148,7 @@ for i,s in enumerate(sc):
             a,b=see[1]*(len(fr)-1),see[2]*(len(fr)-1); im=skia.Image.fromarray(fr[int(a+(b-a)*min(1,f/max(1,s['n']-14)))].copy(),colorType=skia.kRGBA_8888_ColorType)
             if UP: rich(c,s['title'],W/2,330,88,f,maxw=960); him(c,s,f,px,py+60,.92,f,fresh); card(c,im,20,460,cw,chh,f)
             else: him(c,s,f,px,py,pk,f,fresh); card(c,im,48,190,cw,chh,f); rich(c,s['title'],696,132,84,f)
-        elif see=='kai':
+        elif see=='amatch':
             if UP: rich(c,s['title'],W/2,390,118,f,maxw=960); him(c,s,f,W/2,1990,1.22,f,fresh)
             else: rich(c,s['title'],110,430,138,f,'l',maxw=880); him(c,s,f,1390,1130,1.12,f,fresh)
         elif see=='voo':

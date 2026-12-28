@@ -1,6 +1,6 @@
-# Vídeos da app, com o Kai
+# Vídeos da app, com o AMATCH
 
-O Kai é o apresentador fixo: homem, cabelo azul espetado, olhos âmbar, casaco escuro com gola laranja, auscultadores amarelos, o rebento na
+O AMATCH é o apresentador fixo: homem, cabelo azul espetado, olhos âmbar, casaco escuro com gola laranja, auscultadores amarelos, o rebento na
 camiseta. É um personagem do dono (ele pediu a atitude do Satoru Gojo; o Gojo não se usa, é de outros autores). Narração em português do Brasil.
 
 | Ficheiro | Faz |
@@ -10,10 +10,10 @@ camiseta. É um personagem do dono (ele pediu a atitude do Satoru Gojo; o Gojo n
 | `rec_unicas.inc` | As gravações da timeline: loop, vários frames, movimento, câmara ao vivo (`./rec raw letra.ttf u`) |
 | `parte.py` | Corta nas cenas uma narração inteira feita na ElevenLabs: `python parte.py voz.mp3 timeline 1.06` |
 | `vozes.py` | Voz de reserva, sem ligação (Kokoro, voz `pm_alex`, licença Apache) |
-| `kai.py` | O desenho do Kai: bocas, gestos, olhar |
+| `amatch.py` | O desenho do AMATCH: bocas, gestos, olhar |
 | `monta.py` | Junta tudo: `python monta.py anuncio` ou `python monta.py anuncio v` (ao alto) |
 
-## A voz do Kai
+## A voz do AMATCH
 
 ElevenLabs (conector do dono), modelo `eleven_v4`, voz da biblioteca "Otto de La Luna" (`ycxdm1PRMs962FxyyuJ0`). O guião vai todo numa só geração
 (1 crédito por letra; ver o preço antes com `estimate_only`; "busy" = não gerou nem gastou). O áudio baixa-se pelo `fallback_download_url`.

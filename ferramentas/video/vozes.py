@@ -2,7 +2,7 @@ import re,sys,os,json,hashlib,numpy as np,soundfile as sf
 sys.path.insert(0,'.'); from guioes import V
 from kokoro_onnx import Kokoro
 k=Kokoro('../voz/kokoro-v1.0.onnx','../voz/voices-v1.0.bin'); os.makedirs('falas',exist_ok=True)
-SAY={'GIF':'guifi','Animation Studio':'Animêichon Stúdio'}
+SAY={'AMATCH':'Amatch','GIF':'guifi','Animation Studio':'Animêichon Stúdio'}
 for n,cs in V.items():
     T=0
     for i,c in enumerate(cs):
