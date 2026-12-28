@@ -161,7 +161,7 @@ val testNativeCpp by tasks.registering {
                 .directory(cpp).redirectErrorStream(true).start()
             val buildLog = build.inputStream.bufferedReader().readText()
             if (build.waitFor() != 0) throw GradleException("Falhou a compilar $name:\n$buildLog")
-            val run = ProcessBuilder(exe.absolutePath).redirectErrorStream(true).start()
+            val run = ProcessBuilder(exe.absolutePath).directory(cpp).redirectErrorStream(true).start()  // o teste das línguas lê o código
             val runLog = run.inputStream.bufferedReader().readText()
             if (run.waitFor() != 0) throw GradleException("Teste C++ $name falhou:\n$runLog")
             logger.lifecycle("C++ $name: ${runLog.trim().lines().lastOrNull() ?: "ok"}")
