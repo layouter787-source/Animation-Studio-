@@ -329,27 +329,30 @@ private:
      * O filme. Um pedaço com várias camadas que está recortado, transparente ou noutro sítio junta-se primeiro à parte, para a transparência
      * ser do conjunto. Cada desenho tem uma só textura: se dois pedaços mostram o mesmo em sítios diferentes, o segundo também vai à parte.
      */
-    void compose(app::Session& S, const film::Scene& now, const std::vector<film::Scene>& soon, GLuint out, bool flip) {
+    void compose(app::Session& S, const film::Scene& given, const std::vector<film::Scene>& soon, GLuint out, bool flip) {
         begin(S);
         dropBehind();
+        made_ = scenery::cabinet().news();
+        unmade_ = false;
+        std::vector<std::shared_ptr<const scenery::Ready>> worlds;
+        bool seated = false;
+        for (const film::Part& p : given.parts) {
+            worlds.push_back(p.world < 0 ? nullptr : at_.film ? scenery::cabinet().exact(p.world) : scenery::cabinet().look(p.world, &unmade_));
+            seated = seated || p.host >= 0;
+        }
+        film::Scene moved;
+        std::vector<scenery::Pin> pins;  // os que estão dentro de um cenário 3D: pintam-se à parte e é ele que os põe no sítio
+        if (seated) { moved = given; pins = seat::settle(moved, [&](size_t i) { return worlds[i]; }, w_, h_); }
+        const film::Scene& now = seated ? moved : given;
         const float none[4] = {0, 0, 0, 0};
         const auto painted = [&](const film::Sheet& s) { at_.view = s.view; return cel(S, s.drawing).tex; };
         const size_t n = now.parts.size();
         std::vector<GLuint> apart(n, 0);
         std::map<int64_t, Xform> at;
         size_t used = 0;
-        made_ = scenery::cabinet().news();
-        unmade_ = false;
         for (size_t i = 0; i < n; ++i) {
             const film::Part& p = now.parts[i];
-            if (p.world >= 0) {
-                const auto ready = at_.film ? scenery::cabinet().exact(p.world) : scenery::cabinet().look(p.world, &unmade_);
-                if (!ready) continue;
-                if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
-                if (worlds_.draw(p.world, ready, cover::sightOf(p, now.w, now.h), parts_[used], w_, h_)) apart[i] = parts_[used++];
-                clear(plainFbo_, 0.f, false);
-                continue;
-            }
+            if (p.world >= 0) continue;
             const bool styled = std::any_of(p.sheets.begin(), p.sheets.end(), [](const film::Sheet& s) { return !s.style.plain(); });
             bool alone = styled || ((!p.whole || p.mixed) && p.sheets.size() > 1);
             for (const film::Sheet& s : p.sheets) { const auto had = at.emplace(s.drawing, s.view); alone = alone || (!had.second && had.first->second != s.view); }
@@ -385,8 +388,10 @@ private:
         news_ = videos.news();
         late_ = false;
         videos.turn();
+        std::vector<bool> inside(n, false);
         const auto put = [&](size_t i, float turned) {
             const film::Part& p = now.parts[i];
+            if (inside[i]) return;
             if (p.plain) {
                 const float all[4] = {static_cast<float>(p.rgb >> 16 & 255) / 255.f, static_cast<float>(p.rgb >> 8 & 255) / 255.f, static_cast<float>(p.rgb & 255) / 255.f, p.opacity};
                 glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -405,6 +410,21 @@ private:
             for (size_t k = 0; k < p.sheets.size(); ++k)
                 if (direct[i][k]) quad(direct[i][k], p.whole ? 0 : 4, 0, 0, turned, p.opacity * static_cast<float>(p.sheets[k].opacity) / 100.f, none);
         };
+        for (scenery::Pin& p : pins) {
+            if (p.opacity <= 0.f) continue;
+            if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            clear(aim(parts_[used]), 0.f);
+            put(p.part, 0.f);
+            p.tex = parts_[used++];
+        }
+        for (size_t i = 0; i < n; ++i) if (worlds[i]) {
+            std::vector<scenery::Pin> mine;
+            for (const scenery::Pin& p : pins) if (p.host == i) mine.push_back(p);
+            if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            if (worlds_.draw(now.parts[i].world, worlds[i], cover::sightOf(now.parts[i], now.w, now.h), parts_[used], w_, h_, mine)) apart[i] = parts_[used++];
+            clear(plainFbo_, 0.f, false);
+        }
+        for (const scenery::Pin& p : pins) inside[p.part] = true;
         // dois que se dissolvem um no outro somam-se à parte: por cima um do outro, a meio via-se o papel por trás dos dois
         std::vector<GLuint> pair(n, 0);
         for (size_t i = 1; i < n; ++i) if (now.parts[i].mixed) {

@@ -30,7 +30,7 @@ namespace studio::ui::suite {
 enum class Act : int {
     None = -1, Back, Undo, Redo, Export, Play, Add,
     Draw, Write, Style, Move, Cut, Twice, Lift, Many, Group, Prev, Mark, Next, Record, Carry, Grow, Turn, Ease, Fade, Depth, Volume, Voice, Reset, Clear, Trash, Done, kKeys,
-    New, List, Words, Picture, World, Sound, Camera, Row, Sheet, Slider, Rhythm, Joint, Passage, Face, Ink, Field, Key, Card, Stage, Tape, Piece, Left, Right
+    New, List, Words, Picture, World, Sound, Camera, Row, Sheet, Seat, Slider, Rhythm, Joint, Passage, Face, Ink, Field, Key, Card, Stage, Tape, Piece, Left, Right
 };
 constexpr uint32_t kWritten = 0xFF7A5CC8u;  // os pedaços de texto na fita
 constexpr uint32_t kRecord = 0xFFE5483Du;  // o vermelho de gravar, igual em todos os temas
@@ -408,7 +408,14 @@ private:
         const float tall = std::min(static_cast<float>(menuRows(S)) * dp(kMenuRow) + dp(8), h_ - top_ - bottom_ - dp(48));
         return Box{std::round((w_ - dp(kMenuW)) * 0.5f), std::round(top_ + (h_ - top_ - bottom_ - tall) * 0.5f), dp(kMenuW), tall};
     }
-    Box sliderBox() const { if (open_ == Open::Depth) { const Box p = panel(); const float w = std::min(dp(340), p.w - dp(16)); return Box{std::round((w_ - w) * 0.5f), p.y + (single_ ? std::round((p.h - dp(40)) * 0.5f) : dp(26 + 34 + 8)), w, dp(40)}; } if (open_ == Open::Joint) { const Box p = panel(); const float w = std::min(dp(300), p.w - dp(16)); return Box{std::round((w_ - w) * 0.5f), p.y + dp(26 + 45 + 5), w, dp(40)}; } const float w = std::min(dp(280), w_ - dp(32)); return Box{std::round((w_ - w) * 0.5f), panel().y - dp(8 + 40) - (wide() ? 0.f : dp(2 * (kKey + 8))), w, dp(40)}; }
+    /** A distância está aberta e há um cenário 3D onde pôr o desenho? */
+    bool solid() const {
+        if (open_ != Open::Depth) return false;
+        for (const film::Lane& l : reel_.film().lanes) for (const film::Piece& p : l.pieces) if (p.kind == film::World) return true;
+        return false;
+    }
+    Box seatBox() const { const Box s = sliderBox(); return Box{s.x + s.w + dp(8), s.y, dp(40), dp(40)}; }
+    Box sliderBox() const { if (open_ == Open::Depth) { const Box p = panel(); const float w = std::min(dp(340), p.w - dp(solid() ? 112 : 16)); return Box{std::round((w_ - w) * 0.5f), p.y + (single_ ? std::round((p.h - dp(40)) * 0.5f) : dp(26 + 34 + 8)), w, dp(40)}; } if (open_ == Open::Joint) { const Box p = panel(); const float w = std::min(dp(300), p.w - dp(16)); return Box{std::round((w_ - w) * 0.5f), p.y + dp(26 + 45 + 5), w, dp(40)}; } const float w = std::min(dp(280), w_ - dp(32)); return Box{std::round((w_ - w) * 0.5f), panel().y - dp(8 + 40) - (wide() ? 0.f : dp(2 * (kKey + 8))), w, dp(40)}; }
     std::vector<const pdoc::Animation*> all(const app::Session& S) const {
         std::vector<const pdoc::Animation*> v;
         S.document().every([&](const pdoc::Animation& a) { v.push_back(&a); });
@@ -432,6 +439,7 @@ private:
             z.push_back({m, Act::Card});
         }
         if (sliding()) z.push_back({sliderBox(), Act::Slider});
+        if (solid()) z.push_back({seatBox(), Act::Seat});
         if (open_ == Open::Depth) { const Box p = panel(); const size_t n = sheetList(S).size(); if (n > 1) for (size_t i = 0; i < n; ++i) if (const Box b = sheetBox(static_cast<int>(i), static_cast<int>(n)); b.x < p.x + p.w && b.x + b.w > p.x) z.push_back({b, Act::Sheet, static_cast<int64_t>(i)}); }
         if (open_ == Open::Joint) for (int i = 0; i < film::kJoints; ++i) z.push_back({passageBox(i), Act::Passage, i});
         if (open_ == Open::Look) {
@@ -497,7 +505,7 @@ private:
             open_ = Open::None;
             if (same) act_ = Act::Card;
         }
-        if (open_ == Open::Depth && act_ != Act::Sheet && act_ != Act::Slider && act_ != Act::Card && act_ != Act::Play && act_ != Act::Stage) { open_ = Open::None; if (act_ == Act::Depth || act_ == Act::Done) act_ = Act::Card; }
+        if (open_ == Open::Depth && act_ != Act::Sheet && act_ != Act::Seat && act_ != Act::Slider && act_ != Act::Card && act_ != Act::Play && act_ != Act::Stage) { open_ = Open::None; if (act_ == Act::Depth || act_ == Act::Done) act_ = Act::Card; }
         if (open_ == Open::Look && act_ != Act::Face && act_ != Act::Ink && act_ != Act::Card && act_ != Act::Play && act_ != Act::Stage) { open_ = Open::None; if (act_ == Act::Style) act_ = Act::Card; }
         if (open_ == Open::Joint && act_ != Act::Passage && act_ != Act::Slider && act_ != Act::Card && act_ != Act::Play) { open_ = Open::None; act_ = Act::Card; }
         if (act_ == Act::Slider && !(armed_ && open_ == Open::Fade)) {
@@ -686,7 +694,16 @@ private:
         p->tilt = std::max(-film::kSteep, std::min(film::kSteep, from0_.tilt + p->tilt - (f.y - f.y0) * whole)) - from0_.tilt;
     }
     /** A folha do pedaço vista pela câmara, em [t]. */
-    Xform lensOf(const film::Piece& p, int64_t t) const { return p.id == film::kCamera ? Xform{} : film::lensAt(reel_.film(), p.depth, t, middle_[0], middle_[1]); }
+    Xform lensOf(const film::Piece& p, int64_t t) const { return lensOf(p, t, middle_[0], middle_[1]); }
+    Xform lensOf(const film::Piece& p, int64_t t, float cx, float cy) const {
+        Bend b;
+        if (p.seat.on && seat::seenAt(reel_.film(), p, t, cx * 2.f, cy * 2.f, &b)) {
+            float x, y;
+            film::placeAt(p, t, cx, cy).apply(cx, cy, &x, &y);
+            return seat::nearby(b, x, y);
+        }
+        return p.id == film::kCamera ? Xform{} : film::lensAt(reel_.film(), p.depth, t, cx, cy);
+    }
     /** O que se fez no que se vê, passado para o que está por trás da câmara. */
     static Xform within(const Xform& by, const Xform& lens) { return lens.identity() ? by : lens.inverse().after(by).after(lens); }
     /**
@@ -957,12 +974,40 @@ private:
         reel_.preview([&](film::Film& f) { film::Piece* q = film::pieceOf(f, id); if (q) (fade ? q->opacity : q->volume) = !fade && std::abs(v - 100) < 5 ? 100 : v; return q != nullptr; });
     }
     /** O pedaço de cima que está neste ponto do ecrã. */
+    /** Põe o pedaço escolhido dentro do cenário 3D que se vê por trás dele, de frente para quem o vê agora; ou tira-o de lá. */
+    void plant(app::Session& S) {
+        const film::Piece* p = reel_.picked();
+        if (!p) return;
+        film::Seat to;
+        if (!p->seat.on) {
+            const film::Scene c = reel_.scene(S, eye(), {});
+            for (const film::Part& q : c.parts) {
+                if (q.piece == p->id) break;
+                const film::Piece* w = q.world >= 0 ? reel_.piece(q.piece) : nullptr;
+                if (!w) continue;
+                to.on = true; to.world = w->id; to.us = q.us; to.turn = q.turn; to.tilt = q.tilt;
+                to.at = film::placeAt(*w, eye(), c.w * 0.5f, c.h * 0.5f);
+            }
+            if (!to.on) { note_ = tr("Aqui não há cenário 3D por trás dele"); return; }
+        }
+        const int64_t id = p->id;
+        reel_.edit(S, [&](film::Film& f) { film::Piece* q = film::pieceOf(f, id); if (q) q->seat = to; return q != nullptr; });
+        note_ = tr(to.on ? "Dentro do cenário 3D" : "Fora do cenário 3D");
+    }
+
     int64_t under(app::Session& S, float x, float y) const {
         const film::Scene c = scene(S);
         for (size_t i = c.parts.size(); i-- > 0;) {
             float u, v;
             if (c.parts[i].plain) continue;
-            c.parts[i].frame.invert(x, y, &u, &v);
+            const film::Piece* o = c.parts[i].host >= 0 ? reel_.piece(c.parts[i].piece) : nullptr;
+            Bend b;
+            if (o && seat::seenAt(reel_.film(), *o, eye(), c.w, c.h, &b)) {
+                const Bend back = view(S).plain().after(b).inverse();
+                if (back.m[6] * x + back.m[7] * y + back.m[8] <= 0.f) continue;  // para lá do horizonte
+                back.apply(x, y, &u, &v);
+                film::placeAt(*o, eye(), c.w * 0.5f, c.h * 0.5f).invert(u, v, &u, &v);
+            } else c.parts[i].frame.invert(x, y, &u, &v);
             if (c.parts[i].written) {
                 const text::Lines l = text::arrange(c.parts[i].words, c.parts[i].look, c.w, c.h);
                 if (u >= l.x && v >= l.y && u < l.x + l.w && v < l.y + l.h) return c.parts[i].piece;
@@ -1076,8 +1121,9 @@ private:
                 open_ = Open::Depth;
                 sheet_ = 0; strip_ = 0.f;
                 single_ = sheetList(S).size() < 2;
-                if (reel_.film().camera.move.empty()) note_ = tr("Vê-se quando a câmara andar");
+                if (reel_.film().camera.move.empty() && !(reel_.picked() && reel_.picked()->seat.on)) note_ = tr("Vê-se quando a câmara andar");
                 break;
+            case Act::Seat: plant(S); break;
             case Act::Sheet: { const auto v = sheetList(S); if (static_cast<size_t>(id) < v.size()) sheet_ = v[static_cast<size_t>(id)].first; break; }
             case Act::Slider: if (armed_ && open_ == Open::Fade) { aim(); slide(x); reel_.end(S, true); } break;
             case Act::Ease: open_ = Open::Ease; break;
@@ -1128,21 +1174,28 @@ private:
         for (const int64_t id : reel_.picks()) {
             const film::Piece* o = reel_.piece(id);
             if (!o || o->kind == film::Sound || eye() < o->start || eye() >= o->end()) continue;
+            Bend deep;
+            const bool in = seat::seenAt(reel_.film(), *o, eye(), w, h, &deep);
+            const Xform home = film::placeAt(*o, eye(), w * 0.5f, h * 0.5f);
             const Xform X = o->kind == film::World ? v : v.after(film::lensAt(reel_.film(), o->depth, eye(), w * 0.5f, h * 0.5f)).after(film::placeAt(*o, eye(), w * 0.5f, h * 0.5f));
-            Box in{0, 0, w, h};
+            Box box{0, 0, w, h};
             if (o->kind == film::Text) {
                 const text::Lines l = text::arrange(o->name, o->look, w, h);
                 if (l.w <= 0.f) continue;
                 const float m = l.size * 0.15f;
-                in = Box{l.x - m, l.y, l.w + 2 * m, l.h};
+                box = Box{l.x - m, l.y, l.w + 2 * m, l.h};
             }
-            const float at[8] = {in.x, in.y, in.x + in.w, in.y, in.x + in.w, in.y + in.h, in.x, in.y + in.h};
+            const float at[8] = {box.x, box.y, box.x + box.w, box.y, box.x + box.w, box.y + box.h, box.x, box.y + box.h};
             float q[8];
-            for (int i = 0; i < 4; ++i) X.apply(at[2 * i], at[2 * i + 1], &q[2 * i], &q[2 * i + 1]);
+            for (int i = 0; i < 4; ++i) {
+                float *a = &q[2 * i], *b = &q[2 * i + 1];
+                if (!in) { X.apply(at[2 * i], at[2 * i + 1], a, b); continue; }
+                home.apply(at[2 * i], at[2 * i + 1], a, b); deep.apply(*a, *b, a, b); v.apply(*a, *b, a, b);
+            }
             for (int i = 0; i < 4; ++i) { const int j = (i + 1) % 4; g.capsule(q[2 * i], q[2 * i + 1], q[2 * j], q[2 * j + 1], dp(1.5f), theme::kBlue); }
         }
         if (p->kind == film::Sound || eye() < p->start || eye() >= p->end()) { g.unclip(); return; }
-        if (live_ && !onCamera() && p->kind != film::World) path(g, *p, v.after(film::lensAt(reel_.film(), p->depth, eye(), w * 0.5f, h * 0.5f)), w * 0.5f, h * 0.5f);
+        if (live_ && !onCamera() && p->kind != film::World) path(g, *p, v.after(lensOf(*p, eye(), w * 0.5f, h * 0.5f)), w * 0.5f, h * 0.5f);
         if (mode_ == Mode::Shape) {
             float ax, ay, bx, by;
             v.apply(0, 0, &ax, &ay); v.apply(w, h, &bx, &by);
@@ -1523,6 +1576,15 @@ private:
             g.rrect(Box{std::min(mid, at), y - dp(2), std::fabs(at - mid), dp(4)}, dp(2), theme::kBlue);
             g.rrect(Box{mid - dp(1), y - dp(6), dp(2), dp(12)}, dp(1), theme::kSoft);
             g.circle(at, y, dp(8), theme::kStrong);
+            if (solid()) {
+                const Box k = seatBox();
+                g.rrect(k, dp(theme::kKey), p->seat.on ? theme::kAccent : theme::kTint);
+                if (act_ == Act::Seat && !fingers_.empty() && !roamed_) g.rrect(k, dp(theme::kKey), theme::kPress);
+                const uint32_t ink = p->seat.on ? theme::kDark : theme::kInk;  // uma folha de pé dentro de um canto
+                const float cx = k.x + k.w * 0.5f, cy = k.y + k.h * 0.5f, e = dp(1.5f);
+                g.line(cx - dp(11), cy + dp(9), cx - dp(4), cy + dp(3), e, ink); g.line(cx - dp(4), cy + dp(3), cx + dp(11), cy + dp(3), e, ink); g.line(cx - dp(4), cy + dp(3), cx - dp(4), cy - dp(10), e, ink);
+                g.rrect(Box{cx, cy - dp(6), dp(7), dp(13)}, dp(1.5f), ink);
+            }
             return;
         }
         const bool soft = open_ == Open::Soft;

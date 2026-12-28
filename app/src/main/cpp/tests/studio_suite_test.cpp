@@ -706,6 +706,38 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 6 && !me().move.empty(); ++i) R.undo(S);
             CHECK(me().move.empty() && me().kind == film::World);
         }
+        {   // pôr o desenho dentro do cenário, levá-lo para o fundo, mexer-lhe e escolhê-lo, visto de lado
+            int64_t d = 0;
+            for (const film::Piece& p : R.film().lanes[1].pieces) if (!d && p.kind == film::Animation) d = p.id;
+            CHECK(d);
+            const std::vector<uint8_t> before = film::encode(R.film());
+            R.chosen = d;
+            R.seek(R.piece(d)->start + K / 4);
+            press(Act::Depth);
+            look("z3_dentro_painel");
+            CHECK(Z.boxOf(S, Act::Seat).w > 0);
+            press(Act::Seat);
+            CHECK(Z.deep() && R.piece(d)->seat.on && R.piece(d)->seat.world == id);
+            { const ui::Box b = Z.boxOf(S, Act::Slider); drag(b.x + b.w * 0.5f, b.y + b.h / 2, b.x + b.w * 0.6f, b.y + b.h / 2); }
+            CHECK(R.piece(d)->depth > 10);
+            press(Act::Done);
+            CHECK(film::encode(R.film())[0] == 7);
+            R.edit(S, [&](film::Film& f) { film::pieceOf(f, id)->turn = 0.5f; return true; });
+            look("z3_dentro");
+            const auto spot = [&](float* x, float* y) { const film::Piece& p = *R.piece(d); Bend b; CHECK(seat::seenAt(R.film(), p, R.needle(), 1280, 720, &b)); film::placeAt(p, R.needle(), 640, 360).apply(640, 360, x, y); b.apply(*x, *y, x, y); Z.view(S).apply(*x, *y, x, y); };
+            float ax, ay, bx, by;
+            spot(&ax, &ay); drag(820, 200, 850, 230); spot(&bx, &by);
+            CHECK(bx - ax > 15 && bx - ax < 45 && by - ay > 15 && by - ay < 45);
+            R.chosen = 0;
+            tapAt(bx, by);
+            CHECK(R.chosen == d);
+            press(Act::Depth); press(Act::Seat);
+            CHECK(!R.piece(d)->seat.on);
+            press(Act::Done);
+            for (int i = 0; i < 12 && film::encode(R.film()) != before; ++i) R.undo(S);
+            CHECK(film::encode(R.film()) == before);
+            R.chosen = id;
+        }
         CHECK(S.save());
         {   // gravar e abrir: o ficheiro foi com o projeto
             app::Session O;

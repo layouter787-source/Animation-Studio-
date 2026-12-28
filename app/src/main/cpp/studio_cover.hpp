@@ -20,6 +20,7 @@
 #include "studio_pool.hpp"
 #include "studio_scene.hpp"
 #include "studio_scenery.hpp"
+#include "studio_seat.hpp"
 
 namespace studio::cover {
 
@@ -164,9 +165,8 @@ inline Picture paint(const Scene& c, bool clear = false) {
 }
 
 /** O filme num instante, com os desenhos já lidos: pinta-se em qualquer fio. */
-struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; std::vector<std::shared_ptr<const clip::Shot>> videos; std::vector<std::shared_ptr<const scenery::Ready>> worlds; };
-/** Um cenário 3D do filme, visto numa imagem. */
-inline scenery::Shot sightOf(const film::Part& p, float w, float h) { scenery::Shot s; s.time = static_cast<float>(static_cast<double>(p.us) * 1e-6); s.turn = p.turn; s.tilt = p.tilt; s.place = p.place; s.frame = p.frame; s.fw = w; s.fh = h; return s; }
+struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; std::vector<std::shared_ptr<const clip::Shot>> videos; std::vector<std::shared_ptr<const scenery::Ready>> worlds; bool free = false; };  // [free]: pinta também fora do quadro do filme
+using seat::sightOf;
 /** De onde se leem os cenários: do projeto aberto. */
 inline void shelve(app::Session& S) {
     scenery::cabinet().project = S.projectSerial();
@@ -185,7 +185,29 @@ inline Shot shotOf(app::Session& S, film::Scene c, bool exact = false) {
     return s;
 }
 /** Pinta-o na CPU, por cima de [out] ([w] x [h]: opaco, ou todo transparente para o ter sem papel): só mexe no que está dentro do quadro dele. */
-inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) {
+inline void paintFilm(const Shot& given, uint8_t* out, int stride, int w, int h) {
+    // os que estão dentro de um cenário 3D pintam-se à parte, e é ele que os põe no sítio
+    Shot moved;
+    std::vector<scenery::Pin> pins;
+    std::vector<std::vector<uint8_t>> cards;
+    if (std::any_of(given.scene.parts.begin(), given.scene.parts.end(), [](const film::Part& p) { return p.host >= 0; })) {
+        moved = given;
+        pins = seat::settle(moved.scene, [&](size_t i) { return i < given.worlds.size() ? given.worlds[i] : nullptr; }, w, h);
+        for (scenery::Pin& q : pins) {
+            Shot one;
+            one.items = moved.items;
+            one.scene.w = moved.scene.w; one.scene.h = moved.scene.h; one.scene.view = moved.scene.view;
+            one.scene.parts = {moved.scene.parts[q.part]};
+            one.scene.parts[0].host = -1; one.scene.parts[0].mixed = false;
+            if (q.part < moved.videos.size()) one.videos = {moved.videos[q.part]};
+            one.free = true;
+            cards.emplace_back(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, uint8_t{0});
+            if (q.opacity > 0.f) paintFilm(one, cards.back().data(), w * 4, w, h);
+            q.w = w; q.h = h;
+        }
+        for (size_t i = 0; i < pins.size(); ++i) pins[i].px = cards[i].data();
+    }
+    const Shot& shot = pins.empty() ? given : moved;
     const film::Scene& c = shot.scene;
     const auto inside = [&](const Xform& X, float x, float y) {
         float u, v;
@@ -195,6 +217,7 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
     };
     float ax, ay, bx, by;
     c.view.apply(0.f, 0.f, &ax, &ay); c.view.apply(c.w, c.h, &bx, &by);
+    if (shot.free) { ax = ay = 0.f; bx = static_cast<float>(w); by = static_cast<float>(h); }
     const int x0 = std::max(0, static_cast<int>(ax)), y0 = std::max(0, static_cast<int>(ay)), x1 = std::min(w, static_cast<int>(bx) + 1), y1 = std::min(h, static_cast<int>(by) + 1);
     if (x1 <= x0 || y1 <= y0) return;
     const size_t n = static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0);
@@ -202,6 +225,7 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
     std::vector<float> page;  // o que está por baixo de dois pedaços que se dissolvem um no outro
     for (size_t at = 0; at < c.parts.size(); ++at) {
         const film::Part& p = c.parts[at];
+        const bool pinned = std::any_of(pins.begin(), pins.end(), [&](const scenery::Pin& q) { return q.part == at; });
         if (p.plain) {
             const float rgb[4] = {static_cast<float>(p.rgb >> 16 & 255), static_cast<float>(p.rgb >> 8 & 255), static_cast<float>(p.rgb & 255), 255.f};
             for (size_t i = 0; i < sum.size(); ++i) sum[i] = rgb[i & 3] * p.opacity + sum[i] * (1.f - p.opacity);
@@ -214,6 +238,7 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
             std::vector<float>&sum, &page; const bool last;
             ~Join() { if (last) for (size_t i = 0; i < sum.size(); i += 4) { const float a = std::min(1.f, sum[i + 3] / 255.f); for (size_t k = 0; k < 4; ++k) sum[i + k] += page[i + k] * (1.f - a); } }
         } join{sum, page, p.mixed};
+        if (pinned) continue;
         if (const auto shown = at < shot.videos.size() ? shot.videos[at] : nullptr) {
             const clip::Spot b = clip::spotIn(p.w, p.h, c.w, c.h);
             const yuv::Weights k = yuv::weights(shown->bt, shown->full);
@@ -245,7 +270,11 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
         if (const auto world = at < shot.worlds.size() ? shot.worlds[at] : nullptr) {
             scenery::Shot see = sightOf(p, c.w, c.h);
             see.frame = Xform::shift(static_cast<float>(-x0), static_cast<float>(-y0)).after(p.frame);
-            const std::vector<uint8_t> px = scenery::paint(*world, see, x1 - x0, y1 - y0);
+            const std::vector<uint8_t> px = [&] {
+                std::vector<scenery::Pin> mine;
+                for (const scenery::Pin& q : pins) if (q.host == at) mine.push_back(q);
+                return scenery::paint(*world, see, x1 - x0, y1 - y0, mine);
+            }();
             for (size_t i = 0; i < px.size(); ++i) part[i] = static_cast<float>(px[i]);
         }
         const bool styled = std::any_of(p.sheets.begin(), p.sheets.end(), [](const film::Sheet& s) { return !s.style.plain(); });
@@ -286,7 +315,7 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
     }
     for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
         const size_t i = static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x - x0);
-        const float k = inside(c.view, static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f);
+        const float k = shot.free ? 1.f : inside(c.view, static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f);
         uint8_t* d = out + static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x) * 4;
         for (size_t j = 0; j < 4; ++j) d[j] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, sum[i * 4 + j] * k + static_cast<float>(d[j]) * (1.f - k) + 0.5f)));
     }

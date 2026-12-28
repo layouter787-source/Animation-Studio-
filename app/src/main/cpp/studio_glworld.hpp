@@ -47,7 +47,13 @@ public:
         const char* const fs = fragment.c_str();
         prog_ = link(vs, fs);
         night_ = link(vs, "#version 300 es\nprecision highp float;\nin vec2 t; in vec4 c; uniform sampler2D image; uniform float cut, alpha; void main(){ if (cut > 0.0 && texture(image, t).a * c.a * alpha < cut) discard; }");
-        if (!prog_ || !night_) return false;
+        card_ = link("#version 300 es\nprecision highp float;\nuniform vec4 spot[4]; out vec2 t; void main(){ t = vec2(gl_VertexID & 1, gl_VertexID >> 1); gl_Position = spot[gl_VertexID]; }",
+                     "#version 300 es\nprecision highp float;\nin vec2 t; uniform sampler2D image; uniform float alpha; uniform int dark; out vec4 o; void main(){ o = texture(image, t) * alpha; if (o.a <= 0.0 || (dark == 1 && o.a < 0.5)) discard; }");
+        if (!prog_ || !night_ || !card_) return false;
+        glUseProgram(card_);
+        glUniform1i(glGetUniformLocation(card_, "image"), 0);
+        spot_ = glGetUniformLocation(card_, "spot"); cardAlpha_ = glGetUniformLocation(card_, "alpha"); cardDark_ = glGetUniformLocation(card_, "dark");
+        glGenVertexArrays(1, &none_);
         const auto find = [](GLuint p) { const auto at = [&](const char* n) { return glGetUniformLocation(p, n); }; return Stand{at("place"), at("look"), at("faces"), at("bent")}; };
         day_ = find(prog_); shadow_ = find(night_);
         glUseProgram(night_);
@@ -83,7 +89,9 @@ public:
         if (night_) glDeleteProgram(night_);
         if (dark_) glDeleteTextures(1, &dark_);
         if (darkFbo_) glDeleteFramebuffers(1, &darkFbo_);
-        night_ = dark_ = darkFbo_ = 0;
+        if (card_) glDeleteProgram(card_);
+        if (none_) glDeleteVertexArrays(1, &none_);
+        night_ = dark_ = darkFbo_ = card_ = none_ = 0;
         if (white_) glDeleteTextures(1, &white_);
         if (bones_) glDeleteTextures(1, &bones_);
         prog_ = white_ = bones_ = 0;
@@ -92,7 +100,7 @@ public:
      * Pinta [r] (que se conhece por [id]) em [out], uma textura RGBA8 de [width] x [height] com a primeira linha em cima.
      * Muda o alvo, a janela e os estados da profundidade: ao sair ficam desligados, mas o alvo é de quem chama voltar a pôr.
      */
-    bool draw(int64_t id, const std::shared_ptr<const scenery::Ready>& r, const scenery::Shot& s, GLuint out, int width, int height) {
+    bool draw(int64_t id, const std::shared_ptr<const scenery::Ready>& r, const scenery::Shot& s, GLuint out, int width, int height, const std::vector<scenery::Pin>& pins = {}) {
         if (!r || width < 1 || height < 1 || !size(width, height)) return false;
         const world::World* const w = &r->world;
         Held& h = send(id, r);
@@ -110,11 +118,12 @@ public:
             near = std::min(near, d - r);
             far = std::max(far, d + r);
         }
+        for (const scenery::Pin& p : pins) if (p.tex && p.opacity > 0.f) for (const world::Vec& e : p.at) { const float d = -back.point(e).z; near = std::min(near, std::max(d, far / 4000.f)); far = std::max(far, d); }
         far = std::max(far * 1.01f, 1e-3f);
         near = std::max(near * 0.99f, far / 4000.f);
         const world::Mat look = scenery::lens(v, s, width, height, near, far) * back;
 
-        const world::Mat sun = shade(*w, h, pose, h.is->length > 0.f ? s.time : 0.f);
+        const world::Mat sun = shade(*w, h, pose, h.is->length > 0.f ? s.time : 0.f, pins);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
         glViewport(0, 0, width, height);
         glDisable(GL_SCISSOR_TEST);
@@ -133,15 +142,20 @@ public:
         glBindTexture(GL_TEXTURE_2D, dark_);
         glUniform3f(eye_, v.eye.x, v.eye.y, v.eye.z);
         // primeiro o que tapa; depois o que se vê através, do mais longe para o mais perto
-        std::vector<std::pair<float, const Piece*>> clear;
-        for (const Piece& p : h.pieces) if (glassy(*w, p)) clear.push_back({back.point(pose[p.node].point(p.middle)).z, &p}); else paint(*w, h, p, pose);
-        std::sort(clear.begin(), clear.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        struct Thin { const Piece* piece; const scenery::Pin* pin; };
+        std::vector<std::pair<float, Thin>> clear;
+        for (const Piece& p : h.pieces) if (glassy(*w, p)) clear.push_back({back.point(pose[p.node].point(p.middle)).z, {&p, nullptr}}); else paint(*w, h, p, pose);
+        for (const scenery::Pin& p : pins) if (p.tex && p.opacity > 0.f) clear.push_back({-p.deep * v.plane, {nullptr, &p}});
+        std::stable_sort(clear.begin(), clear.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         if (!clear.empty()) {
             glEnable(GL_BLEND);
             glBlendEquation(GL_FUNC_ADD);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(GL_FALSE);
-            for (const auto& p : clear) paint(*w, h, *p.second, pose);
+            for (const auto& p : clear) {
+                if (p.second.pin) { card(*p.second.pin, look, false); glUseProgram(prog_); }
+                else paint(*w, h, *p.second.piece, pose);
+            }
             glDepthMask(GL_TRUE);
         }
         glActiveTexture(GL_TEXTURE6);
@@ -179,6 +193,23 @@ private:
         glDeleteBuffers(static_cast<GLsizei>(h.buffers.size()), h.buffers.data());
         for (const GLuint t : h.pictures) if (t) glDeleteTextures(1, &t);
     }
+    /** Uma folha dentro do cenário; [dark]: a sombra dela. */
+    void card(const scenery::Pin& p, const world::Mat& to, bool dark) {
+        glUseProgram(card_);
+        float at[16];
+        for (size_t i = 0; i < 4; ++i) for (size_t k = 0; k < 4; ++k) at[i * 4 + k] = to.m[k] * p.at[i].x + to.m[4 + k] * p.at[i].y + to.m[8 + k] * p.at[i].z + to.m[12 + k];
+        glUniform4fv(spot_, 4, at);
+        glUniform1f(cardAlpha_, p.opacity);
+        glUniform1i(cardDark_, dark);
+        glDisable(GL_CULL_FACE);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, p.tex);
+        for (const GLenum q : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, q, GL_LINEAR);
+        for (const GLenum q : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glTexParameteri(GL_TEXTURE_2D, q, GL_CLAMP_TO_EDGE);
+        glBindVertexArray(none_);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        for (const GLenum q : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, q, GL_NEAREST);
+    }
     struct Stand { GLint place = -1, look = -1, faces = -1, bent = -1; };
     /** Põe a peça no seu lugar, ou manda os ossos que a dobram. */
     bool stand(const world::World& w, const Piece& p, const std::vector<world::Mat>& pose, const Stand& to) {
@@ -203,10 +234,10 @@ private:
         return true;
     }
     /** O cenário visto do sol, para as sombras; devolve por onde ele o vê. Vidros não fazem sombra. */
-    world::Mat shade(const world::World& w, const Held& h, const std::vector<world::Mat>& pose, float time) {
+    world::Mat shade(const world::World& w, const Held& h, const std::vector<world::Mat>& pose, float time, const std::vector<scenery::Pin>& pins) {
         const world::Mat sun = light::fromSun(h.is->middle, h.is->reach);
         if (dark_ && darkOf_.lock() == h.is && darkAt_ == time) return sun;  // andar à volta não mexe nas sombras
-        darkOf_ = h.is;
+        if (pins.empty()) darkOf_ = h.is; else darkOf_.reset();  // um desenho muda de imagem para imagem, e a sombra dele também
         darkAt_ = time;
         if (!dark_) {
             glGenTextures(1, &dark_);
@@ -250,6 +281,7 @@ private:
             glBindVertexArray(p.vao);
             glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, nullptr);
         }
+        for (const scenery::Pin& p : pins) if (p.tex && p.opacity > 0.f) card(p, sun, true);
         return sun;
     }
     void paint(const world::World& w, const Held& h, const Piece& p, const std::vector<world::Mat>& pose) {
@@ -390,7 +422,8 @@ private:
         w_ = h_ = 0;
     }
     GLuint prog_ = 0, white_ = 0, bones_ = 0, fbo_ = 0, plain_ = 0, ink_ = 0, deep_ = 0;
-    GLuint night_ = 0, dark_ = 0, darkFbo_ = 0;
+    GLuint night_ = 0, dark_ = 0, darkFbo_ = 0, card_ = 0, none_ = 0;
+    GLint spot_ = -1, cardAlpha_ = -1, cardDark_ = -1;
     Stand day_, shadow_;
     std::weak_ptr<const scenery::Ready> darkOf_;  // de quem são as sombras que lá estão, e de que instante
     float darkAt_ = 0.f;

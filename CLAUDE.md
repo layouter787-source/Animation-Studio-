@@ -388,6 +388,10 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
   Os materiais são **PBR** (`studio_light.hpp`: metal, rugosidade, relevo, sombra dos cantos, brilho próprio; um sol com sombras e um estúdio de luz à volta para os reflexos).
   As contas estão lá duas vezes, em C++ e em GLSL (`kGlsl`): mexer sempre nas duas. As imagens que são números (`Picture::plain`) não se leem como cores. As sombras só se
   refazem quando o cenário mexe; andar à volta não as refaz.
+  **Desenhos dentro do cenário** (`Piece::seat`, `studio_seat.hpp`; botão ao lado da distância, só quando há cenários): a folha fica plantada como um cartão em pé, de frente
+  para a vista em que lá foi posta; o que está à frente tapa-a, vê-se em perspetiva ao andar à volta e faz sombra. Aí `depth` vai da frente ao fundo do cenário e, vista de onde foi
+  posta, não muda de sítio nem de tamanho. Cada um pinta-se à parte já do tamanho com que se vê (`seat::settle`) e é o cenário que o põe (`scenery::Pin`), na GPU e na CPU por
+  igual. Camadas com distâncias diferentes são cartões diferentes. No Desenho vê-se de frente, como foi posto. Só com eles o filme é a versão 7.
 - **Câmara com profundidade**: `Film::camera` é um pedaço que dura o filme todo (`film::kCamera`), com os mesmos keyframes e a mesma gravação; entra-se por +, Câmara, ou pela
   linha dela na fita. `Piece::depth` e `Piece::depths` (por camada): -100 perto, 0 o plano da câmara, 100 o horizonte, que não se mexe. As contas são só `film::seenFrom`/`lensAt`; com a
   câmara parada a distância não muda nada, e a ordem de quem tapa continua a ser a das camadas. O dedo mexe no que se vê: `Suite::within` passa o gesto para trás da câmara.

@@ -37,7 +37,8 @@ struct Ready {
     float length = 0.f;              // quanto duram as animações, em segundos (0 = está parado)
 };
 struct Shot;
-inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height);
+struct Pin;
+inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height, const std::vector<Pin>& pins = {});
 inline void portrait(Ready& r);
 struct Opened { std::shared_ptr<const Ready> ready; world::Trouble trouble = world::Trouble::None; };
 
@@ -129,8 +130,17 @@ struct View {
     std::vector<Mat> pose;   // onde está cada coisa do cenário
     Mat back;                // do cenário para diante da câmara (ela olha para -Z)
     Vec eye;
-    float yfov = 0.8f;
+    float yfov = 0.8f, plane = 1.f;  // [plane]: a que distância está o plano da câmara
     bool mirrored = false;   // as faces dão a volta ao contrário
+};
+/** Uma folha dentro do cenário (studio_seat.hpp): os cantos da imagem dela (em cima à esquerda, à direita, em baixo à esquerda, à direita). */
+struct Pin {
+    size_t part = 0, host = 0;   // que pedaço do filme é, e o do cenário
+    Vec at[4];
+    float deep = 1.f, opacity = 1.f;
+    uint32_t tex = 0;            // a imagem: na GPU
+    const uint8_t* px = nullptr; // ou aqui, [w] x [h], já multiplicada pela transparência
+    int w = 0, h = 0;
 };
 inline Mat move(Vec v) { Mat m; m.m[12] = v.x; m.m[13] = v.y; m.m[14] = v.z; return m; }
 inline Mat spin(Vec axis, float a) { world::Place p; const float s = std::sin(a * 0.5f); p.turn = {axis.x * s, axis.y * s, axis.z * s, std::cos(a * 0.5f)}; return p.matrix(); }
@@ -164,6 +174,7 @@ inline View view(const Ready& r, const Shot& s) {
     if (s.place.flip) flip.m[0] = -1.f;
     v.back = move({(x - cx) / (unit * grow), -(y - cy) / (unit * grow), far - far / grow}) * spin({0, 0, 1}, -s.place.angle) * flip * world::inverse(eye);
     v.eye = world::inverse(v.back).point({});
+    v.plane = far / grow;
     v.mirrored = s.place.flip != s.frame.flip;
     return v;
 }
@@ -263,7 +274,30 @@ inline Cabinet& cabinet() { static Cabinet c; return c; }
 
 // ---------- pintar sem GPU ----------
 /** Pinta-o na CPU numa imagem RGBA com as cores multiplicadas pela transparência. É para as capas e para quando não há GPU: a imagem é a mesma. */
-inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height) {
+/** Onde calha um ponto da imagem numa folha: ([u], [v]) de 0 a 1, e 1/w. */
+struct Card {
+    Bend back;
+    Card(const Mat& to, const Vec at[4]) {
+        const Vec e[3] = {at[1] - at[0], at[2] - at[0], at[0]};
+        Bend b;
+        for (int i = 0; i < 3; ++i) for (int r = 0; r < 3; ++r) { const int k = r == 2 ? 3 : r; b.m[3 * r + i] = to.m[static_cast<size_t>(k)] * e[i].x + to.m[static_cast<size_t>(4 + k)] * e[i].y + to.m[static_cast<size_t>(8 + k)] * e[i].z + (i == 2 ? to.m[static_cast<size_t>(12 + k)] : 0.f); }
+        back = b.inverse();
+    }
+    float hit(float x, float y, float* u, float* v) const {
+        const float* m = back.m;
+        const float t = m[6] * x + m[7] * y + m[8];
+        *u = (m[0] * x + m[1] * y + m[2]) / t; *v = (m[3] * x + m[4] * y + m[5]) / t;
+        return t > 0.f && *u >= 0.f && *u <= 1.f && *v >= 0.f && *v <= 1.f ? t : 0.f;
+    }
+};
+inline void sampleCard(const Pin& p, float u, float v, float out[4]) {
+    const float x = std::max(0.f, std::min(static_cast<float>(p.w) - 1.f, u * static_cast<float>(p.w) - 0.5f)), y = std::max(0.f, std::min(static_cast<float>(p.h) - 1.f, v * static_cast<float>(p.h) - 0.5f));
+    const int x0 = static_cast<int>(x), y0 = static_cast<int>(y), x1 = std::min(p.w - 1, x0 + 1), y1 = std::min(p.h - 1, y0 + 1);
+    const float fx = x - static_cast<float>(x0), fy = y - static_cast<float>(y0);
+    const auto at = [&](int a, int b, int k) { return static_cast<float>(p.px[(static_cast<size_t>(b) * static_cast<size_t>(p.w) + static_cast<size_t>(a)) * 4 + static_cast<size_t>(k)]); };
+    for (int k = 0; k < 4; ++k) out[k] = ((at(x0, y0, k) * (1 - fx) + at(x1, y0, k) * fx) * (1 - fy) + (at(x0, y1, k) * (1 - fx) + at(x1, y1, k) * fx) * fy) / 255.f;
+}
+inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height, const std::vector<Pin>& pins) {
     constexpr int kFine = 2;  // cada píxel são 2 x 2
     const int W = width * kFine, H = height * kFine;
     const View v = view(r, shot);
@@ -320,6 +354,19 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
                 }
                 z = now;
             }
+        }
+    }
+    for (const Pin& p : pins) if (p.px && p.opacity > 0.f) {  // as folhas também fazem sombra
+        const Card c(sun, p.at);
+        const Vec e = sun.point(p.at[0]), eu = sun.point(p.at[1]) - e, ev = sun.point(p.at[2]) - e;
+        for (int y = 0; y < D; ++y) for (int x = 0; x < D; ++x) {
+            float u, v, k[4];
+            if (c.hit((static_cast<float>(x) + 0.5f) * 2.f / D - 1.f, (static_cast<float>(y) + 0.5f) * 2.f / D - 1.f, &u, &v) <= 0.f) continue;
+            const float z = (e.z + eu.z * u + ev.z * v) * 0.5f + 0.5f;
+            float& d = dark[static_cast<size_t>(y) * D + static_cast<size_t>(x)];
+            if (!(z < d) || z < 0.f) continue;
+            sampleCard(p, u, v, k);
+            if (k[3] * p.opacity >= 0.5f) d = z;
         }
     }
     const auto sunny = [&](Vec p, Vec n) {
@@ -431,15 +478,28 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
             }
         }
     };
-    std::vector<std::pair<float, std::pair<const world::Node*, const world::Part*>>> clear;
+    const auto card = [&](const Pin& p) {
+        const Card c(to, p.at);
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+            float u, v, k[4];
+            const float t = c.hit((static_cast<float>(x) + 0.5f) * 2.f / static_cast<float>(W) - 1.f, (static_cast<float>(y) + 0.5f) * 2.f / static_cast<float>(H) - 1.f, &u, &v);
+            const size_t i = static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x);
+            if (t <= 0.f || t < near[i]) continue;
+            sampleCard(p, u, v, k);
+            for (size_t j = 0; j < 4; ++j) ink[i * 4 + j] = k[j] * p.opacity + ink[i * 4 + j] * (1.f - k[3] * p.opacity);
+        }
+    };
+    struct Thin { const world::Node* node; const world::Part* part; const Pin* pin; };
+    std::vector<std::pair<float, Thin>> clear;
     for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)].parts) {
         if (p.material < 0 || !r.world.materials[static_cast<size_t>(p.material)].glass) { draw(o, p); continue; }
         Vec low = p.at[0], high = low;
         for (const Vec e : p.at) { low = {std::min(low.x, e.x), std::min(low.y, e.y), std::min(low.z, e.z)}; high = {std::max(high.x, e.x), std::max(high.y, e.y), std::max(high.z, e.z)}; }
-        clear.push_back({v.back.point(v.pose[static_cast<size_t>(&o - r.world.nodes.data())].point((low + high) * 0.5f)).z, {&o, &p}});
+        clear.push_back({v.back.point(v.pose[static_cast<size_t>(&o - r.world.nodes.data())].point((low + high) * 0.5f)).z, {&o, &p, nullptr}});
     }
+    for (const Pin& p : pins) if (p.px && p.opacity > 0.f) clear.push_back({-p.deep * v.plane, {nullptr, nullptr, &p}});
     std::stable_sort(clear.begin(), clear.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& c : clear) draw(*c.second.first, *c.second.second);
+    for (const auto& c : clear) if (c.second.pin) card(*c.second.pin); else draw(*c.second.node, *c.second.part);
     std::vector<uint8_t> out(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
     for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) for (size_t c = 0; c < 4; ++c) {
         float sum = 0.f;

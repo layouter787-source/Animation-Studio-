@@ -1183,6 +1183,33 @@ int main(int argc, char** argv) {
                 same(three.scene(s, film::kRate / 2, view), "cenário 3D com a câmara");
                 three.edit(s, [&](film::Film& f) { film::pieceOf(f, id)->flip = true; return true; });
                 same(three.scene(s, film::kRate / 2, view), "cenário 3D ao espelho");
+                {   // um desenho dentro do cenário
+                    const std::vector<uint8_t> was = film::encode(three.film());
+                    const auto far = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) { double n = 0; for (size_t i = 0; i < a.size(); ++i) n += std::abs(a[i] - b[i]); return n / static_cast<double>(std::max<size_t>(1, a.size())); };
+                    const auto set = [&](bool in, int32_t depth, float turn) {
+                        three.edit(s, [&](film::Film& f) {
+                            f.camera.base = {};
+                            film::Piece* p = film::pieceOf(f, id); p->flip = false; p->base = {}; p->turn = 0.5f + turn; p->tilt = -0.2f;
+                            for (film::Lane& l : f.lanes) for (film::Piece& q : l.pieces) if (q.source == s.document().number && q.kind != film::World) { q.depth = depth; q.seat = {}; if (in) { q.seat.on = true; q.seat.world = id; q.seat.turn = 0.5f; q.seat.tilt = -0.2f; } }
+                            return true;
+                        });
+                        return three.scene(s, 0, view);
+                    };
+                    std::vector<uint8_t> out0, front, back, round;
+                    gpu::Renderer F;
+                    CHECK(F.init(gpu::Msaa{}));
+                    CHECK(F.film(s, set(false, 0, 0), W, H, &out0) && F.film(s, set(true, -100, 0), W, H, &front) && F.film(s, set(true, 100, 0), W, H, &back) && F.film(s, set(true, 0, 0.6f), W, H, &round));
+                    std::printf("dentro do cenário: à frente %.2f, ao fundo %.2f, de lado %.2f\n", far(out0, front), far(out0, back), far(out0, round));
+                    CHECK(far(out0, back) > far(out0, front) && far(out0, round) > 1.);
+                    F.release();
+                    same(set(true, -100, 0), "dentro do cenário, à frente");
+                    same(set(true, 100, 0), "dentro do cenário, ao fundo");
+                    same(set(true, 0, 0.6f), "dentro do cenário, de lado");
+                    three.edit(s, [&](film::Film& f) { f.camera.base = {-40, 20, 1.3f, 0.1f, 1}; return true; });
+                    same(three.scene(s, 0, view), "dentro do cenário, com a câmara");
+                    while (film::encode(three.film()) != was && three.undo(s)) {}
+                    CHECK(film::encode(three.film()) == was);
+                }
                 {   // no Desenho, o 3D está por trás da folha, exatamente onde o filme o mostra
                     three.edit(s, [&](film::Film& f) {
                         film::Piece* p = film::pieceOf(f, id); p->flip = false;

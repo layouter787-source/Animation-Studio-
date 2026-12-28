@@ -41,9 +41,13 @@ struct Part {
     int64_t world = -1;     // ou um cenário 3D: que ficheiro, no instante [us], visto como se vê a folha que estiver em [place], de lado ([turn], [tilt])
     Xform place;
     float turn = 0.f, tilt = 0.f;
+    int host = -1;          // ou está dentro do cenário que é o pedaço [host], à distância [depth]; [place] é a vista do filme sem o 3D (studio_seat.hpp)
+    int32_t depth = 0;
+    Seat seat;
+    bool loose = false;     // e o quadro dele não anda com a folha
     bool blank() const { return sheets.empty() && file < 0 && world < 0 && !plain && !written; }
     /** Pinta-se igual? (de que pedaço é não interessa) */
-    bool operator==(const Part& o) const { return world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters; }
+    bool operator==(const Part& o) const { return host == o.host && depth == o.depth && seat == o.seat && loose == o.loose && world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters; }
 };
 struct Scene {
     float w = 0.f, h = 0.f;  // o filme
@@ -61,6 +65,18 @@ inline int64_t frameOf(const Piece& p, const pdoc::Animation& a, int fps, int64_
     return std::max<int64_t>(0, std::min<int64_t>(a.length() - 1, sound::frameAt(sourceAt(p, t), fps)));
 }
 
+/** Em que cenário, dos que já lá estão por baixo, fica quem está plantado: no dele, noutro bocado do mesmo, ou no que houver; -1 = nenhum. */
+inline int hostOf(const std::vector<Part>& below, const Film& f, const Seat& s) {
+    int best = -1, rank = -1;
+    int64_t file = -1;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.id == s.world) file = p.source;
+    for (size_t i = 0; s.on && i < below.size(); ++i) if (below[i].world >= 0) {
+        const int r = below[i].piece == s.world ? 2 : below[i].world == file ? 1 : 0;
+        if (r >= rank) { rank = r; best = static_cast<int>(i); }
+    }
+    return best;
+}
+
 inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& field, int fps, int64_t t, const Xform& view) {
     Scene s;
     s.w = static_cast<float>(field.fw); s.h = static_cast<float>(field.fh);
@@ -75,7 +91,9 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
         part.piece = p->id;
         part.mixed = mixed;
         float seen = 1.f;
-        const Xform home = placeAt(*p, t, cx, cy), place = by.after(seenFrom(cam, cx, cy, p->depth, &seen).after(home));
+        const int host = hostOf(s.parts, f, p->seat);
+        const Xform home = placeAt(*p, t, cx, cy), place = by.after(seenFrom(cam, cx, cy, host < 0 ? p->depth : 0, &seen).after(home));
+        if (host >= 0) { part.host = host; part.seat = p->seat; part.depth = p->depth; part.place = view.after(seenFrom(cam, cx, cy, 0)); }
         if (!p->depths.empty()) seen = 1.f;  // cada camada tem a sua
         part.frame = view.after(place);
         part.opacity = static_cast<float>(p->opacity) / 100.f * std::max(0.f, std::min(1.f, poseAt(*p, t).alpha)) * fade * seen;
@@ -104,9 +122,10 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
         const int64_t frame = frameOf(*p, *a, fps, t);
         const auto sheetAt = [&](const Xform& at) { const Xform x = field::onFrame(view.after(at), field); return a->camera.empty() ? x : x.after(motion::xformAt(a->camera, frame).inverse()); };
         Xform sheet = sheetAt(place);
-        if (!cam.still() && home.identity()) {  // enche o filme: a câmara anda por cima da folha toda, também do que está desenhado fora do quadro
+        if ((!cam.still() || host >= 0) && home.identity()) {  // enche o filme: a câmara anda por cima da folha toda, também do que está desenhado fora do quadro
             part.frame = view.after(by);
             part.whole = by.identity() && part.opacity >= 1.f;
+            part.loose = true;
         }
         bool tied = false;
         float left = 1.f;
@@ -115,7 +134,11 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
             return it != doc.drawings.end() && !it->second.strokes.empty();
         };
         style::visible(a->layers, inked, [&](const pdoc::Layer& l, bool clip) {
-            if (!clip && !p->depths.empty()) sheet = sheetAt(by.after(seenFrom(cam, cx, cy, depthOf(*p, l.id), &left).after(home)));  // uma camada presa vai com a de baixo
+            if (!clip && host >= 0 && depthOf(*p, l.id) != part.depth) {  // cada distância é um cartão
+                if (!part.sheets.empty()) { Part next = part; next.sheets.clear(); s.parts.push_back(std::move(part)); part = std::move(next); part.mixed = false; }
+                part.depth = depthOf(*p, l.id);
+            }
+            if (!clip && host < 0 && !p->depths.empty()) sheet = sheetAt(by.after(seenFrom(cam, cx, cy, depthOf(*p, l.id), &left).after(home)));  // uma camada presa vai com a de baixo
             tied = tied || clip || !l.style.plain();
             part.sheets.push_back({a->drawingAt(l, frame), static_cast<int>(std::lround(static_cast<float>(pdoc::Doc::opacityAt(l, frame)) * left)), l.move.empty() ? sheet : sheet.after(motion::xformAt(l.move, frame)), l.style, clip, sheet});
         });

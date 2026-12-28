@@ -37,9 +37,16 @@ public:
         if (!p) return s;
         // da folha para o filme, tal como o filme a mostra; a vista da folha desfaz esse caminho
         const float cx = static_cast<float>(field.fw) * 0.5f, cy = static_cast<float>(field.fh) * 0.5f;
-        const Xform sheet = field::onFrame(seenFrom(poseAt(film_.camera, t), cx, cy, p->depth).after(placeAt(*p, t, cx, cy)), field);
+        const bool in = p->seat.on;  // plantado no cenário: desenha-se de frente, como quando lá foi posto, por onde quer que a câmara ande
+        const Xform home = placeAt(*p, t, cx, cy), sheet = field::onFrame(in ? home : seenFrom(poseAt(film_.camera, t), cx, cy, p->depth).after(home), field);
         const Xform moved = a->camera.empty() ? sheet : sheet.after(motion::xformAt(a->camera, frame).inverse());
         s = sceneAt(film_, doc, field, fps, t, view.after(moved.inverse()));
+        if (const int host = in ? hostOf(s.parts, film_, p->seat) : -1; host >= 0) {
+            Part& q = s.parts[static_cast<size_t>(host)];
+            q.turn = p->seat.turn; q.tilt = p->seat.tilt; q.place = p->seat.at;
+            const int64_t mine = q.piece;
+            s.parts.erase(std::remove_if(s.parts.begin(), s.parts.end(), [&](const Part& o) { return o.piece != mine; }), s.parts.end());
+        }
         s.parts.erase(std::remove_if(s.parts.begin(), s.parts.end(), [](const Part& q) { return q.world < 0; }), s.parts.end());
         return s;
     }
