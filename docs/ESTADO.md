@@ -21,10 +21,14 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 ## Feito, à espera de o dono experimentar
 
 Lupa do conta-gotas (o tempo de segurar escolhe-se em ⋮ → Configurar conta-gotas, de 0,10 a 3,00 s; encostada ao dedo; mira em +; código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
-vertical no laço · tutoriais interativos · deteção da língua (pt, en, es) · vídeo na timeline do Studio · gravar o gesto · exportar GIF e transparente ·
+vertical no laço · bloquear alpha, "Dentro" e "Por trás" certos também sobre o balde · tutoriais interativos · deteção da língua (pt, en, es) · vídeo na timeline do Studio · gravar o gesto · exportar GIF e transparente ·
 loop por dentro · definições avançadas dos pincéis · tema claro e cores da interface · pastas de projetos.
 
 ## O que o dono decidiu
+
+**Vídeos** (28/12)
+- Parados: "ainda não faz os vídeos". Só gerar vozes ou montar quando o dono mandar. Os guiões `pinceis`, `efeitos`, `studio` e `exportar` são rascunhos.
+- Os próximos são das outras ferramentas, as melhores. Não apresentar o conta-gotas nem o virar (já existem em muitas apps); a varinha pode.
 
 **Rumo**
 - "O nosso aplicativo basicamente resume-se nisso: juntar todas as dificuldades de todos os softwares e apresentar como solução."

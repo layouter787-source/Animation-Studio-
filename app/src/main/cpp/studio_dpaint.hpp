@@ -4,7 +4,8 @@
 // Mesmas regras do desenho do editor:
 //  - sem preenchimentos, os elementos pintam-se pela ordem, direto na camada;
 //  - com preenchimentos, dois grupos isolados: primeiro os preenchimentos (e as borrachas), depois a tinta, as borrachas e as
-//    imagens, que ficam por cima.
+//    imagens, que ficam por cima. A tinta "só dentro" pinta-se nos dois (só pega no que cada um já tem) e a "por trás" fica no
+//    fundo do primeiro: as contas dão exatamente o mesmo que pintá-las no desenho inteiro, como se veem enquanto se desenha.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -336,6 +337,12 @@ inline void paintItem(canvas::Layer& L, const Item& it, const Xform* X = nullptr
 
 /** Uma borracha (ou tinta do balde que apaga). */
 inline bool erases(const Item& it) { return !it.isImage && render::isErase(it.el); }
+inline canvas::Layer::Op opOf(const Item& it) {
+    return it.isImage ? canvas::Layer::OVER : it.el.kind == render::Element::INK ? inkOp(it.el.spec) : render::fillOp(it.el);
+}
+/** Num desenho com baldes, em que grupos se pinta: o de baixo (os baldes) e o de cima (a tinta). */
+inline bool below(const Item& it) { return (!it.isImage && render::isFill(it.el)) || opOf(it) != canvas::Layer::OVER; }
+inline bool above(const Item& it) { return it.isImage || (!render::isFill(it.el) && opOf(it) != canvas::Layer::UNDER); }
 
 /**
  * Pinta os [n] itens de [list], pela ordem, com todos os núcleos: primeiro prepara-se cada item (em paralelo), depois cada faixa de
@@ -395,8 +402,8 @@ inline void paintLoaded(canvas::Layer& L, const std::vector<Item>& items, const 
         return;
     }
     canvas::Layer fills(L.width(), L.height()), ink(L.width(), L.height());
-    paintItems(fills, items, X, [](const Item& it) { return !it.isImage && (render::isFill(it.el) || render::isErase(it.el)); });
-    paintItems(ink, items, X, [](const Item& it) { return it.isImage || !render::isFill(it.el); });
+    paintItems(fills, items, X, below);
+    paintItems(ink, items, X, above);
     pool::parallelFor(static_cast<size_t>(L.tileRows()), [&](size_t row) {
         L.compositeOverRows(fills, static_cast<int>(row), static_cast<int>(row) + 1);
         L.compositeOverRows(ink, static_cast<int>(row), static_cast<int>(row) + 1);

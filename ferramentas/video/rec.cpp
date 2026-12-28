@@ -69,11 +69,23 @@ int main(int argc, char** argv) {
         float fx = -99, fy = -99, press = 0, f2x = -99, f2y = -99;  // o segundo dedo, só na câmara
         const auto begin = [&](const std::string& n) { if (!only.empty() && n[0] != only[0]) return; pipe = popen(("ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba -s " + std::to_string(W) + "x" + std::to_string(H) + " -r 30 -i - -c:v libx264 -preset veryfast -crf 12 -pix_fmt yuv420p " + out + "/" + n + ".mp4").c_str(), "w"); };
         const auto end = [&] { if (pipe) pclose(pipe); pipe = nullptr; };
+        desk::Desk* atHome = nullptr;  // enquanto se está na página inicial
+        // o desenho no ecrã sem GPU não tem os efeitos das camadas: pinta-se a folha como sai no filme
+        std::string looksOf; cover::Picture looksAt;
+        const auto looks = [&] {
+            const auto& ls = S.document().layers;
+            if (std::all_of(ls.begin(), ls.end(), [](const auto& l) { return l.style.plain(); })) return;
+            std::string key = std::to_string(S.frame()) + "/" + std::to_string(S.editor()->undoCount());
+            for (const auto& l : ls) { const style::Style& s = l.style; for (const long v : {(long)s.mode, (long)s.clip, (long)s.pixel, (long)s.glow, (long)s.size, (long)s.solid, (long)s.alpha, (long)s.color}) key += "," + std::to_string(v); }
+            const Xform v = S.view();
+            float x0, y0, x1, y1; v.apply(0, 0, &x0, &y0); v.apply(1920, 1080, &x1, &y1);
+            if (key != looksOf) { looksOf = key; looksAt = cover::paint(cover::sceneAt(S, S.frame(), v, W, H)); }
+            for (int y = std::max(0, (int)std::ceil(y0)); y < std::min(H, (int)y1); ++y) std::copy_n(&looksAt.rgba[(static_cast<size_t>(y) * W + (int)std::ceil(x0)) * 4], ((int)x1 - (int)std::ceil(x0)) * 4, &px[(static_cast<size_t>(y) * W + (int)std::ceil(x0)) * 4]);
+        };
         const auto shot = [&] {
             if (!pipe) return;
-            S.render();
-            std::copy(S.screen().begin(), S.screen().end(), px.begin());
-            U.draw(px.data(), W * 4, S);
+            if (atHome) atHome->home().draw(px.data(), W * 4);
+            else { S.render(); std::copy(S.screen().begin(), S.screen().end(), px.begin()); if (!S.strokeActive()) looks(); U.draw(px.data(), W * 4, S); }
             if (fx > -50) {
                 ui::Painter g(px.data(), W * 4, W, H, &masks);
                 g.circle(fx, fy, 30 - 5 * press, 0x505B86FF); g.circle(fx, fy, 17 - 2 * press, press > 0 ? 0xE05B86FF : 0x905B86FF);
@@ -82,9 +94,10 @@ int main(int argc, char** argv) {
             if (f2x > -50) { ui::Painter g(px.data(), W * 4, W, H, &masks); g.circle(f2x, f2y, 25, 0x505B86FF); g.circle(f2x, f2y, 15, 0xE05B86FF); g.border(ui::Box{f2x - 18, f2y - 18, 36, 36}, 18, 3, 0xFFFFFFFF); }
             std::fwrite(px.data(), 1, px.size(), pipe);
         };
-        const auto tick = [&](int ms) { t += ms; S.tick(t); U.tick(S, t); };
+        const auto tick = [&](int ms) { t += ms; if (atHome) { atHome->tick(t); return; } S.tick(t); U.tick(S, t); if (S.isOpen() && U.coach().on()) desk.tick(t); };
         const auto wait = [&](int frames) { for (int i = 0; i < frames; ++i) { tick(33); if (pipe) shot(); } };
         const auto feed = [&](int a, float x, float y) {
+            if (atHome) { atHome->home().touch(a, 1, x, y, t); return; }
             if ((!S.strokeActive() || U.holding()) && U.touch(S, a, 1, x, y, t)) return;
             if (!U.holding()) S.pointer(a, 1, x, y, 1.f, t);
         };
@@ -171,6 +184,29 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 9; ++i) { static const float q[9][2] = {{180, 130}, {420, 90}, {640, 190}, {860, 80}, {1060, 160}, {1260, 90}, {1330, 330}, {1780, 420}, {90, 470}}; dab(q[i][0], q[i][1], 0xFFFFF0BE, 46, kGlow, 2); }
         wait(10); end(); off();
 
+        // ajudas para as gravações por grupos
+        using ui::moves::Act;
+        const auto bird = [&](int k, int show) {   // 4 desenhos: a asa sobe e desce
+            const float x = 400, y = 560, bob = k == 0 ? 8.f : k == 2 ? -10.f : 0.f;
+            const auto s = [&](int n) { return show ? std::max(1, n * show / 10) : 0; };
+            const auto oval = [&](float cx, float cy, float a, float b) { Way w; for (int i = 0; i <= 50; ++i) { const float q = 2 * PI * i / 50.f - PI * .5f; w.push_back({cx + a * std::cos(q), cy + b * std::sin(q)}); } return w; };
+            draw(oval(x, y + bob, 92, 66), kInk, 12, "", s(12));
+            draw({{x - 84, y + bob - 20}, {x - 150, y + bob - 44}, {x - 140, y + bob - 6}, {x - 152, y + bob + 26}, {x - 82, y + bob + 26}}, kInk, 12, "", s(5));
+            draw({{x + 93, y + bob - 15}, {x + 134, y + bob + 2}, {x + 92, y + bob + 19}}, kInk, 11, "", s(4));
+            draw({{x + 52, y + bob - 22}, {x + 53, y + bob - 20}}, kInk, 20, "", s(2));
+            const auto pour = [&](float px_, float py_, uint32_t c) { S.color = c; auto q = scr({px_, py_}); S.bucketAt(q[0], q[1]); };
+            pour(x + 74, y + bob + 10, 0xFFFF8A5B); pour(x - 122, y + bob - 8, 0xFFFF8A5B); pour(x + 102, y + bob, kLeaf);
+            // a asa por cima de tudo: um traço grosso escuro e outro claro lá dentro
+            const float ax = x - 4, ay = y + bob - 4, bx = x - (k % 2 ? 84.f : 50.f), by = ay + (k == 0 ? -92.f : k == 2 ? 78.f : k == 1 ? -26.f : -14.f);
+            Way w; for (int i = 0; i <= 20; ++i) { const float u = i / 20.f; w.push_back({mix(ax, bx, u) + 20 * std::sin(PI * u), mix(ay, by, u)}); }
+            draw(w, kInk, 82, "", s(5)); draw(w, 0xFFFFE3CF, 57, "", s(4));
+        };
+        const auto mid = [&](ui::Btn b, int l, int f) { const ui::Box z = U.boxOf(S, b, l, f); if (z.w <= 0) std::printf("sem caixa %d %d %d\n", (int)b, l, f); return std::array<float, 2>{z.x + z.w / 2, z.y + z.h / 2}; };
+        const auto away = [&] { glide(W * .86f, H * .86f, 6); press = 1; feed(app::Down, fx, fy); wait(1); feed(app::Up, fx, fy); press = 0; wait(2); };
+        const auto play = [&](int n) { S.setFrame(0); press_(ui::Btn::Play, -1, -1, 9); const float a = fx, b = fy; off(); wait(n); if (S.playing()) S.play(false, t); fx = a; fy = b; };
+        const auto bar = [&](Act a, int i, int go) { const ui::Box z = U.moves().boxOf(a, i); if (z.w <= 0) std::printf("sem barra %d\n", (int)a); glide(z.x + z.w / 2, z.y + z.h / 2, go); press = 1; feed(app::Down, fx, fy); wait(2); feed(app::Up, fx, fy); press = 0; wait(2); };
+        const auto hand = [&](std::array<float, 2> a, std::array<float, 2> b, int n) { auto p = scr(a), q = scr(b); drag(p[0], p[1], q[0], q[1], n); };
+
         if (only.empty()) {
         // 5. a reproduzir, dentro da app
         S.setLayer(S.layerCount() - 1); S.setFrame(0); tick(33);
@@ -181,10 +217,12 @@ int main(int argc, char** argv) {
         // 6. o filme limpo, 12 imagens por segundo
         for (int f = 0; f < 12; ++f) { S.setFrame(f); Xform v; v.scale = 2; const cover::Picture p = cover::paint(cover::sceneAt(S, f, v, 3840, 2160)); FILE* o = std::fopen((out + "/filme" + std::to_string(f) + ".ppm").c_str(), "wb"); std::fprintf(o, "P6 3840 2160 255\n"); for (size_t i = 0; i < p.rgba.size(); i += 4) std::fwrite(&p.rgba[i], 1, 3, o); std::fclose(o); }
 
+        }
+        if (only.empty() || only == "7") {
         // 7. conta-gotas e varinha (para o tutorial)
         S.setFrame(0); S.color = 0xFFFFFFFF; tick(33);
         begin("7contagotas");
-        wait(10); { auto b = scr(d0.belly()); glide(b[0], b[1], 14); press = 1; feed(app::Down, fx, fy); for (int i = 0; i < 74; ++i) { wait(1); if (i > 28) std::this_thread::sleep_for(std::chrono::milliseconds(15)); } auto l = scr(d0.leaf(1)[15]); const float x0 = fx, y0 = fy; l = scr({d0.leaf(1)[15][0] - 30, d0.leaf(1)[15][1] + 6}); for (int i = 1; i <= 24; ++i) { const float e = i / 24.f; fx = mix(x0, l[0], e); fy = mix(y0, l[1], e); feed(app::Move, fx, fy); wait(1); } wait(14); feed(app::Up, fx, fy); press = 0; wait(16); }
+        wait(10); { auto b = scr(d0.belly()); glide(b[0], b[1], 14); press = 1; feed(app::Down, fx, fy); for (int i = 0; i < 40; ++i) { wait(1); if (i > 5) std::this_thread::sleep_for(std::chrono::milliseconds(15)); } auto l = scr(d0.leaf(1)[15]); const float x0 = fx, y0 = fy; { float mx = 0, my = 0; const Way q = d0.leaf(1); for (auto& p : q) { mx += p[0]; my += p[1]; } l = scr({mx / q.size(), my / q.size()}); } for (int i = 1; i <= 24; ++i) { const float e = i / 24.f; fx = mix(x0, l[0], e); fy = mix(y0, l[1], e); feed(app::Move, fx, fy); wait(1); } wait(14); feed(app::Up, fx, fy); press = 0; wait(16); }
         end();
         S.color = 0xFFFF8A3D;
         begin("8varinha");
@@ -210,7 +248,10 @@ int main(int argc, char** argv) {
         S.unpick(); S.undo(); S.setFrame(0); S.tool = app::Tool::Pen; tick(33);
         begin("11studio"); wait(6); press_(ui::Btn::Studio); off(); wait(60); end();
         }
+if (only.empty() || only == "u") {
 #include "rec_unicas.inc"
+        }
+#include "rec_mais.inc"
         S.close();
     }
     std::filesystem::remove_all(root);

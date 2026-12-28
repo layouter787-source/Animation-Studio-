@@ -896,7 +896,7 @@ private:
                 return true;
             })) continue;
             if (!it.isImage && render::isFill(it.el)) c.anyFill = true;
-            else if (opOf(it) != canvas::Layer::OVER) c.plain = false;
+            else if (dpaint::opOf(it) != canvas::Layer::OVER) c.plain = false;
             if (grid.picture) c.gridBytes += grid.picture->bytes();
             if (grid.tex) c.gridBytes += static_cast<size_t>(it.el.fill.w) * it.el.fill.h;
             if (!ready || detailOf(it) > shape.detail) todo.push_back(c.items.size());
@@ -953,9 +953,10 @@ private:
         if (!c.valid || fresh < c.items.size()) c.ink = generation_ + 1;
         if (sameView && fresh == c.items.size()) return c;
         // Com baldes o desenho tem dois grupos, os baldes por baixo de toda a tinta. Se a tinta é toda normal, é o mesmo que pintar
-        // primeiro uns e depois a outra; com borrachas (que apagam cada grupo à parte) os grupos pintam-se em separado e juntam-se.
+        // primeiro uns e depois a outra; se não (uma borracha apaga cada grupo à parte), os grupos pintam-se em separado e juntam-se.
+        // Tinta acabada de fazer junta-se ao que está pintado, seja ele qual for: normal, só dentro ou por trás, as contas são as mesmas.
         bool onTop = !c.anyFill;
-        if (!onTop && c.plain) onTop = std::none_of(c.items.begin() + static_cast<std::ptrdiff_t>(fresh), c.items.end(), isFill);
+        if (!onTop && shortcuts) onTop = std::none_of(c.items.begin() + static_cast<std::ptrdiff_t>(fresh), c.items.end(), [](const dpaint::Item& it) { return isFill(it) || dpaint::erases(it) || it.set; });
         if (sameView && onTop) {
             paint(c, c.tex, true, X, fresh, c.items.size(), All);
             ++appendPaints;
@@ -1154,7 +1155,7 @@ private:
 
     static bool isFill(const dpaint::Item& it) { return !it.isImage && render::isFill(it.el); }
     static bool wanted(const dpaint::Item& it, Group group) {
-        return group == All || (group == Fills ? isFill(it) || dpaint::erases(it) : !isFill(it));
+        return group == All || (group == Fills ? dpaint::below(it) : dpaint::above(it));
     }
     static std::vector<size_t> pickOf(const Cel& c, size_t from, size_t to, Group group) {
         std::vector<size_t> pick;
@@ -1237,9 +1238,6 @@ private:
             for (auto& r : p.runs) if (r.second) glDeleteTextures(1, &r.second);
         hold_ = Hold{};
     }
-    static canvas::Layer::Op opOf(const dpaint::Item& it) {
-        return it.isImage ? canvas::Layer::OVER : it.el.kind == render::Element::INK ? dpaint::inkOp(it.el.spec) : render::fillOp(it.el);
-    }
     void paintLifted(Cel& c, int64_t id, const Xform& X, const app::Lifted& lift) {
         if (hold_.drawing != id || hold_.strokes != lift.strokes || hold_.view != X || hold_.rewrite != c.rewrite || hold_.count != c.items.size()) {
             dropHold();
@@ -1251,7 +1249,7 @@ private:
                 p.pick = pickOf(c, 0, c.items.size(), g);
                 p.units = unitsOf(c, p.pick);
                 auto moving = [&](size_t u) { return std::binary_search(lift.strokes.begin(), lift.strokes.end(), c.items[p.pick[p.units[u].from]].stroke); };
-                auto plain = [&](size_t u) { const dpaint::Item& it = c.items[p.pick[p.units[u].from]]; return it.set || opOf(it) == canvas::Layer::OVER; };
+                auto plain = [&](size_t u) { const dpaint::Item& it = c.items[p.pick[p.units[u].from]]; return it.set || dpaint::opOf(it) == canvas::Layer::OVER; };
                 for (size_t from = 0, to; from < p.units.size(); from = to) {
                     // um pedaço quieto junta-se numa textura; por cima do que se mexe, só se for tinta normal (uma borracha tem de atuar no que está por baixo)
                     const bool stays = !moving(from) && (from == 0 || plain(from));

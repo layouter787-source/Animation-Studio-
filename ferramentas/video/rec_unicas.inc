@@ -1,24 +1,6 @@
         // O que nos distingue: camada em loop, vários frames, movimento por cima do loop e câmara em tempo real. Nomes a começar por "u":
         // "./rec raw letra.ttf u" grava só estes.
         S.setLayer(S.layerCount() - 1); S.setFrame(0); S.onion = false; tick(400);
-        const auto bird = [&](int k, int show) {   // 4 desenhos: a asa sobe e desce
-            const float x = 400, y = 560, bob = k == 0 ? 8.f : k == 2 ? -10.f : 0.f;
-            const auto s = [&](int n) { return show ? std::max(1, n * show / 10) : 0; };
-            const auto oval = [&](float cx, float cy, float a, float b) { Way w; for (int i = 0; i <= 50; ++i) { const float q = 2 * PI * i / 50.f - PI * .5f; w.push_back({cx + a * std::cos(q), cy + b * std::sin(q)}); } return w; };
-            draw(oval(x, y + bob, 92, 66), kInk, 12, "", s(12));
-            draw({{x - 84, y + bob - 20}, {x - 150, y + bob - 44}, {x - 140, y + bob - 6}, {x - 152, y + bob + 26}, {x - 82, y + bob + 26}}, kInk, 12, "", s(5));
-            draw({{x + 93, y + bob - 15}, {x + 134, y + bob + 2}, {x + 92, y + bob + 19}}, kInk, 11, "", s(4));
-            draw({{x + 52, y + bob - 22}, {x + 53, y + bob - 20}}, kInk, 20, "", s(2));
-            const auto pour = [&](float px_, float py_, uint32_t c) { S.color = c; auto q = scr({px_, py_}); S.bucketAt(q[0], q[1]); };
-            pour(x + 74, y + bob + 10, 0xFFFF8A5B); pour(x - 122, y + bob - 8, 0xFFFF8A5B); pour(x + 102, y + bob, kLeaf);
-            // a asa por cima de tudo: um traço grosso escuro e outro claro lá dentro
-            const float ax = x - 4, ay = y + bob - 4, bx = x - (k % 2 ? 84.f : 50.f), by = ay + (k == 0 ? -92.f : k == 2 ? 78.f : k == 1 ? -26.f : -14.f);
-            Way w; for (int i = 0; i <= 20; ++i) { const float u = i / 20.f; w.push_back({mix(ax, bx, u) + 20 * std::sin(PI * u), mix(ay, by, u)}); }
-            draw(w, kInk, 82, "", s(5)); draw(w, 0xFFFFE3CF, 57, "", s(4));
-        };
-        const auto mid = [&](ui::Btn b, int l, int f) { const ui::Box z = U.boxOf(S, b, l, f); if (z.w <= 0) std::printf("sem caixa %d %d %d\n", (int)b, l, f); return std::array<float, 2>{z.x + z.w / 2, z.y + z.h / 2}; };
-        const auto away = [&] { glide(W * .86f, H * .86f, 6); press = 1; feed(app::Down, fx, fy); wait(1); feed(app::Up, fx, fy); press = 0; wait(2); };
-        const auto play = [&](int n) { S.setFrame(0); press_(ui::Btn::Play, -1, -1, 9); const float a = fx, b = fy; off(); wait(n); if (S.playing()) S.play(false, t); fx = a; fy = b; };
 
         begin("u1loop"); wait(4);
         press_(ui::Btn::More); wait(5); press_(ui::Btn::Item, -1, 0); wait(5);
@@ -43,9 +25,6 @@
 
         // o loop atravessa o ecrã
         S.setLayer(fly); S.setFrame(0); tick(400); for (int i = 0; i < 12; ++i) tick(33); off();
-        using ui::moves::Act;
-        const auto bar = [&](Act a, int i, int go) { const ui::Box z = U.moves().boxOf(a, i); if (z.w <= 0) std::printf("sem barra %d\n", (int)a); glide(z.x + z.w / 2, z.y + z.h / 2, go); press = 1; feed(app::Down, fx, fy); wait(2); feed(app::Up, fx, fy); press = 0; wait(2); };
-        const auto hand = [&](std::array<float, 2> a, std::array<float, 2> b, int n) { auto p = scr(a), q = scr(b); drag(p[0], p[1], q[0], q[1], n); };
         begin("u5mover"); wait(4);
         press_(ui::Btn::Layer, fly); wait(6); press_(ui::Btn::Item, -1, 5, 8); wait(8);
         hand({400, 560}, {190, 640}, 14); wait(4);

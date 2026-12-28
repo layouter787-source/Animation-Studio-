@@ -617,7 +617,7 @@ int main(int argc, char** argv) {
     }
 
     // ---- os atalhos (quadradinhos, uma só passagem) dão a mesma imagem que o caminho comprido, de perto, de longe e rodado ----
-    for (int kind = 0; kind < 3; ++kind) {
+    for (int kind = 0; kind < 4; ++kind) {
         app::Session s;
         open(s, true);
         int64_t t = 1000;
@@ -637,6 +637,7 @@ int main(int argc, char** argv) {
         for (int i = 5; i < 9; ++i) line(i);
         if (kind == 1) { s.tool = app::Tool::Eraser; s.eraserWidth = 30.f; swipe(s, 40, 160, 440, 150, t); t += 500; line(9); }
         if (kind == 2) { s.color = 0xFFE0E040u; s.bucketAt(12.f, 12.f); line(10); }
+        if (kind == 3) { s.drawMode = 1; line(9); s.drawMode = 2; line(10); s.drawMode = 0; }  // só dentro, e por trás
         gpu::Renderer L;
         CHECK(L.init(gpu::Msaa{}));
         L.shortcuts = false;
@@ -664,9 +665,24 @@ int main(int argc, char** argv) {
         line(11);
         s.render();
         const Image now = out.shot(R, s);
-        if (kind != 1) CHECK(R.fullPaints == full && R.appendPaints == more + 1);
+        CHECK(R.fullPaints == full && R.appendPaints == more + 1);
         const Diff d = compare(now, out.shot(L, s));
         std::printf("atalhos %d: pior %d, longe %.4f; traço a mais: pior %d\n", kind, worst, far, d.worst);
+        if (kind == 3) for (const int mode : {0, 1, 2}) {  // o que se vê com o dedo no ecrã é o que fica
+            s.drawMode = mode; s.brush = "caneta-b"; s.width = 26.f; s.smoothing = 0.f; s.stabilizer = 0.f; s.taper = 0.f; s.color = 0xFFF02040u;
+            t += 500;
+            const float end = 110.f + 70.f * mode + 14.f * std::sin(12.f);
+            swipe(s, 20.f, 90.f + 70.f * mode, 460.f, 110.f + 70.f * mode, t, false);
+            s.pointer(app::Move, 1, 460.f, end, 0.7f, t += 8);
+            s.render();
+            const Image live = out.shot(R, s);
+            s.pointer(app::Up, 1, 460.f, end, 0.7f, t += 8);
+            s.render();
+            const Image left = out.shot(R, s);
+            const Diff kept = compare(live, left), anew = compare(left, out.shot(L, s));
+            std::printf("modo %d com balde: largado pior %d, de novo pior %d\n", mode, kept.worst, anew.worst);
+            CHECK(kept.worst <= 1 && anew.worst <= 8);  // de novo: arredondamento de várias tintas transparentes
+        }
         CHECK(d.worst <= 5);  // só arredondamento: as tintas transparentes juntam-se noutra ordem
         L.release();
     }

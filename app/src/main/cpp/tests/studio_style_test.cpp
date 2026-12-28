@@ -169,6 +169,45 @@ int main(int argc, char** argv) {
     U.touch(S, app::Down, 0, 5, 300, t); U.touch(S, app::Up, 0, 5, 300, t += 30);
     CHECK(now().color == 0xFF00FF00u && S.color == 0xFF123456u && U.popup() == ui::Popup::LayerStyle);
     shot("efeitos_brilho");
+    // com balde: a tinta "só dentro" pega no balde e nas linhas, a "por trás" fica atrás dos dois; e o traço largado é igual ao que se viu
+    {
+        app::Session B;
+        const std::string other = file + "b";
+        B.setViewport(480, 320);
+        CHECK(B.create(other, 480, 320, 12, {{"name", "b"}}));
+        B.setView({});
+        if (B.layerCount() > 1) B.setLayer(B.layerCount() - 1);
+        B.brush = "caneta-b"; B.taper = 0; B.smoothing = 0; B.width = 12; B.color = 0xFF000000u;
+        line(B, 100, 60, 380, 60, t); line(B, 380, 60, 380, 260, t); line(B, 380, 260, 100, 260, t); line(B, 100, 260, 100, 60, t);
+        B.color = 0xFF20C080u;
+        CHECK(B.bucketAt(240, 160));
+        B.width = 30;
+        const auto drag = [&](float y, int mode, uint32_t color) {  // devolve o que se via antes de largar
+            B.drawMode = mode; B.color = color;
+            B.pointer(app::Down, 1, 20, y, 1.f, t += 1000);
+            for (int i = 1; i <= 20; ++i) B.pointer(app::Move, 1, 20.f + 22.f * static_cast<float>(i), y, 1.f, t += 16);
+            B.render();
+            const auto& px = B.screen();
+            cover::Picture was;
+            was.w = 480; was.h = 320; was.rgba.assign(px.begin(), px.end());
+            B.pointer(app::Up, 1, 460, y, 1.f, t += 16);
+            B.render();
+            return was;
+        };
+        const auto screen = [&] { cover::Picture q; q.w = 480; q.h = 320; q.rgba.assign(B.screen().begin(), B.screen().end()); return q; };
+        cover::Picture was = drag(120, 1, 0xFFFF0000u), now = screen();
+        CHECK((at(was, 240, 120) == Rgb{255, 0, 0}) && (at(now, 240, 120) == Rgb{255, 0, 0}) && (at(now, 100, 120) == Rgb{255, 0, 0}) && (at(now, 40, 120) == at(was, 40, 120)));
+        CHECK((at(look(B), 240, 120) == Rgb{255, 0, 0}));
+        was = drag(180, 2, 0xFF0000FFu); now = screen();
+        CHECK((at(was, 240, 180) == Rgb{32, 192, 128}) && (at(now, 240, 180) == Rgb{32, 192, 128}) && (at(now, 40, 180) == Rgb{0, 0, 255}));
+        int worst = 0;  // sem a ponta, que assenta ao largar
+        for (size_t i = 0; i < was.rgba.size(); ++i) if (i / 4 % 480 < 430) worst = std::max(worst, std::abs(int(was.rgba[i]) - int(now.rgba[i])));
+        CHECK(worst <= 2);
+        // meio transparente: pinta-se uma vez, não duas
+        was = drag(220, 1, 0x80FF0000u); now = screen();
+        CHECK(at(was, 240, 220) == at(now, 240, 220));
+        std::remove(other.c_str());
+    }
     std::remove(file.c_str());
     if (!fails) std::printf("studio_style_test OK\n");
     return fails ? 1 : 0;
