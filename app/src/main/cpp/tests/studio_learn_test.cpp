@@ -149,7 +149,10 @@ int main(int argc, char** argv) {
         tapBox(U.coach().keyBox(0));
         run(200);
         CHECK(d.atHome() && d.home().page() == home::Page::Learn && d.home().knows(id) && d.shelf().list().empty());
-        CHECK(!std::filesystem::exists(root + "/treino.studio"));
+        if (l == 0 || l + 1 == static_cast<int>(all.size())) {  // a folha de treino e a cópia de segurança dela desaparecem mesmo
+            for (const auto& e : std::filesystem::directory_iterator(root + "/treinos")) safety::keeper().settle(e.path().string());
+            CHECK(std::filesystem::is_empty(root + "/treinos"));
+        }
         CHECK(S.brush == brush && S.color == color && S.width == width && S.tool == app::Tool::Pen);  // o que a pessoa tinha não muda
     }
     paint(); keep("aprender1");
@@ -168,11 +171,18 @@ int main(int argc, char** argv) {
         CHECK(!d.atHome() && U.coach().index() == 1 && U.coach().step() == 0);
         d.back(t);
         CHECK(d.atHome() && !U.coach().on());
+        // uma folha que ficou de uma vez em que a app se fechou a meio apaga-se ao abrir
+        std::filesystem::create_directories(root + "/treinos/velho/dentro");
+        std::ofstream(root + "/treinos/velho/dentro/x") << "x";
         app::Session S2;
         desk::Desk again(root, S2, U);
         CHECK(again.home().knows("passos") && again.home().knows("exportar"));
+        safety::keeper().settle(root + "/treinos/velho");
+        CHECK(!std::filesystem::exists(root + "/treinos/velho"));
     }
-    std::filesystem::remove_all(root);
+    // sobra pode haver a de uma lição deixada a meio, que ainda se está a apagar
+    std::error_code gone;
+    std::filesystem::remove_all(root, gone);
     std::printf(fails ? "%d falhas\n" : "studio_learn_test OK\n", fails);
     return fails ? 1 : 0;
 }

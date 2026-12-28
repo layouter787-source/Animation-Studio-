@@ -5,6 +5,7 @@
 //  - Depois de uma compactação (ou se a cópia não bate certo) escreve-se uma cópia nova ao lado e só no fim se troca: até lá, a
 //    anterior continua inteira.
 #pragma once
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -91,6 +93,20 @@ inline bool copyFile(const std::string& from, const std::string& to, uint64_t en
     return ok;
 }
 
+/** Deita fora uma pasta com tudo o que tiver. */
+inline void clear(const std::string& folder) {
+    if (DIR* d = ::opendir(folder.c_str())) {
+        while (const dirent* e = ::readdir(d)) {
+            const std::string n = e->d_name, path = folder + "/" + n;
+            if (n == "." || n == "..") continue;
+            struct stat st{};
+            if (::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) clear(path); else ::unlink(path.c_str());
+        }
+        ::closedir(d);
+    }
+    ::rmdir(folder.c_str());
+}
+
 class Keeper {
 public:
     Keeper() = default;
@@ -114,10 +130,21 @@ public:
         }
         wake_.notify_one();
     }
+    /** Deita fora a pasta [folder] no fio das cópias, a seguir ao que ele estiver a fazer: nenhuma cópia reaparece depois, e ninguém espera. */
+    void discard(const std::string& folder) {
+        {
+            std::lock_guard<std::mutex> g(m_);
+            const std::string in = folder + "/";
+            for (auto it = jobs_.begin(); it != jobs_.end();) if (it->first.compare(0, in.size(), in) == 0) it = jobs_.erase(it); else ++it;
+            drops_.push_back(folder);
+            if (!worker_.joinable()) worker_ = std::thread([this]() { loop(); });
+        }
+        wake_.notify_one();
+    }
     /** Espera que não haja nada a fazer com [path] (antes de o abrir, mudar de sítio ou recuperar). */
     void settle(const std::string& path) {
         std::unique_lock<std::mutex> g(m_);
-        idle_.wait(g, [&]() { return !jobs_.count(path) && now_ != path; });
+        idle_.wait(g, [&]() { return !jobs_.count(path) && now_ != path && std::find(drops_.begin(), drops_.end(), path) == drops_.end(); });
         known_.erase(path);
     }
     /** A última cópia de [path] ficou por fazer? (sem espaço, por exemplo) */
@@ -132,7 +159,18 @@ private:
     void loop() {
         std::unique_lock<std::mutex> g(m_);
         for (;;) {
-            wake_.wait(g, [this]() { return quit_ || !jobs_.empty(); });
+            wake_.wait(g, [this]() { return quit_ || !jobs_.empty() || !drops_.empty(); });
+            if (!drops_.empty()) {
+                const std::string folder = drops_.front(), in = folder + "/";
+                for (auto it = known_.begin(); it != known_.end();) if (it->first.compare(0, in.size(), in) == 0) it = known_.erase(it); else ++it;
+                for (auto it = failed_.begin(); it != failed_.end();) if (it->first.compare(0, in.size(), in) == 0) it = failed_.erase(it); else ++it;
+                g.unlock();
+                clear(folder);
+                g.lock();
+                drops_.erase(drops_.begin());
+                idle_.notify_all();
+                continue;
+            }
             if (jobs_.empty()) return;
             const std::string path = jobs_.begin()->first;
             const Job job = jobs_.begin()->second;
@@ -174,6 +212,7 @@ private:
     std::condition_variable wake_, idle_;
     std::map<std::string, Job> jobs_, known_;
     std::map<std::string, bool> failed_;
+    std::vector<std::string> drops_;  // pastas a deitar fora
     std::string now_;
     bool quit_ = false;
     std::thread worker_;

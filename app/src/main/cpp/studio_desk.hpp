@@ -1,6 +1,7 @@
 // A secretária: junta a estante dos projetos, o ecrã deles e a sessão de desenho, e trata do que acontece entre uns e outros: criar,
 // abrir (com recuperação, se for preciso), gravar, voltar à lista. Sem Android: os testes percorrem-na como quem usa a app.
 #pragma once
+#include <dirent.h>
 #include <memory>
 #include <string>
 
@@ -9,6 +10,7 @@
 #include "studio_cover.hpp"
 #include "studio_export.hpp"
 #include "studio_home.hpp"
+#include "studio_safety.hpp"
 #include "studio_shelf.hpp"
 #include "studio_stills.hpp"
 #include "studio_ui.hpp"
@@ -22,7 +24,12 @@ public:
         home_.density = u.density;
         u.room = [this] { return shelf_.room(); };
         home_.readLearned(root + "/licoes.txt");
-        practice_ = root + "/treino.studio";
+        practices_ = root + "/treinos";
+        ::mkdir(practices_.c_str(), 0700);
+        if (DIR* d = ::opendir(practices_.c_str())) {  // folhas de treino que ficaram, se a app se fechou a meio de uma lição
+            while (const dirent* e = ::readdir(d)) if (e->d_name[0] != '.') safety::keeper().discard(practices_ + "/" + e->d_name);
+            ::closedir(d);
+        }
         home_.chosenLook = [this] { return settings::Choice{ui_.look(), ui_.tone, lang::state().chosen}; };
         home_.chooseLook = [this](const settings::Choice& c) { ui_.setLook(c.look); ui_.setTone(c.tone); lang::state().chosen = c.tongue; };
     }
@@ -200,8 +207,9 @@ private:
     void teach(int lesson, int64_t t) {
         const learn::Lesson* l = learn::find(lesson);
         if (!l) return;
-        forget();
-        if (!session_.create(practice_, 1280, 720, 12, shelf::Shelf::birth("", tr("Treino")))) { home_.say(tr("Não foi possível abrir a folha de treino: liberta espaço no telemóvel"), t, 6000); return; }
+        practice_ = practices_ + "/" + std::to_string(pfile::freshLineage());  // cada uma na sua pasta: a anterior apaga-se quando puder ser
+        ::mkdir(practice_.c_str(), 0700);
+        if (!session_.create(practice_ + "/projeto.studio", 1280, 720, 12, shelf::Shelf::birth("", tr("Treino")))) { home_.say(tr("Não foi possível abrir a folha de treino: liberta espaço no telemóvel"), t, 6000); forget(); return; }
         enter("");
         lesson_ = lesson;
         ui_.teach(session_, lesson);
@@ -217,7 +225,7 @@ private:
         id_.clear();
         home_.teach();
     }
-    void forget() const { std::remove(practice_.c_str()); std::remove((practice_ + ".info").c_str()); }
+    void forget() const { safety::keeper().discard(practice_); }
     void create(const home::Want& w, int64_t t) {
         const std::string id = shelf_.reserve();
         const field::Field f = field::make(w.w, w.h, w.paper);
@@ -287,7 +295,7 @@ private:
     std::string id_;
     uint64_t shot_ = 0;
     int64_t warnAt_ = 0;
-    std::string practice_;  // o ficheiro da folha de treino
+    std::string practices_, practice_;  // a pasta das folhas de treino e a que está aberta
     int lesson_ = -1;       // a lição aberta; -1 = é um projeto a sério
 };
 

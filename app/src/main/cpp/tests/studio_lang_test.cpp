@@ -133,9 +133,9 @@ int main(int argc, char** argv) {
         CHECK(S.document().layers[1].name == "Capa 1");
         CHECK(brushlist::matches(tr("Lápis de cor"), tr("Lápis"), "color"));
         S.close();
+        safety::keeper().settle(root + "/a.studio");
     }
-    std::error_code gone;
-    std::filesystem::remove_all(root, gone);
+    std::filesystem::remove_all(root);
     std::printf(fails ? "%d falhas\n" : "studio_lang_test OK\n", fails);
     return fails ? 1 : 0;
 }

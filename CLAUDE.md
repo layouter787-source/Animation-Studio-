@@ -161,7 +161,7 @@ Tocar na camada → "Efeitos": Modo de mistura (11), Bloquear Alpha, Máscara de
 - A GPU reaproveita a geometria dos traços pelo `uid`: desfazer não recalcula nada.
 
 ### Tutoriais (`studio_learn.hpp`)
-Capelo na lista dos projetos → lista das lições. Cada uma abre uma folha de treino (`treino.studio`, fora dos projetos, apagada no fim) na app
+Capelo na lista dos projetos → lista das lições. Cada uma abre uma folha de treino (`treinos/`, fora dos projetos, apagada no fim pelo fio das cópias, `Keeper::discard`) na app
 verdadeira. Um passo = uma frase + o botão marcado (`Spot`) + o gesto do dedo animado (`Show`) + a condição para avançar (`done`, compara
 `Now` de agora com o do início do passo). O cartão escolhe o sítio onde menos tapa e nunca fica em cima do botão nem do caminho do dedo.
 Nada se bloqueia. O pincel, a cor e a ferramenta da pessoa voltam no fim (`Ui::unteach`). `studio_learn_test` faz todas as lições seguindo só
