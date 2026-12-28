@@ -1,0 +1,309 @@
+// O motor da timeline do modo Studio: o filme, as faixas e os pedaços. Só contas, sem ecrã nem ficheiros abertos.
+// A arquitetura está em docs/superpowers/specs/2026-12-28-modo-studio-design.md.
+//
+// O tempo do filme conta-se em amostras de som (kRate por segundo). Um pedaço mostra a sua fonte a partir de [from]; cortar e aparar só mudam
+// a parte que se mostra. A faixa principal é a primeira: os pedaços dela estão sempre colados, a começar no zero.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "studio_motion.hpp"
+#include "studio_pdoc.hpp"
+
+namespace studio::film {
+
+constexpr int64_t kRate = 48000;              // amostras por segundo
+constexpr int64_t kLeast = kRate / 20;        // um pedaço nunca fica mais curto do que isto
+constexpr int64_t kLongest = kRate * 60 * 60 * 6;
+constexpr int64_t kStep = kRate / 60;         // os keyframes de um pedaço contam-se em sexagésimos de segundo da fonte
+constexpr int32_t kSlowest = 100, kFastest = 10000;  // a velocidade, em milésimos
+
+enum Kind : int32_t { Animation = 0, Video, Picture, Sound, Text, kKinds };
+
+struct Piece {
+    int64_t id = 0;
+    int32_t kind = Animation;
+    int64_t source = -1;                      // a animação, ou o ficheiro guardado no projeto
+    std::string name;                         // num texto, o próprio texto
+    int64_t start = 0, length = 0;            // no filme
+    int64_t from = 0, total = 0;              // na fonte: onde começa, e quanto ela dura (0 = não acaba: imagem, texto)
+    int32_t speed = 1000;
+    int32_t volume = 100, opacity = 100;
+    int64_t fadeIn = 0, fadeOut = 0;
+    motion::Motion move;
+    int64_t end() const { return start + length; }
+};
+struct Lane {
+    int64_t id = 0;
+    bool sound = false, hidden = false, muted = false;
+    std::vector<Piece> pieces;                // por ordem, nunca uns por cima dos outros
+};
+struct Film {
+    int32_t w = 0, h = 0, fps = 30;           // a medida do filme (0 = a da primeira animação)
+    std::vector<Lane> lanes;                  // [0]: a principal; depois as de cima, de baixo para cima; as de som no fim
+    bool empty() const { return std::all_of(lanes.begin(), lanes.end(), [](const Lane& l) { return l.pieces.empty(); }); }
+    int64_t length() const { int64_t n = 0; for (const Lane& l : lanes) if (!l.pieces.empty()) n = std::max(n, l.pieces.back().end()); return n; }
+};
+struct Where { size_t lane = 0, at = 0; };
+
+/** Quanto da fonte passa em [t] do filme, e o contrário. */
+inline int64_t toSource(int64_t t, int32_t speed) { return t * speed / 1000; }
+inline int64_t toFilm(int64_t t, int32_t speed) { return t * 1000 / speed; }
+/** O ponto da fonte que se vê no instante [t] do filme. */
+inline int64_t sourceAt(const Piece& p, int64_t t) {
+    const int64_t s = p.from + toSource(t - p.start, p.speed);
+    return p.total > 0 ? std::max<int64_t>(0, std::min(p.total - 1, s)) : std::max<int64_t>(0, s);
+}
+inline motion::Pose poseAt(const Piece& p, int64_t t) { return motion::at(p.move, static_cast<float>(static_cast<double>(sourceAt(p, t)) / static_cast<double>(kStep))); }
+/** Quanto pode durar, no filme, um pedaço que começa onde este começa na fonte. */
+inline int64_t room(const Piece& p) { return p.total > 0 ? toFilm(p.total - p.from, p.speed) : kLongest; }
+
+inline bool find(const Film& f, int64_t id, Where* w) {
+    for (size_t l = 0; l < f.lanes.size(); ++l) for (size_t i = 0; i < f.lanes[l].pieces.size(); ++i)
+        if (f.lanes[l].pieces[i].id == id) { *w = {l, i}; return true; }
+    return false;
+}
+inline Piece* pieceOf(Film& f, int64_t id) { Where w; return find(f, id, &w) ? &f.lanes[w.lane].pieces[w.at] : nullptr; }
+/** O pedaço da faixa [l] que está no instante [t]; nullptr = nenhum. */
+inline const Piece* pieceAt(const Lane& l, int64_t t) {
+    const auto it = std::upper_bound(l.pieces.begin(), l.pieces.end(), t, [](int64_t v, const Piece& p) { return v < p.start; });
+    return it != l.pieces.begin() && t < (it - 1)->end() ? &*(it - 1) : nullptr;
+}
+/** O que se vê no instante [t], de baixo para cima. */
+inline std::vector<const Piece*> seenAt(const Film& f, int64_t t) {
+    std::vector<const Piece*> out;
+    for (const Lane& l : f.lanes) if (!l.sound && !l.hidden) if (const Piece* p = pieceAt(l, t)) out.push_back(p);
+    return out;
+}
+inline bool fits(const Lane& l, int32_t kind) { return l.sound == (kind == Sound); }
+
+/** Cola os pedaços da faixa principal; nas outras põe-nos por ordem. */
+inline void settle(Film& f, size_t lane) {
+    std::vector<Piece>& v = f.lanes[lane].pieces;
+    if (lane == 0) { int64_t t = 0; for (Piece& p : v) { p.start = t; t += p.length; } }
+    else std::stable_sort(v.begin(), v.end(), [](const Piece& a, const Piece& b) { return a.start < b.start; });
+}
+/** O sítio livre mais perto de [want] para um pedaço de [length]; o do fim serve sempre. */
+inline int64_t freeSpot(const Lane& l, int64_t length, int64_t want) {
+    want = std::max<int64_t>(0, want);
+    int64_t best = -1, from = 0;
+    const auto offer = [&](int64_t lo, int64_t hi) {  // o intervalo onde o princípio pode ficar
+        if (hi < lo) return;
+        const int64_t s = std::max(lo, std::min(hi, want));
+        if (best < 0 || std::llabs(s - want) < std::llabs(best - want)) best = s;
+    };
+    for (const Piece& p : l.pieces) { offer(from, p.start - length); from = p.end(); }
+    offer(from, std::max(from, want));
+    return best;
+}
+/** Põe [p] na faixa [lane], perto de [p.start]. Na principal entra entre dois pedaços e os outros chegam-se para o lado. */
+inline bool insert(Film& f, size_t lane, Piece p) {
+    if (lane >= f.lanes.size() || !fits(f.lanes[lane], p.kind) || p.length < 1) return false;
+    std::vector<Piece>& v = f.lanes[lane].pieces;
+    if (lane == 0) {
+        size_t i = 0;
+        while (i < v.size() && v[i].start + v[i].length / 2 < p.start) ++i;
+        v.insert(v.begin() + static_cast<std::ptrdiff_t>(i), std::move(p));
+    } else {
+        p.start = freeSpot(f.lanes[lane], p.length, p.start);
+        v.push_back(std::move(p));
+    }
+    settle(f, lane);
+    return true;
+}
+/** Tira o pedaço; na faixa principal os seguintes encostam. */
+inline bool remove(Film& f, int64_t id) {
+    Where w;
+    if (!find(f, id, &w)) return false;
+    f.lanes[w.lane].pieces.erase(f.lanes[w.lane].pieces.begin() + static_cast<std::ptrdiff_t>(w.at));
+    settle(f, w.lane);
+    return true;
+}
+/** Leva o pedaço para [start], na faixa [lane]. */
+inline bool move(Film& f, int64_t id, size_t lane, int64_t start) {
+    Where w;
+    if (!find(f, id, &w) || lane >= f.lanes.size() || !fits(f.lanes[lane], f.lanes[w.lane].pieces[w.at].kind)) return false;
+    Piece p = f.lanes[w.lane].pieces[w.at];
+    remove(f, id);
+    p.start = start;
+    return insert(f, lane, std::move(p));
+}
+/** Leva uma ponta do pedaço até [at], sem passar do que existe na fonte nem, fora da principal, dos vizinhos. */
+inline bool trim(Film& f, int64_t id, bool left, int64_t at) {
+    Where w;
+    if (!find(f, id, &w)) return false;
+    std::vector<Piece>& v = f.lanes[w.lane].pieces;
+    Piece& p = v[w.at];
+    const bool main = w.lane == 0;
+    if (left) {
+        int64_t lo = p.total > 0 ? p.start - toFilm(p.from, p.speed) : main ? p.start - kLongest : 0;
+        if (!main) lo = std::max(lo, w.at > 0 ? v[w.at - 1].end() : 0);
+        const int64_t to = std::max(lo, std::min(p.end() - kLeast, at)), by = to - p.start;
+        if (p.length - by < kLeast && by > 0) return false;
+        p.from = p.total > 0 ? std::max<int64_t>(0, p.from + toSource(by, p.speed)) : p.from + toSource(by, p.speed);
+        p.start = to;
+        p.length -= by;
+    } else {
+        int64_t hi = p.start + room(p);
+        if (!main && w.at + 1 < v.size()) hi = std::min(hi, v[w.at + 1].start);
+        p.length = std::max(std::min(kLeast, p.length), std::min(hi, at) - p.start);
+    }
+    p.length = std::min(p.length, kLongest);
+    p.fadeIn = std::min(p.fadeIn, p.length);
+    p.fadeOut = std::min(p.fadeOut, p.length - p.fadeIn);
+    settle(f, w.lane);
+    return true;
+}
+/** Corta o pedaço em dois no instante [at]; o segundo fica com o id [fresh]. A imagem e o som não mudam. */
+inline bool split(Film& f, int64_t id, int64_t at, int64_t fresh) {
+    Where w;
+    if (!find(f, id, &w)) return false;
+    std::vector<Piece>& v = f.lanes[w.lane].pieces;
+    Piece& a = v[w.at];
+    if (at - a.start < kLeast || a.end() - at < kLeast) return false;
+    Piece b = a;
+    b.id = fresh;
+    b.start = at;
+    b.length = a.end() - at;
+    b.from = a.from + toSource(at - a.start, a.speed);
+    a.length = at - a.start;
+    a.fadeOut = 0; b.fadeIn = 0;
+    a.fadeIn = std::min(a.fadeIn, a.length); b.fadeOut = std::min(b.fadeOut, b.length);
+    v.insert(v.begin() + static_cast<std::ptrdiff_t>(w.at) + 1, std::move(b));
+    return true;
+}
+/** Uma cópia logo a seguir. */
+inline bool duplicate(Film& f, int64_t id, int64_t fresh) {
+    Where w;
+    if (!find(f, id, &w)) return false;
+    Piece b = f.lanes[w.lane].pieces[w.at];
+    b.id = fresh;
+    b.start = b.end();
+    if (w.lane == 0) {
+        std::vector<Piece>& v = f.lanes[0].pieces;
+        v.insert(v.begin() + static_cast<std::ptrdiff_t>(w.at) + 1, std::move(b));
+        settle(f, 0);
+        return true;
+    }
+    return insert(f, w.lane, std::move(b));
+}
+/** Muda a velocidade: mostra-se a mesma parte em mais ou menos tempo. Fora da principal, se não couber, fica até ao vizinho. */
+inline bool setSpeed(Film& f, int64_t id, int32_t speed) {
+    Where w;
+    if (!find(f, id, &w)) return false;
+    std::vector<Piece>& v = f.lanes[w.lane].pieces;
+    Piece& p = v[w.at];
+    if (p.total <= 0) return false;  // uma imagem parada não tem velocidade
+    speed = std::max(kSlowest, std::min(kFastest, speed));
+    const int64_t shown = toSource(p.length, p.speed);
+    p.speed = speed;
+    p.length = std::max<int64_t>(1, std::min(kLongest, std::min(room(p), std::max(kLeast, toFilm(shown, speed)))));
+    if (w.lane != 0 && w.at + 1 < v.size()) p.length = std::min(p.length, v[w.at + 1].start - p.start);
+    p.fadeIn = std::min(p.fadeIn, p.length);
+    p.fadeOut = std::min(p.fadeOut, p.length - p.fadeIn);
+    settle(f, w.lane);
+    return true;
+}
+/** A animação [source] passou a durar [total]: os pedaços dela encolhem se já não houver o que mostravam. */
+inline void refit(Film& f, int32_t kind, int64_t source, int64_t total) {
+    total = std::max<int64_t>(1, total);
+    for (size_t l = 0; l < f.lanes.size(); ++l) {
+        std::vector<Piece>& v = f.lanes[l].pieces;
+        for (Piece& p : v) {
+            if (p.kind != kind || p.source != source || p.total == total) continue;
+            if (p.from + toSource(p.length, p.speed) >= p.total && p.from == 0 && total > p.total && l == 0) p.length = std::min(kLongest, toFilm(total, p.speed));  // mostrava-a toda: continua a mostrá-la toda
+            p.total = total;
+            p.from = std::min(p.from, total - 1);
+            p.length = std::max<int64_t>(1, std::min(p.length, room(p)));
+            p.fadeIn = std::min(p.fadeIn, p.length);
+            p.fadeOut = std::min(p.fadeOut, p.length - p.fadeIn);
+        }
+        settle(f, l);
+    }
+}
+/** O ponto a que [t] se agarra (pontas dos pedaços, o zero e [needle]), se estiver a menos de [near]; [but]: o pedaço que se leva. */
+inline int64_t snap(const Film& f, int64_t t, int64_t near, int64_t needle, int64_t but = 0) {
+    int64_t best = t, gap = near + 1;
+    const auto offer = [&](int64_t v) { if (const int64_t d = std::llabs(v - t); d < gap) { gap = d; best = v; } };
+    offer(0); offer(needle);
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.id != but) { offer(p.start); offer(p.end()); }
+    return best;
+}
+
+/** O que veio de um ficheiro, posto dentro das regras. */
+inline void tidy(Film& f) {
+    f.fps = std::max(1, std::min(120, f.fps));
+    f.w = std::max(0, std::min(8192, f.w)); f.h = std::max(0, std::min(8192, f.h));
+    if (!f.lanes.empty() && f.lanes[0].sound) f.lanes.insert(f.lanes.begin(), Lane{});
+    for (size_t l = 0; l < f.lanes.size(); ++l) {
+        Lane& lane = f.lanes[l];
+        lane.pieces.erase(std::remove_if(lane.pieces.begin(), lane.pieces.end(), [&](const Piece& p) { return p.kind < 0 || p.kind >= kKinds || !fits(lane, p.kind) || p.length < 1; }), lane.pieces.end());
+        int64_t t = 0;
+        if (l > 0) settle(f, l);
+        for (Piece& p : lane.pieces) {
+            p.speed = std::max(kSlowest, std::min(kFastest, p.speed));
+            p.total = std::max<int64_t>(0, std::min(kLongest * 10, p.total));
+            p.from = p.total > 0 ? std::max<int64_t>(0, std::min(p.total - 1, p.from)) : std::max(-kLongest * 10, std::min(kLongest * 10, p.from));
+            p.length = std::max<int64_t>(1, std::min(p.length, std::min(kLongest, room(p))));
+            p.start = std::max(t, std::min(kLongest * 10, p.start));
+            t = p.end();
+            p.volume = std::max(0, std::min(200, p.volume));
+            p.opacity = std::max(0, std::min(100, p.opacity));
+            p.fadeIn = std::max<int64_t>(0, std::min(p.fadeIn, p.length));
+            p.fadeOut = std::max<int64_t>(0, std::min(p.fadeOut, p.length - p.fadeIn));
+        }
+        settle(f, l);
+    }
+}
+
+inline std::vector<uint8_t> encode(const Film& f) {
+    pdoc::Out o;
+    o.u32(1);  // versão
+    o.i32(f.w); o.i32(f.h); o.i32(f.fps);
+    o.u32(static_cast<uint32_t>(f.lanes.size()));
+    for (const Lane& l : f.lanes) {
+        o.i64(l.id);
+        o.i32((l.sound ? 1 : 0) | (l.hidden ? 2 : 0) | (l.muted ? 4 : 0));
+        o.u32(static_cast<uint32_t>(l.pieces.size()));
+        for (const Piece& p : l.pieces) {
+            o.i64(p.id); o.i32(p.kind); o.i64(p.source); o.str(p.name);
+            for (const int64_t v : {p.start, p.length, p.from, p.total, p.fadeIn, p.fadeOut}) o.i64(v);
+            o.i32(p.speed); o.i32(p.volume); o.i32(p.opacity);
+            pdoc::writeMotion(o, p.move);
+        }
+    }
+    return o.b;
+}
+inline bool decode(const std::vector<uint8_t>& v, Film* f) {
+    pdoc::In in(v.data(), v.size());
+    if (in.u32() != 1) return false;
+    Film r;
+    r.w = in.i32(); r.h = in.i32(); r.fps = in.i32();
+    const uint32_t lanes = in.count(16);
+    for (uint32_t i = 0; i < lanes && in.ok(); ++i) {
+        Lane l;
+        l.id = in.i64();
+        const int32_t flags = in.i32();
+        l.sound = flags & 1; l.hidden = flags & 2; l.muted = flags & 4;
+        const uint32_t n = in.count(96);
+        for (uint32_t k = 0; k < n && in.ok(); ++k) {
+            Piece p;
+            p.id = in.i64(); p.kind = in.i32(); p.source = in.i64(); p.name = in.str();
+            for (int64_t* q : {&p.start, &p.length, &p.from, &p.total, &p.fadeIn, &p.fadeOut}) *q = in.i64();
+            p.speed = in.i32(); p.volume = in.i32(); p.opacity = in.i32();
+            p.move = pdoc::readMotion(in);
+            l.pieces.push_back(std::move(p));
+        }
+        r.lanes.push_back(std::move(l));
+    }
+    if (!in.ok()) return false;
+    tidy(r);
+    *f = std::move(r);
+    return true;
+}
+
+}  // namespace studio::film

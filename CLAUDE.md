@@ -313,6 +313,7 @@ O dono achou o laço incompleto e estranho (só pegava em traços inteiros) e pe
 ## Por fazer
 
 **Faixas avançadas, como num editor de vídeo (CapCut, YouCut)** (pedido do dono em 27/12/2026): editar tudo sem sair da app, "uma suíte completa": vídeo, imagens,
-som e desenho em pedaços que se cortam, movem e sobrepõem. Primeiro acertar com ele a arquitetura.
+som e desenho em pedaços que se cortam, movem e sobrepõem. A arquitetura proposta está em `docs/superpowers/specs/2026-12-28-modo-studio-design.md` (falta o sim dele à divisão em Montagem, Personagem e Palco);
+o motor da timeline é `studio_film.hpp`, ainda sem ecrã.
 Keyframes dos ossos, no motor que já serve a camada e a câmara.
 Medir abertura, muitas camadas, reprodução, importar e exportar; ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

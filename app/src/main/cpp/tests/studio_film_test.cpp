@@ -1,0 +1,124 @@
+// O motor da timeline do modo Studio: cortar, aparar, mover e velocidade, à mão e com milhares de gestos ao acaso.
+#include <cstdio>
+#include <random>
+#include <set>
+#include "../studio_film.hpp"
+using namespace studio;
+using namespace studio::film;
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { if (fails < 20) std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+static constexpr int64_t s = kRate;
+
+static Piece piece(int64_t id, int32_t kind, int64_t start, int64_t length, int64_t total) {
+    Piece p;
+    p.id = id; p.kind = kind; p.source = 100 + id; p.start = start; p.length = length; p.total = total;
+    return p;
+}
+static Film three() {
+    Film f;
+    f.lanes.resize(3);
+    f.lanes[2].sound = true;
+    CHECK(insert(f, 0, piece(1, Animation, 0, 2 * s, 2 * s)) && insert(f, 0, piece(2, Video, 9 * s, 4 * s, 10 * s)) && insert(f, 0, piece(3, Picture, 9 * s, 3 * s, 0)));
+    return f;
+}
+static bool sound(const Film& f) {
+    std::set<int64_t> ids;
+    for (size_t l = 0; l < f.lanes.size(); ++l) {
+        int64_t t = 0;
+        for (const Piece& p : f.lanes[l].pieces) {
+            if (!ids.insert(p.id).second || !fits(f.lanes[l], p.kind) || p.length < 1 || p.start < t || (l == 0 && p.start != t)) return false;
+            if (p.total > 0 && (p.from < 0 || p.from >= p.total || toSource(p.length - 1, p.speed) + p.from > p.total)) return false;
+            if (p.fadeIn < 0 || p.fadeOut < 0 || p.fadeIn + p.fadeOut > p.length) return false;
+            t = p.end();
+        }
+    }
+    return true;
+}
+
+int main() {
+    Film f = three();
+    const auto main = [&]() -> const std::vector<Piece>& { return f.lanes[0].pieces; };
+    CHECK(main().size() == 3 && main()[1].start == 2 * s && main()[2].start == 6 * s && f.length() == 9 * s && sound(f));
+    CHECK(!insert(f, 0, piece(9, Sound, 0, s, s)) && !insert(f, 2, piece(9, Video, 0, s, s)));  // o som tem as faixas dele
+    // cortar: a mesma imagem no mesmo instante, dos dois lados do corte
+    motion::put(f.lanes[0].pieces[1].move, 0, {});
+    motion::put(f.lanes[0].pieces[1].move, 240, {100.f, 0.f, 1.f, 0.f, 1.f});
+    const Film whole = f;
+    CHECK(split(f, 2, 3 * s, 20) && main().size() == 4 && main()[2].id == 20 && main()[2].from == s && f.length() == 9 * s);
+    for (int64_t t = 0; t < 9 * s; t += s / 7) {
+        const Piece *a = pieceAt(whole.lanes[0], t), *b = pieceAt(f.lanes[0], t);
+        CHECK(a && b && a->source == b->source && sourceAt(*a, t) == sourceAt(*b, t) && poseAt(*a, t) == poseAt(*b, t));
+    }
+    CHECK(!split(f, 20, 3 * s + 10, 21));  // rente à ponta não se corta
+    CHECK(pieceAt(f.lanes[0], 9 * s) == nullptr);
+    // aparar e voltar a esticar: não se perdeu nada, e não se passa do que existe
+    CHECK(trim(f, 20, true, 4 * s) && main()[2].from == 2 * s && main()[2].start == 3 * s && f.length() == 8 * s);
+    CHECK(trim(f, 20, true, -90 * s) && main()[2].from == 0 && main()[2].length == 4 * s);
+    CHECK(trim(f, 20, false, 900 * s) && main()[2].length == 10 * s);
+    CHECK(trim(f, 20, false, 0) && main()[2].length == kLeast);
+    CHECK(trim(f, 3, false, 900 * s) && f.length() > 800 * s);  // uma imagem dura o que se quiser
+    // apagar: os outros encostam
+    f = three();
+    CHECK(remove(f, 1) && main()[0].id == 2 && main()[0].start == 0 && !remove(f, 1));
+    // mudar a ordem
+    f = three();
+    CHECK(move(f, 3, 0, 0) && main()[0].id == 3 && main()[1].id == 1 && main()[1].start == 3 * s);
+    CHECK(move(f, 3, 0, 100 * s) && main()[2].id == 3);
+    CHECK(!move(f, 3, 2, 0) && main().size() == 3);
+    // por cima: fica onde se põe, no sítio livre mais perto
+    CHECK(move(f, 3, 1, 5 * s) && main().size() == 2 && f.lanes[1].pieces[0].start == 5 * s);
+    CHECK(insert(f, 1, piece(5, Text, 4 * s, 2 * s, 0)) && f.lanes[1].pieces[0].id == 5 && f.lanes[1].pieces[0].start == 3 * s);
+    CHECK(seenAt(f, 4 * s).size() == 2 && seenAt(f, 4 * s)[1]->id == 5);
+    f.lanes[1].hidden = true;
+    CHECK(seenAt(f, 4 * s).size() == 1);
+    CHECK(trim(f, 5, false, 99 * s) && f.lanes[1].pieces[0].end() == 5 * s);  // encosta ao vizinho
+    // velocidade
+    f = three();
+    CHECK(setSpeed(f, 2, 2000) && main()[1].length == 2 * s && main()[2].start == 4 * s && sourceAt(main()[1], 3 * s) == 2 * s);
+    CHECK(setSpeed(f, 2, 500) && main()[1].length == 8 * s && !setSpeed(f, 3, 500));
+    CHECK(duplicate(f, 1, 30) && main()[1].id == 30 && main()[1].start == 2 * s && sound(f));
+    // a animação cresceu ou encolheu no Desenho
+    f = three();
+    refit(f, Animation, 101, 5 * s);
+    CHECK(main()[0].length == 5 * s && main()[1].start == 5 * s);
+    refit(f, Animation, 101, s);
+    CHECK(main()[0].length == s && main()[1].start == s && sound(f));
+    CHECK(snap(f, s + 100, 500, 3 * s) == s && snap(f, 3 * s - 80, 500, 3 * s) == 3 * s && snap(f, 2 * s, 500, 9 * s) == 2 * s);
+
+    // gestos ao acaso: as regras valem sempre, e o que se grava lê-se igual
+    std::mt19937 rng(7);
+    const auto any = [&](int64_t lo, int64_t hi) { return std::uniform_int_distribution<int64_t>(lo, hi)(rng); };
+    for (int round = 0; round < 60; ++round) {
+        Film r;
+        r.lanes.resize(4);
+        r.lanes[3].sound = true;
+        int64_t next = 1;
+        for (int step = 0; step < 300; ++step) {
+            const int64_t id = any(1, next), at = any(-s, 40 * s);
+            switch (any(0, 7)) {
+                case 0: case 1: { const int32_t kind = static_cast<int32_t>(any(0, kKinds - 1)); const int64_t total = kind == Picture || kind == Text ? 0 : any(1, 12 * s);
+                                  Piece p = piece(next++, kind, at, total ? total : any(1, 5 * s), total); p.fadeIn = p.length / 3; p.fadeOut = p.length / 2; insert(r, static_cast<size_t>(any(0, 3)), p); break; }
+                case 2: move(r, id, static_cast<size_t>(any(0, 3)), at); break;
+                case 3: trim(r, id, true, at); break;
+                case 4: trim(r, id, false, at); break;
+                case 5: if (split(r, id, at, next)) ++next; break;
+                case 6: setSpeed(r, id, static_cast<int32_t>(any(50, 12000))); break;
+                default: if (any(0, 2)) { if (duplicate(r, id, next)) ++next; } else remove(r, id);
+            }
+            CHECK(sound(r));
+        }
+        Film back;
+        const std::vector<uint8_t> bytes = encode(r);
+        CHECK(decode(bytes, &back) && encode(back) == bytes);
+        std::vector<uint8_t> cut(bytes.begin(), bytes.end() - 3);
+        CHECK(!decode(cut, &back));
+        for (int k = 0; k < 40; ++k) {  // um ficheiro estragado não rebenta com nada
+            std::vector<uint8_t> bad = bytes;
+            for (int j = 0; j < 4; ++j) bad[static_cast<size_t>(any(4, static_cast<int64_t>(bad.size()) - 1))] = static_cast<uint8_t>(any(0, 255));
+            Film x;
+            if (decode(bad, &x)) for (const Lane& l : x.lanes) { int64_t t = 0; for (const Piece& p : l.pieces) { CHECK(p.start >= t && p.length >= 1); t = p.end(); } }
+        }
+    }
+    if (!fails) std::printf("studio_film_test OK\n");
+    return fails ? 1 : 0;
+}
