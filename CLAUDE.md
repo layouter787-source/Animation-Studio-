@@ -127,9 +127,11 @@ Tocar na camada → "Efeitos": Modo de mistura (11), Bloquear Alpha, Máscara de
 - No ficheiro é um bloco opcional (`TIME`) no fim do registo da camada: uma camada normal grava-se byte a byte como antes.
 - **Painel dos frames, como no Kotlin antigo** (pedido do dono; não voltar a um menu de ícones junto à escolha): tocar no frame atual abre-o, **ao meio do ecrã, em botões soltos, sem painel nem título**. Colar e Novo à
   esquerda, Copiar, Vários, Duplicar, Apagar, Novo e Colar à direita (`Ui::frameAct`). O que se copia cola-se também noutra camada (`Session::keepFrames`).
-- Vários frames (`studio_frames.hpp`): por "Vários" (o primeiro arrasto escolhe) ou segurando num frame e arrastando. Arrastar os escolhidos leva uma **cópia**, que se
-  **insere** onde está a marca; segurar neles e arrastar leva-os a eles; tocar neles abre o painel, que vale para todos; tocar fora larga-os. Um passo de
-  desfazer cada (`Editor::copyFrames`, `moveFrames`, `removeFrames`), e só numa camada. Só frames verdadeiros (`Pick::real`): nem repetições nem o que vem depois do último.
+- **Mover frames, como no Kotlin antigo** (pedido do dono; `studio_frames.hpp`): segurar num frame levanta-o e arrasta-se para qualquer lugar, **também noutra camada** (a lista abre-se).
+  A marca vermelha diz onde cai: cheia, os que lá estão chegam-se para o lado; só moldura, fica nesse lugar. Um desenho que dura vários frames vai inteiro.
+  Para outra camada, fica um lugar em branco donde saiu, para o resto não mudar de tempo, e nunca se tapa um desenho (`Editor::dropFrames`).
+- Vários frames: só por "Vários", no painel, e depois arrastar por cima deles. Arrastar os escolhidos deixa uma **cópia**, que fica **no lugar** do que lá está (como no Kotlin); segurar
+  neles e arrastar leva-os a eles; as duas coisas também para outra camada. Tocar neles abre o painel, que vale para todos; tocar fora larga-os. Um passo de desfazer cada. Só frames verdadeiros (`Pick::real`): nem repetições nem o que vem depois do último.
 - O dono quer os menus baixos: o da camada (`kPropsTall`) e o dos frames não devem crescer em altura.
 - Testes: `studio_timing_test` e `studio_frames_test`.
 
@@ -391,4 +393,4 @@ um para o ecrã e outro para exportar; o pedaço seguinte abre-se um segundo ant
 cor vão cruas para a GPU e a conta da cor é a de `yuv::weights`, igual na CPU. O filme vê-se e exporta-se a `film::rate` (a do vídeo mais rápido). O som vem dentro do pedaço
 (`Piece::video.voice`) e "Separar o som" faz dele um pedaço de som no mesmo instante.
 Keyframes dos ossos, no motor que já serve a camada e a câmara.
-Medir abertura, muitas camadas, reprodução, importar e exportar; ossos; arrastar frames. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
+Medir abertura, muitas camadas, reprodução, importar e exportar; ossos. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

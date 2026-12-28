@@ -19,12 +19,12 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 3. Ossos (keyframes no motor que já existe).
 4. Céu. Máscaras e filtros. Deformar ao gravar o gesto.
 5. Arrumar o sistema de importação ("está desorganizado, vamos organizar depois").
-6. Mais tarde: importar um GIF animado em quadros (hoje entra só a primeira imagem), miniaturas da fita do Studio com o cenário por trás, opção pixelado nos pincéis, Malha no laço, arrastar frames, grade, resolução, mais línguas.
+6. Mais tarde: importar um GIF animado em quadros (hoje entra só a primeira imagem), miniaturas da fita do Studio com o cenário por trás, opção pixelado nos pincéis, Malha no laço, grade, resolução, mais línguas.
 7. No fim: tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
 
 ## Feito, à espera de o dono experimentar
 
-Painel das cores maior (268 dp de largo, disco, bolas e faixas maiores; encolhe sozinho num ecrã baixo) · Lupa do conta-gotas (o tempo de segurar escolhe-se em ⋮ → Configurar conta-gotas, de 0,10 a 3,00 s; encostada ao dedo; mira em +; código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
+Mover frames como no Kotlin (segurar e arrastar), também para outra camada; "Vários" para escolher uma faixa e copiá-la ou levá-la · Painel das cores maior (268 dp de largo, disco, bolas e faixas maiores; encolhe sozinho num ecrã baixo) · Lupa do conta-gotas (o tempo de segurar escolhe-se em ⋮ → Configurar conta-gotas, de 0,10 a 3,00 s; encostada ao dedo; mira em +; código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
 vertical no laço · bloquear alpha, "Dentro" e "Por trás" certos também sobre o balde · tutoriais interativos · deteção da língua (pt, en, es) · vídeo na timeline do Studio · texto, passagens entre cenas, grupos e vários pedaços no Studio · gravar o gesto · exportar GIF e transparente ·
 loop por dentro · definições avançadas dos pincéis · tema claro e cores da interface · pastas de projetos.
 
@@ -42,7 +42,7 @@ loop por dentro · definições avançadas dos pincéis · tema claro e cores da
 **Interface**
 - Painéis pequenos, baixos e centrados, com leve transparência. Os do pincel abrem ao lado da ferramenta.
 - Ícones em vez de palavras a mais. Exceção: o painel das camadas e os menus dela mantêm os nomes escritos.
-- Ações dos frames são botões soltos, sem painel nem título. As miniaturas da timeline ficam.
+- Ações dos frames são botões soltos, sem painel nem título. Segurar num frame é para o mover (não para escolher vários), como no Kotlin, e também entre camadas. As miniaturas da timeline ficam.
 - Um toque na ferramenta de pincel abre os pincéis; dois abrem as definições deles.
 - Teclado, galeria e escolha de som são os do telemóvel, por cima da app.
 - A importar ou exportar só se vê o cartão do progresso. No fim fecha-se sozinho, com uma mensagem de 3 segundos.

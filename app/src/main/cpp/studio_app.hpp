@@ -335,6 +335,20 @@ public:
         touched();
         return true;
     }
+    /** Larga-os (eles, ou uma cópia) na camada [onto], o primeiro no lugar [at] dela; passa a ser a camada ativa (ver [dedit::Editor::dropFrames]). */
+    bool dropFrames(int from, int to, int onto, int at, bool copy) {
+        if (!idle() || from < 0 || to < from || at < 0 || onto < 0 || onto >= layerCount()) return false;
+        const int64_t fell = ed_->dropFrames(static_cast<size_t>(layer_), static_cast<size_t>(from), static_cast<size_t>(to), static_cast<size_t>(onto), static_cast<size_t>(at), copy);
+        if (fell < 0) return false;
+        setLayer(onto);
+        goTo(0, fell);
+        touched();
+        return true;
+    }
+    /** Largados aí, empurram os que lá estão (em vez de ficarem no lugar deles)? */
+    bool pushes(int from, int to, int onto, int at, bool copy) const {
+        return !copy && (onto == layer_ || !dedit::Editor::vacant(P_->doc, P_->doc.layers[static_cast<size_t>(onto)], static_cast<size_t>(at), static_cast<size_t>(to - from + 1)));
+    }
     /** Guarda-os para se colarem (também noutra camada). */
     bool keepFrames(int from, int to) {
         if (!P_ || localFrame() < 0) return false;

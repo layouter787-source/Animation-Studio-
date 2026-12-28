@@ -141,7 +141,7 @@ inline constexpr Word kWords[] = {
     {"Frame novo", "New frame", "Frame nuevo"}, {"Frame anterior", "Previous frame", "Frame anterior"}, {"Frame seguinte", "Next frame", "Frame siguiente"}, {"% frame", "% frame", "% frame"}, {"% frames", "% frames", "% frames"}, {"até ao frame %", "to frame %", "hasta el frame %"},
     {"Frame copiado", "Frame copied", "Frame copiado"}, {"Frames copiados", "Frames copied", "Frames copiados"}, {"Arrasta sobre os frames desta camada", "Drag over the frames of this layer", "Arrastra sobre los frames de esta capa"},
     {"Frame apagado. Dois dedos desfazem", "Frame deleted. Two fingers undo", "Frame borrado. Dos dedos deshacen"}, {"Frames apagados. Dois dedos desfazem", "Frames deleted. Two fingers undo", "Frames borrados. Dos dedos deshacen"},
-    {"Só se selecionam os frames originais do loop", "Only the original frames of the loop can be selected", "Solo se seleccionan los frames originales del loop"}, {"Esta camada não tem um frame aqui", "This layer has no frame here", "Esta capa no tiene un frame aquí"},
+    {"Só se mexe nos frames originais do loop", "Only the original frames of the loop can be changed", "Solo se tocan los frames originales del loop"}, {"Esta camada não tem um frame aqui", "This layer has no frame here", "Esta capa no tiene un frame aquí"},
     {"Sequência ZIP", "ZIP sequence", "Secuencia ZIP"}, {"Ver a folha inteira", "See the whole sheet", "Ver la hoja entera"}, {"Câmara", "Camera", "Cámara"}, {"Câmara em tempo real", "Live camera", "Cámara en tiempo real"}, {"Imagem de referência", "Reference picture", "Imagen de referencia"}, {"Mais", "More", "Más"}, {"Cor", "Colour", "Color"},
 
     // laço

@@ -332,6 +332,86 @@ public:
         finishStructure(std::move(before), {});
         return true;
     }
+    /** Os [n] lugares a partir de [at] estão todos vazios (ou para lá do fim)? */
+    static bool vacant(const pdoc::Doc& doc, const pdoc::Layer& l, size_t at, size_t n) {
+        for (size_t i = at; i < std::min(at + n, l.frames.size()); ++i) {
+            const auto d = doc.drawings.find(l.frames[i]);
+            if (d != doc.drawings.end() && !d->second.strokes.empty()) return false;
+        }
+        return true;
+    }
+    /**
+     * Larga-os na camada [dst], o primeiro no lugar [at]. Numa cópia, ocupam os lugares onde caem, com o que lá estava. A levá-los para outra camada, ficam nos
+     * lugares vazios, ou empurram os desenhos que lá estão; donde saíram ficam lugares em branco, para o resto não mudar de tempo.
+     * Para lá do fim, o que durava até aí continua a durar. Devolve o lugar onde caiu o primeiro, ou -1.
+     */
+    int64_t dropFrames(size_t src, size_t from, size_t to, size_t dst, size_t at, bool copy) {
+        std::vector<pdoc::Layer>& all = P_->doc.layers;
+        if (!ranged(src, from, to) || dst >= all.size() || at > static_cast<size_t>(pdoc::kMostStart)) return -1;
+        const size_t n = to - from + 1;
+        if (src == dst) {
+            if (at == from) return -1;
+            if (!copy) {  // aqui [at] é o lugar com que fica
+                at = std::min(at, all[src].frames.size() - n);
+                return moveFrames(src, from, to, at > from ? at + n : at) ? static_cast<int64_t>(at) : -1;
+            }
+        }
+        const int64_t scene = P_->doc.length();
+        const bool goesOn = to + 1 == all[src].frames.size();  // o último da camada dura até ao fim: lá também
+        Snap before = snap();
+        std::vector<int64_t> made;
+        const auto fresh = [&](pdoc::Layer& l, pdoc::Drawing d) {
+            d.id = P_->doc.nextId++;
+            const int64_t id = d.id;
+            P_->doc.drawings[id] = std::move(d);
+            l.drawingIds.push_back(id);
+            made.push_back(id);
+            return id;
+        };
+        pdoc::Layer &a = all[src], &b = all[dst];
+        std::vector<int64_t> some(a.frames.begin() + static_cast<std::ptrdiff_t>(from), a.frames.begin() + static_cast<std::ptrdiff_t>(to + 1));
+        if (!copy) for (size_t i = from; i <= to; ++i) a.frames[i] = -1;
+        std::map<int64_t, int64_t> twin;
+        for (int64_t& f : some) {
+            const auto d = P_->doc.drawings.find(f);
+            if (d == P_->doc.drawings.end()) { f = -1; continue; }
+            const auto it = twin.find(f);
+            if (it != twin.end()) { f = it->second; continue; }
+            int64_t id = f;
+            if (copy || std::find(a.frames.begin(), a.frames.end(), f) != a.frames.end()) id = fresh(b, d->second);  // ainda se vê donde saiu
+            else {
+                a.drawingIds.erase(std::remove(a.drawingIds.begin(), a.drawingIds.end(), f), a.drawingIds.end());
+                b.drawingIds.push_back(f);
+            }
+            twin[f] = id;
+            f = id;
+        }
+        if (!copy) for (size_t i = from; i <= to; ++i) a.frames[i] = fresh(a, {});
+        for (int64_t& f : some) if (f < 0) f = fresh(b, {});
+        if (b.timing == pdoc::TimeLoop) at = std::min(at, b.frames.size());  // depois do ciclo vêm as repetições dele: junta-se ao fim
+        const bool holds = b.tail == pdoc::TailHold && !b.frames.empty() && !vacant(P_->doc, b, b.frames.size() - 1, 1);
+        while (b.frames.size() < at) b.frames.push_back(holds ? b.frames.back() : fresh(b, {}));
+        const bool over = copy || vacant(P_->doc, b, at, n);
+        std::vector<int64_t> gone;
+        if (over) {
+            const size_t end = std::min(at + n, b.frames.size());
+            gone.assign(b.frames.begin() + static_cast<std::ptrdiff_t>(at), b.frames.begin() + static_cast<std::ptrdiff_t>(end));
+            b.frames.erase(b.frames.begin() + static_cast<std::ptrdiff_t>(at), b.frames.begin() + static_cast<std::ptrdiff_t>(end));
+        }
+        b.frames.insert(b.frames.begin() + static_cast<std::ptrdiff_t>(at), some.begin(), some.end());
+        // o que durava um frame não passa a durar até ao fim só por ser o último na camada nova
+        if (src != dst && !goesOn && at + n == b.frames.size() && b.tail == pdoc::TailHold && b.timing == pdoc::TimeNormal && static_cast<int64_t>(at + n) < scene) b.frames.push_back(fresh(b, {}));
+        for (const int64_t id : gone) {
+            if (id < 0 || std::find(b.frames.begin(), b.frames.end(), id) != b.frames.end() || !P_->doc.drawings.count(id)) continue;
+            b.drawingIds.erase(std::remove(b.drawingIds.begin(), b.drawingIds.end(), id), b.drawingIds.end());
+            const auto m = std::find(made.begin(), made.end(), id);
+            if (m != made.end()) { made.erase(m); P_->doc.drawings.erase(id); continue; }  // nasceu e saiu no mesmo passo
+            discard(before, id);
+            made.push_back(id);
+        }
+        finishStructure(std::move(before), made);
+        return static_cast<int64_t>(at);
+    }
     /** Tira-os. Os desenhos que deixam de aparecer na camada apagam-se; se saírem todos fica um frame em branco. */
     bool removeFrames(size_t layer, size_t from, size_t to) {
         if (!ranged(layer, from, to)) return false;

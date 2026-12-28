@@ -2,13 +2,14 @@
 // argv[1]: letras (TrueType); argv[2]: princípio do nome das imagens a guardar.
 #include <cmath>
 #include <cstdio>
+#include <random>
+#include <set>
 #include <string>
 #include <unistd.h>
 #include <vector>
 #include "../studio_ui.hpp"
 using namespace studio;
 using ui::Btn;
-using ui::frames::Part;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 using Ids = std::vector<int64_t>;
@@ -42,8 +43,7 @@ int main(int argc, char** argv) {
     const auto down = [&](std::pair<float, float> p) { t += 500; U.touch(S, app::Down, 1, p.first, p.second, t); };
     const auto to = [&](std::pair<float, float> a, std::pair<float, float> b) { for (int i = 1; i <= 10; ++i) U.touch(S, app::Move, 1, a.first + (b.first - a.first) * i / 10, a.second + (b.second - a.second) * i / 10, t += 16); };
     const auto up = [&](std::pair<float, float> p) { U.touch(S, app::Up, 1, p.first, p.second, t += 16); look(); };
-    const auto part = [&](Part p) { return static_cast<int>(p); };
-    const auto chosen = [&] { return U.boxOf(S, Btn::Frames, part(Part::Body)).w > 0; };
+    const auto chosen = [&] { return U.boxOf(S, Btn::Frames).w > 0; };
     const int me = S.layer();
     const auto mine = [&]() -> const Ids& { return S.document().layers[static_cast<size_t>(me)].frames; };
     const auto line = [&](float y) {
@@ -64,53 +64,177 @@ int main(int argc, char** argv) {
     down(a); to(a, b); up(b);
     CHECK(!chosen() && mine() == was);
     a = mid(Btn::Frame, me, 0);
-    // segurar no 1 e arrastar até ao 5; puxar uma ponta encolhe, a outra volta a esticar
-    down(a); idle(480);
-    CHECK(chosen());
-    to(a, b); look("a_escolher"); up(b);
-    look("b_escolhidos");
     const float cell = U.boxOf(S, Btn::Frame, me, 1).x - U.boxOf(S, Btn::Frame, me, 0).x;
-    CHECK(U.boxOf(S, Btn::Frames, part(Part::Body)).w > 4.9f * cell);
-    a = mid(Btn::Frames, part(Part::Right)); b = mid(Btn::Frame, me, 2);
-    down(a); to(a, b); up(b);
-    CHECK(std::fabs(U.boxOf(S, Btn::Frames, part(Part::Body)).w - 3 * cell) < 3);
-    a = mid(Btn::Frames, part(Part::Left)); b = mid(Btn::Frame, me, 1);
-    down(a); to(a, b); up(b);
-    CHECK(std::fabs(U.boxOf(S, Btn::Frames, part(Part::Body)).w - 2 * cell) < 3 && mine() == was);
-    a = mid(Btn::Frames, part(Part::Left)); b = mid(Btn::Frame, me, 0);
-    down(a); to(a, b); up(b);
-    a = mid(Btn::Frames, part(Part::Right)); b = mid(Btn::Frame, me, 4);
-    down(a); to(a, b); up(b);
-    // arrastar os escolhidos leva uma cópia; largar no meio insere
-    const auto pick = [&](int from, int last) { S.setFrame(0); look(); if (chosen()) { U.touch(S, app::Down, 1, 5, 600, t += 500); U.touch(S, app::Up, 1, 5, 600, t += 20); } CHECK(!chosen()); a = mid(Btn::Frame, me, from); b = mid(Btn::Frame, me, last); down(a); idle(480); to(a, b); up(b); CHECK(chosen()); };
-    a = mid(Btn::Frames, part(Part::Body)); b = {U.boxOf(S, Btn::Frame, me, 2).x + 4, a.second};
+    // segurar num frame levanta-o: cai no lugar onde se larga, para a frente e para trás, e os outros chegam-se
+    const auto carry = [&](int from, int last, const char* name = nullptr) { S.setFrame(0); look(); a = mid(Btn::Frame, me, from); b = mid(Btn::Frame, me, last); down(a); idle(480); to(a, b); look(name); CHECK(mine().size() == 5); up(b); };
+    carry(0, 3, "a_levantado");
+    CHECK(mine() == (Ids{was[1], was[2], was[3], was[0], was[4]}) && S.frame() == 3 && !chosen() && S.undo() && mine() == was);
+    carry(4, 1);
+    CHECK(mine() == (Ids{was[0], was[4], was[1], was[2], was[3]}) && S.frame() == 1 && S.undo() && mine() == was);
+    // no mesmo sítio, ou sem arrastar, nada muda; e o fim da fita é o último lugar
+    const uint64_t still = S.revision();
+    carry(2, 2);
+    a = mid(Btn::Frame, me, 1); down(a); idle(480); up(a);
+    CHECK(mine() == was && S.revision() == still && !chosen());
+    a = mid(Btn::Frame, me, 0); b = {a.first + 7.f * cell, a.second}; down(a); idle(480); to(a, b); up(b);
+    CHECK(mine() == (Ids{was[1], was[2], was[3], was[4], was[0]}) && S.undo() && mine() == was);
+
+    // "Vários": arrastar por cima dos frames escolhe-os; arrastar outra vez, fora deles, escolhe de novo
+    using namespace ui::frames;
+    const auto pick = [&](int from, int last) {
+        U.touch(S, app::Down, 1, 5, 600, t += 500); U.touch(S, app::Up, 1, 5, 600, t += 20);
+        S.setFrame(from); look(); CHECK(!chosen());
+        tap(Btn::Frame, me, from); tap(Btn::Item, -1, Many);
+        a = mid(Btn::Frame, me, from); b = mid(Btn::Frame, me, last);
+        down(a); to(a, b); look("b_escolher"); up(b);
+        CHECK(std::fabs(U.boxOf(S, Btn::Frames).w - static_cast<float>(std::abs(last - from) + 1) * cell) < 3 && mine() == was);
+    };
+    pick(3, 4);
+    a = mid(Btn::Frame, me, 0); b = mid(Btn::Frame, me, 1); down(a); to(a, b); up(b);
+    CHECK(chosen() && std::fabs(U.boxOf(S, Btn::Frames).w - 2 * cell) < 3 && U.boxOf(S, Btn::Frames).x < a.first);
+    look("c_escolhidos");
+    const auto ink = [&](int l, size_t f) { const Ids& x = S.document().layers[static_cast<size_t>(l)].frames; return S.document().drawings.at(x.at(f)).strokes.size(); };
+    // arrastar os escolhidos deixa uma cópia nos lugares onde cai, no sítio do que lá estava
+    a = mid(Btn::Frames); b = {a.first + 2 * cell, a.second};
     down(a); to(a, b); look("d_na_mao"); CHECK(mine() == was); up(b);
-    CHECK(mine().size() == 10 && mine()[1] == was[1] && mine()[7] == was[2] && mine()[2] != was[0] && S.frame() == 2 && chosen());
-    look("e_caiu");
-    CHECK(S.undo() && mine() == was);
-    // um toque fora larga a escolha, sem desenhar; a cópia largada depois do 5 dá 10
+    CHECK(mine().size() == 5 && mine()[0] == was[0] && mine()[1] == was[1] && mine()[4] == was[4] && mine()[2] != was[2] && ink(me, 2) == 1 && ink(me, 3) == 2 && S.frame() == 2 && !chosen());
+    CHECK(S.undo() && mine() == was && ink(me, 2) == 3 && S.redo() && ink(me, 2) == 1 && S.undo());
+    // a cópia largada depois do 5 dá 10; tocar fora larga a escolha, sem desenhar
     pick(0, 4);
     U.touch(S, app::Down, 1, 5, 600, t += 500); U.touch(S, app::Up, 1, 5, 600, t += 20);
     CHECK(!chosen() && !S.strokeActive() && mine() == was);
     pick(0, 4);
-    a = mid(Btn::Frames, part(Part::Body)); b = mid(Btn::Frame, me, 4); b.first += cell * 0.4f;
+    a = mid(Btn::Frame, me, 0); b = {a.first + 5 * cell, a.second};
     down(a); to(a, b); up(b);
-    CHECK(mine().size() == 10 && Ids(mine().begin(), mine().begin() + 5) == was && S.frame() == 5 && S.undo() && mine() == was);
+    CHECK(mine().size() == 10 && Ids(mine().begin(), mine().begin() + 5) == was && ink(me, 9) == 5 && S.frame() == 5 && S.undo() && mine() == was);
     // segurar nos escolhidos e arrastar leva-os a eles
     pick(0, 1);
-    a = mid(Btn::Frames, part(Part::Body)); b = mid(Btn::Frame, me, 4); b.first += cell * 0.4f;
+    a = mid(Btn::Frames); b = {a.first + 3 * cell, a.second};
     down(a); idle(480); to(a, b); look("f_mover"); up(b);
     CHECK(mine() == (Ids{was[2], was[3], was[4], was[0], was[1]}) && S.undo() && mine() == was);
     // cancelar a meio não muda nada; tocar noutro frame larga
     pick(0, 1);
-    a = mid(Btn::Frames, part(Part::Body)); b = mid(Btn::Frame, me, 4);
+    a = mid(Btn::Frames); b = mid(Btn::Frame, me, 4);
     down(a); to(a, b); U.touch(S, app::Cancel, 1, 0, 0, t); look();
     CHECK(mine() == was && chosen());
     tap(Btn::Frame, me, 4);
     CHECK(!chosen() && U.popup() == ui::Popup::None);
 
+    // para outra camada
+    {
+        CHECK(S.addLayer());
+        const int over = S.layer();
+        const auto there = [&]() -> const Ids& { return S.document().layers[static_cast<size_t>(over)].frames; };
+        const Ids clean = there();
+        S.setLayer(me); S.setFrame(0); look();
+        const auto send = [&](int from, int last, int on, bool hold = true, const char* name = nullptr) {
+            a = hold && !chosen() ? mid(Btn::Frame, me, from) : mid(Btn::Frames);
+            down(a); if (hold) idle(480);
+            to(a, {a.first, a.second - 60}); idle(32);
+            const ui::Box z = U.boxOf(S, Btn::Frame, on, 0);
+            CHECK(z.h > 0);
+            const float dx = static_cast<float>(last - from) * cell;
+            to({a.first, a.second - 60}, {a.first + dx, z.y + z.h / 2}); idle(32); look(name);
+            up({a.first + dx, z.y + z.h / 2});
+        };
+        // barra em baixo e muitas camadas: a lista abre-se debaixo do dedo, e cai na linha onde ele está
+        for (int k = 0; k < 5; ++k) CHECK(S.addLayer());
+        const int top = S.layer();
+        const auto many = [&] { std::vector<Ids> o; for (const auto& l : S.document().layers) o.push_back(l.frames); return o; };
+        const std::vector<Ids> base_ = many();
+        for (const bool bottom : {true, false}) {
+            U.timelineBottom = bottom; look();
+            for (const int src : {top, me}) for (int dst = std::max(0, src - 3); dst <= std::min(top, src + 3); ++dst) {
+                if (dst == src) continue;
+                S.setLayer(src); S.setFrame(0); look(); idle(400); look();
+                a = mid(Btn::Frame, src, 0); down(a); idle(480);
+                to(a, {a.first + 5, a.second}); idle(32);
+                CHECK(many() == base_);
+                const float way = dst > src ? -1.f : 1.f;
+                ui::Box z{};
+                std::pair<float, float> p{a.first, a.second + (bottom ? -60.f : 60.f)};  // sai da linha onde pegou
+                to(a, p); idle(16);
+                for (int k = 0; k < 400; ++k) {  // anda-se até a linha estar por baixo do dedo
+                    z = U.boxOf(S, Btn::Frame, dst, 0);
+                    if (z.h > 40 && p.second > z.y + 4 && p.second < z.y + z.h - 4) break;
+                    const float goal = z.h > 0 ? z.y + z.h / 2 : p.second + way * 8;
+                    const float step = std::max(-8.f, std::min(8.f, goal - p.second));
+                    const std::pair<float, float> q{p.first, std::max(2.f, std::min(static_cast<float>(H) - 2, p.second + step))};
+                    U.touch(S, app::Move, 1, q.first, q.second, t += 16); idle(16);
+                    p = q;
+                }
+                up(p);
+                const auto now = many();
+                CHECK(S.layer() == dst && now[static_cast<size_t>(dst)] != base_[static_cast<size_t>(dst)] && S.undo() && many() == base_);
+            }
+        }
+        for (int k = 0; k < 5; ++k) CHECK(S.undo());
+        S.setLayer(me); S.setFrame(0); look(); idle(400); look();
+        // vai o próprio desenho, no mesmo instante; donde saiu fica um lugar em branco e o resto não muda de tempo
+        send(2, 2, over, true, "g_outra_camada");
+        CHECK(there().size() == 4 && there()[2] == was[2] && ink(over, 0) == 0 && ink(over, 1) == 0 && ink(over, 3) == 0 && S.layer() == over && S.frame() == 2);
+        CHECK(mine().size() == 5 && mine()[1] == was[1] && mine()[3] == was[3] && ink(me, 2) == 0 && S.length() == 5);
+        CHECK(S.undo() && mine() == was && there() == clean && S.redo() && there()[2] == was[2]);
+        // num lugar ocupado, o que lá está chega-se para o lado: não se perde nada
+        S.setLayer(me); S.setFrame(0); look();
+        send(1, 2, over);
+        CHECK(there().size() == 5 && there()[2] == was[1] && there()[3] == was[2] && S.undo() && S.undo() && mine() == was && there() == clean);
+        // uma faixa: uma cópia, sem mexer donde saiu
+        S.setLayer(me); pick(1, 3);
+        send(2, 2, over, false);
+        CHECK(mine() == was && there().size() == 5 && ink(over, 0) == 0 && ink(over, 1) == 2 && ink(over, 3) == 4 && ink(over, 4) == 0 && S.layer() == over && S.undo() && there() == clean);
+        // e segurando nela vai ela; o último, que dura até ao fim, lá dura também
+        S.setLayer(me); pick(3, 4);
+        send(3, 3, over);
+        CHECK(there().size() == 5 && there()[3] == was[3] && there()[4] == was[4] && ink(me, 3) == 0 && ink(me, 4) == 0 && S.undo() && mine() == was);
+        // um desenho que dura vários frames vai inteiro, e continua a ser um só
+        S.setLayer(me); S.setFrame(1); CHECK(S.holdStep(1));
+        S.setFrame(0); look();
+        CHECK(mine().size() == 6 && mine()[1] == mine()[2]);
+        send(1, 1, over);
+        CHECK(there().size() == 4 && there()[1] == was[1] && there()[2] == was[1] && ink(me, 1) == 0 && ink(me, 2) == 0 && mine()[3] == was[2]);
+        CHECK(S.save(false));
+        CHECK(S.undo());
+        // depois de um desenho que dura, ele dura até onde o outro cai
+        CHECK(S.undo() && mine() == was);
+        S.setLayer(over); S.setFrame(0); line(300);
+        S.setLayer(me); S.setFrame(0); look();
+        send(3, 3, over);
+        CHECK(there().size() == 5 && there()[0] == there()[2] && there()[3] == was[3] && ink(over, 0) == 1);
+        // ao acaso, muitas vezes: cada desenho é de uma só camada, existe, e desfazer volta sempre ao princípio
+        const auto sound = [&] {
+            std::set<int64_t> seen;
+            for (const auto& l : S.document().layers) {
+                const std::set<int64_t> ids(l.drawingIds.begin(), l.drawingIds.end()), used(l.frames.begin(), l.frames.end());
+                if (ids.size() != l.drawingIds.size() || l.frames.empty()) return false;
+                for (const int64_t f : used) if (f >= 0 && !ids.count(f)) return false;
+                for (const int64_t f : ids) if (!seen.insert(f).second || !S.document().drawings.count(f)) return false;
+            }
+            return true;
+        };
+        const auto all = [&] { std::vector<Ids> o; for (const auto& l : S.document().layers) o.push_back(l.frames); return o; };
+        std::mt19937 rnd(7);
+        const auto start = all();
+        std::vector<std::vector<Ids>> path_;
+        for (int k = 0; k < 400; ++k) {
+            const auto now = all();
+            S.setLayer(static_cast<int>(rnd() % static_cast<unsigned>(S.layerCount())));
+            const int n = static_cast<int>(S.document().layers[static_cast<size_t>(S.layer())].frames.size()), from = static_cast<int>(rnd() % static_cast<unsigned>(n));
+            const int last = std::min(n - 1, from + static_cast<int>(rnd() % 3));
+            if (S.dropFrames(from, last, static_cast<int>(rnd() % static_cast<unsigned>(S.layerCount())), static_cast<int>(rnd() % 14), rnd() % 2)) path_.push_back(now);
+            CHECK(sound());
+        }
+        CHECK(path_.size() > 200);
+        size_t back = 0;
+        while (!path_.empty() && S.undo()) { back += all() == path_.back() && sound(); path_.pop_back(); }
+        CHECK(back > 40);  // o que o histórico guarda
+        while (S.undo() && mine() != was) {}
+        for (int k = 0; k < 3 && S.document().layers.size() > static_cast<size_t>(over); ++k) if (!S.undo()) break;
+    }
+    S.setLayer(me);
+    CHECK(mine() == was);
+
     // o painel do frame: tocar no que já é o atual
-    using namespace ui::frames;
     S.setFrame(2); look();
     const auto open = [&] { look(); tap(Btn::Frame, me, S.frame()); CHECK(U.popup() == ui::Popup::FrameMenu); };
     const auto act = [&](int i) { tap(Btn::Item, -1, i); };
@@ -142,8 +266,8 @@ int main(int argc, char** argv) {
     CHECK(chosen());
     a = mid(Btn::Frame, me, 3); b = mid(Btn::Frame, me, 2);
     down(a); to(a, b); up(b);
-    CHECK(std::fabs(U.boxOf(S, Btn::Frames, part(Part::Body)).w - 2 * cell) < 3 && mine() == was);
-    tap(Btn::Frames, part(Part::Body));
+    CHECK(std::fabs(U.boxOf(S, Btn::Frames).w - 2 * cell) < 3 && mine() == was);
+    tap(Btn::Frames);
     CHECK(U.popup() == ui::Popup::FrameMenu && chosen());
     look("l_varios");
     act(Copy);
@@ -151,9 +275,9 @@ int main(int argc, char** argv) {
     tap(Btn::Frame, me, 4);
     S.setFrame(4); open(); act(PasteRight);
     CHECK(mine().size() == 7 && strokes(5) == 3 && strokes(6) == 4 && S.undo() && mine() == was);
-    pick(1, 3); tap(Btn::Frames, part(Part::Body)); act(Twice);
+    pick(1, 3); tap(Btn::Frames); act(Twice);
     CHECK(mine().size() == 8 && chosen() && strokes(4) == 2 && strokes(6) == 4 && mine()[7] == was[4]);
-    tap(Btn::Frames, part(Part::Body)); act(Erase);
+    tap(Btn::Frames); act(Erase);
     CHECK(mine() == was && !chosen() && S.undo() && mine().size() == 8 && S.undo() && mine() == was);
     // copiado aqui, cola-se noutra camada, e só ela muda
     S.setLayer(0); S.setFrame(0); look();
@@ -169,12 +293,21 @@ int main(int argc, char** argv) {
     ui::Box last;
     for (int f = 0; f < S.length(); ++f) { const ui::Box z = U.boxOf(S, Btn::Frame, me, f); if (z.w > 0) last = z; }
     b = {last.x + last.w - 2, a.second};
-    down(a); idle(480); to(a, b);
+    tap(Btn::Frame, me, 0); tap(Btn::Item, -1, Many);
+    down(a); to(a, b);
     idle(8000);
     CHECK(U.boxOf(S, Btn::Frame, me, 0).w <= 0 && U.boxOf(S, Btn::Frame, me, 44).w > 0);
     up(b);
-    tap(Btn::Frames, part(Part::Body)); act(Erase);
+    tap(Btn::Frames); act(Erase);
     CHECK(mine().size() == 1 && S.undo() && mine().size() == 45);
+    // levantado, também: do primeiro lugar ao último, sem largar
+    {
+        const Ids long_ = mine();
+        S.setFrame(0); look();
+        a = mid(Btn::Frame, me, 0);
+        down(a); idle(480); to(a, b); idle(9000); up(b);
+        CHECK(mine().size() == 45 && mine()[44] == long_[0] && mine()[0] == long_[1] && S.undo() && mine() == long_);
+    }
     while (mine().size() > 5) CHECK(S.undo());
     S.setFrame(0); look();
 
@@ -223,10 +356,11 @@ int main(int argc, char** argv) {
     CHECK(S.length() == 10 && U.popup() == ui::Popup::None);
     a = mid(Btn::Frame, me, 6); down(a); idle(480); up(a);
     CHECK(!chosen());
+    S.setFrame(3); look(); tap(Btn::Frame, me, 3); tap(Btn::Item, -1, Many);
     a = mid(Btn::Frame, me, 3); b = mid(Btn::Frame, me, 7);
-    down(a); idle(480); to(a, b); up(b);
-    CHECK(std::fabs(U.boxOf(S, Btn::Frames, part(Part::Body)).w - 2 * cell) < 3);  // pára no último original
-    tap(Btn::Frames, part(Part::Body)); act(Twice);
+    down(a); to(a, b); up(b);
+    CHECK(std::fabs(U.boxOf(S, Btn::Frames).w - 2 * cell) < 3);  // pára no último original
+    tap(Btn::Frames); act(Twice);
     CHECK(mine().size() == 7 && S.length() == 14 && S.undo());
     // a camada nova tem um só frame, vazio; o resto da linha dela é um fundo seguido, sem divisões, mas desenha-se lá na mesma
     look();
@@ -245,7 +379,7 @@ int main(int argc, char** argv) {
     U.tick(S, t += 16);
     look("k_nova");
     CHECK(S.revision() != r && S.undo());
-    a = mid(Btn::Frame, top, 0); down(a); idle(480); up(a);
+    S.setFrame(0); look(); tap(Btn::Frame, top, 0); tap(Btn::Item, -1, Many);
     CHECK(chosen());
     S.play(true, t); look(); CHECK(!chosen()); S.play(false, t);
     // o cenário não tem estas opções
