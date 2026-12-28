@@ -10,11 +10,11 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
   e aguenta mais o tremer do dedo. **Falta ele confirmar.**
 - **Frames da linha do tempo estreitos no telemóvel dele** (27 dp, guardados de um aperto com dois dedos). Passam a 34 dp: "só um pouquinho de nada". A
   largura antiga guardada já não conta; a escolhida de novo com dois dedos guarda-se.
-- **Vídeos para o YouTube**, narrados pelo AMATCH (`ferramentas/video/`): anúncio (deitado e ao alto), primeira animação, três ferramentas, timeline (loop, vários frames, movimento, câmara).
+- **Vídeos para o YouTube**, narrados pelo AMATCH (`ferramentas/video/`): anúncio, primeira animação, timeline, pincéis, efeitos, Studio, exportar. Todos acabam a pedir inscrição, curtir e comentar; o anúncio já não tem conta-gotas.
 
 ## Pedido e ainda por fazer, por ordem
 
-1. Vídeos: os das outras ferramentas (pincéis, camadas e efeitos, keyframes, Studio, exportar), sempre com o AMATCH.
+1. Vídeos: feitos os das outras ferramentas; o que o dono pedir a seguir.
 2. Studio: texto, transições, grupos, escolher vários pedaços.
 3. Ossos (keyframes no motor que já existe).
 4. Câmara com profundidade; céu. Máscaras e filtros.
