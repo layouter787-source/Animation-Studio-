@@ -15,7 +15,7 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 ## Pedido e ainda por fazer, por ordem
 
 1. Vídeos: o `caixa` ("6 truques pra animar no celular") está feito e marcado, público, por ordem do dono: deitado a 29/12 às 16h e Short a 30/12 às 16h (Luanda), sem capa (ele não a quer no envio). **Publica-se pelo conector Metricool** (canal do YouTube ligado, fuso de Luanda): só com o sim dele para cada vídeo. O Metricool só aceita vídeos por um endereço público: usa-se o ramo à parte `videos-youtube` (só tem os vídeos; o Metricool faz a cópia dele). **O dos pincéis (gravações `b`) está parado por ordem do dono**: não o fazer até ele dizer.
-2. Balde refeito (28/12): não invade a zona do lado nem ao repintar. Falta ver no telemóvel. Câmara com profundidade e gravar por passagens no Studio: feitas, falta ver no telemóvel. Importar um cenário 3D no Studio: feito, falta ver no telemóvel; a seguir as animações do Prisma e o que falta (`docs/superpowers/specs/2026-12-28-visao-3d.md`).
+2. Balde refeito (28/12): não invade a zona do lado nem ao repintar. Falta ver no telemóvel. Câmara com profundidade e gravar por passagens no Studio: feitas, falta ver no telemóvel. Importar um cenário 3D no Studio: feito, falta ver no telemóvel; a seguir gravar o andar à volta do cenário e pôr desenhos dentro dele. O Prisma (animações, ossos, câmaras) fica para depois, por ordem do dono (`docs/superpowers/specs/2026-12-28-visao-3d.md`).
 3. Ossos (keyframes no motor que já existe).
 4. Céu. Máscaras e filtros. Deformar ao gravar o gesto.
 5. Arrumar o sistema de importação ("está desorganizado, vamos organizar depois").

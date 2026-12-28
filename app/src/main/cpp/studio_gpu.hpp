@@ -19,6 +19,7 @@
 #include <memory>
 #include <vector>
 
+#include "studio_cover.hpp"
 #include "studio_app.hpp"
 #include "studio_scene.hpp"
 #include "studio_blocks.hpp"

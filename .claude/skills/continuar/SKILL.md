@@ -14,6 +14,7 @@ A conversa perde-se; estes dois ficheiros não. O que não estiver neles não se
 
 ## Ao começar
 
+0. O trabalho está no repositório `layouter787-source/Animation-Studio-`, ramo `claude4-cpp`. Se a pasta não estiver cá, ir buscá-la; se estiver noutro ramo, mudar para esse. Os caminhos abaixo partem da raiz dele. Se o `CLAUDE.md` não tiver sido carregado, lê-lo também.
 1. Ler `docs/ESTADO.md` todo e correr `git log --oneline -8`. Mais nada: nem o código todo, nem conversas antigas.
 2. Abrir só os ficheiros da parte em que se vai mexer. Procurar com grep pelo nome que o `CLAUDE.md` dá e ler o pedaço, não o ficheiro inteiro.
 3. Se o dono falar de algo que não está no mapa, procurar no `git log` antes de lhe perguntar.
