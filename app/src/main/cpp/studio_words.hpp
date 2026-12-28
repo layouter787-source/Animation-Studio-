@@ -128,6 +128,7 @@ inline constexpr Word kWords[] = {
 
     // camadas e frames
     {"Adicionar camada", "Add layer", "Añadir capa"}, {"Adicionar cenário", "Add scene", "Añadir fondo"}, {"Adicionar som", "Add sound", "Añadir sonido"}, {"Configurar onion", "Onion settings", "Configurar onion"}, {"Onion skin", "Onion skin", "Onion skin"},
+    {"Configurar conta-gotas", "Eyedropper settings", "Configurar cuentagotas"}, {"Segurar para abrir", "Hold to open", "Mantener para abrir"},
     {"Esconder", "Hide", "Ocultar"}, {"Mostrar", "Show", "Mostrar"}, {"Duplicar vazia", "Duplicate empty", "Duplicar vacía"}, {"Efeitos", "Effects", "Efectos"}, {"Nome da camada", "Layer name", "Nombre de la capa"}, {"Loop", "Loop", "Loop"},
     {"Começa no frame", "Starts at frame", "Empieza en el frame"}, {"Repetições", "Repeats", "Repeticiones"}, {"No frame atual", "At this frame", "En este frame"}, {"Até ao fim", "To the end", "Hasta el final"},
     {"Modo de mistura", "Blend mode", "Modo de fusión"}, {"Bloquear Alpha", "Lock alpha", "Bloquear alfa"}, {"Máscara de corte", "Clipping mask", "Máscara de recorte"}, {"Efeito pixel", "Pixel effect", "Efecto píxel"}, {"Efeito de Brilho", "Glow effect", "Efecto de brillo"},

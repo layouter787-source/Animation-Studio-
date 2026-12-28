@@ -223,6 +223,16 @@ int main(int argc, char** argv) {
     CHECK(S.undo() && S.layerCount() == 2);
     S.setLayer(1);
 
+    // ⋮: o tempo do conta-gotas: cursor, um centésimo de cada vez, e OK
+    CHECK(tap(U, S, Btn::More) && tap(U, S, Btn::Item, -1, 4) && U.popup() == ui::Popup::Dropper && S.dropMs == 500);
+    { const ui::Box b = U.boxOf(S, Btn::Slider, 0); drag(U, S, b.x + b.w / 2, b.y + b.h / 2, b.x - 60, b.y + b.h / 2); }
+    CHECK(S.dropMs == app::Session::kDropLeast && tap(U, S, Btn::Item, -1, 0) && S.dropMs == app::Session::kDropLeast);
+    for (int i = 0; i < 15; ++i) CHECK(tap(U, S, Btn::Item, -1, 1) && U.popup() == ui::Popup::Dropper);
+    CHECK(S.dropMs == 250);
+    { const ui::Box b = U.boxOf(S, Btn::Slider, 0); drag(U, S, b.x + b.w / 2, b.y + b.h / 2, b.x + b.w + 60, b.y + b.h / 2); }
+    CHECK(S.dropMs == app::Session::kDropMost && tap(U, S, Btn::Item, -1, 2) && U.popup() == ui::Popup::None);
+    S.dropMs = 500;
+
     // ⋮: configurar onion (interruptor, deslizadores 0..3 e OK)
     CHECK(S.onion && S.onionBefore == 1 && S.onionAfter == 1);
     CHECK(tap(U, S, Btn::More) && tap(U, S, Btn::Item, -1, 3) && U.popup() == ui::Popup::Onion);

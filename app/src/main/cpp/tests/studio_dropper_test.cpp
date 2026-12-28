@@ -35,7 +35,8 @@ int main() {
         const size_t had = strokes();
         CHECK(had == 1);
         s.color = 0xFF0000FFu;
-        // antes dos 2 segundos não há lupa: larga-se e fica um ponto, como sempre
+        // quem usa escolhe quanto se segura; com 2 segundos, antes disso não há lupa: larga-se e fica um ponto, como sempre
+        s.dropMs = 2000;
         s.pointer(app::Down, 1, px, py, 1.f, t);
         run(1500);
         CHECK(!d.open() && s.color == 0xFF0000FFu);
@@ -73,6 +74,47 @@ int main() {
         CHECK(!d.open() && s.color == 0xFF0000FFu && used == 0);
         s.pointer(app::Up, 2, px, py, 1.f, t += 8);
         s.pointer(app::Up, 1, ax, ay, 1.f, t += 8);
+        // tempos curtos, ao centésimo: abre a essa hora, e um traço devagar continua a ser um traço
+        for (const int ms : {250, 300, 1230}) {
+            s.dropMs = ms; s.color = 0xFF0000FFu;
+            const float mx = (ax + bx) * 0.5f;
+            const int64_t from = t;
+            s.pointer(app::Down, 1, mx, ay, 1.f, t);
+            while (t - from < ms - 20) { run(16); CHECK(!s.dropper().on); }
+            run(40);
+            CHECK(s.dropper().on);
+            run(200);
+            CHECK(d.open() && s.color == 0xFFC03020u);
+            s.pointer(app::Up, 1, mx, ay, 1.f, t += 8);
+            run(40);
+        }
+        s.dropMs = 250; s.color = 0xFF0000FFu;
+        const size_t before = strokes();
+        s.pointer(app::Down, 1, ax, py, 1.f, t);
+        for (int i = 1; i <= 60; ++i) { s.pointer(app::Move, 1, ax + 0.4f * static_cast<float>(i), py, 1.f, t); run(16); CHECK(!s.dropper().on); }
+        s.pointer(app::Up, 1, ax + 24.f, py, 1.f, t += 8);
+        run(40);
+        CHECK(strokes() == before + 1);
+        // a lupa vai com o dedo: encostada a ele, seja onde for
+        {
+            std::vector<uint8_t> px4(400 * 300 * 4);
+            ui::MaskCache masks;
+            font::Font none;
+            s.pointer(app::Down, 1, 200, 200, 1.f, t);
+            run(400);
+            for (const float x : {120.f, 200.f, 290.f}) for (const float y : {130.f, 170.f, 220.f}) {
+                s.pointer(app::Move, 1, x, y, 1.f, t += 8);
+                run(16);
+                std::fill(px4.begin(), px4.end(), 0);
+                ui::Painter g(px4.data(), 400 * 4, 400, 300, &masks);
+                d.draw(g, none, 400.f, 1.f, 0.f, s.color);
+                int low = 0, left = 400, right = 0;  // a beira de baixo da lupa e os lados
+                for (int j = 0; j < 300; ++j) for (int i = 0; i < 400; ++i) if (static_cast<float>(j) < y - 8.f && px4[static_cast<size_t>(j * 400 + i) * 4 + 2] > 30) { low = std::max(low, j); left = std::min(left, i); right = std::max(right, i); }
+                CHECK(y - static_cast<float>(low) < 16.f && std::fabs(static_cast<float>(left + right) * 0.5f - x) < 6.f);
+            }
+            s.pointer(app::Up, 1, 200, 200, 1.f, t += 8);
+            run(40);
+        }
         s.close();
     }
     ::unlink(file.c_str());

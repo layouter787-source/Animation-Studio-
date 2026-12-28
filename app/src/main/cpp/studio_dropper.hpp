@@ -13,6 +13,7 @@
 
 namespace studio::dropper {
 
+constexpr float kNear = 14.f;  // do dedo à beira da lupa, em dp
 constexpr int kCells = 13;  // píxeis da folha de lado a lado da lupa
 
 class Dropper {
@@ -51,14 +52,18 @@ public:
     bool open() const { return open_; }
 
     /**
-     * A lupa, acima do dedo: a folha ampliada píxel a píxel, a mira em cruz com o píxel que se apanha ao meio, e à volta um anel com a
+     * A lupa, encostada ao dedo e sempre atrás dele: a folha ampliada píxel a píxel, a mira em cruz com o píxel que se apanha ao meio, e à volta um anel com a
      * cor nova (em cima) e a que estava (em baixo). Por baixo, a cor escrita. Tudo com beiras lisas: calcula-se a distância ao centro.
      */
     void draw(ui::Painter& g, const font::Font& font, float w, float dp, float top, uint32_t color) const {
         if (!open_ || !seen_) return;
-        const float r = 54.f * dp, band = 9.f * dp, line = 1.5f * dp, in = r - band - line, shade = 10.f * dp, cell = 2.f * in / static_cast<float>(kCells);
-        const bool above = y_ - 92.f * dp - r > top;
-        const float cx = std::round(std::clamp(x_, r + 6.f * dp, w - r - 6.f * dp)), cy = std::round(above ? y_ - 92.f * dp : y_ + 92.f * dp);
+        const float r = 46.f * dp, band = 8.f * dp, line = 1.5f * dp, in = r - band - line, shade = 10.f * dp, cell = 2.f * in / static_cast<float>(kCells);
+        const float gap = r + kNear * dp;  // só o que o dedo tapa
+        const bool above = y_ - gap - r > top;
+        const float cx = std::round(std::clamp(x_, r + 2.f * dp, w - r - 2.f * dp)), cy = std::round(above ? y_ - gap : y_ + gap);
+        // o ponto que se está a ler, mesmo debaixo do dedo ou da caneta
+        g.border(ui::Box{x_ - 6.f * dp, y_ - 6.f * dp, 12.f * dp, 12.f * dp}, 6.f * dp, 3.f * dp, 0xB0181C26u);
+        g.border(ui::Box{x_ - 5.f * dp, y_ - 5.f * dp, 10.f * dp, 10.f * dp}, 5.f * dp, 1.4f * dp, 0xFFFFFFFFu);
         const int half = static_cast<int>(std::ceil(r + line + shade)), side = 2 * half + 1;
         std::vector<uint32_t> img(static_cast<size_t>(side) * static_cast<size_t>(side), 0);
         constexpr float kWhite[3] = {255, 255, 255}, kDark[3] = {24, 28, 38};

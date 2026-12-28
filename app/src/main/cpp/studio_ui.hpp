@@ -53,7 +53,7 @@ enum class Btn : int {
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
 enum class ColorTab : int { Wheel, Harmony, Hsb, Rgb, Palettes };
-enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Sound, Sounds, Hearing, Tune, LayerStyle, LayerMode };
+enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Sound, Sounds, Hearing, Tune, LayerStyle, LayerMode, Dropper };
 
 struct Hit {
     Btn b = Btn::None;
@@ -919,6 +919,11 @@ private:
                 add(Box{M.x + dp(8), M.y + dp(66), M.w - dp(16), dp(32)}, Btn::Slider, 0);                      // anteriores
                 add(Box{M.x + dp(8), M.y + dp(120), M.w - dp(16), dp(32)}, Btn::Slider, 1);                     // seguintes
                 add(Box{M.x + M.w - dp(76), M.y + M.h - dp(44), dp(64), dp(34)}, Btn::Item, -1, 1);             // OK
+            } else if (popup_ == Popup::Dropper) {
+                add(Box{M.x + dp(8), M.y + dp(40), dp(34), dp(32)}, Btn::Item, -1, 0);                          // menos um centésimo
+                add(Box{M.x + M.w - dp(42), M.y + dp(40), dp(34), dp(32)}, Btn::Item, -1, 1);                    // mais um
+                add(Box{M.x + dp(46), M.y + dp(40), M.w - dp(92), dp(32)}, Btn::Slider, 0);
+                add(Box{M.x + M.w - dp(64), M.y + M.h - dp(38), dp(54), dp(30)}, Btn::Item, -1, 2);              // OK
             } else if (popup_ == Popup::LayerProps) {
                 for (int i = 0; i < kPropCount; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(kPropRow) + (i > 1 ? dp(36) : 0.f), dp(kProps - 8), dp(kPropRow)}, Btn::Item, -1, kPropOrder[i]);
                 add(Box{M.x + dp(8), M.y + dp(kPropRow * 2 + 21), dp(kProps - 16), dp(22)}, Btn::Slider, 2);
@@ -1175,6 +1180,7 @@ private:
             w = dp(240); h = dp(200);
             return Box{(w_ - w) * 0.5f, std::max(dp(4), (h_ - h) * 0.5f), w, h};
         }
+        if (popup_ == Popup::Dropper) { w = dp(240); h = dp(116); }
         if (popup_ == Popup::Size) { w = std::min(w_ - dp(8), dp(330)); h = dp(190); }
         if (popup_ == Popup::Sound) { w = dp(222); h = dp(218); }
         if (popup_ == Popup::Sounds || popup_ == Popup::Hearing) {  // pequeno, ao centro
@@ -1489,6 +1495,12 @@ private:
             (h.layer == 0 ? S.onionBefore : S.onionAfter) = static_cast<int>(std::lround(u * 3.f));
             return;
         }
+        if (popup_ == Popup::Dropper) {  // 0,05 em 0,05 s, e com mais espaço para os tempos curtos
+            const Box b = zone(L, Btn::Slider);
+            const float u = std::clamp((x - b.x - dp(12)) / std::max(1.f, b.w - dp(24)), 0.f, 1.f);
+            setDrop(S, static_cast<int>(std::lround((app::Session::kDropLeast + (app::Session::kDropMost - app::Session::kDropLeast) * u * u) / 50.f)) * 50);
+            return;
+        }
         float x0 = L.popup.x + dp(20), x1 = L.popup.x + (popup_ == Popup::LayerProps ? dp(kProps) : L.popup.w) - dp(20);
         if (popup_ == Popup::Size) for (const Zone& z : L.zones) if (z.hit == h) { x0 = z.box.x + dp(12); x1 = z.box.x + z.box.w - dp(12); }
         if (popup_ == Popup::LayerStyle) { const Box b = styleSlider(L.popup, h.layer); x0 = b.x + dp(14); x1 = b.x + b.w - dp(14); }
@@ -1657,6 +1669,8 @@ private:
             case Btn::Item:
                 if (popup_ == Popup::Onion) {
                     if (h.frame == 0) { S.onion = !S.onion; break; }
+                } else if (popup_ == Popup::Dropper) {
+                    if (h.frame < 2) { setDrop(S, S.dropMs + (h.frame ? 10 : -10)); break; }  // ao centésimo
                 } else if (popup_ == Popup::Main) {
                     if (h.frame == 0) { openPhotos(S, t, false); break; }
                     if (h.frame == 1) { popup_ = Popup::Zip; break; }
@@ -1666,6 +1680,7 @@ private:
                 } else if (popup_ == Popup::LayerMenu) {
                     if (h.frame == 2) { openSongs(S, t); break; }
                     if (h.frame == 3) { popup_ = Popup::Onion; break; }
+                    if (h.frame == 4) { popup_ = Popup::Dropper; break; }
                     if (h.frame == 0) S.addLayer(); else S.addScenery();
                 }
                 else if (popup_ == Popup::LayerProps) {
@@ -1683,6 +1698,34 @@ private:
                 popup_ = Popup::None;
                 break;
             default: break;
+        }
+    }
+
+    // ---------- conta-gotas ----------
+    static void setDrop(app::Session& S, int ms) { S.dropMs = std::clamp(ms, app::Session::kDropLeast, app::Session::kDropMost); }
+    void drawDropper(Painter& g, const app::Session& S, const Layout& L) const {
+        const Box& M = L.popup;
+        char num[16];
+        std::snprintf(num, sizeof num, "%d%c%02d s", S.dropMs / 1000, lang::now() == lang::kEnglish ? '.' : ',', S.dropMs % 1000 / 10);
+        g.text(font_, tr("Segurar para abrir"), M.x + dp(12), M.y + dp(25), dp(13), theme::kInk);
+        g.text(font_, num, M.x + M.w - dp(12) - font_.width(num, dp(15)), M.y + dp(25), dp(15), theme::kStrong);
+        for (const Zone& z : L.zones) {
+            const Box& b = z.box;
+            const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
+            if (z.hit.b == Btn::Slider) {
+                const float x0 = b.x + dp(12), x1 = b.x + b.w - dp(12), u = std::sqrt(static_cast<float>(S.dropMs - app::Session::kDropLeast) / static_cast<float>(app::Session::kDropMost - app::Session::kDropLeast)), kx = x0 + (x1 - x0) * u;
+                g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
+                if (u > 0.f) g.line(x0, cy, kx, cy, dp(4), theme::kAccent);
+                g.circle(kx, cy, dp(9), theme::kInk);
+            } else if (z.hit.b == Btn::Item && z.hit.frame < 2) {
+                g.rrect(b, dp(theme::kKey), theme::kTint);
+                if (down_ == z.hit && !dragging_) g.rrect(b, dp(theme::kKey), theme::kPress);
+                g.line(cx - dp(5), cy, cx + dp(5), cy, dp(1.8f), theme::kInk);
+                if (z.hit.frame) g.line(cx, cy - dp(5), cx, cy + dp(5), dp(1.8f), theme::kInk);
+            } else if (z.hit.b == Btn::Item) {
+                g.rrect(b, dp(theme::kKey), theme::kBlue);
+                sign(g, Sign::Check, b, dp(18), theme::kWhite);
+            }
         }
     }
 
@@ -3017,7 +3060,7 @@ private:
     }
     const char* itemName(app::Session& S, int i) const {
         static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
-        static constexpr const char* kLayer[kLayerCount] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion"};
+        static constexpr const char* kLayer[kLayerCount] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Apagar", "Novo", "Colar"};
         const char* const props[kPropCount] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos"};
         return tr(popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i]);
@@ -3101,6 +3144,7 @@ private:
         if (popup_ == Popup::Sounds) { drawSongs(g, M); return; }
         if (popup_ == Popup::Hearing) { drawHearing(g, M); return; }
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
+        if (popup_ == Popup::Dropper) { drawDropper(g, S, L); return; }
         const float ts = dp(13);
         if (popup_ == Popup::LayerProps) drawTime(g, S, M);
         if (popup_ == Popup::Main) for (const int i : {3, 4}) { const float y = std::round(mainRow(M, i).y - dp(4.5f)); g.rrect(Box{M.x + dp(12), y, M.w - dp(24), dp(1)}, 0.f, theme::kTintOn); }
@@ -3214,7 +3258,7 @@ private:
     std::vector<uint32_t> ring_;
     int ringN_ = 0;
     std::vector<uint8_t> shade_;
-    static constexpr int kMainCount = 5, kMainOut = 3, kLayerCount = 4;
+    static constexpr int kMainCount = 5, kMainOut = 3, kLayerCount = 5;
     bool leaving_ = false;
     typing::Field name_;             // o nome que se está a escrever
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;

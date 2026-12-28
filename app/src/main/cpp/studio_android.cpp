@@ -126,7 +126,11 @@ void loadPrefs(android_app* a, State& s) {
         s.session.smoothing = std::max(0.f, std::min(1.f, even));
         s.session.stabilizer = std::max(0.f, std::min(1.f, rope));
         int tongue = lang::kAuto;
-        if (std::fscanf(f, "%d", &tongue) == 1 && tongue >= lang::kAuto && tongue < lang::kTongues) lang::state().chosen = tongue;
+        if (std::fscanf(f, "%d", &tongue) == 1 && tongue >= lang::kAuto && tongue < lang::kTongues) {
+            lang::state().chosen = tongue;
+            int drop = 0;
+            if (std::fscanf(f, "%d", &drop) == 1) s.session.dropMs = std::max(app::Session::kDropLeast, std::min(app::Session::kDropMost, drop));
+        }
     }
     std::fclose(f);
 }
@@ -146,7 +150,7 @@ void savePrefs(android_app* a, const State& s) {
     for (const int v : s.ui.places) std::fprintf(f, " %d", v);
     std::fprintf(f, "\n%d %d %d %d\n%.2f %.2f\n", s.ui.tone.which, s.ui.tone.hue, s.ui.tone.day ? 1 : 0, s.ui.tone.act, static_cast<double>(s.session.smoothing),
                  static_cast<double>(s.session.stabilizer));
-    std::fprintf(f, "%d\n", lang::state().chosen);
+    std::fprintf(f, "%d\n%d\n", lang::state().chosen, s.session.dropMs);
     std::fclose(f);
 }
 

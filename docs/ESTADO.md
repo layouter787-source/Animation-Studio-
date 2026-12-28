@@ -20,7 +20,7 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 ## Feito, à espera de o dono experimentar
 
-Lupa do conta-gotas (2 segundos, mira em +, código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
+Lupa do conta-gotas (o tempo de segurar escolhe-se em ⋮ → Configurar conta-gotas, de 0,10 a 3,00 s; encostada ao dedo; mira em +; código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
 vertical no laço · tutoriais interativos · deteção da língua (pt, en, es) · vídeo na timeline do Studio · gravar o gesto · exportar GIF e transparente ·
 loop por dentro · definições avançadas dos pincéis · tema claro e cores da interface · pastas de projetos.
 

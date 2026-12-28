@@ -919,7 +919,10 @@ public:
      * Segurar o dedo parado na folha, com qualquer ferramenta, abre a lupa: a cor que está debaixo do dedo passa a ser a do pincel, e
      * ao arrastar vai mudando. [warm]: já falta pouco, prepare-se a imagem. [done]: largou-se agora. Quem lê a cor é a interface.
      */
-    static constexpr int64_t kDropMs = 2000;
+    static constexpr int kDropLeast = 100, kDropMost = 3000;
+    int dropMs = 500;  // quanto se segura até a lupa abrir: escolhe-o a pessoa
+    /** O dedo que mal se mexe conta como parado; quanto menos se espera, menos se perdoa, para um traço devagar não abrir a lupa. */
+    float dropSlack() const { return std::clamp(8.f * static_cast<float>(dropMs) / 1000.f, 3.f, 8.f) * dp; }
     struct Dropper { bool warm = false, on = false, done = false; float x = 0.f, y = 0.f; uint32_t before = 0; int id = -1; };
     const Dropper& dropper() const { return dropper_; }
     void dropped() { dropper_.done = false; ++drops_; }
@@ -1970,7 +1973,7 @@ private:
         it->second = Ptr{x, y, p, t};
         if (navigating_ && ptrs_.size() >= 2) { navUpdate(); return; }
         if (dropper_.on) { if (id == dropper_.id) { dropper_.x = x; dropper_.y = y; } return; }
-        if (std::hypot(x - pressX_, y - pressY_) > 8.f * dp) strayed_ = true;
+        if (std::hypot(x - pressX_, y - pressY_) > dropSlack()) strayed_ = true;
         if (ignoreSingle_) return;
         if (strokeActive_ && id == strokeId_) {
             if (used_ == Tool::Move) { followMove(x, y); return; }
@@ -2069,11 +2072,12 @@ private:
     }
 
     // ---------- conta-gotas ----------
-    /** Com o dedo parado na folha: ao fim de [kDropMs] larga-se a ferramenta e abre-se a lupa da cor. */
+    /** Com o dedo parado na folha: ao fim de [dropMs] larga-se a ferramenta e abre-se a lupa da cor. */
     void holdDrop(int64_t t) {
         if (dropper_.on || !strokeActive_ || strayed_ || ptrs_.size() != 1 || moving_ != Moving::Off || playing_ || used_ == Tool::Move) return;
-        dropper_.warm = t - pressT_ >= kDropMs / 2;
-        if (t - pressT_ < kDropMs) return;
+        // a imagem prepara-se a meio da espera, mas nunca logo ao pousar: quem vai desenhar não paga por ela
+        dropper_.warm = t - pressT_ >= std::max<int64_t>(dropMs / 2, std::min(dropMs, 120));
+        if (t - pressT_ < dropMs) return;
         const Ptr at = ptrs_.begin()->second;
         cancelStroke();
         dropper_ = {true, true, false, at.x, at.y, color, ptrs_.begin()->first};
