@@ -136,7 +136,7 @@ prev=0;cache=(None,None);was=None
 for i,s in enumerate(sc):
     see=s['see']; clip=isinstance(see,tuple)
     if clip:
-        cw,chh=(1040,632) if UP else (1296,729); box=(0,0,1776,1080) if UP else (0,0,1920,1080)
+        cw,chh=(1040,585) if UP else (1296,729); box=(0,0,1920,1080)
         if cache[0]!=see[0]: cache=(see[0],load(see[0],cw,chh,box))
         fr=cache[1]
     kind='clip' if clip else see
@@ -146,7 +146,7 @@ for i,s in enumerate(sc):
         ground(c,s,f,prev,px,py-500*pk)
         if clip:
             a,b=see[1]*(len(fr)-1),see[2]*(len(fr)-1); im=skia.Image.fromarray(fr[int(a+(b-a)*min(1,f/max(1,s['n']-14)))].copy(),colorType=skia.kRGBA_8888_ColorType)
-            if UP: rich(c,s['title'],W/2,330,88,f,maxw=960); him(c,s,f,px,py+60,.92,f,fresh); card(c,im,20,460,cw,chh,f)
+            if UP: rich(c,s['title'],W/2,350 if skia.Font(XB,88).measureText(s['title'].replace('*',''))<960 else 285,88,f,maxw=960); him(c,s,f,px,py+60,.92,f,fresh); card(c,im,20,490,cw,chh,f)
             else: him(c,s,f,px,py,pk,f,fresh); card(c,im,48,190,cw,chh,f); rich(c,s['title'],696,132,84,f)
         elif see=='amatch':
             if UP: rich(c,s['title'],W/2,390,118,f,maxw=960); him(c,s,f,W/2,1990,1.22,f,fresh)
