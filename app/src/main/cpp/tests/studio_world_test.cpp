@@ -126,6 +126,21 @@ int main() {
             CHECK(far(s.pose(0)[me].point({2, 2, 0}), {9, 4, 0}) < 1e-5f && far(s.pose(0.5f)[me].point({0, 0, 0}), {7, 0, 0}) < 1e-5f && far(s.pose(9)[me].point({0, 0, 0}), {9, 0, 0}) < 1e-5f);
             CHECK(std::any_of(p.at.begin(), p.at.end(), [](Vec v) { return v.x == 2 && v.y == 2; }));
         }
+        {   // PBR: os números, as imagens que são números e as que são cores, e o que falta fica como o glTF manda
+            const std::string pics = "\"nodes\":[{\"mesh\":0}],\"images\":[{\"uri\":\"data:image/png;base64,AAAA\"}],\"textures\":[{\"source\":0},{\"source\":0},{\"source\":0},{\"source\":0},{\"source\":0}],";
+            const world::Loaded m = read(file("5", pics + "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicRoughnessTexture\":{\"index\":1},\"metallicFactor\":0.25,\"roughnessFactor\":0.5},"
+                "\"normalTexture\":{\"index\":2,\"scale\":2},\"occlusionTexture\":{\"index\":3,\"strength\":0.5},\"emissiveTexture\":{\"index\":4},\"emissiveFactor\":[1,0.5,0],\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":4}}},"
+                "{},{\"normalTexture\":{\"index\":77},\"extensions\":{\"KHR_materials_transmission\":{\"transmissionFactor\":1}}},{\"extensions\":{\"KHR_materials_pbrSpecularGlossiness\":{\"glossinessFactor\":0.75}}}]"));
+            CHECK(m.world && m.world->materials.size() == 4);
+            if (m.world && m.world->materials.size() == 4) {
+                const auto& k = m.world->materials;
+                CHECK(k[0].picture == 0 && k[0].finish == 1 && k[0].bump == 2 && k[0].shade == 3 && k[0].lamp == 4 && k[0].metal == 0.25f && k[0].rough == 0.5f && k[0].bumpy == 2.f && k[0].corners == 0.5f && k[0].glow[0] == 4.f && k[0].glow[1] == 2.f);
+                CHECK(!m.world->pictures[0].plain && m.world->pictures[1].plain && m.world->pictures[2].plain && m.world->pictures[3].plain && !m.world->pictures[4].plain);
+                CHECK(k[1].metal == 1.f && k[1].rough == 1.f && k[1].finish < 0 && k[1].bump < 0 && !k[1].glass);
+                CHECK(k[2].bump < 0 && k[2].glass && k[2].color[3] < 0.2f);
+                CHECK(k[3].metal == 0.f && k[3].rough == 0.25f);
+            }
+        }
         // o que não pode ser
         CHECK(read(file("5", "\"nodes\":[{\"mesh\":0,\"children\":[1]},{\"children\":[0]}]")).trouble != world::Trouble::None);   // um dentro do outro, em roda
         CHECK(!read(file("5", "\"nodes\":[{\"children\":[0]}]")).world);

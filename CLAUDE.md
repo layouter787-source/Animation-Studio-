@@ -385,6 +385,9 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
   (pedido do dono: não se adivinha onde está a cadeira). É só para ver: não sai ao exportar a animação sozinha, nem entra no balde. Liga-se e
   desliga-se nos 3 pontos das camadas, linha que só existe com cenários. Só com GPU (sem ela, o Desenho fica com o papel branco); a GPU só o volta
   a pintar quando ele muda (`setBehind`), para o traço não abrandar.
+  Os materiais são **PBR** (`studio_light.hpp`: metal, rugosidade, relevo, sombra dos cantos, brilho próprio; um sol com sombras e um estúdio de luz à volta para os reflexos).
+  As contas estão lá duas vezes, em C++ e em GLSL (`kGlsl`): mexer sempre nas duas. As imagens que são números (`Picture::plain`) não se leem como cores. As sombras só se
+  refazem quando o cenário mexe; andar à volta não as refaz.
 - **Câmara com profundidade**: `Film::camera` é um pedaço que dura o filme todo (`film::kCamera`), com os mesmos keyframes e a mesma gravação; entra-se por +, Câmara, ou pela
   linha dela na fita. `Piece::depth` e `Piece::depths` (por camada): -100 perto, 0 o plano da câmara, 100 o horizonte, que não se mexe. As contas são só `film::seenFrom`/`lensAt`; com a
   câmara parada a distância não muda nada, e a ordem de quem tapa continua a ser a das camadas. O dedo mexe no que se vê: `Suite::within` passa o gesto para trás da câmara.

@@ -1234,6 +1234,64 @@ int main(int argc, char** argv) {
                 CHECK(!R.wants());
                 while (three.undo(s)) {}
             }
+            {   // PBR: bolas do baço ao polido, de plástico, de metal, com relevo e com brilho próprio; a placa e o processador fazem a mesma imagem
+                auto r = std::make_shared<scenery::Ready>();
+                world::Part ball;
+                constexpr int kRound = 48, kTall = 32;
+                for (int j = 0; j <= kTall; ++j) for (int i = 0; i <= kRound; ++i) {
+                    const float a = 6.2831853f * static_cast<float>(i) / kRound, b = 3.1415927f * static_cast<float>(j) / kTall;
+                    const world::Vec n{-std::cos(a) * std::sin(b), std::cos(b), std::sin(a) * std::sin(b)};
+                    ball.at.push_back(n * 0.45f); ball.normal.push_back(n); ball.uv.push_back({static_cast<float>(i) / kRound * 6.f, static_cast<float>(j) / kTall * 3.f});
+                }
+                for (uint32_t j = 0; j < kTall; ++j) for (uint32_t i = 0; i < kRound; ++i) { const uint32_t k = j * (kRound + 1) + i, d = k + kRound + 1; for (const uint32_t q : {k, d, k + 1, k + 1, d, d + 1}) ball.index.push_back(q); }
+                const auto image = [&](bool plain, const std::function<std::array<int, 3>(int, int)>& at) {
+                    png::Image m; m.w = m.h = 64;
+                    for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) { const auto c = at(x, y); for (const int v : c) m.rgba.push_back(static_cast<uint8_t>(v)); m.rgba.push_back(255); }
+                    r->images.push_back(std::move(m));
+                    world::Picture p; p.plain = plain;
+                    r->world.pictures.push_back(p);
+                    return static_cast<int>(r->images.size()) - 1;
+                };
+                const int bump = image(true, [](int x, int y) { const float u = std::sin(static_cast<float>(x) * 6.2831853f / 32), w = std::sin(static_cast<float>(y) * 6.2831853f / 32), k = 1 / std::sqrt(1 + u * u + w * w); return std::array<int, 3>{static_cast<int>(127.5f + 127.f * u * k), static_cast<int>(127.5f + 127.f * w * k), static_cast<int>(127.5f + 127.f * k)}; });
+                const int finish = image(true, [](int x, int) { return std::array<int, 3>{255, x < 32 ? 60 : 255, x < 32 ? 255 : 0}; });
+                const int lamp = image(false, [](int, int y) { return std::array<int, 3>{y < 20 ? 255 : 0, y < 20 ? 160 : 0, 0}; });
+                for (int i = 0; i < 15; ++i) {
+                    world::Material m;
+                    m.rough = static_cast<float>(i % 5) / 4.f;
+                    m.metal = i / 5 == 1 ? 1.f : 0.f;
+                    if (i < 5) m.color = {0.6f, 0.05f, 0.05f, 1}; else m.color = {1.f, 0.72f, 0.3f, 1};
+                    if (i >= 10) { m.rough = 0.35f; m.metal = i == 11 ? 1.f : 0.f; }
+                    if (i == 10 || i == 11) m.bump = bump;
+                    if (i == 12) { m.finish = finish; m.metal = m.rough = 1.f; }
+                    if (i == 13) { m.lamp = lamp; m.glow = {3, 3, 3}; }
+                    if (i == 14) { m.glass = true; m.color = {0.6f, 0.8f, 1.f, 0.4f}; }
+                    r->world.materials.push_back(m);
+                    ball.material = i;
+                    r->world.meshes.push_back({"bola", {ball}});
+                    world::Node o; o.mesh = i; o.place.at = {static_cast<float>(i % 5) - 2.f, 1.f - static_cast<float>(i / 5), 0};
+                    r->world.nodes.push_back(o);
+                }
+                r->middle = {0, 0, 0}; r->reach = 2.1f;
+                scenery::Shot q; q.fw = W; q.fh = H; q.turn = -0.6f; q.tilt = 0.42f;
+                gl::Worlds worlds;
+                CHECK(worlds.init());
+                Target t(W, H);
+                CHECK(worlds.draw(1, r, q, t.tex, W, H));
+                Image a(static_cast<size_t>(W) * H * 4);
+                glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+                glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, a.data());
+                const Image b = scenery::paint(*r, q, W, H);
+                double sum = 0; int far = 0;
+                for (size_t i = 0; i < a.size(); ++i) { const int d = std::abs(a[i] - b[i]); sum += d; far += d > 24; }
+                std::printf("PBR: %.2f, %.3f%% longe\n", sum / static_cast<double>(a.size()), 100. * far / static_cast<double>(a.size()));
+                CHECK(sum / static_cast<double>(a.size()) < 0.8 && far < static_cast<int>(a.size()) / 100);
+                if (argc > 1) for (const auto& [name, px] : {std::pair<const char*, const Image&>{"pbr_gpu", a}, {"pbr_cpu", b}}) {
+                    std::ofstream f(std::string(argv[1]) + name + ".ppm", std::ios::binary);
+                    f << "P6 " << W << " " << H << " 255\n";
+                    for (size_t i = 0; i < px.size(); i += 4) for (size_t k = 0; k < 3; ++k) f.put(static_cast<char>(px[i + k] + 255 - px[i + 3]));
+                }
+                worlds.release();
+            }
             glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         }
         clip::booth().clear(); clip::booth(true).clear();

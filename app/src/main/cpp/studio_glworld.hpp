@@ -4,13 +4,16 @@
 #include <GLES3/gl3.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "studio_glstroke.hpp"
+#include "studio_light.hpp"
 #include "studio_scenery.hpp"
 #include "studio_world.hpp"
 
@@ -30,29 +33,35 @@ public:
             "  vec4 q; if (bent == 1) { mat4 m = one(bone.x)*weight.x + one(bone.y)*weight.y + one(bone.z)*weight.z + one(bone.w)*weight.w; q = m * vec4(at, 1.0); n = mat3(m) * normal; }\n"
             "  else { q = place * vec4(at, 1.0); n = faces * normal; }\n"
             "  p = q.xyz; t = uv; c = tint; gl_Position = look * vec4(q.xyz, 1.0); }";
-        // a cor conta-se em luz e só no fim passa a cor de ecrã. Uma luz do céu e do chão, e um sol: o suficiente para se lerem as formas
-        const char* fs =
-            "#version 300 es\nprecision highp float;\n"
-            "in vec3 n, p; in vec2 t; in vec4 c; uniform sampler2D image; uniform vec4 color; uniform vec3 glow, sun, eye, low, high, ray; uniform float shine; uniform float cut; uniform int flat_, glass; out vec4 o;\n"
+        // a cor conta-se em luz (studio_light.hpp) e só no fim passa a cor de ecrã
+        const std::string fragment = std::string("#version 300 es\nprecision highp float;\n") + light::kGlsl +
+            "in vec3 n, p; in vec2 t; in vec4 c; uniform sampler2D image, finish, bump, corner, lamp; uniform highp sampler2DShadow dark; uniform mat4 sun; uniform float reach; uniform vec4 color, how; uniform vec3 glow, eye; uniform float cut; uniform int flat_, glass, raise; out vec4 o;\n"
             "vec3 shown(vec3 v){ v = clamp(v, 0.0, 1.0); return mix(v * 12.92, 1.055 * pow(max(v, vec3(1e-6)), vec3(1.0/2.4)) - 0.055, step(0.0031308, v)); }\n"
             "void main(){\n"
             "  vec4 k = color * c * texture(image, t); if (k.a < cut) discard; if (glass == 0) k.a = 1.0;\n"
-            "  if (flat_ == 0) { vec3 m = normalize(n); if (!gl_FrontFacing) m = -m;\n"
-            "    float s = max(dot(m, sun), 0.0), g = pow(max(dot(m, normalize(sun + normalize(eye - p))), 0.0), 40.0) * shine * s;\n"
-            "    k.rgb = k.rgb * (mix(low, high, 0.5 + 0.5 * m.y) + ray * s) + g; }\n"
-            "  k.rgb += glow; if (k.a <= 0.0) discard; o = vec4(shown(k.rgb) * k.a, k.a); }";
+            "  vec3 shine = glow * texture(lamp, t).rgb;\n"
+            "  if (flat_ == 0) { vec3 m = normalize(n); float sunny = lit(dark, sun, p, gl_FrontFacing ? m : -m, reach); if (raise == 1) m = raised(m, p, t, (texture(bump, t).rgb * 2.0 - 1.0) * vec3(how.zz, 1.0)); if (!gl_FrontFacing) m = -m;\n"
+            "    vec3 f = texture(finish, t).rgb; k.rgb = develop(shade(k.rgb, how.x * f.b, how.y * f.g, 1.0 + (texture(corner, t).r - 1.0) * how.w, sunny, m, normalize(eye - p)) + shine); }\n"
+            "  else k.rgb += shine;\n"
+            "  if (k.a <= 0.0) discard; o = vec4(shown(k.rgb) * k.a, k.a); }";
+        const char* const fs = fragment.c_str();
         prog_ = link(vs, fs);
-        if (!prog_) return false;
+        night_ = link(vs, "#version 300 es\nprecision highp float;\nin vec2 t; in vec4 c; uniform sampler2D image; uniform float cut, alpha; void main(){ if (cut > 0.0 && texture(image, t).a * c.a * alpha < cut) discard; }");
+        if (!prog_ || !night_) return false;
+        const auto find = [](GLuint p) { const auto at = [&](const char* n) { return glGetUniformLocation(p, n); }; return Stand{at("place"), at("look"), at("faces"), at("bent")}; };
+        day_ = find(prog_); shadow_ = find(night_);
+        glUseProgram(night_);
+        glUniform1i(glGetUniformLocation(night_, "image"), 0);
+        glUniform1i(glGetUniformLocation(night_, "bones"), 1);
+        darkCut_ = glGetUniformLocation(night_, "cut"); darkAlpha_ = glGetUniformLocation(night_, "alpha");
         const auto u = [&](const char* n) { return glGetUniformLocation(prog_, n); };
-        place_ = u("place"); look_ = u("look"); faces_ = u("faces"); bent_ = u("bent"); color_ = u("color"); glow_ = u("glow"); eye_ = u("eye"); cut_ = u("cut"); flat_ = u("flat_"); glass_ = u("glass");
+        color_ = u("color"); glow_ = u("glow"); eye_ = u("eye"); cut_ = u("cut"); flat_ = u("flat_"); glass_ = u("glass");
         glUseProgram(prog_);
         glUniform1i(u("image"), 0);
         glUniform1i(u("bones"), 1);
-        glUniform3fv(u("sun"), 1, scenery::kSun);
-        glUniform3fv(u("low"), 1, scenery::kLow);
-        glUniform3fv(u("high"), 1, scenery::kHigh);
-        glUniform3fv(u("ray"), 1, scenery::kRay);
-        glUniform1f(u("shine"), scenery::kShine);
+        glUniform1i(u("dark"), 6);
+        sun_ = u("sun"); reach_ = u("reach"); how_ = u("how"); raise_ = u("raise");
+        for (GLint i = 0; i < 4; ++i) glUniform1i(u(std::array<const char*, 4>{"finish", "bump", "corner", "lamp"}[static_cast<size_t>(i)]), 2 + i);
         glGenTextures(1, &white_);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, white_);
@@ -71,6 +80,10 @@ public:
         held_.clear();
         unsize();
         if (prog_) glDeleteProgram(prog_);
+        if (night_) glDeleteProgram(night_);
+        if (dark_) glDeleteTextures(1, &dark_);
+        if (darkFbo_) glDeleteFramebuffers(1, &darkFbo_);
+        night_ = dark_ = darkFbo_ = 0;
         if (white_) glDeleteTextures(1, &white_);
         if (bones_) glDeleteTextures(1, &bones_);
         prog_ = white_ = bones_ = 0;
@@ -101,6 +114,7 @@ public:
         near = std::max(near * 0.99f, far / 4000.f);
         const world::Mat look = scenery::lens(v, s, width, height, near, far) * back;
 
+        const world::Mat sun = shade(*w, h, pose, h.is->length > 0.f ? s.time : 0.f);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
         glViewport(0, 0, width, height);
         glDisable(GL_SCISSOR_TEST);
@@ -112,7 +126,11 @@ public:
         glClearDepthf(1.f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glUseProgram(prog_);
-        glUniformMatrix4fv(look_, 1, GL_FALSE, look.m.data());
+        glUniformMatrix4fv(day_.look, 1, GL_FALSE, look.m.data());
+        glUniformMatrix4fv(sun_, 1, GL_FALSE, sun.m.data());
+        glUniform1f(reach_, h.is->reach);
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, dark_);
         glUniform3f(eye_, v.eye.x, v.eye.y, v.eye.z);
         // primeiro o que tapa; depois o que se vê através, do mais longe para o mais perto
         std::vector<std::pair<float, const Piece*>> clear;
@@ -126,6 +144,9 @@ public:
             for (const auto& p : clear) paint(*w, h, *p.second, pose);
             glDepthMask(GL_TRUE);
         }
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, 0);  // na próxima imagem volta a ser onde se pinta
+        glActiveTexture(GL_TEXTURE0);
         glBindVertexArray(0);
         glDisable(GL_CULL_FACE);
         glDisable(GL_DEPTH_TEST);
@@ -158,13 +179,15 @@ private:
         glDeleteBuffers(static_cast<GLsizei>(h.buffers.size()), h.buffers.data());
         for (const GLuint t : h.pictures) if (t) glDeleteTextures(1, &t);
     }
-    void paint(const world::World& w, const Held& h, const Piece& p, const std::vector<world::Mat>& pose) {
+    struct Stand { GLint place = -1, look = -1, faces = -1, bent = -1; };
+    /** Põe a peça no seu lugar, ou manda os ossos que a dobram. */
+    bool stand(const world::World& w, const Piece& p, const std::vector<world::Mat>& pose, const Stand& to) {
         const world::Node& o = w.nodes[p.node];
         const world::Mat& m = pose[p.node];
         const bool bent = o.bones >= 0 && !p.part->bone.empty();
         if (bent) {
             const std::vector<world::Mat> by = w.bend(w.bones[static_cast<size_t>(o.bones)], pose);
-            if (by.empty() || static_cast<int>(by.size()) > most_) return;
+            if (by.empty() || static_cast<int>(by.size()) > most_) return false;
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, bones_);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -173,10 +196,66 @@ private:
             const world::Vec x = col(m, 0), y = col(m, 1), z = col(m, 2), r0 = world::cross(y, z), r1 = world::cross(z, x), r2 = world::cross(x, y);
             const float s = world::dot(world::cross(x, y), z) < 0 ? -1.f : 1.f;
             const float n[9] = {r0.x * s, r0.y * s, r0.z * s, r1.x * s, r1.y * s, r1.z * s, r2.x * s, r2.y * s, r2.z * s};
-            glUniformMatrix3fv(faces_, 1, GL_FALSE, n);
-            glUniformMatrix4fv(place_, 1, GL_FALSE, m.m.data());
+            glUniformMatrix3fv(to.faces, 1, GL_FALSE, n);
+            glUniformMatrix4fv(to.place, 1, GL_FALSE, m.m.data());
         }
-        glUniform1i(bent_, bent);
+        glUniform1i(to.bent, bent);
+        return true;
+    }
+    /** O cenário visto do sol, para as sombras; devolve por onde ele o vê. Vidros não fazem sombra. */
+    world::Mat shade(const world::World& w, const Held& h, const std::vector<world::Mat>& pose, float time) {
+        const world::Mat sun = light::fromSun(h.is->middle, h.is->reach);
+        if (dark_ && darkOf_.lock() == h.is && darkAt_ == time) return sun;  // andar à volta não mexe nas sombras
+        darkOf_ = h.is;
+        darkAt_ = time;
+        if (!dark_) {
+            glGenTextures(1, &dark_);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, dark_);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, light::kDark, light::kDark);
+            for (const GLenum q : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, q, GL_LINEAR);
+            for (const GLenum q : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glTexParameteri(GL_TEXTURE_2D, q, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+            glGenFramebuffers(1, &darkFbo_);
+            glBindFramebuffer(GL_FRAMEBUFFER, darkFbo_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, dark_, 0);
+            const GLenum none = GL_NONE;
+            glDrawBuffers(1, &none);
+            glReadBuffer(GL_NONE);
+        }
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, darkFbo_);
+        glViewport(0, 0, light::kDark, light::kDark);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glDepthMask(GL_TRUE);
+        glClearDepthf(1.f);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glUseProgram(night_);
+        glUniformMatrix4fv(shadow_.look, 1, GL_FALSE, sun.m.data());
+        for (const Piece& p : h.pieces) {
+            static const world::Material plain;
+            const world::Material& k = p.part->material >= 0 ? w.materials[static_cast<size_t>(p.part->material)] : plain;
+            if (k.glass || !stand(w, p, pose, shadow_)) continue;
+            glUniform1f(darkCut_, k.cut);
+            glUniform1f(darkAlpha_, k.color[3]);
+            glActiveTexture(GL_TEXTURE0);
+            const GLuint t = k.cut > 0 && k.picture >= 0 && !p.part->uv.empty() ? h.pictures[static_cast<size_t>(k.picture)] : 0;
+            glBindTexture(GL_TEXTURE_2D, t ? t : white_);
+            glBindVertexArray(p.vao);
+            glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, nullptr);
+        }
+        return sun;
+    }
+    void paint(const world::World& w, const Held& h, const Piece& p, const std::vector<world::Mat>& pose) {
+        if (!stand(w, p, pose, day_)) return;
+        const world::Mat& m = pose[p.node];
+        const bool bent = w.nodes[p.node].bones >= 0 && !p.part->bone.empty();
         static const world::Material plain;
         const world::Material& k = p.part->material >= 0 ? w.materials[static_cast<size_t>(p.part->material)] : plain;
         glUniform4fv(color_, 1, k.color.data());
@@ -184,9 +263,15 @@ private:
         glUniform1f(cut_, k.cut);
         glUniform1i(flat_, k.flat);
         glUniform1i(glass_, k.glass);
-        glActiveTexture(GL_TEXTURE0);
-        const GLuint t = k.picture >= 0 && !p.part->uv.empty() ? h.pictures[static_cast<size_t>(k.picture)] : 0;
-        glBindTexture(GL_TEXTURE_2D, t ? t : white_);
+        const auto image = [&](int i) { return i >= 0 && !p.part->uv.empty() ? h.pictures[static_cast<size_t>(i)] : 0; };
+        glUniform4f(how_, k.metal, k.rough, k.bumpy, k.corners);
+        glUniform1i(raise_, image(k.bump) != 0);
+        const int all[5] = {k.finish, k.bump, k.shade, k.lamp, k.picture};
+        for (GLuint i = 0; i < 5; ++i) {  // a da cor fica para o fim, e com ela a primeira unidade ativa
+            glActiveTexture(i < 4 ? GL_TEXTURE2 + i : GL_TEXTURE0);
+            const GLuint t = image(all[i]);
+            glBindTexture(GL_TEXTURE_2D, t ? t : white_);
+        }
         const bool mirrored = (!bent && world::dot(world::cross(col(m, 0), col(m, 1)), col(m, 2)) < 0) != mirrored_;
         glFrontFace(mirrored ? GL_CCW : GL_CW);  // ao contrário do costume, porque se pinta de cabeça para baixo
         if (k.bothSides) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
@@ -265,7 +350,7 @@ private:
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, t);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexStorage2D(GL_TEXTURE_2D, levels, GL_SRGB8_ALPHA8, img.w, img.h);
+        glTexStorage2D(GL_TEXTURE_2D, levels, p.plain ? GL_RGBA8 : GL_SRGB8_ALPHA8, img.w, img.h);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.w, img.h, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
         glGenerateMipmap(GL_TEXTURE_2D);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -305,7 +390,11 @@ private:
         w_ = h_ = 0;
     }
     GLuint prog_ = 0, white_ = 0, bones_ = 0, fbo_ = 0, plain_ = 0, ink_ = 0, deep_ = 0;
-    GLint place_ = -1, look_ = -1, faces_ = -1, bent_ = -1, color_ = -1, glow_ = -1, eye_ = -1, cut_ = -1, flat_ = -1, glass_ = -1, most_ = 0;
+    GLuint night_ = 0, dark_ = 0, darkFbo_ = 0;
+    Stand day_, shadow_;
+    std::weak_ptr<const scenery::Ready> darkOf_;  // de quem são as sombras que lá estão, e de que instante
+    float darkAt_ = 0.f;
+    GLint darkCut_ = -1, darkAlpha_ = -1, sun_ = -1, reach_ = -1, color_ = -1, glow_ = -1, eye_ = -1, cut_ = -1, flat_ = -1, glass_ = -1, how_ = -1, raise_ = -1, most_ = 0;
     int w_ = 0, h_ = 0;
     bool mirrored_ = false;
     std::map<int64_t, Held> held_;

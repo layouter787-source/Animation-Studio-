@@ -1,5 +1,6 @@
 // Lê cenários 3D em OBJ (com as cores do MTL ao lado) e em STL. Só têm formas: não mexem nem trazem câmara.
 #pragma once
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -91,19 +92,23 @@ inline Loaded readObj(const uint8_t* data, size_t n, const gltf::Beside& beside 
         std::vector<uint8_t> d;
         if (!beside || !beside(file, &d)) return;  // sem as cores ainda se vê a forma
         detail::Lines L(d.data(), d.size());
-        Material* m = nullptr;
+        Material *m = nullptr, *told = nullptr;  // [told]: já disse a rugosidade, e a maneira antiga não conta
         std::map<std::string, int> pictures;
         while (L.next()) {
             if (L.is("newmtl")) {
                 named[L.rest(1)] = static_cast<int>(w->materials.size());
                 w->materials.emplace_back();
                 m = &w->materials.back();
+                told = nullptr;
                 m->name = L.rest(1);
                 m->bothSides = true;  // o OBJ não diz para que lado se vê
                 m->color = {light(0.8f), light(0.8f), light(0.8f), 1};
             } else if (!m) continue;
             else if (L.is("Kd")) for (size_t i = 0; i < 3; ++i) m->color[i] = std::max(0.f, std::min(1.f, L.num(i + 1, m->color[i])));
             else if (L.is("Ke")) for (size_t i = 0; i < 3; ++i) m->glow[i] = std::max(0.f, L.num(i + 1));
+            else if (L.is("Pm")) m->metal = std::max(0.f, std::min(1.f, L.num(1)));
+            else if (L.is("Pr")) { m->rough = std::max(0.f, std::min(1.f, L.num(1, 0.75f))); told = m; }
+            else if (L.is("Ns") && told != m) m->rough = std::max(0.1f, std::sqrt(2.f / (std::max(0.f, L.num(1)) + 2.f)));
             else if (L.is("d") || L.is("Tr")) { const float v = std::max(0.f, std::min(1.f, L.num(L.size() - 1, 1))); m->color[3] = L.is("d") ? v : 1 - v; m->glass = m->color[3] < 1; }
             else if (L.is("map_Kd")) {
                 size_t i = 1;  // as opções vêm antes do nome

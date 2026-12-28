@@ -93,12 +93,15 @@ inline Place placeOf(const Mat& a) {
     return p;
 }
 
-struct Picture { std::vector<uint8_t> file; bool smooth = true, repeatX = true, repeatY = true; };
+struct Picture { std::vector<uint8_t> file; bool smooth = true, repeatX = true, repeatY = true; bool plain = false; };  // [plain]: são números, e não cores
 struct Material {
     std::string name;
     std::array<float, 4> color{1, 1, 1, 1};  // linear, como no glTF
     std::array<float, 3> glow{0, 0, 0};
     int picture = -1;
+    float metal = 0.f, rough = 0.75f;        // PBR: de 0 a 1
+    float bumpy = 1.f, corners = 1.f;        // quanto conta o relevo, e a sombra dos cantos
+    int finish = -1, bump = -1, shade = -1, lamp = -1;  // imagens: rugosidade (verde) e metal (azul); relevo; sombra dos cantos (vermelho); brilho próprio
     bool bothSides = false, flat = false;    // flat: a cor tal e qual, sem luz
     float cut = 0;                           // abaixo desta opacidade não se pinta (0 = não corta)
     bool glass = false;                      // deixa ver o que está atrás

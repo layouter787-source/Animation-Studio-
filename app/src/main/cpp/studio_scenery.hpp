@@ -13,6 +13,7 @@
 #include "studio_mesh3d.hpp"
 #include "studio_photo.hpp"
 #include "studio_prisma.hpp"
+#include "studio_light.hpp"
 #include "studio_world.hpp"
 #include "studio_xform.hpp"
 #include "studio_zip.hpp"
@@ -178,11 +179,6 @@ inline Mat lens(const View& v, const Shot& s, int w, int h, float near, float fa
     return m;
 }
 
-// ---------- a luz ----------
-constexpr float kSun[3] = {0.4494f, 0.7990f, 0.3995f};
-constexpr float kLow[3] = {0.17f, 0.16f, 0.15f}, kHigh[3] = {0.27f, 0.29f, 0.32f}, kRay[3] = {0.62f, 0.60f, 0.56f};
-constexpr float kShine = 0.08f;
-
 // ---------- tê-los prontos ----------
 /** Abre-os num fio e guarda os últimos. Chama-se só do fio da interface. */
 class Cabinet {
@@ -279,6 +275,7 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
     const auto shown = [](float x) { x = std::max(0.f, std::min(1.f, x)); return x <= 0.0031308f ? x * 12.92f : 1.055f * std::pow(x, 1.f / 2.4f) - 0.055f; };
     const auto lit = [](uint8_t c) { static const std::vector<float> t = [] { std::vector<float> q; for (int i = 0; i < 256; ++i) q.push_back(world::light(static_cast<float>(i) / 255.f)); return q; }(); return t[c]; };
     const auto sample = [&](const png::Image& img, const world::Picture& p, float u, float w, float out[4]) {
+        const auto value = [&](uint8_t c) { return p.plain ? static_cast<float>(c) / 255.f : lit(c); };
         u = u * static_cast<float>(img.w) - 0.5f; w = w * static_cast<float>(img.h) - 0.5f;
         if (!std::isfinite(u + w) || std::fabs(u) > 1e8f || std::fabs(w) > 1e8f) u = w = 0.f;
         const float fu = std::floor(u), fv = std::floor(w), du = u - fu, dv = w - fv;
@@ -287,14 +284,59 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
         for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
             const uint8_t* q = &img.rgba[(static_cast<size_t>(wrap(static_cast<int>(fv) + j, img.h, p.repeatY)) * static_cast<size_t>(img.w) + static_cast<size_t>(wrap(static_cast<int>(fu) + i, img.w, p.repeatX))) * 4];
             const float k = (i ? du : 1 - du) * (j ? dv : 1 - dv);
-            for (int c = 0; c < 3; ++c) out[c] += lit(q[c]) * k;
+            for (int c = 0; c < 3; ++c) out[c] += value(q[c]) * k;
             out[3] += static_cast<float>(q[3]) / 255.f * k;
         }
+    };
+    // o que o sol vê: a distância a ele do que lhe está mais perto, em cada ponto
+    const Mat sun = light::fromSun(r.middle, r.reach);
+    constexpr int D = light::kDark;
+    std::vector<float> dark(static_cast<size_t>(D) * static_cast<size_t>(D), 1.f);
+    for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)].parts) {
+        static const world::Material none;
+        const world::Material& m = p.material >= 0 ? r.world.materials[static_cast<size_t>(p.material)] : none;
+        if (m.glass) continue;
+        const bool holes = m.cut > 0 && m.picture >= 0 && !p.uv.empty() && r.images[static_cast<size_t>(m.picture)].w > 0;
+        std::vector<Vec> at = r.world.points(o, p, v.pose);
+        for (Vec& e : at) { e = sun.point(e); e = {(e.x * 0.5f + 0.5f) * D, (e.y * 0.5f + 0.5f) * D, e.z * 0.5f + 0.5f}; }
+        for (size_t t = 0; t + 2 < p.index.size(); t += 3) {
+            const uint32_t ia = p.index[t], ib = p.index[t + 1], ic = p.index[t + 2];
+            const Vec A = at[ia], B = at[ib], C = at[ic];
+            const float area = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);
+            if (area == 0.f || !std::isfinite(area)) continue;
+            const auto clip = [&](float x) { return static_cast<int>(std::max(0.f, std::min(static_cast<float>(D), x))); };
+            const int x0 = clip(std::floor(std::min({A.x, B.x, C.x}))), x1 = clip(std::ceil(std::max({A.x, B.x, C.x})) + 1.f), y0 = clip(std::floor(std::min({A.y, B.y, C.y}))), y1 = clip(std::ceil(std::max({A.y, B.y, C.y})) + 1.f);
+            for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+                const float X = static_cast<float>(x) + 0.5f, Y = static_cast<float>(y) + 0.5f;
+                const float f = ((B.x - X) * (C.y - Y) - (B.y - Y) * (C.x - X)) / area, g = ((C.x - X) * (A.y - Y) - (C.y - Y) * (A.x - X)) / area, h = 1.f - f - g;
+                if (f < 0.f || g < 0.f || h < 0.f) continue;
+                float& z = dark[static_cast<size_t>(y) * D + static_cast<size_t>(x)];
+                const float now = A.z * f + B.z * g + C.z * h;
+                if (!(now < z)) continue;
+                if (holes) {
+                    float tex[4];
+                    sample(r.images[static_cast<size_t>(m.picture)], r.world.pictures[static_cast<size_t>(m.picture)], p.uv[ia][0] * f + p.uv[ib][0] * g + p.uv[ic][0] * h, p.uv[ia][1] * f + p.uv[ib][1] * g + p.uv[ic][1] * h, tex);
+                    if (tex[3] * m.color[3] < m.cut) continue;
+                }
+                z = now;
+            }
+        }
+    }
+    const auto sunny = [&](Vec p, Vec n) {
+        const Vec q = sun.point(p + n * (light::kApart * r.reach));
+        const float x = q.x * 0.5f + 0.5f, y = q.y * 0.5f + 0.5f, z = q.z * 0.5f + 0.5f;
+        if (!(std::min({x, y, z}) >= 0.002f && std::max({x, y, z}) <= 0.998f)) return 1.f;
+        const float fx = x * D - 0.5f, fy = y * D - 0.5f, ax = fx - std::floor(fx), ay = fy - std::floor(fy);
+        const int ix = static_cast<int>(std::floor(fx)) - 1, iy = static_cast<int>(std::floor(fy)) - 1;
+        float s = 0.f;  // 3 x 3 pontos, cada um a meio dos seus quatro
+        for (int j = 0; j < 4; ++j) for (int i = 0; i < 4; ++i)
+            if (z - 0.0006f <= dark[static_cast<size_t>(iy + j) * D + static_cast<size_t>(ix + i)]) s += (i == 0 ? 1.f - ax : i == 3 ? ax : 1.f) * (j == 0 ? 1.f - ay : j == 3 ? ay : 1.f);
+        return s / 9.f;
     };
     const auto draw = [&](const world::Node& o, const world::Part& p) {
         static const world::Material plain;
         const world::Material& m = p.material >= 0 ? r.world.materials[static_cast<size_t>(p.material)] : plain;
-        const png::Image* img = m.picture >= 0 && !p.uv.empty() && r.images[static_cast<size_t>(m.picture)].w > 0 ? &r.images[static_cast<size_t>(m.picture)] : nullptr;
+        const auto has = [&](int i) { return i >= 0 && !p.uv.empty() && r.images[static_cast<size_t>(i)].w > 0; };
         const std::vector<Vec> at = r.world.points(o, p, v.pose);
         const Mat& place = v.pose[static_cast<size_t>(&o - r.world.nodes.data())];
         const bool bent = o.bones >= 0 && !p.bone.empty();
@@ -356,18 +398,33 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
                     if (deep < near[i]) continue;
                     f /= deep; g /= deep; h /= deep;
                     float k4[4], tex[4] = {1, 1, 1, 1};
-                    if (img) sample(*img, r.world.pictures[static_cast<size_t>(m.picture)], A.uv[0] * f + B.uv[0] * g + C.uv[0] * h, A.uv[1] * f + B.uv[1] * g + C.uv[1] * h, tex);
+                    const float tu = A.uv[0] * f + B.uv[0] * g + C.uv[0] * h, tv = A.uv[1] * f + B.uv[1] * g + C.uv[1] * h;
+                    const auto look = [&](int which, float* to4) { if (!has(which)) return false; sample(r.images[static_cast<size_t>(which)], r.world.pictures[static_cast<size_t>(which)], tu, tv, to4); return true; };
+                    look(m.picture, tex);
                     for (size_t j = 0; j < 4; ++j) k4[j] = m.color[j] * tex[j] * (A.tint[j] * f + B.tint[j] * g + C.tint[j] * h);
                     if (k4[3] < m.cut) continue;
                     if (!m.glass) k4[3] = 1.f;
                     if (!m.flat) {
                         Vec e = world::unit(A.normal * f + B.normal * g + C.normal * h);
+                        const Vec here = A.at * f + B.at * g + C.at * h;
+                        const float sun1 = sunny(here, front ? e : e * -1.f);
+                        float finish[4] = {1, 1, 1, 1}, shade[4] = {1, 1, 1, 1}, bump[4];
+                        look(m.finish, finish);
+                        look(m.shade, shade);
+                        if (look(m.bump, bump)) {
+                            const Vec x = B.at - A.at, y = C.at - A.at, u = world::cross(y, e), w = world::cross(e, x);
+                            const float s = world::dot(e, world::cross(x, y)) < 0.f ? -1.f : 1.f, a0 = B.uv[0] - A.uv[0], a1 = B.uv[1] - A.uv[1], b0 = C.uv[0] - A.uv[0], b1 = C.uv[1] - A.uv[1];
+                            const float up[3] = {(bump[0] * 2 - 1) * m.bumpy, (bump[1] * 2 - 1) * m.bumpy, bump[2] * 2 - 1};
+                            e = light::raised(e, (u * a0 + w * b0) * s, (u * a1 + w * b1) * s, up);
+                        }
                         if (!front) e = e * -1.f;
-                        const Vec sun{kSun[0], kSun[1], kSun[2]}, to2 = world::unit(world::unit(v.eye - (A.at * f + B.at * g + C.at * h)) + sun);
-                        const float s = std::max(0.f, world::dot(e, sun)), up = 0.5f + 0.5f * e.y, shine = std::pow(std::max(0.f, world::dot(e, to2)), 40.f) * kShine * s;
-                        for (size_t j = 0; j < 3; ++j) k4[j] = k4[j] * (kLow[j] + (kHigh[j] - kLow[j]) * up + kRay[j] * s) + shine;
+                        light::shade(k4, m.metal * finish[2], m.rough * finish[1], 1.f + (shade[0] - 1.f) * m.corners, sun1, e, world::unit(v.eye - here));
                     }
-                    for (size_t j = 0; j < 3; ++j) k4[j] = shown(k4[j] + m.glow[j]);
+                    float lamp[4] = {1, 1, 1, 1};
+                    look(m.lamp, lamp);
+                    for (size_t j = 0; j < 3; ++j) k4[j] += m.glow[j] * lamp[j];
+                    if (!m.flat) light::develop(k4);
+                    for (size_t j = 0; j < 3; ++j) k4[j] = shown(k4[j]);
                     if (!m.glass) near[i] = deep;
                     for (size_t j = 0; j < 4; ++j) ink[i * 4 + j] = (j < 3 ? k4[j] : 1.f) * k4[3] + ink[i * 4 + j] * (1.f - k4[3]);
                 }

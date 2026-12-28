@@ -126,6 +126,39 @@ int main() {
         for (size_t i = 0; i < round.size(); ++i) off += std::abs(round[i] - want[i]) > 8;
         CHECK(off < 100);
     }
+    {   // o sol faz sombra: por baixo de uma caixa no ar o chão escurece, um vidro não a faz, e longe dela o chão fica igual
+        const auto floor = [](bool box, bool glass) {
+            scenery::Ready r;
+            world::Part ground;
+            ground.at = {{-3, 0, 3}, {3, 0, 3}, {3, 0, -3}, {-3, 0, -3}};
+            ground.normal.assign(4, {0, 1, 0});
+            ground.index = {0, 1, 2, 0, 2, 3};
+            ground.material = 0;
+            world::Part lid = ground;
+            for (Vec& p : lid.at) p = p * 0.25f + Vec{0, 1.2f, 0};
+            lid.material = 1;
+            r.world.materials.resize(2);
+            r.world.materials[1].glass = glass;
+            r.world.materials[1].color = {1, 0, 0, glass ? 0.3f : 1.f};
+            r.world.meshes = {{"chao", {ground}}, {"tampa", {lid}}};
+            r.world.nodes.resize(box ? 2 : 1);
+            for (size_t i = 0; i < r.world.nodes.size(); ++i) r.world.nodes[i].mesh = static_cast<int>(i);
+            r.middle = {0, 0.3f, 0}; r.reach = 4.3f;
+            scenery::Shot q; q.fw = 320; q.fh = 180; q.tilt = -0.7f; q.turn = 3.1415927f;
+            return scenery::paint(r, q, 320, 180);
+        };
+        const Bytes empty = floor(false, false), box = floor(true, false), glass = floor(true, true);
+        size_t dark = 0, dim = 0, same = 0;
+        for (size_t i = 0; i < box.size(); i += 4) {
+            const auto grey = [&](const Bytes& b) { return b[i + 3] == 255 && std::abs(b[i] - b[i + 2]) < 40; };
+            if (!grey(empty)) continue;
+            dark += grey(box) && box[i] + 25 < empty[i];
+            dim += grey(glass) && glass[i] + 25 < empty[i];
+            same += box[i] == empty[i];
+        }
+        std::printf("sombra: %zu escuros, %zu com vidro, %zu iguais\n", dark, dim, same);
+        CHECK(dark > 300 && dim == 0 && same > 8000);
+    }
     {   // a câmara: uma folha no plano dela e o ponto do cenário que lá está andam sempre juntos
         const auto scene = scenery::open(glb).ready;
         CHECK(scene && scene->lens >= 0 && scene->length > 0.9f);

@@ -184,11 +184,33 @@ private:
             o.name = m["name"].str();
             for (size_t k = 0; k < 4; ++k) o.color[k] = std::max(0.f, std::min(1.f, c.at(k).real(1)));
             for (size_t k = 0; k < 3; ++k) o.glow[k] = std::max(0.f, std::min(1.f, m["emissiveFactor"].at(k).real(0)));
-            const int64_t p = t["index"].index();
-            if (p >= 0 && static_cast<size_t>(p) < w_->pictures.size() && !w_->pictures[static_cast<size_t>(p)].file.empty()) o.picture = static_cast<int>(p);
+            const auto image = [&](const Value& v) {
+                const int64_t p = v["index"].index();
+                return p >= 0 && static_cast<size_t>(p) < w_->pictures.size() && !w_->pictures[static_cast<size_t>(p)].file.empty() ? static_cast<int>(p) : -1;
+            };
+            const auto numbers = [&](const Value& v) {  // por cima do mesmo desenho da cor
+                const int p = v["texCoord"].index() > 0 ? -1 : image(v);
+                if (p >= 0) w_->pictures[static_cast<size_t>(p)].plain = true;
+                return p;
+            };
+            const auto part = [](const Value& v, float none) { return std::max(0.f, std::min(1.f, v.real(none))); };
+            o.picture = image(t);
+            if (old) o.rough = old["specularGlossinessTexture"] ? 0.5f : 1.f - part(old["glossinessFactor"], 1);
+            else {
+                o.metal = part(pbr["metallicFactor"], 1);
+                o.rough = part(pbr["roughnessFactor"], 1);
+                o.finish = numbers(pbr["metallicRoughnessTexture"]);
+            }
+            o.bump = numbers(m["normalTexture"]);
+            o.bumpy = std::max(-8.f, std::min(8.f, m["normalTexture"]["scale"].real(1)));
+            o.shade = numbers(m["occlusionTexture"]);
+            o.corners = part(m["occlusionTexture"]["strength"], 1);
+            if (!(m["emissiveTexture"]["texCoord"].index() > 0)) o.lamp = image(m["emissiveTexture"]);
+            if (const Value& more = m["extensions"]["KHR_materials_emissive_strength"]) for (float& g : o.glow) g *= std::max(0.f, std::min(64.f, more["emissiveStrength"].real(1)));
             o.bothSides = m["doubleSided"].yes();
             o.flat = static_cast<bool>(m["extensions"]["KHR_materials_unlit"]);
             o.glass = m["alphaMode"].str() == "BLEND";
+            if (const float clear = part(m["extensions"]["KHR_materials_transmission"]["transmissionFactor"], 0); clear > 0.f) { o.glass = true; o.color[3] *= 1.f - 0.85f * clear; }
             if (m["alphaMode"].str() == "MASK") o.cut = m["alphaCutoff"].real(0.5f);
             w_->materials.push_back(std::move(o));
         }
