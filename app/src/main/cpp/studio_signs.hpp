@@ -10,7 +10,7 @@ namespace studio::ui {
 
 enum class Sign : int {
     Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
-    Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check, Opacity, Size,
+    Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check,
     Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many
 };
 
@@ -124,15 +124,6 @@ inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
         case Sign::BarBottom: screen(Box{0.16f, 0.63f, 0.68f, 0.2f}); break;
         case Sign::ToolsLeft: screen(Box{0.13f, 0.2f, 0.18f, 0.6f}); break;
         case Sign::ToolsRight: screen(Box{0.69f, 0.2f, 0.18f, 0.6f}); break;
-        case Sign::Opacity:  // meio cheio, meio vazio
-            for (int j = 0; j < 32; ++j) { const float a = static_cast<float>(j) * 0.19634954f, e = a + 0.19634954f, r = s * 0.4f; g.line(x + s * 0.5f + r * std::cos(a), y + s * 0.5f + r * std::sin(a), x + s * 0.5f + r * std::cos(e), y + s * 0.5f + r * std::sin(e), t, c); }
-            {
-                std::vector<float> h{17.f};
-                for (int j = 0; j <= 16; ++j) { const float a = 1.5707963f + static_cast<float>(j) * 0.19634954f; h.push_back(x + s * 0.5f + s * 0.4f * std::cos(a)); h.push_back(y + s * 0.5f + s * 0.4f * std::sin(a)); }
-                g.polys(h, c);
-            }
-            break;
-        case Sign::Size: g.circle(x + s * 0.2f, y + s * 0.5f, s * 0.12f, c); g.circle(x + s * 0.66f, y + s * 0.5f, s * 0.32f, c); break;
     }
 }
 

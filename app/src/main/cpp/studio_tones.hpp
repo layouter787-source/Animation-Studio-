@@ -1,9 +1,10 @@
-// A cor da interface: temas prontos, escuros e claros, e uma cor própria. Muda a matiz dos painéis, das teclas e da cor de ação, e guarda a claridade
-// de cada uma: a letra lê-se sempre, seja qual for a cor. O que está à volta da folha não muda, para não enganar as cores do desenho.
+// As duas cores que se escolhem. A da interface: temas prontos, escuros e claros, e uma cor própria; muda a matiz dos painéis e das teclas e guarda a
+// claridade de cada uma. A de destaque: a das ações, das pegas e do que está escolhido; ou acompanha a da interface ou tem a sua matiz. Nas duas a letra lê-se sempre. O que está à volta da folha não muda, para não enganar as cores do desenho.
 #pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 #include "studio_painter.hpp"
 
@@ -18,11 +19,22 @@ constexpr Preset kPresets[] = {
 };
 constexpr int kOwn = 10;  // a cor própria: só se escolhe a matiz
 
+struct Accent { const char* name; int hue; };
+constexpr Accent kAccents[] = {{"Azul", 225}, {"Ciano", 190}, {"Verde", 150}, {"Laranja", 25}, {"Rosa", 335}, {"Violeta", 265}};
+constexpr int kAccentCount = 6;
+
 struct Tone {
-    int which = 0, hue = 200;  // a matiz só conta na cor própria
-    bool operator==(const Tone& o) const { return which == o.which && (which != kOwn || hue == o.hue); }
-    bool sound() const { return which >= 0 && which <= kOwn && hue >= 0 && hue < 360; }
-    Preset is() const { return which == kOwn ? Preset{"A tua cor", static_cast<float>(hue), 0.34f, 0.92f} : kPresets[which]; }
+    int which = 0, hue = 200;  // a matiz e [day] só contam na cor própria
+    bool day = false;          // a cor própria é clara
+    int act = -1;              // a matiz do destaque; -1: a da interface
+    bool operator==(const Tone& o) const { return which == o.which && act == o.act && (which != kOwn || (hue == o.hue && day == o.day)); }
+    bool sound() const { return which >= 0 && which <= kOwn && hue >= 0 && hue < 360 && act >= -1 && act < 360; }
+    std::string accentName() const {
+        if (act < 0) return "Da interface";
+        for (const Accent& a : kAccents) if (a.hue == act) return a.name;
+        return "A tua cor";
+    }
+    Preset is() const { return which == kOwn ? Preset{"A tua cor", static_cast<float>(hue), day ? 0.42f : 0.34f, day ? 1.f : 0.92f, day} : kPresets[which]; }
 };
 
 inline uint32_t fromHsl(float h, float s, float l) {
@@ -47,7 +59,14 @@ constexpr Colors kFirst{0xFF3C4149u, 0xFF4F545Bu, 0xFF666A71u, 0xFF585D64u, 0xFF
                         0xFFF1F2F5u, 0xFFFFFFFFu, 0xFFA9ADB4u, 0x80A9ADB4u, 0xFFFF8A85u, 0x28FFFFFFu, 0x0EFFFFFFu, 0x19FFFFFFu, 0x2CFFFFFFu, 0xFF272A2Fu};
 constexpr Colors kDay{0xFFEEF0F3u, 0xFFCFD3DAu, 0xFFA7ADB7u, 0xFFBFC4CCu, 0xFF3C424Du, 0xFF3D66E6u, 0xFFFFFFFFu, 0xFFE2E5EAu, 0xFFCDD1D8u,
                       0xFF2A2E36u, 0xFF14171Cu, 0xFF565C67u, 0x80565C67u, 0xFFC0322Du, 0x24000000u, 0x0A000000u, 0x16000000u, 0x2A000000u, 0xFFB4B9C2u};
-inline Colors colors(const Tone& t) {
+/** A cor de ação desta matiz: a mais clara em que o branco por cima ainda se lê. */
+inline uint32_t actOf(float hue) {
+    uint32_t c = 0;
+    for (float l = 0.63f; l > 0.2f; l -= 0.01f) if (c = fromHsl(hue, 0.66f, l); contrast(c, 0xFFFFFFFFu) >= 3.9f) break;
+    return c;
+}
+/** A cor da interface, com o destaque dela. */
+inline Colors plain(const Tone& t) {
     const Preset p = t.is();
     const Colors& from = p.day ? kDay : kFirst;
     if (p.soft == 0 && p.light == 1) return from;
@@ -61,7 +80,18 @@ inline Colors colors(const Tone& t) {
     k.back = dye(from.back, p.soft, p.light); k.paper = dye(from.paper, p.soft, p.light);
     if (p.day) k.around = dye(from.around, p.soft * 0.5f, 1);  // nos escuros fica o cinzento neutro
     else { k.soft = 0xFFB9BDC5u; k.danger = 0xFFFF9C98u; }  // um painel com cor é mais claro à vista: a letra pequena acompanha
-    if (p.soft > 0) for (float l = 0.63f; l > 0.2f; l -= 0.01f) if (k.act = fromHsl(p.hue, 0.66f, l); contrast(k.act, 0xFFFFFFFFu) >= 3.9f) break;  // branco por cima lê-se sempre
+    if (p.soft > 0) k.act = actOf(p.hue);
+    return k;
+}
+inline Colors colors(const Tone& t) {
+    Colors k = plain(t);
+    if (t.act < 0) return k;
+    const float h = static_cast<float>(t.act);
+    const bool day = t.is().day;
+    k.act = actOf(h);
+    // o que está escolhido: claro nos temas escuros, escuro nos claros; afasta-se do painel até se ver bem
+    for (float l = day ? 0.34f : 0.76f; l > 0.1f && l < 0.95f; l += day ? -0.01f : 0.01f)
+        if (k.accent = fromHsl(h, 0.6f, l); contrast(k.accent, k.bar) >= 4.7f && contrast(k.accent, k.dark) >= 7.2f) break;
     return k;
 }
 /** Veste a interface com esta cor. O que estiver pintado e guardado tem de se voltar a pintar. */

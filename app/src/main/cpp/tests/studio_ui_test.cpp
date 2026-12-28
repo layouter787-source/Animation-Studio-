@@ -110,21 +110,30 @@ int main(int argc, char** argv) {
     CHECK(tap(U, S, Btn::Undo) && !S.canUndo() && S.canRedo());
     CHECK(tap(U, S, Btn::Redo) && S.canUndo());
     CHECK(tap(U, S, Btn::Eraser) && S.tool == app::Tool::Eraser);
-    {   // um toque no pincel abre os pincéis, dois as configurações; tocar outra vez mais tarde fecha
-        const ui::Box q = U.boxOf(S, Btn::Brush);
+    for (const Btn which : {Btn::Brush, Btn::Eraser}) {  // um toque escolhe a ferramenta; já escolhida, abre a biblioteca; dois, as configurações; segurar, a biblioteca
+        const app::Tool mine = which == Btn::Brush ? app::Tool::Pen : app::Tool::Eraser;
+        const ui::Box q = U.boxOf(S, which);
         const auto touch = [&](int64_t wait) { U.touch(S, app::Down, 1, q.x + q.w / 2, q.y + q.h / 2, t += wait); U.touch(S, app::Up, 1, q.x + q.w / 2, q.y + q.h / 2, t += 30); };
+        CHECK(S.tool != mine);
         touch(500);
-        CHECK(S.tool == app::Tool::Pen && U.popup() == ui::Popup::Library);
+        CHECK(S.tool == mine && U.popup() == ui::Popup::None);
         touch(120);
-        CHECK(U.popup() == ui::Popup::Size);
-        CHECK(U.back(S));
+        CHECK(U.popup() == ui::Popup::Size && U.back(S));  // de seguida: configurações, viesse de onde viesse
         touch(500);
         CHECK(U.popup() == ui::Popup::Library);
-        touch(500);
-        CHECK(U.popup() == ui::Popup::None);
         touch(120);
-        CHECK(U.popup() == ui::Popup::Library && U.back(S));
+        CHECK(U.popup() == ui::Popup::Size && U.back(S));
+        touch(500);
+        touch(500);
+        CHECK(U.popup() == ui::Popup::None);  // tocar outra vez, mais tarde, fecha
+        U.touch(S, app::Down, 1, q.x + 9, q.y + 9, t += 500);
+        CHECK(U.tick(S, t += 500) && U.popup() == ui::Popup::Library);
+        U.touch(S, app::Up, 1, q.x + 9, q.y + 9, t += 10);
+        CHECK(U.popup() == ui::Popup::Library);
+        touch(120);
+        CHECK(U.popup() == ui::Popup::None);
     }
+    CHECK(tap(U, S, Btn::Brush) && S.tool == app::Tool::Pen);
 
     // "+" acrescenta um frame só na camada ativa
     CHECK(tap(U, S, Btn::AddFrame));
@@ -360,12 +369,25 @@ int main(int argc, char** argv) {
     }
     S.color = 0xFF111111u;
 
-    // toque longo no pincel: espessura
-    const ui::Box br = U.boxOf(S, Btn::Brush);
-    t += 500;
-    U.touch(S, app::Down, 1, br.x + 30, br.y + 30, t);
-    CHECK(U.tick(S, t + 500) && U.popup() == ui::Popup::Size);
-    U.touch(S, app::Up, 1, br.x + 30, br.y + 30, t + 520);
+    // dois toques no pincel: as configurações
+    const auto twice = [&] {
+        const ui::Box b = U.boxOf(S, Btn::Brush);
+        t += 500;
+        for (int i = 0; i < 2; ++i) { U.touch(S, app::Down, 1, b.x + 9, b.y + 9, t += 90); U.touch(S, app::Up, 1, b.x + 9, b.y + 9, t += 30); }
+        return U.popup() == ui::Popup::Size;
+    };
+    CHECK(twice());
+    {
+        S.width = 9.9f;
+        CHECK(tap(U, S, Btn::SizeStep, -1, 1) && std::fabs(S.width - 10.f) < 0.01f && tap(U, S, Btn::SizeStep, -1, 1) && std::fabs(S.width - 11.f) < 0.01f);
+        CHECK(tap(U, S, Btn::SizeStep, -1, 0) && tap(U, S, Btn::SizeStep, -1, 0) && std::fabs(S.width - 9.9f) < 0.01f);
+        const float even = S.smoothing, rope = S.stabilizer;
+        const ui::Box a = U.boxOf(S, Btn::Slider, 3), b = U.boxOf(S, Btn::Slider, 4);
+        drag(U, S, a.x + 40, a.y + a.h / 2, a.x + a.w + 40, a.y + a.h / 2);
+        drag(U, S, b.x + 40, b.y + b.h / 2, b.x - 40, b.y + b.h / 2);
+        CHECK(S.smoothing == 1.f && S.stabilizer == 0.f);
+        S.smoothing = even; S.stabilizer = rope;
+    }
     const ui::Box sl = U.boxOf(S, Btn::Slider);
     drag(U, S, sl.x + 60, sl.y + sl.h / 2, sl.x - 40, sl.y + sl.h / 2);
     CHECK(std::fabs(S.width - ui::Ui::kMinSize) < 0.01f);
@@ -375,11 +397,7 @@ int main(int argc, char** argv) {
     // biblioteca: do nome do pincel às categorias, às amostras e à escolha
     {
         CHECK(tap(U, S, Btn::Brush) && U.popup() == ui::Popup::Library && U.back(S));
-        const ui::Box b0 = U.boxOf(S, Btn::Brush);
-        U.touch(S, app::Down, 1, b0.x + 30, b0.y + 30, t += 100);
-        U.tick(S, t += 500);
-        U.touch(S, app::Up, 1, b0.x + 30, b0.y + 30, t);
-        CHECK(U.popup() == ui::Popup::Size);
+        CHECK(twice());
         const ui::Box op = U.boxOf(S, Btn::Slider, 1);
         drag(U, S, op.x + op.w * 0.5f, op.y + op.h / 2, op.x + op.w * 0.4f, op.y + op.h / 2);
         CHECK(S.opacity > 0.3f && S.opacity < 0.5f);
@@ -418,10 +436,7 @@ int main(int argc, char** argv) {
 
         // o painel fica ao centro e cabe no ecrã
         auto openLib = [&] {
-            const ui::Box p = U.boxOf(S, Btn::Brush);
-            U.touch(S, app::Down, 1, p.x + 30, p.y + 30, t += 600);
-            U.tick(S, t += 500);
-            U.touch(S, app::Up, 1, p.x + 30, p.y + 30, t);
+            CHECK(twice());
             CHECK(tap(U, S, Btn::OpenLibrary) && U.popup() == ui::Popup::Library);
         };
         auto shoot = [&](int arg) {
@@ -906,11 +921,7 @@ int main(int argc, char** argv) {
         tap(U, S, Btn::Layer, -1); if (U.popup() == ui::Popup::None) tap(U, S, Btn::Layer, S.layer());
         shot("camada");
         U.back(S);
-        const ui::Box pb = U.boxOf(S, Btn::Brush);  // o tamanho abre junto do pincel, agora na timeline
-        U.touch(S, app::Down, 1, pb.x + 9, pb.y + 9, t += 500);
-        U.tick(S, t += 600);
-        U.touch(S, app::Up, 1, pb.x + 9, pb.y + 9, t += 10);
-        CHECK(U.popup() == ui::Popup::Size);
+        CHECK(twice());  // o tamanho abre junto do pincel, agora na timeline
         shot("tamanho");
         U.back(S);
         tap(U, S, Btn::More);
@@ -918,7 +929,7 @@ int main(int argc, char** argv) {
         U.back(S);
         tap(U, S, Btn::Lasso);
         // tudo continua a funcionar no sítio novo, e o que se abre abre junto do botão
-        CHECK(tap(U, S, Btn::Brush) && S.tool == app::Tool::Pen && U.back(S) && tap(U, S, Btn::Menu) && U.popup() == ui::Popup::Main);
+        CHECK(tap(U, S, Btn::Brush) && S.tool == app::Tool::Pen && tap(U, S, Btn::Menu) && U.popup() == ui::Popup::Main);
         U.back(S);
         U.setLook(organize::Look{});
         U.fit(S);

@@ -217,7 +217,15 @@ int main(int argc, char** argv) {
         CHECK(o.choice().look.opacity == organize::kLeast);
         hit(K::Tone, 8);
         CHECK(o.choice().tone.which == 8 && ui::theme::kBar != bar);
+        hit(K::Accent, 4);
+        CHECK(o.choice().tone.act == tones::kAccents[3].hue && o.choice().tone.which == 8 && ui::theme::kBlue == tones::actOf(25));  // o destaque não mexe na interface
         shot(h, "definicoes-vinho");
+        hit(K::Accent, 0);
+        CHECK(o.choice().tone.act == -1 && ui::theme::kBlue == tones::colors(tones::Tone{8, 0}).act);
+        hit(K::Tone, 2);
+        { const ui::Box q = o.boxOf(K::Hue), a = o.boxOf(K::AccentHue); pull({q.x + 20, q.y + 9}, {q.x + q.w * 0.6f, q.y + 9}); pull({a.x + 20, a.y + 9}, {a.x + a.w * 0.9f, a.y + 9}); }
+        CHECK(o.choice().tone.which == tones::kOwn && o.choice().tone.day && o.choice().tone.act > 300);  // de um tema claro, a cor própria é clara
+        shot(h, "definicoes-propria");
         CHECK(U.look() == before && U.tone == tones::Tone{});  // sem confirmar nada muda
         CHECK(h.back() && h.page() == home::Page::Projects && ui::theme::kBar == bar && U.look() == before);
         // confirmar: o ecrã a sério fica igual à pré-visualização
@@ -253,15 +261,15 @@ int main(int argc, char** argv) {
         hit(K::Reset); hit(K::Done);
         CHECK(U.look() == organize::Look{} && U.tone == tones::Tone{} && ui::theme::kBar == bar);
         // em todas as cores a letra lê-se, nos painéis e em cima da cor de ação
-        for (int i = 0; i < tones::kOwn + 36; ++i) {
-            const tones::Colors c = tones::colors(i < tones::kOwn ? tones::Tone{i, 0} : tones::Tone{tones::kOwn, (i - tones::kOwn) * 10});
+        for (int i = 0; i < tones::kOwn + 72; ++i) for (int act = -1; act < 360; act += 12) {
+            const tones::Colors c = tones::colors(i < tones::kOwn ? tones::Tone{i, 0, false, act} : tones::Tone{tones::kOwn, (i - tones::kOwn) % 36 * 10, i >= tones::kOwn + 36, act});
             const auto on = [](uint32_t a, uint32_t b) { return tones::contrast(a, b); };
             CHECK(on(c.bar, c.ink) > 7 && on(c.cell, c.strong) > 5 && on(c.back, c.strong) > 7 && on(c.paper, c.ink) > 5 && on(c.dark, c.strong) > 7 && on(c.bar, c.soft) > 4 &&
                   on(c.back, c.soft) > 4.5f && on(c.bar, c.danger) > 4 && on(c.act, ui::theme::kWhite) > 3.8f && on(c.accent, c.dark) > 7 && on(c.accent, c.bar) > 4.5f);
         }
         // o tema claro, por dentro e por fora
         for (const int day : {2, 3}) {
-            U.setTone(tones::Tone{day, 0});
+            U.setTone(tones::Tone{day, 0, false, day == 2 ? 150 : -1});
             const std::string n = day == 2 ? "claro" : "papel";
             h.recover();
             shot(h, (n + "-lista").c_str());

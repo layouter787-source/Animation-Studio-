@@ -1,5 +1,5 @@
 // As definições da aplicação, abertas na lista dos projetos: a arrumação da interface (com pré-visualização, onde se arrastam os botões, a
-// timeline e as ferramentas), a transparência e a cor. Vê-se tudo logo, mas só fica quando se confirma; sair é cancelar.
+// timeline e as ferramentas), a transparência, a cor da interface e a de destaque. Vê-se tudo logo, mas só fica quando se confirma; sair é cancelar.
 #pragma once
 #include <cmath>
 #include <string>
@@ -24,7 +24,7 @@ struct Choice {
     bool operator==(const Choice& o) const { return look == o.look && tone == o.tone; }
 };
 
-enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Reset, Done, Back };
+enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back };
 enum class End : int { Open, Kept, Left };
 
 class Settings {
@@ -92,6 +92,10 @@ public:
             moving_ = true;
         } else if (d.b == Btn::Tone) {
             tone_.which = d.i;
+            tone_.day = tone_.is().day;  // a cor própria continua clara ou escura, como o tema de onde se vem
+            tones::wear(tone_);
+        } else if (d.b == Btn::Accent) {
+            tone_.act = d.i ? tones::kAccents[d.i - 1].hue : -1;
             tones::wear(tone_);
         } else if (d.b == Btn::Reset) {
             board_.change(organize::Look{});
@@ -121,13 +125,13 @@ public:
             g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kPaper);
             ui::sign(g, kSides[i], b, dp(18), on ? theme::kDark : theme::kInk);
         }
-        title(g, "Transparência", std::to_string(100 - board_.look.opacity) + "%", dp(126));
+        title(g, "Transparência", std::to_string(100 - board_.look.opacity) + "%", dp(120));
         const Box o = opacityBox();
         const float x0 = o.x + dp(9), x1 = o.x + o.w - dp(9), cy = o.y + o.h * 0.5f, at = x0 + (x1 - x0) * static_cast<float>(100 - board_.look.opacity) / static_cast<float>(100 - organize::kLeast);
         g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
         g.line(x0, cy, at, cy, dp(4), theme::kBlue);
         g.circle(at, cy, dp(9), theme::kInk);
-        title(g, "Cor", tone_.is().name, dp(184));
+        title(g, "Cor da interface", tone_.is().name, dp(166));
         for (int i = 0; i < tones::kOwn; ++i) {
             const Box b = toneBox(i);
             const tones::Colors c = tones::colors(tones::Tone{i, tone_.hue});
@@ -135,17 +139,21 @@ public:
             g.circle(b.x + b.w * 0.5f, b.y + b.h * 0.5f, dp(6), c.act);
             g.border(b, dp(theme::kKey), tone_.which == i ? dp(2) : dp(1), tone_.which == i ? theme::kAccent : theme::kPress);
         }
-        const Box h = hueBox();
-        const float hy = h.y + h.h * 0.5f;
-        constexpr int kSteps = 72;
-        for (int i = 0; i < kSteps; ++i) {
-            const float a = h.x + dp(9) + (h.w - dp(18)) * static_cast<float>(i) / kSteps, b = h.x + dp(9) + (h.w - dp(18)) * static_cast<float>(i + 1) / kSteps;
-            g.rrect(Box{std::floor(a), hy - dp(5), std::ceil(b) - std::floor(a), dp(10)}, 0.f, tones::fromHsl(static_cast<float>(i) * 360.f / kSteps, 0.55f, 0.55f));
+        hues(g, hueBox(), tone_.hue, tone_.which == tones::kOwn, [](float hue) { return tones::fromHsl(hue, 0.55f, 0.55f); });
+        title(g, "Cor de destaque", tone_.accentName(), dp(277));
+        for (int i = 0; i <= tones::kAccentCount; ++i) {
+            const Box b = accentBox(i);
+            const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
+            const bool on = tone_.act == (i ? tones::kAccents[i - 1].hue : -1);
+            if (on) g.circle(cx, cy, dp(13), theme::kInk);
+            if (on) g.circle(cx, cy, dp(11.5f), theme::kBack);
+            const tones::Colors c = tones::plain(tone_);
+            if (!i) g.circle(cx, cy, dp(9.5f), c.outline);  // a que acompanha a interface: a cor dela, com o destaque no meio
+            g.circle(cx, cy, dp(i ? 9.5f : 5.5f), i ? tones::actOf(static_cast<float>(tones::kAccents[i - 1].hue)) : c.act);
         }
-        const float hx = h.x + dp(9) + (h.w - dp(18)) * static_cast<float>(tone_.hue) / 359.f;
-        const bool own = tone_.which == tones::kOwn;
-        g.circle(hx, hy, dp(own ? 11 : 9), own ? theme::kWhite : 0xB0FFFFFFu);
-        g.circle(hx, hy, dp(own ? 8 : 6.5f), tones::fromHsl(static_cast<float>(tone_.hue), 0.55f, 0.55f));
+        bool named = tone_.act < 0;
+        for (const tones::Accent& a : tones::kAccents) named = named || a.hue == tone_.act;
+        hues(g, accentHueBox(), std::max(0, tone_.act), !named, tones::actOf);
         preview(g);
     }
 
@@ -158,6 +166,19 @@ public:
 private:
     struct Zone { Box box{}; Btn b = Btn::None; int i = 0; };
 
+    /** Uma régua de matizes; [on]: é ela que manda. */
+    template <class Color> void hues(Painter& g, const Box& h, int hue, bool on, const Color& color) const {
+        const float hy = h.y + h.h * 0.5f;
+        constexpr int kSteps = 72;
+        for (int i = 0; i < kSteps; ++i) {
+            const float a = h.x + dp(9) + (h.w - dp(18)) * static_cast<float>(i) / kSteps, b = h.x + dp(9) + (h.w - dp(18)) * static_cast<float>(i + 1) / kSteps;
+            g.rrect(Box{std::floor(a), hy - dp(5), std::ceil(b) - std::floor(a), dp(10)}, 0.f, color(static_cast<float>(i) * 360.f / kSteps));
+        }
+        const float hx = h.x + dp(9) + (h.w - dp(18)) * static_cast<float>(hue) / 359.f;
+        g.circle(hx, hy, dp(on ? 11 : 9), on ? theme::kWhite : 0xB0FFFFFFu);
+        g.circle(hx, hy, dp(on ? 8 : 6.5f), color(static_cast<float>(hue)));
+    }
+
     float dp(float v) const { return v * density_; }
     static constexpr float kSide = 196.f;
     float column() const { return w_ - dp(16 + kSide); }
@@ -166,23 +187,27 @@ private:
     Box resetBox() const { return Box{doneBox().x - dp(10 + 92), dp(10), dp(92), dp(34)}; }
     Box four(int i, float y, float h) const { const float w = (dp(kSide) - 3 * dp(6)) / 4.f; return Box{column() + static_cast<float>(i) * (w + dp(6)), y, w, h}; }
     Box sideBox(int i) const { return four(i, dp(80), dp(34)); }
-    Box opacityBox() const { return Box{column(), dp(142), dp(kSide), dp(30)}; }
-    Box toneBox(int i) const { const float w = (dp(kSide) - 4 * dp(6)) / 5.f; return Box{column() + static_cast<float>(i % 5) * (w + dp(6)), dp(202) + static_cast<float>(i / 5) * dp(38), w, dp(32)}; }
-    Box hueBox() const { return Box{column(), dp(280), dp(kSide), dp(32)}; }
+    Box opacityBox() const { return Box{column(), dp(134), dp(kSide), dp(28)}; }
+    Box toneBox(int i) const { const float w = (dp(kSide) - 4 * dp(6)) / 5.f; return Box{column() + static_cast<float>(i % 5) * (w + dp(6)), dp(184) + static_cast<float>(i / 5) * dp(33), w, dp(28)}; }
+    Box hueBox() const { return Box{column(), dp(247), dp(kSide), dp(26)}; }
+    Box accentBox(int i) const { const float w = dp(kSide) / (tones::kAccentCount + 1); return Box{column() + static_cast<float>(i) * w, dp(294), w, dp(28)}; }
+    Box accentHueBox() const { return Box{column(), dp(324), dp(kSide), dp(28)}; }
     Box room() const { const float w = column() - dp(16 + 16); return Box{dp(16), dp(66), w, std::min(h_ - dp(66 + 14), w * h_ / std::max(1.f, w_))}; }  // encostada em cima, como a coluna ao lado
     void place() { board_.layout(room(), w_, h_, density_); }
 
     std::vector<Zone> zones() const {
-        std::vector<Zone> z{{room(), Btn::Board}, {backBox(), Btn::Back}, {resetBox(), Btn::Reset}, {doneBox(), Btn::Done}, {opacityBox(), Btn::Opacity}, {hueBox(), Btn::Hue}};
+        std::vector<Zone> z{{room(), Btn::Board}, {backBox(), Btn::Back}, {resetBox(), Btn::Reset}, {doneBox(), Btn::Done}, {opacityBox(), Btn::Opacity}, {hueBox(), Btn::Hue}, {accentHueBox(), Btn::AccentHue}};
         for (int i = 0; i < 4; ++i) z.push_back({sideBox(i), Btn::Side, i});
         for (int i = 0; i < tones::kOwn; ++i) z.push_back({toneBox(i), Btn::Tone, i});
+        for (int i = 0; i <= tones::kAccentCount; ++i) z.push_back({accentBox(i), Btn::Accent, i});
         return z;
     }
     void slide(float x) {
         const Box& b = down_.box;
         const float u = std::max(0.f, std::min(1.f, (x - b.x - dp(9)) / std::max(1.f, b.w - dp(18))));
         if (down_.b == Btn::Opacity) board_.look.opacity = 100 - static_cast<int>(std::lround(u * static_cast<float>(100 - organize::kLeast)));
-        if (down_.b == Btn::Hue) { tone_ = tones::Tone{tones::kOwn, static_cast<int>(std::lround(u * 359.f))}; tones::wear(tone_); }
+        if (down_.b == Btn::Hue) { tone_.which = tones::kOwn; tone_.hue = static_cast<int>(std::lround(u * 359.f)); tones::wear(tone_); }
+        if (down_.b == Btn::AccentHue) { tone_.act = static_cast<int>(std::lround(u * 359.f)); tones::wear(tone_); }
     }
 
     void title(Painter& g, const char* s, const std::string& value, float y) const {

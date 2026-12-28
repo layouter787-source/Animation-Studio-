@@ -41,7 +41,7 @@ enum class Btn : int {
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
     Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop,
-    Time, Frames
+    Time, Frames, SizeStep
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
@@ -237,8 +237,8 @@ public:
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Brush || down_.b == Btn::Eraser)) {
             longDone_ = true;
             S.tool = down_.b == Btn::Brush ? app::Tool::Pen : app::Tool::Eraser;
-            popup_ = Popup::Size;
-            sizeFrom_ = down_.b;
+            openLibrary(S);
+            lastTap_ = down_.b; lastTapT_ = tMs - kTwiceMs;
             redraw = true;
         }
         if (ptr_ >= 0 && ptr2_ < 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Frame || down_.b == Btn::Hold) && !S.playing() && popup_ == Popup::None) {  // segurar num frame: escolher vários
@@ -301,12 +301,12 @@ public:
             const Layout L = arrange(S);
             const Hit h = hitAt(L, x, y);
             if ((loader_.active() && h.b != Btn::PhotoStop) || (popup_ == Popup::Exporting && h.b != Btn::ExportStop) || (popup_ == Popup::Hearing && h.b != Btn::SongStop)) { ptr_ = id; down_ = Hit{Btn::Swallow}; downT_ = tMs; dragging_ = false; return true; }  // a folha é da importação
-            if (popup_ == Popup::Library && lastTap_ == Btn::Brush) {
-                // o painel dos pincéis abriu-se com um toque na ferramenta: o segundo, logo a seguir, passa para as configurações; mais tarde, fecha-o
+            if (popup_ == Popup::Library && (lastTap_ == Btn::Brush || lastTap_ == Btn::Eraser)) {
+                // a biblioteca abriu-se com um toque na ferramenta: o segundo, logo a seguir, passa para as configurações; mais tarde, fecha-o
                 const bool soon = tMs - lastTapT_ < kTwiceMs && std::hypot(x - lx_, y - ly_) < dp(24);
-                if (soon || (h.b == Btn::Brush && !L.popup.has(x, y))) {
+                if (soon || (h.b == lastTap_ && !L.popup.has(x, y))) {
                     popup_ = soon ? Popup::Size : Popup::None;
-                    sizeFrom_ = Btn::Brush;
+                    sizeFrom_ = lastTap_;
                     lastTap_ = Btn::None;
                     ptr_ = id; down_ = Hit{Btn::Blank}; downT_ = tMs; dragging_ = false; longDone_ = true;
                     dx0_ = lx_ = x; dy0_ = ly_ = y;
@@ -696,9 +696,11 @@ private:
                 }
             }
             else {
-                add(Box{M.x + dp(8), M.y + dp(8), M.w - dp(16), dp(34)}, Btn::OpenLibrary);
-                add(Box{M.x + dp(8), M.y + dp(68), M.w - dp(16), dp(32)}, Btn::Slider, 0);
-                add(Box{M.x + dp(8), M.y + dp(122), M.w - dp(16), dp(32)}, Btn::Slider, 1);
+                const float half = (M.w - dp(22)) * 0.5f, right = M.x + dp(14) + half;
+                add(Box{M.x + dp(8), M.y + dp(8), half, dp(34)}, Btn::OpenLibrary);
+                add(Box{right, M.y + dp(8), dp(40), dp(34)}, Btn::SizeStep, -1, 0);
+                add(Box{right + half - dp(40), M.y + dp(8), dp(40), dp(34)}, Btn::SizeStep, -1, 1);
+                for (int i = 0; i < 4; ++i) add(Box{i < 2 ? M.x + dp(8) : right, M.y + dp(i % 2 ? 114 : 64), half, dp(30)}, Btn::Slider, kPenSliders[i]);
             }
         }
         return L;
@@ -780,7 +782,7 @@ private:
             w = dp(240); h = dp(200);
             return Box{(w_ - w) * 0.5f, std::max(dp(4), (h_ - h) * 0.5f), w, h};
         }
-        if (popup_ == Popup::Size) h = dp(160);
+        if (popup_ == Popup::Size) { w = std::min(w_ - dp(8), dp(330)); h = dp(150); }
         if (popup_ == Popup::Sound) { w = dp(222); h = dp(218); }
         if (popup_ == Popup::Sounds || popup_ == Popup::Hearing) {  // pequeno, ao centro
             const float tall = h_ - insetTop_ - insetBottom_;
@@ -930,10 +932,12 @@ private:
             (h.layer == 0 ? S.onionBefore : S.onionAfter) = static_cast<int>(std::lround(u * 3.f));
             return;
         }
-        const float x0 = L.popup.x + dp(20), x1 = L.popup.x + (popup_ == Popup::LayerProps ? dp(kProps) : L.popup.w) - dp(20);
+        float x0 = L.popup.x + dp(20), x1 = L.popup.x + (popup_ == Popup::LayerProps ? dp(kProps) : L.popup.w) - dp(20);
+        if (popup_ == Popup::Size) for (const Zone& z : L.zones) if (z.hit == h) { x0 = z.box.x + dp(12); x1 = z.box.x + z.box.w - dp(12); }
         const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
         if (popup_ == Popup::Colors) { setChannel(S, h.layer, u); return; }
         if (h.layer >= 6) { slideSound(S, h.layer - 6, u); return; }
+        if (h.layer == kEven || h.layer == kRope) { (h.layer == kEven ? S.smoothing : S.stabilizer) = std::round(u * 100.f) / 100.f; return; }
         if (h.layer == 2) { S.previewOpacity(S.layer(), std::max(5, static_cast<int>(std::lround(u * 100.f)))); return; }
         if (h.layer == 1) {
             (S.tool == app::Tool::Eraser ? S.eraserOpacity : S.opacity) = std::max(0.05f, std::round(u * 100.f) / 100.f);
@@ -1011,13 +1015,19 @@ private:
             case Btn::RecentColor: takeColor(S, inks.recent, h.frame); break;
             case Btn::MyColor: takeColor(S, inks.mine, h.frame); break;
             case Btn::Brush:
-                S.tool = app::Tool::Pen;
-                openLibrary(S);  // um toque: os pincéis; dois: as configurações (ver [touch])
-                break;
-            case Btn::Eraser:
-                S.tool = app::Tool::Eraser;
+            case Btn::Eraser: {  // um toque escolhe-a; já escolhida, abre a biblioteca; dois toques: as configurações (ver também [touch])
+                const app::Tool to = h.b == Btn::Brush ? app::Tool::Pen : app::Tool::Eraser;
                 if (twice) { popup_ = Popup::Size; sizeFrom_ = h.b; }
+                else if (S.tool == to) openLibrary(S);
+                S.tool = to;
                 break;
+            }
+            case Btn::SizeStep: {
+                float& v = S.tool == app::Tool::Eraser ? S.eraserWidth : S.width;
+                const float step = v < 10.f || (v < 10.05f && !h.frame) ? 0.1f : v < 100.f || (v < 100.5f && !h.frame) ? 1.f : 10.f;
+                v = std::max(kMinSize, std::min(kMaxSize, std::round((v + (h.frame ? step : -step)) * 10.f) / 10.f));
+                break;
+            }
             case Btn::OpenLibrary: openLibrary(S); break;
             case Btn::Category: category_ = h.frame; listScroll_ = 0.f; break;
             case Btn::BrushItem:
@@ -2420,6 +2430,16 @@ private:
                 const Box at = words ? Box{z.box.x + dp(4), z.box.y, dp(28), z.box.h} : z.box;
                 sign(g, itemSign(z.hit.frame), at, dp(words ? 16 : 18), c);
                 if (words) g.text(font_, itemName(S, z.hit.frame), z.box.x + dp(38), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, c);
+            } else if (z.hit.b == Btn::SizeStep) {
+                cellBg(g, z.box, Btn::None);
+                if (down_ == z.hit) g.rrect(z.box, dp(theme::kKey), theme::kPress);
+                const float cx = z.box.x + z.box.w * 0.5f, cy = z.box.y + z.box.h * 0.5f;
+                g.line(cx - dp(5), cy, cx + dp(5), cy, dp(1.8f), theme::kInk);
+                if (z.hit.frame) { g.line(cx, cy - dp(5), cx, cy + dp(5), dp(1.8f), theme::kInk); continue; }
+                char n[16];
+                const float v = S.tool == app::Tool::Eraser ? S.eraserWidth : S.width;
+                std::snprintf(n, sizeof n, v < 100.f ? "%.1f" : "%.0f", static_cast<double>(v));
+                g.text(font_, n, (z.box.x + z.box.w + M.x + M.w - dp(48) - font_.width(n, dp(14))) * 0.5f, cy + dp(5), dp(14), theme::kStrong);
             } else if (z.hit.b == Btn::OpenLibrary) {  // o pincel escolhido: tocar abre a biblioteca
                 cellBg(g, z.box, Btn::OpenLibrary);
                 const float cx = z.box.x + z.box.w - dp(14), cy = z.box.y + z.box.h * 0.5f;
@@ -2430,17 +2450,17 @@ private:
                 const bool er = S.tool == app::Tool::Eraser;
                 const bool size = z.hit.layer == 0;
                 const bool ofLayer = z.hit.layer == 2;
-                const float v = ofLayer ? static_cast<float>(S.project()->doc.layers[static_cast<size_t>(S.layer())].opacity) / 100.f : size ? (er ? S.eraserWidth : S.width) : (er ? S.eraserOpacity : S.opacity);
+                const int what = z.hit.layer;
+                const float v = ofLayer ? static_cast<float>(S.project()->doc.layers[static_cast<size_t>(S.layer())].opacity) / 100.f : size ? (er ? S.eraserWidth : S.width) :
+                                what == kEven ? S.smoothing : what == kRope ? S.stabilizer : er ? S.eraserOpacity : S.opacity;
                 char buf[48];
-                if (size) std::snprintf(buf, sizeof buf, "%.1f", static_cast<double>(v));
+                if (size) buf[0] = 0;  // o número está entre o menos e o mais
+                else if (what == kRope) std::snprintf(buf, sizeof buf, "%d px", static_cast<int>(std::lround(v * 40.f)));
                 else std::snprintf(buf, sizeof buf, "%d%%", static_cast<int>(std::lround(v * 100.f)));
-                if (ofLayer) {
-                    g.text(font_, "Opacidade", M.x + dp(12), z.box.y - dp(2), dp(theme::kNote), theme::kAccent);
-                    g.text(font_, buf, z.box.x + z.box.w - dp(6) - font_.width(buf, dp(theme::kNote)), z.box.y - dp(2), dp(theme::kNote), theme::kAccent);
-                }
-                else sign(g, size ? Sign::Size : Sign::Opacity, Box{M.x + dp(12), z.box.y - dp(16), dp(15), dp(15)}, dp(14), theme::kInk);
-                if (!ofLayer) g.text(font_, buf, M.x + dp(33), z.box.y - dp(4), dp(12), theme::kInk);
-                const float x0 = M.x + dp(20), x1 = M.x + (ofLayer ? dp(kProps) : M.w) - dp(20), cy = z.box.y + z.box.h * 0.5f;
+                const float note = dp(theme::kNote), pad = dp(12), over = z.box.y - dp(ofLayer ? 2 : 1);
+                g.text(font_, size ? "Tamanho" : what == kEven ? "Suavização" : what == kRope ? "Corda" : "Opacidade", ofLayer ? M.x + pad : z.box.x + pad, over, note, theme::kAccent);
+                g.text(font_, buf, z.box.x + z.box.w - dp(ofLayer ? 6 : 12) - font_.width(buf, note), over, note, theme::kAccent);
+                const float x0 = ofLayer ? M.x + dp(20) : z.box.x + dp(12), x1 = ofLayer ? M.x + dp(kProps) - dp(20) : z.box.x + z.box.w - dp(12), cy = z.box.y + z.box.h * 0.5f;
                 const float u = std::max(0.f, std::min(1.f, size ? std::log(v / kMinSize) / std::log(kMaxSize / kMinSize) : v));
                 g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
                 g.line(x0, cy, x0 + (x1 - x0) * u, cy, dp(4), theme::kBlue);
@@ -2485,6 +2505,8 @@ private:
     int ptr_ = -1;
     Hit down_;
     static constexpr int64_t kTwiceMs = 320;
+    static constexpr int kEven = 3, kRope = 4;                     // a suavização e a corda
+    static constexpr int kPenSliders[4] = {0, 1, kEven, kRope};    // as configurações do pincel: o tamanho e a opacidade à esquerda
     int64_t downT_ = 0, lastTapT_ = 0, toastUntil_ = 0;
     Btn lastTap_ = Btn::None;
     bool dragging_ = false, longDone_ = false;

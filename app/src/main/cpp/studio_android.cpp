@@ -109,7 +109,16 @@ void loadPrefs(android_app* a, State& s) {
     bool whole = std::fscanf(f, "%d", &look.opacity) == 1;
     for (int& v : order) whole = whole && std::fscanf(f, "%d", &v) == 1;
     if (whole && look.arrange(order)) s.ui.setLook(look);
-    if (tones::Tone tone; whole && std::fscanf(f, "%d %d", &tone.which, &tone.hue) == 2 && tone.sound()) s.ui.setTone(tone);
+    int day = 0;
+    tones::Tone tone;
+    whole = whole && std::fscanf(f, "%d %d %d %d", &tone.which, &tone.hue, &day, &tone.act) == 4;
+    tone.day = day != 0;
+    if (whole && tone.sound()) s.ui.setTone(tone);
+    float even = 0, rope = 0;
+    if (whole && std::fscanf(f, "%f %f", &even, &rope) == 2) {
+        s.session.smoothing = std::max(0.f, std::min(1.f, even));
+        s.session.stabilizer = std::max(0.f, std::min(1.f, rope));
+    }
     std::fclose(f);
 }
 
@@ -126,7 +135,8 @@ void savePrefs(android_app* a, const State& s) {
                  S.eraserBrush.empty() ? "-" : S.eraserBrush.c_str(), static_cast<double>(S.eraserWidth), static_cast<double>(S.eraserOpacity));
     std::fprintf(f, "%d", s.ui.panelOpacity);
     for (const int v : s.ui.places) std::fprintf(f, " %d", v);
-    std::fprintf(f, "\n%d %d\n", s.ui.tone.which, s.ui.tone.hue);
+    std::fprintf(f, "\n%d %d %d %d\n%.2f %.2f\n", s.ui.tone.which, s.ui.tone.hue, s.ui.tone.day ? 1 : 0, s.ui.tone.act, static_cast<double>(s.session.smoothing),
+                 static_cast<double>(s.session.stabilizer));
     std::fclose(f);
 }
 

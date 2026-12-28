@@ -222,7 +222,8 @@ A roda dentada no canto da lista dos projetos abre-as (`studio_settings.hpp`); *
 Uma pré-visualização (`studio_organize.hpp`) onde se arrastam os botões (trocam de lugar entre si, e a troca vê-se antes de largar; nenhum se perde; a cor também), a
 timeline e as ferramentas; transparência dos painéis (10% de base, até 40%); cor. Vê-se logo, só fica com Confirmar, e sair é cancelar. `organize::slots` dá os
 lugares ao ecrã e à pré-visualização: um botão novo entra em `Ui::kMovable` e em `ui::Tool` (a mesma ordem) e desenha-se em `ui::glyph` (`studio_glyphs.hpp`).
-Cor (`studio_tones.hpp`): dez temas (Claro e Papel são **claros**, os outros escuros) e uma cor própria (só a matiz, escura). Muda a matiz e guarda a claridade, por isso a
+Cor (`studio_tones.hpp`): duas escolhas separadas (pedido do dono). **Cor da interface**: dez temas (Claro e Papel são **claros**, os outros escuros) e uma cor própria
+(só a matiz; clara ou escura como o tema de onde se vem). **Cor de destaque** (`Tone::act`: ações, pegas e o que está escolhido): a da interface, seis prontas ou a própria. Muda a matiz e guarda a claridade, por isso a
 letra lê-se sempre (o teste mede o contraste de todos). A letra é `kStrong`, `kInk`, `kSoft` (notas), `kDim`; `kDark` é o fundo de um campo e a letra em cima do que está escolhido.
 `kWhite` e `kNight` não mudam: só em cima da cor de ação, da folha ou de uma miniatura. À volta da folha é neutro, claro nos temas claros (`Session::setOutside`). As cores que mudam são variáveis em `theme`: nunca as guardar numa constante nem escrever o número delas.
 Guarda-se tudo em `interface.txt`.
@@ -232,8 +233,9 @@ As células são `kTint` (branco muito leve por cima do painel), para a transpar
 Uma camada mais curta do que a animação segura o último frame. Na fita só os frames dela são células numeradas (as repetições de um loop ficam por dentro, não aparecem); o resto da linha é **um fundo seguido, sem divisões**: nem um buraco
 (o dono tomou-o por um bug), nem células que parecem frames que não existem. Tocar ou desenhar lá funciona na mesma.
 
-**Pincel** (pedido do dono): um toque na ferramenta abre os pincéis, dois toques seguidos (ou segurar) as configurações (tamanho e opacidade). O painel abre logo ao
-primeiro toque, sem esperar pelo segundo. A borracha: um toque escolhe-a, dois abrem as configurações.
+**Pincel e borracha** (como no Kotlin antigo, pedido do dono): um toque escolhe a ferramenta; na que já está escolhida abre a biblioteca, e segurar também; dois toques
+seguidos abrem as configurações (tamanho com −/+, opacidade, suavização e corda, numa caixa baixa de duas colunas junto da ferramenta). A biblioteca abre logo ao primeiro
+toque, sem esperar pelo segundo. Do Kotlin ainda faltam: desenhar Dentro/Por trás, pontas afinadas e pixelado.
 
 **Ícones em vez de palavras** onde o desenho se percebe (pedido do dono): `studio_signs.hpp`. Segurar num ícone diz o nome dele (`Ui::nameOf`). O menu principal
 tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes escritos** (o dono não quer ícones aí).
