@@ -21,6 +21,7 @@
 #include "studio_scene.hpp"
 #include "studio_blocks.hpp"
 #include "studio_glblocks.hpp"
+#include "studio_glclip.hpp"
 #include "studio_gldabs.hpp"
 #include "studio_glcut.hpp"
 #include "studio_glimage.hpp"
@@ -101,7 +102,7 @@ public:
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(gl::kBlockVs, fill.c_str());
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
-        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init()) return false;
+        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init()) return false;
         quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_); fillBend_.find(fill_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
@@ -171,6 +172,8 @@ public:
         if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
         for (GLuint& t : parts_) glDeleteTextures(1, &t);  // eram do modo Studio
         parts_.clear();
+        clips_.trim();
+        late_ = false;
         at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper()};
         compose(S, out, flip);
     }
@@ -202,6 +205,7 @@ public:
         marks_.release();
         cutter_.release();
         images_.release();
+        clips_.release();
         dabs_.papers.release();
         dabs_.release();
         if (quad_) glDeleteProgram(quad_);
@@ -217,7 +221,7 @@ public:
     }
 
     /** Vale a pena voltar a desenhar, mesmo sem nada ter mudado: abriu-se uma imagem que faltava, ou há mais para preparar. */
-    bool wants() const { return more_ || (waiting_ && photo::opener().arrivals() != arrivals_); }
+    bool wants() const { return more_ || (waiting_ && photo::opener().arrivals() != arrivals_) || (late_ && clip::booth().news() != news_); }
 
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
     /** Só para os testes: false pinta tudo pelo caminho comprido (sem quadradinhos, em dois grupos). A imagem tem de ser a mesma. */
@@ -343,13 +347,22 @@ private:
 
         clear(out, at_.bare ? 0.f : 1.f);
         const float fh = flip ? static_cast<float>(at_.h) : 0.f;
+        clip::Booth& videos = clip::booth(at_.film);
+        news_ = videos.news();
+        late_ = false;
+        videos.turn();
         for (size_t i = 0; i < n; ++i) {
             const film::Part& p = now.parts[i];
+            if (p.file >= 0) {
+                if (const auto shot = at_.film ? videos.exact(p.piece, p.file, p.us) : videos.look(p.piece, p.file, p.us, &late_)) clips_.draw(p.piece, shot, p.frame, now.w, now.h, p.w, p.h, p.opacity, fh, empty_);
+                continue;
+            }
             if (!p.whole) window(p.frame, now.w, now.h);
             if (apart[i]) { quad(apart[i], p.whole ? 0 : 4, 0, 0, fh, p.opacity, none); continue; }
             for (size_t k = 0; k < p.sheets.size(); ++k)
                 if (direct[i][k]) quad(direct[i][k], p.whole ? 0 : 4, 0, 0, fh, p.opacity * static_cast<float>(p.sheets[k].opacity) / 100.f, none);
         }
+        clips_.trim();
         surroundings(S, fh);
         overlay(fh);
         trim();
@@ -1507,6 +1520,9 @@ private:
     gl::Images images_;
     Hold hold_;
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
+    gl::Clips clips_;
+    uint64_t news_ = 0;   // quantas imagens de vídeo tinham chegado quando se pintou
+    bool late_ = false;   // e se alguma ainda não era a certa
     std::vector<GLuint> parts_;  // os pedaços do filme que se juntam à parte
     std::map<int64_t, std::unique_ptr<Cel>> cels_;
     Cel liveCel_;

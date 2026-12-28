@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "studio_app.hpp"
+#include "studio_clip.hpp"
 #include "studio_film.hpp"
 #include "studio_scene.hpp"
 
@@ -40,10 +41,17 @@ public:
         const bool other = serial_ != S.projectSerial();
         if (other) { undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; serial_ = S.projectSerial(); }
         held_ = playing_ = false;
-        if (other && (doc.film.empty() || !decode(doc.film, &film_))) {
+        const bool known = !other || doc.film.empty() || decode(doc.film, &film_);  // um filme que não se percebe não serve para saber que vídeos sobram
+        if (other && (doc.film.empty() || !known)) {
             film_ = {};
             film_.lanes.resize(1);
             film::insert(film_, 0, pieceFor(S, doc.number, 0));
+        }
+        clip::booth().folder = clip::booth(true).folder = clip::folderOf(S.project()->path());
+        if (other && known) {
+            std::set<int64_t> files;
+            for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == Video) files.insert(p.source);
+            clip::tidy(clip::booth().folder, files);
         }
         S.keepMore = [this](std::set<uint64_t>& used) {
             blobs(film_, &used);
@@ -56,10 +64,11 @@ public:
     void close(app::Session& S) {
         play(S, false, 0);
         end(S, true);
+        clip::booth().clear();
         if (S.isOpen()) S.sound().changed(*S.project());
     }
     /** O projeto fechou. */
-    void drop() { film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; serial_ = 0; held_ = playing_ = false; }
+    void drop() { clip::booth().clear(); clip::stills().clear(); film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; serial_ = 0; held_ = playing_ = false; }
 
     // ---------- mudar ----------
     /** Uma mudança, num passo de desfazer. [how] devolve false se não deu. */
@@ -129,6 +138,43 @@ public:
         chosen = p.id;
         return true;
     }
+    /** Um vídeo já guardado ao lado do projeto, com o som dele ([h], nulo se não tem). Entra como uma animação: na faixa principal, junto à agulha. */
+    bool add(app::Session& S, const clip::Came& v, sound::Heard* h) {
+        if (!v.ok || v.us < 1) return false;
+        Piece p;
+        p.id = S.freshId();
+        p.kind = Video;
+        p.name = v.name;
+        p.source = v.file;
+        p.start = needle_;
+        p.length = p.total = std::max(kLeast, samples(v.us));
+        p.video.w = v.w; p.video.h = v.h; p.video.fps = v.fps;
+        if (h && !h->file.empty() && h->pcm->ready() >= sound::kShortest) {
+            p.video.spoken = h->pcm->ready();
+            p.video.late = samples(h->late);
+            p.video.voice = S.project()->keepFile(std::move(h->file));
+            S.sound().put(p.video.voice, h->pcm);
+        }
+        if (!edit(S, [&](Film& f) { return film::insert(f, 0, p); })) return false;
+        chosen = p.id;
+        if (const Piece* q = picked()) seek(q->start);
+        return true;
+    }
+    /** O som do vídeo escolhido passa a ser um pedaço de som, no mesmo instante. */
+    bool part(app::Session& S) {
+        const int64_t fresh = S.freshId();
+        return edit(S, [&](Film& f) {
+            Piece* p = pieceOf(f, chosen);
+            if (!p || p->kind != Video || p->video.voice < 0) return false;
+            const int64_t from = p->from - p->video.late, skip = std::max<int64_t>(0, -from);
+            Piece q;
+            q.id = fresh; q.kind = Sound; q.name = p->name; q.source = p->video.voice; q.total = p->video.spoken; q.speed = p->speed;
+            q.start = p->start + skip; q.from = from + skip; q.length = std::min(p->length - skip, q.total - q.from);
+            q.volume = p->volume; q.fadeIn = p->fadeIn; q.fadeOut = p->fadeOut;
+            p->video.voice = -1;
+            return q.length > 0 && film::insert(f, laneFor(f, Sound, q.start, q.length), q);
+        });
+    }
     bool cut(app::Session& S) {
         const int64_t fresh = S.freshId();
         if (!edit(S, [&](Film& f) { return split(f, chosen, needle_, fresh); })) return false;
@@ -180,7 +226,7 @@ public:
         if (heard < 0 && ear_) { ear_ = false; from_ = needle_; since_ = tMs; }
         needle_ = from_ + (heard >= 0 ? heard : (tMs - since_) * kRate / 1000);
         if (needle_ >= length()) { needle_ = length(); play(S, false, tMs); return true; }
-        const int fps = moves(film_) ? smooth(S.fps()) : S.fps();
+        const int fps = moves(film_) || quickest(film_) > 0 ? rate(film_, S.fps()) : S.fps();
         return sound::frameAt(was, fps) != sound::frameAt(needle_, fps);
     }
 
@@ -194,7 +240,10 @@ public:
 private:
     static constexpr size_t kSteps = 200;
     static void blobs(const Film& f, std::set<uint64_t>* used) {
-        for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.kind == Sound && p.source >= 0) used->insert(static_cast<uint64_t>(p.source));
+        for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) {
+            if (p.kind == Sound && p.source >= 0) used->insert(static_cast<uint64_t>(p.source));
+            if (p.kind == Video && p.video.voice >= 0) used->insert(static_cast<uint64_t>(p.video.voice));
+        }
     }
     void commit(app::Session& S, Film now, bool same = false) {
         if (!same) undo_.push_back(film_);

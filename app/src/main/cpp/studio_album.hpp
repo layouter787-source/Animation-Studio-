@@ -28,6 +28,7 @@ public:
     Album(const float& density, const font::Font& letters) : density_(density), font_(letters) {}
     std::vector<media::Loader::Want> chosen;  // as imagens escolhidas, por ordem
     media::Entry film;                        // ou um vídeo
+    std::vector<media::Entry> films;          // todos os que se escolheram (o Studio recebe vários)
     bool filmed = false;
 
     /** O painel, ao centro do espaço dado; [help]: o da ajuda do ZIP. */
@@ -46,7 +47,7 @@ public:
         if (!allowed_) { from->ask(); return Step::Show; }
         return launch(from);
     }
-    void clear() { chosen.clear(); film = {}; filmed = false; }
+    void clear() { chosen.clear(); films.clear(); film = {}; filmed = false; }
     /** A galeria do telemóvel está aberta por cima da app, ou acabou de fechar. */
     bool waiting() const { return waiting_; }
     /** Já não interessa o que se escolher. */
@@ -61,7 +62,7 @@ public:
             if (c == media::Source::Choice::Broken) { from->refresh(); return Step::Show; }
             // a galeria não diz por que ordem se tocaram: vão da mais antiga para a mais nova
             std::stable_sort(all.begin(), all.end(), [](const media::Entry& a, const media::Entry& b) { return a.date != b.date ? a.date < b.date : a.id < b.id; });
-            for (const media::Entry& e : all) if (e.ms < 0) chosen.push_back({e.id, 1});
+            for (const media::Entry& e : all) if (e.ms < 0) chosen.push_back({e.id, 1}); else if (!image_) films.push_back(e);
             if (chosen.empty() && !image_ && !all.empty()) { film = all.front(); filmed = true; }
             return chosen.empty() && !filmed ? Step::None : Step::Chosen;
         }
@@ -79,6 +80,7 @@ public:
         if (e.ms >= 0) {
             if (image_) return Step::None;
             film = e; filmed = true;
+            films = {e};
             return Step::Chosen;
         }
         if (image_) { chosen = {{e.id, 1}}; return Step::Chosen; }

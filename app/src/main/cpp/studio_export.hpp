@@ -109,7 +109,7 @@ inline std::vector<Take> takesOf(const film::Film& f, const pdoc::Doc& doc, cons
     const int64_t end = f.length();
     for (int64_t k = 0; sound::atFrame(k, rate) < end; ++k) {
         film::Scene now = film::sceneAt(f, doc, field, fps, sound::atFrame(k, rate), {});
-        now.parts.erase(std::remove_if(now.parts.begin(), now.parts.end(), [](const film::Part& p) { return p.sheets.empty(); }), now.parts.end());  // um frame vazio é a folha em branco
+        now.parts.erase(std::remove_if(now.parts.begin(), now.parts.end(), [](const film::Part& p) { return p.sheets.empty() && p.file < 0; }), now.parts.end());  // um frame vazio é a folha em branco
         if (k > 0 && now.parts == last.parts) ++out.back().hold;
         else out.push_back({k, 1});
         last = std::move(now);
@@ -139,7 +139,7 @@ public:
     /** O filme do modo Studio. O som é o que se ouve nele: está aberto. */
     void film(app::Session& S, const film::Film& what, int side, std::unique_ptr<Sink> to, bool guides = false) {
         stop();
-        rate_ = film::smooth(S.fps());
+        rate_ = film::rate(what, S.fps());
         montage_ = true;
         movie_ = what;
         takes_ = takesOf(what, S.project()->doc, S.field(), S.fps(), rate_);
@@ -165,6 +165,7 @@ public:
         if (worker_.joinable()) worker_.join();
         ready_.clear();
         spare_.clear();
+        clip::booth(true).clear();
     }
     bool active() const { return worker_.joinable(); }
     int total() const { return total_; }
@@ -184,7 +185,7 @@ public:
         if (montage_) {
             film::Scene now = film::sceneAt(movie_, S.project()->doc, S.field(), S.fps(), sound::atFrame(t.frame, rate_), size_.view);
             cpu_ = cpu_ || !paintFilm || !paintFilm(S, now, size_.w, size_.h, clear_, &s.rgba);
-            if (cpu_) { s.rgba.clear(); s.film = cover::shotOf(S, std::move(now)); }
+            if (cpu_) { s.rgba.clear(); s.film = cover::shotOf(S, std::move(now), true); }
         } else {
             const Xform view = S.through(size_.view, t.frame);
             cpu_ = cpu_ || !paint || !paint(S, t.frame, view, size_.w, size_.h, clear_, &s.rgba);

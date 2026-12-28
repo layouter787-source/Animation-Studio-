@@ -296,6 +296,31 @@ public:
         const size_t dot = one.name.rfind('.');
         return video::Reel::open(descriptor(j, activity_->clazz, uri(j, one.id, true)), dot == std::string::npos ? one.name : one.name.substr(0, dot));
     }
+    bool fetch(const media::Entry& one, const std::string& path, int64_t room, std::atomic<int>* part, const std::atomic<bool>& quit) override {
+        JNIEnv* e = java::here();
+        java::Frame frame(e, 16);
+        if (!frame.ok) return false;
+        java::Java j{e};
+        const int in = descriptor(j, activity_->clazz, uri(j, one.id, true));
+        if (in < 0) return false;
+        struct stat st{};
+        const int64_t size = fstat(in, &st) == 0 ? static_cast<int64_t>(st.st_size) : 0;
+        const int out = room >= 0 && size > room ? -1 : ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        bool ok = out >= 0;
+        std::vector<uint8_t> some(1 << 18);
+        for (int64_t done = 0; ok;) {
+            const ssize_t n = ::read(in, some.data(), some.size());
+            if (n == 0) { ok = done > 0; break; }
+            ok = n > 0 && !quit;
+            for (ssize_t at = 0; ok && at < n;) { const ssize_t w = ::write(out, some.data() + at, static_cast<size_t>(n - at)); ok = w > 0; at += w; }
+            done += n;
+            if (size > 0) *part = static_cast<int>(std::min<int64_t>(1000, done * 1000 / size));
+        }
+        close(in);
+        if (out >= 0 && close(out) != 0) ok = false;
+        if (!ok && out >= 0) std::remove(path.c_str());
+        return ok;
+    }
     bool pick(bool image) override {
         if (sdk() < 33 || broken_ || fd_ < 0) return false;
         { std::lock_guard<std::mutex> g(m_); picks_.clear(); choice_ = Choice::Waiting; }

@@ -517,6 +517,7 @@ void android_main(android_app* a) {
     s.desk = std::make_unique<desk::Desk>(a->activity->internalDataPath, s.session, s.ui);
     s.keyboard.start(a->activity, a->looper);
     sound::others() = &ear::open;
+    clip::opener() = &video::Reel::file;
     video::Reel::folder() = s.session.sound().folder() = a->activity->internalDataPath;
     s.session.sound().speaker(std::make_unique<sound::Phone>());
     s.gallery.start(a->activity);
@@ -543,7 +544,7 @@ void android_main(android_app* a) {
         // acordado só quando há algo a acontecer (poupa bateria)
         const bool busy = s.fingers > 0 || s.session.playing() || s.ui.studio().moving();
         const bool drawing = s.session.isOpen();
-        const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working());
+        const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working() || clip::booth().working());
         int timeout = s.redraw ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
                       s.desk->typing() ? 30 : s.desk->waiting() || (drawing && s.ui.busy()) ? 60 : 500;
         int events = 0;

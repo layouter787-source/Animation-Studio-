@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "studio_clip.hpp"
 #include "studio_intake.hpp"
 #include "studio_photo.hpp"
 #include "studio_zip.hpp"
@@ -64,6 +65,8 @@ public:
     virtual bool readSound(int64_t id, std::vector<uint8_t>* file) { (void)id; (void)file; return false; }
     /** Abre um vídeo para se lerem as imagens dele; nulo se não se consegue. Também espera. */
     virtual std::shared_ptr<class Reel> video(const Entry& e) = 0;
+    /** Copia um vídeo inteiro para [path], se couber em [room] bytes. [part]: quanto já foi, em milésimos. Demora. */
+    virtual bool fetch(const Entry& e, const std::string& path, int64_t room, std::atomic<int>* part, const std::atomic<bool>& quit) { (void)e; (void)path; (void)room; (void)part; (void)quit; return false; }
 };
 
 /**
@@ -172,6 +175,7 @@ public:
     std::vector<int64_t> times;  // vídeo: o instante de cada imagem (us, por ordem)
     size_t count = 0;            // ZIP: quantas imagens
     std::string project;         // ZIP que é um projeto exportado: o ficheiro dele, já cá fora
+    std::vector<std::string> videos;  // e os vídeos que vieram com ele, em [project] + "." + nome
     /** Lê a imagem [i]; pedem-se por ordem, saltando algumas. */
     virtual bool load(size_t i, Loaded* out) = 0;
     /** O som, num ficheiro só dele. [late]: quantos microssegundos começa depois da primeira imagem. false = não tem. */
@@ -195,7 +199,7 @@ public:
 class ZipReel : public Reel {
 public:
     static constexpr const char* kProject = "projeto.studio";  // o que está num projeto exportado
-    ~ZipReel() override { std::remove(path_.c_str()); if (!project.empty()) std::remove(project.c_str()); }
+    ~ZipReel() override { std::remove(path_.c_str()); if (project.empty()) return; std::remove(project.c_str()); for (const std::string& v : videos) std::remove((project + "." + v).c_str()); }
     static std::shared_ptr<Reel> open(const std::string& path, const std::string& name) {
         auto r = std::make_shared<ZipReel>();
         r->path_ = path;
@@ -207,6 +211,11 @@ public:
             const std::string own = path + ".studio";
             if (!r->zip_.extract(e, own)) return nullptr;
             r->project = own;
+            for (const zip::Entry& v : r->zip_.list()) {
+                const size_t cut = v.name.rfind('/');
+                const std::string leaf = cut == std::string::npos ? v.name : v.name.substr(cut + 1);
+                if (clip::numberOf(leaf) >= 0 && std::find(r->videos.begin(), r->videos.end(), leaf) == r->videos.end() && r->zip_.extract(v, own + "." + leaf)) r->videos.push_back(leaf);
+            }
             return r;
         }
         for (const zip::Entry& e : r->zip_.list()) if (picture(e.name)) r->all_.push_back(e);

@@ -19,6 +19,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "studio_clip.hpp"
 #include "studio_field.hpp"
 #include "studio_pstore.hpp"
 #include "studio_rescue.hpp"
@@ -128,7 +129,9 @@ public:
         safety::copyFile(cover(id), cover(twin));
         put(twin, inside(folder(id)));
         if (exists(reference(id))) safety::copyFile(reference(id), reference(twin));
-        if (safety::copyFile(from, file(twin)) && label(folder(twin), {{"id", twin}, {"name", name}})) return twin;
+        bool all = true;
+        for (const std::string& v : clip::filesIn(folder(id))) all = all && safety::copyFile(folder(id) + "/" + v, folder(twin) + "/" + v);
+        if (all && safety::copyFile(from, file(twin)) && label(folder(twin), {{"id", twin}, {"name", name}})) return twin;
         wipe(folder(twin));
         return {};
     }
@@ -270,6 +273,7 @@ private:
                 c.order = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
                 c.bytes = static_cast<uint64_t>(st.st_size);
             }
+            for (const std::string& v : clip::filesIn(dir + "/" + id)) if (::stat((dir + "/" + id + "/" + v).c_str(), &st) == 0) c.bytes += static_cast<uint64_t>(st.st_size);
             if (deleted) {
                 long long when = 0;
                 if (std::FILE* f = std::fopen((dir + "/" + id + "/apagado").c_str(), "r")) {

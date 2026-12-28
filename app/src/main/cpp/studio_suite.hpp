@@ -26,7 +26,7 @@ namespace studio::ui::suite {
 
 enum class Act : int {
     None = -1, Back, Undo, Redo, Export, Play, Add,
-    Draw, Move, Cut, Twice, Lift, Prev, Mark, Next, Record, Ease, Fade, Volume, Reset, Clear, Trash, Done, kKeys,
+    Draw, Move, Cut, Twice, Lift, Prev, Mark, Next, Record, Ease, Fade, Volume, Voice, Reset, Clear, Trash, Done, kKeys,
     New, List, Picture, Sound, Row, Slider, Rhythm, Key, Card, Stage, Tape, Piece, Left, Right
 };
 constexpr uint32_t kRecord = 0xFFE5483Du;  // o vermelho de gravar, igual em todos os temas
@@ -47,7 +47,7 @@ public:
     void leave(app::Session& S) { if (!on_) return; finish(S, 0, true); live_ = false; release(); reel_.close(S); on_ = false; }
     void drop() { on_ = live_ = false; release(); open_ = Open::None; reel_.drop(); }
     /** A app vai para trás. */
-    void rest(app::Session& S, int64_t t) { if (!on_) return; finish(S, t, true); reel_.end(S, true); release(); reel_.play(S, false, t); }
+    void rest(app::Session& S, int64_t t) { if (!on_) return; finish(S, t, true); reel_.end(S, true); release(); reel_.play(S, false, t); clip::booth().clear(); }
     Ask take() { const Ask a = ask_; ask_ = Ask::None; return a; }
     /** O botão de voltar. */
     void back(app::Session& S) {
@@ -63,6 +63,15 @@ public:
         for (const int64_t n : made) { if (const film::Piece* p = reel_.picked(); p && made.size() > 1 && n != made[0]) reel_.seek(p->end()); reel_.add(S, n); }
         reveal();
     }
+    bool video(app::Session& S, const clip::Came& v, sound::Heard* h) {
+        if (const film::Piece* p = reel_.picked(); p && first_ == p->id) reel_.seek(p->end());  // vários de uma vez ficam por ordem
+        const bool ok = reel_.add(S, v, h);
+        if (ok) first_ = reel_.chosen;
+        reveal();
+        return ok;
+    }
+    /** Vão chegar vídeos: o primeiro entra junto à agulha. */
+    void expect() { first_ = 0; }
     bool sound(app::Session& S, sound::Heard& h) { const bool ok = reel_.add(S, h); reveal(); return ok; }
 
     void layout(float w, float h, float top, float bottom) { w_ = w; h_ = h; top_ = top; bottom_ = bottom; }
@@ -146,6 +155,11 @@ public:
     /** true = há algo novo a desenhar. [say]: o nome do que se está a segurar. */
     bool tick(app::Session& S, int64_t t, float dt, std::string* say) {
         bool redraw = reel_.tick(S, t);
+        clip::booth().rolling = reel_.playing();
+        if (reel_.playing())  // os vídeos que entram daqui a menos de um segundo já se vão abrindo
+            for (const film::Lane& l : reel_.film().lanes) for (const film::Piece& p : l.pieces)
+                if (p.kind == film::Video && !l.hidden && p.start > reel_.needle() && p.start - reel_.needle() < film::kRate) clip::booth().ready(p.id, p.source, film::microseconds(p.from));
+        if (const uint64_t n = clip::stills().news(); n != stills_) { stills_ = n; redraw = true; }
         if (!note_.empty()) { *say = std::exchange(note_, {}); redraw = true; }
         if (mode_ == Mode::Take) { sample(S, t); return true; }
         if (live_ && !reel_.picked()) { live_ = false; open_ = Open::None; redraw = true; }  // desfez-se até ele não existir
@@ -255,12 +269,14 @@ private:
         if (static_cast<int>(a) < kFirstAction) return true;
         const film::Piece* p = reel_.picked();
         if (!p || (reel_.playing() && mode_ != Mode::Take)) return false;
-        const bool seen = p->kind == film::Animation || p->kind == film::Picture;
+        const bool seen = p->kind == film::Animation || p->kind == film::Picture || p->kind == film::Video;
         if (live_) return a == Act::Prev || a == Act::Mark || a == Act::Next || a == Act::Record || a == Act::Ease || a == Act::Fade || a == Act::Clear || a == Act::Done;
         switch (a) {
             case Act::Prev: case Act::Mark: case Act::Next: case Act::Record: case Act::Ease: case Act::Clear: case Act::Done: return false;
-            case Act::Draw: case Act::Move: case Act::Lift: case Act::Fade: return seen;
-            case Act::Volume: { const pdoc::Animation* an = seen ? S.document().animation(p->source) : nullptr; return p->kind == film::Sound || (an && !an->tracks.empty()); }
+            case Act::Draw: return seen && p->kind != film::Video;
+            case Act::Voice: return p->kind == film::Video && p->video.voice >= 0;
+            case Act::Move: case Act::Lift: case Act::Fade: return seen;
+            case Act::Volume: { const pdoc::Animation* an = seen && p->kind != film::Video ? S.document().animation(p->source) : nullptr; return p->kind == film::Sound || p->video.voice >= 0 || (an && !an->tracks.empty()); }
             case Act::Reset: return seen && (!p->base.still() || p->flip);
             default: return true;
         }
@@ -300,7 +316,7 @@ private:
         return Box{(w_ - room * static_cast<float>(all) + dp(kGap)) * 0.5f + static_cast<float>(n) * room, base - dp(kKey + 8), room - dp(kGap), k};
     }
     static const char* nameOf(Act a) {
-        static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Ritmo", "Transparência", "Volume", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
+        static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Ritmo", "Transparência", "Volume", "Separar o som", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
         return kNames[static_cast<int>(a)];
     }
     int menuRows(const app::Session& S) const { return open_ == Open::Menu ? 4 : static_cast<int>(S.document().parked.size()) + 1; }
@@ -793,6 +809,7 @@ private:
             case Act::Lift: reel_.lift(S); reveal(); break;
             case Act::Fade: open_ = Open::Fade; break;
             case Act::Volume: open_ = Open::Volume; break;
+            case Act::Voice: reel_.part(S); reveal(); break;
             case Act::Reset: reel_.edit(S, [&](film::Film& f) {
                 film::Piece* p = film::pieceOf(f, reel_.chosen);
                 if (!p) return false;
@@ -1035,15 +1052,25 @@ private:
             return;
         }
         g.rect(Box{x0, b.y, x1 - x0, b.h}, theme::kWhite);
-        const pdoc::Animation* a = S.document().animation(p.source);
-        if (!a) return;
-        const float cell = std::max(dp(12), b.h * static_cast<float>(S.field().fw) / static_cast<float>(std::max(1, S.field().fh)));
+        const bool filmed = p.kind == film::Video;
+        const pdoc::Animation* a = filmed ? nullptr : S.document().animation(p.source);
+        if (!a && !filmed) return;
+        const float cell = std::max(dp(12), b.h * static_cast<float>(filmed ? std::max(1, p.video.w) : S.field().fw) / static_cast<float>(std::max(1, filmed ? p.video.h : S.field().fh)));
         const Box in{t.x, std::max(t.y, b.y), t.w, std::min(t.y + t.h, b.y + b.h) - std::max(t.y, b.y)};
         if (in.h <= 0) return;
         for (int64_t k = static_cast<int64_t>((x0 - b.x) / cell); ; ++k) {
             const float x = b.x + static_cast<float>(k) * cell;
             if (x >= x1) break;
             const int64_t at = p.start + static_cast<int64_t>(static_cast<double>(static_cast<float>(k) * cell) / per);
+            if (filmed) {
+                int w = 0, h = 0;
+                const std::vector<uint8_t>* px = clip::stills().at(clip::booth().folder + clip::nameOf(p.source), film::microseconds(film::sourceAt(p, std::min(at, p.end() - 1))), &w, &h);
+                if (!px) continue;
+                const float r = std::min(x + cell, x1);
+                g.clip(Box{std::max(x, x0), in.y, r - std::max(x, x0), in.h});
+                g.thumbnail(*px, w, h, Box{x, b.y, cell, b.h}, 0.f);
+                continue;
+            }
             const int64_t id = faceOf(S.document(), *a, film::frameOf(p, *a, S.fps(), std::min(at, p.end() - 1)));
             if (id < 0) continue;
             const thumbs::Thumb& m = face(S, id);
@@ -1113,6 +1140,10 @@ private:
                 break;
             }
             case Act::Volume: sign(g, p && p->volume == 0 ? Sign::Muted : Sign::Speaker, b, s, c); break;
+            case Act::Voice:  // a nota a sair para baixo
+                sign(g, Sign::Music, Box{b.x, b.y - dp(3), b.w, b.h}, dp(15), c);
+                g.line(cx - dp(8), cy + dp(9), cx + dp(8), cy + dp(9), w, c);
+                break;
             case Act::Reset: sign(g, Sign::Reset, b, s, c); break;
             case Act::Trash: sign(g, Sign::Trash, b, s, c); break;
             default: break;
@@ -1147,7 +1178,7 @@ private:
             if (act_ == a && !fingers_.empty() && !roamed_ && (a != Act::Row || actId_ == i)) g.rrect(r, dp(theme::kKey), theme::kPress);
             const float mid = r.y + r.h * 0.5f + ts * 0.36f;
             if (open_ == Open::Menu) {
-                static constexpr const char* kNames[] = {"Nova animação", "Animações", "Imagem", "Som"};
+                static constexpr const char* kNames[] = {"Nova animação", "Animações", "Imagem ou vídeo", "Som"};
                 const Box k{r.x + dp(6), r.y, dp(32), r.h};
                 if (i == 0) glyph(g, Tool::Brush, k, dp(18), d_, theme::kInk);
                 else if (i == 1) sign(g, Sign::Many, k, dp(18), theme::kInk);
@@ -1175,6 +1206,8 @@ private:
     bool on_ = false;
     Open open_ = Open::None;
     Ask ask_ = Ask::None;
+    int64_t first_ = 0;                // o último vídeo que chegou desta vez
+    uint64_t stills_ = 0;
     float w_ = 1.f, h_ = 1.f, top_ = 0.f, bottom_ = 0.f;
     float pps_ = 64.f;                 // dp por segundo na fita
     float roll_ = 0.f, list_ = 0.f, rollFrom_ = 0.f;

@@ -27,7 +27,8 @@ Perform = gravar o gesto.
 | Várias animações no projeto, ecrã do Studio com animações, imagens e som: aparar, cortar, duplicar, mover, transparência, volume | feito, por ver no telemóvel |
 | Velocidade de um pedaço | motor feito, sem botão |
 | Movimento nos pedaços, exportar o filme | feito, por ver no telemóvel |
-| Grupos, escolher vários, texto, vídeo na timeline | por fazer |
+| Vídeo na timeline, com o som dele, que se pode separar | feito, falta ver no telemóvel |
+| Grupos, escolher vários, texto | por fazer |
 | Gravar o gesto num pedaço; câmara em tempo real no Desenho | feito, falta ver no telemóvel |
 | Modos de mistura, máscaras, filtros (desfoque, nitidez, ruído, cor) | por fazer |
 | Ossos, dobrar membros, malha | contas feitas e com testes (`studio_rig`, `studio_skin`, `studio_mesh`), por ligar |
@@ -72,7 +73,7 @@ chave de sempre. Um projeto antigo é um projeto com uma animação, e grava-se 
 
 ## Velocidade (Redmi A5)
 - Só se pinta o que está debaixo da agulha; as animações usam as texturas que o Desenho já guarda.
-- Vídeo: o descodificador do telemóvel, diretamente para uma textura; para rever, uma cópia pequena feita ao importar. Quantos vídeos aguenta ao mesmo
+- Vídeo: o descodificador do telemóvel, diretamente para uma textura; sem cópia pequena, a menos que o telemóvel mostre que faz falta. Quantos vídeos aguenta ao mesmo
   tempo **mede-se no telemóvel** antes de prometer.
 - Ao exportar volta-se sempre ao original.
 
@@ -82,7 +83,7 @@ Cada passo compila, tem testes e deixa o Desenho a funcionar como estava. Os tes
 2. Várias animações no mesmo ficheiro e o filme gravado. **Feito.** TL-001, TL-016, TL-018.
 3. O ecrã: ver, correr a fita, escolher, cortar, aparar, mover, desfazer; animações, imagens e som. **Feito**, por ver no telemóvel. TL-015, TL-017.
 4. Movimento nos pedaços, e exportar o filme. **Feito**, por ver no telemóvel. TL-007 a TL-009.
-5. Vídeo na timeline, com o som dele à parte. TL-013.
+5. Vídeo na timeline, com o som dele, que se pode separar. **Feito**, por ver no telemóvel. TL-013.
 6. Texto, transições, grupos, escolher vários. TL-011.
 7. Personagem: ossos, dobrar membros, malha.
 8. Palco: câmara com profundidade, céu, grade.

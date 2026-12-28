@@ -217,6 +217,7 @@ private:
             home_.say("Não foi possível criar o projeto: liberta espaço no telemóvel", t, 6000);
             return;
         }
+        for (const std::string& v : reel.videos) std::rename((reel.project + "." + v).c_str(), (shelf_.folder(id) + "/" + v).c_str());
         if (!shelf_.rename(id, reel.name) || !session_.open(shelf_.file(id), shelf_.known(id))) {
             shelf_.discard(id);
             shelf_.destroy(id);

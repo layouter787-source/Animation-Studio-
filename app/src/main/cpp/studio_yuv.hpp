@@ -12,15 +12,22 @@ struct Plane { const uint8_t* at = nullptr; int row = 0, pixel = 1; };
 /** [x0, y0]: onde começa a parte que se vê (o descodificador arredonda os tamanhos). [bt]: 601, 709 ou 2020. [full]: o preto é 0, e não 16. */
 struct Picture { Plane y, u, v; int x0 = 0, y0 = 0, w = 0, h = 0; int bt = 709; bool full = false; };
 
+/** Quanto pesa cada parte: R = y(Y - black) + rv V; G = y(Y - black) - gu U - gv V; B = y(Y - black) + bu U. */
+struct Weights { double y, rv, bu, gu, gv; int black; };
+inline Weights weights(int bt, bool full) {
+    const double kr = bt == 601 ? 0.299 : bt == 2020 ? 0.2627 : 0.2126, kb = bt == 601 ? 0.114 : bt == 2020 ? 0.0593 : 0.0722, kg = 1 - kr - kb;
+    const double sy = full ? 1.0 : 255.0 / 219, sc = full ? 1.0 : 255.0 / 224;
+    return {sy, 2 * (1 - kr) * sc, 2 * (1 - kb) * sc, 2 * (1 - kb) * kb / kg * sc, 2 * (1 - kr) * kr / kg * sc, full ? 0 : 16};
+}
+
 /** [turn]: quantos graus se roda para a direita (0, 90, 180, 270): os telemóveis gravam deitado. */
 inline void toRgba(const Picture& p, int turn, png::Image* out) {
     const bool side = turn == 90 || turn == 270;
     out->w = side ? p.h : p.w; out->h = side ? p.w : p.h;
     out->rgba.resize(static_cast<size_t>(p.w) * p.h * 4);
-    const double kr = p.bt == 601 ? 0.299 : p.bt == 2020 ? 0.2627 : 0.2126, kb = p.bt == 601 ? 0.114 : p.bt == 2020 ? 0.0593 : 0.0722, kg = 1 - kr - kb;
-    const double sy = p.full ? 1.0 : 255.0 / 219, sc = p.full ? 1.0 : 255.0 / 224;
+    const Weights k = weights(p.bt, p.full);
     const auto fix = [](double v) { return static_cast<int>(std::lround(v * 65536)); };
-    const int cy = fix(sy), rv = fix(2 * (1 - kr) * sc), bu = fix(2 * (1 - kb) * sc), gu = fix(2 * (1 - kb) * kb / kg * sc), gv = fix(2 * (1 - kr) * kr / kg * sc), black = p.full ? 0 : 16;
+    const int cy = fix(k.y), rv = fix(k.rv), bu = fix(k.bu), gu = fix(k.gu), gv = fix(k.gv), black = k.black;
     const auto put = [](int v) { v = (v + 32768) >> 16; return static_cast<uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v); };
     const std::ptrdiff_t W = out->w, H = out->h;
     // onde cai o primeiro píxel, e quanto se anda por coluna e por linha

@@ -238,7 +238,10 @@ public:
     }
     bool project(const std::string& file, const std::string& name) override {
         const std::string path = folder_ + "/projeto.zip";
-        const bool ok = zip::pack(path, media::ZipReel::kProject, file) && keep(path, name + ".zip");
+        std::vector<std::pair<std::string, std::string>> all{{media::ZipReel::kProject, file}};
+        const std::string folder = clip::folderOf(file);
+        for (const std::string& v : clip::filesIn(folder)) all.push_back({v, folder + v});
+        const bool ok = zip::pack(path, all) && keep(path, name + ".zip");
         std::remove(path.c_str());
         return ok;
     }

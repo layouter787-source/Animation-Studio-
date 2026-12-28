@@ -24,6 +24,12 @@ constexpr int32_t kSlowest = 100, kFastest = 10000;  // a velocidade, em milési
 
 enum Kind : int32_t { Animation = 0, Video, Picture, Sound, Text, kKinds };
 
+/** O que um vídeo tem a mais: o tamanho, a velocidade dele e o som, que é um ficheiro à parte ([voice], -1 = nenhum ou já separado). */
+struct Footage {
+    int32_t w = 0, h = 0, fps = 0;
+    int64_t voice = -1, late = 0, spoken = 0;  // o som começa [late] depois da imagem e dura [spoken]
+};
+
 struct Piece {
     int64_t id = 0;
     int32_t kind = Animation;
@@ -37,6 +43,7 @@ struct Piece {
     motion::Pose base;                        // onde se arrumou no filme; o movimento soma-se por cima e nunca lhe mexe
     bool flip = false;                        // virado ao espelho
     motion::Motion move;
+    Footage video;
     int64_t end() const { return start + length; }
 };
 struct Lane {
@@ -114,6 +121,15 @@ inline int smooth(int fps) {
     while (fps * k < 24) ++k;
     return fps * k;
 }
+
+/** A imagem mais rápida dos vídeos do filme; 0 = não tem nenhum. */
+inline int quickest(const Film& f) {
+    int n = 0;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.kind == Video) n = std::max(n, std::max(1, std::min(60, p.video.fps)));
+    return n;
+}
+/** As imagens por segundo a que o filme se vê e se exporta: chegam para os desenhos, para o movimento e para os vídeos. */
+inline int rate(const Film& f, int fps) { return std::max(smooth(fps), quickest(f)); }
 
 /** Quanto pode durar, no filme, um pedaço que começa onde este começa na fonte. */
 inline int64_t room(const Piece& p) { return p.total > 0 ? toFilm(p.total - p.from, p.speed) : kLongest; }
@@ -360,6 +376,7 @@ inline void tidy(Film& f) {
             p.base = motion::sane(p.base);
             p.volume = std::max(0, std::min(200, p.volume));
             p.opacity = std::max(0, std::min(100, p.opacity));
+            p.video.w = std::max(0, std::min(16384, p.video.w)); p.video.h = std::max(0, std::min(16384, p.video.h));
             p.fadeIn = std::max<int64_t>(0, std::min(p.fadeIn, p.length));
             p.fadeOut = std::max<int64_t>(0, std::min(p.fadeOut, p.length - p.fadeIn));
         }
@@ -369,7 +386,8 @@ inline void tidy(Film& f) {
 
 inline std::vector<uint8_t> encode(const Film& f) {
     pdoc::Out o;
-    o.u32(1);  // versão
+    const bool filmed = quickest(f) > 0;
+    o.u32(filmed ? 2 : 1);  // versão: um filme sem vídeos grava-se como dantes
     o.i32(f.w); o.i32(f.h); o.i32(f.fps);
     o.u32(static_cast<uint32_t>(f.lanes.size()));
     for (const Lane& l : f.lanes) {
@@ -383,13 +401,15 @@ inline std::vector<uint8_t> encode(const Film& f) {
             for (const float v : {p.base.dx, p.base.dy, p.base.scale, p.base.angle}) o.f32(v);
             o.i32(p.flip ? 1 : 0);
             pdoc::writeMotion(o, p.move);
+            if (filmed) { for (const int32_t v : {p.video.w, p.video.h, p.video.fps}) o.i32(v); for (const int64_t v : {p.video.voice, p.video.late, p.video.spoken}) o.i64(v); }
         }
     }
     return o.b;
 }
 inline bool decode(const std::vector<uint8_t>& v, Film* f) {
     pdoc::In in(v.data(), v.size());
-    if (in.u32() != 1) return false;
+    const uint32_t version = in.u32();
+    if (version != 1 && version != 2) return false;
     Film r;
     r.w = in.i32(); r.h = in.i32(); r.fps = in.i32();
     const uint32_t lanes = in.count(16);
@@ -407,6 +427,7 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
             for (float* q : {&p.base.dx, &p.base.dy, &p.base.scale, &p.base.angle}) *q = in.f32();
             p.flip = in.i32() != 0;
             p.move = pdoc::readMotion(in);
+            if (version > 1) { for (int32_t* q : {&p.video.w, &p.video.h, &p.video.fps}) *q = in.i32(); for (int64_t* q : {&p.video.voice, &p.video.late, &p.video.spoken}) *q = in.i64(); }
             l.pieces.push_back(std::move(p));
         }
         r.lanes.push_back(std::move(l));

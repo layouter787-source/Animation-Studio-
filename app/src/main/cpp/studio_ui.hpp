@@ -104,6 +104,8 @@ public:
     void enter(app::Session& S) {
         release();
         suite_.drop();
+        came_.reset();
+        films_.clear();
         loader_.stop();
         listener_.drop();
         rows_.leave();
@@ -128,7 +130,7 @@ public:
         if (keys_) { keys_ = false; return true; }
         if (popup_ == Popup::Exporting) { stop_ = true; popup_ = Popup::None; return true; }
         if (loader_.active()) { cancelImport(S); return true; }
-        if (popup_ == Popup::Hearing) { listener_.drop(); popup_ = Popup::None; return true; }
+        if (popup_ == Popup::Hearing) { quitHearing(); return true; }
         if (popup_ != Popup::None) { release(); popup_ = Popup::None; return true; }
         if (suite_.on()) { suite_.back(S); serveStudio(S, tickT_); return true; }
         if (S.moving() != app::Session::Moving::Off) {
@@ -203,7 +205,7 @@ public:
     /** Quanto espaço livre há no telemóvel (quem trata do disco diz). */
     std::function<int64_t()> room;
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
-    bool waiting() const { return loader_.active() || thumbs_.working() || thumbs_.ready(); }
+    bool waiting() const { return loader_.active() || (suite_.on() && clip::stills().working()) || thumbs_.working() || thumbs_.ready(); }
     /** Espera por elas (para os testes). */
     void finishThumbs() { thumbs_.wait(); }
     /** Está uma camada levantada, à espera de lugar. */
@@ -516,6 +518,8 @@ private:
     bool forRef_ = false;                 // o que se está a escolher é a referência
     std::shared_ptr<media::Reel> film_;        // o vídeo ou ZIP de que se está a perguntar o destino
     media::Finder::Open seek_;
+    std::vector<media::Entry> films_;   // vídeos que ainda vão entrar no Studio
+    std::shared_ptr<clip::Came> came_;  // o que está a entrar
     std::string layerName_;                    // a camada nova onde entra o que se importa; vazio = na camada atual
     bool reading_ = false, wantsProject_ = false;
     int unread_ = 0;
@@ -1331,7 +1335,7 @@ private:
             case Btn::SoundAct: actSound(S, h.frame, t); break;
             case Btn::SoundFollow: S.followSound(!S.followsSound()); break;
             case Btn::SongAsk: if (photos) photos->askSounds(); break;
-            case Btn::SongStop: listener_.drop(); popup_ = Popup::None; break;
+            case Btn::SongStop: quitHearing(); break;
             case Btn::Song:
                 if (songs_ && photos && h.frame >= 0 && static_cast<size_t>(h.frame) < songs_->size()) {
                     const media::Entry e = (*songs_)[static_cast<size_t>(h.frame)];
@@ -1497,6 +1501,7 @@ private:
         h->name = std::move(name);
         if (const size_t dot = h->name.rfind('.'); dot != std::string::npos && dot > 0 && h->name.size() - dot <= 5) h->name.resize(dot);
         h->about = ms > 0 ? ms * sound::kRate / 1000 : 0;
+        came_.reset();
         listener_.start(std::move(h), S.sound().folder(), std::move(read));
         popup_ = Popup::Hearing;
     }
@@ -1520,6 +1525,17 @@ private:
         }
         if (popup_ != Popup::Hearing) return redraw;
         if (listener_.working()) return true;
+        if (suite_.on() && came_) {
+            const bool ok = suite_.video(S, *came_, listener_.good() ? listener_.heard() : nullptr);
+            const bool mute = ok && !listener_.good() && !listener_.heard()->file.empty();
+            came_.reset();
+            listener_.drop();
+            popup_ = Popup::None;
+            if (!ok) announce("Não se conseguiu importar o vídeo: vê se há espaço no telemóvel", t, 5000);
+            else if (mute) announce("O vídeo entrou, mas não se conseguiu ler o som dele", t, 4000);
+            nextFilm(S);
+            return true;
+        }
         if (suite_.on()) {
             const bool ok = listener_.good() && suite_.sound(S, *listener_.heard());
             listener_.drop();
@@ -1542,12 +1558,14 @@ private:
     void middleText(Painter& g, const std::string& text, const Box& b, float size) const {
         g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, theme::kInk);
     }
+    void quitHearing() { listener_.drop(); came_.reset(); films_.clear(); popup_ = Popup::None; }
     void drawHearing(Painter& g, const Box& M) const {
         const sound::Heard* const h = listener_.heard();
         const Box bar{M.x + dp(14), M.y + dp(38), M.w - dp(28), dp(6)};
-        middleText(g, "A importar o som", Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(theme::kText));
+        middleText(g, came_ ? "A importar o vídeo" : "A importar o som", Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(theme::kText));
         g.rrect(bar, dp(3), theme::kDark);
-        if (h && h->about > 0) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * std::min(1.f, static_cast<float>(h->pcm->ready()) / static_cast<float>(h->about))), bar.h}, dp(3), theme::kBlue);
+        if (came_) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(came_->part) / 1000.f), bar.h}, dp(3), theme::kBlue);
+        else if (h && h->about > 0) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * std::min(1.f, static_cast<float>(h->pcm->ready()) / static_cast<float>(h->about))), bar.h}, dp(3), theme::kBlue);
         g.rrect(stopImportBox(M), dp(theme::kKey), theme::kTint);
         middleText(g, "Parar", stopImportBox(M), dp(14));
     }
@@ -1779,7 +1797,7 @@ private:
                 fit(S);
                 break;
             }
-            case suite::Ask::Picture: openPhotos(S, t, true); forRef_ = false; break;
+            case suite::Ask::Picture: openPhotos(S, t, false); break;
             case suite::Ask::Sound: openSongs(S, t); break;
             case suite::Ask::Export: askExport(S); break;
             default: break;
@@ -1790,6 +1808,9 @@ private:
     void taken(app::Session& S, int64_t t) {
         popup_ = Popup::None;
         if (suite_.on()) {
+            films_ = album_.films;
+            suite_.expect();
+            if (album_.chosen.empty()) { nextFilm(S); return; }
             S.beginImages();
             loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, album_.chosen);
             popup_ = Popup::Photos;
@@ -1807,6 +1828,30 @@ private:
             loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, album_.chosen);
             popup_ = Popup::Photos;
         }
+    }
+    /** O próximo vídeo escolhido vem para o Studio: copia-se inteiro para o lado do projeto e tira-se-lhe o som. */
+    void nextFilm(app::Session& S) {
+        if (films_.empty() || !photos) return;
+        const media::Entry e = films_.front();
+        films_.erase(films_.begin());
+        came_ = std::make_shared<clip::Came>();
+        came_->file = S.freshId();
+        came_->name = e.name.substr(0, e.name.rfind('.'));
+        auto h = std::make_shared<sound::Heard>();
+        h->name = came_->name;
+        const int64_t left = room ? room() : -1, spare = int64_t{100} << 20;
+        listener_.start(h, S.sound().folder(), [from = photos, e, v = came_, raw = h.get(), left = left < 0 ? left : std::max<int64_t>(0, left - spare), path = clip::folderOf(S.project()->path()) + clip::nameOf(came_->file)](std::vector<uint8_t>* f) {
+            if (!from->fetch(e, path, left, &v->part, raw->quit)) return false;
+            const std::shared_ptr<clip::Source> s = clip::opener() ? clip::opener()(path) : nullptr;
+            if (!s || s->frames().empty()) { std::remove(path.c_str()); return false; }
+            const std::vector<int64_t>& t = s->frames();
+            v->fps = std::max(1, intake::fpsFor(t));
+            v->us = t.back() - t.front() + 1000000 / v->fps;
+            v->w = s->size().first; v->h = s->size().second;
+            v->ok = true;
+            return s->lift(f, &raw->late);
+        });
+        popup_ = Popup::Hearing;
     }
     bool tickPhotos(app::Session& S, int64_t t) {
         bool redraw = false;
@@ -1840,6 +1885,7 @@ private:
                 suite_.pictures(S, made);
                 if (made.empty()) say("Não se conseguiu abrir a imagem", t);
                 cancelImport(S);
+                nextFilm(S);
                 return true;
             }
             const bool ok = got > 0 && (layerName_.empty() ? S.endImages() : S.endFilm(layerName_, heard));
@@ -1891,7 +1937,7 @@ private:
         }
         g.text(font_, "Exportar", M.x + dp(14), M.y + dp(24), dp(theme::kTitle), theme::kInk);
         const bool studio = suite_.on();
-        const int rate = studio ? film::smooth(S.fps()) : S.fps(), many = studio ? static_cast<int>(sound::frameAt(suite_.reel().length() - 1, rate)) + 1 : S.length();
+        const int rate = studio ? film::rate(suite_.reel().film(), S.fps()) : S.fps(), many = studio ? static_cast<int>(sound::frameAt(suite_.reel().length() - 1, rate)) + 1 : S.length();
         const int tenths = static_cast<int>(std::lround(many * 10.0 / std::max(1, rate)));
         const std::string time = tenths < 600 ? std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s" : std::to_string(tenths / 600) + " min " + std::to_string(tenths % 600 / 10) + " s";
         g.text(font_, std::to_string(many) + (many == 1 ? " frame a " : " frames a ") + std::to_string(rate) + " por segundo", M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);

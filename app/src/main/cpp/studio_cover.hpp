@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "studio_app.hpp"
+#include "studio_clip.hpp"
 #include "studio_dpaint.hpp"
 #include "studio_pool.hpp"
 #include "studio_scene.hpp"
@@ -131,9 +132,14 @@ inline Picture paint(const Scene& c, bool clear = false) {
 }
 
 /** O filme num instante, com os desenhos já lidos: pinta-se em qualquer fio. */
-struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; };
-inline Shot shotOf(app::Session& S, film::Scene c) {
+struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; std::vector<std::shared_ptr<const clip::Shot>> videos; };
+/** [exact]: para exportar, com a imagem certa de cada vídeo; se não, a que houver. */
+inline Shot shotOf(app::Session& S, film::Scene c, bool exact = false) {
     Shot s;
+    clip::Booth& videos = clip::booth(exact);
+    videos.turn();
+    bool late = false;
+    for (const film::Part& p : c.parts) s.videos.push_back(p.file < 0 ? nullptr : exact ? videos.exact(p.piece, p.file, p.us) : videos.look(p.piece, p.file, p.us, &late));
     for (const film::Part& p : c.parts) for (const film::Sheet& d : p.sheets) if (!s.items.count(d.drawing)) dpaint::loadDrawing(*S.project(), d.drawing, &s.items[d.drawing]);
     s.scene = std::move(c);
     return s;
@@ -153,7 +159,25 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
     if (x1 <= x0 || y1 <= y0) return;
     const size_t n = static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0);
     std::vector<float> sum(n * 4, w > 0 && out[3] ? 255.f : 0.f);
-    for (const film::Part& p : c.parts) {
+    for (size_t at = 0; at < c.parts.size(); ++at) {
+        const film::Part& p = c.parts[at];
+        if (const auto shown = at < shot.videos.size() ? shot.videos[at] : nullptr) {
+            const clip::Spot b = clip::spotIn(p.w, p.h, c.w, c.h);
+            const yuv::Weights k = yuv::weights(shown->bt, shown->full);
+            const float soft = static_cast<float>(shown->side() ? shown->h : shown->w) / std::max(1.f, b.w * p.frame.scale);
+            for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+                float u, v, rgb[3];
+                p.frame.invert(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, &u, &v);
+                u -= b.x; v -= b.y;
+                const auto in = [&](float d) { return std::max(0.f, std::min(1.f, d * p.frame.scale + 0.5f)); };
+                const float a = in(std::min(u, b.w - u)) * in(std::min(v, b.h - v)) * p.opacity;
+                if (a <= 0.f) continue;
+                clip::colour(*shown, k, u / b.w, v / b.h, soft, rgb);
+                float* d = &sum[(static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x - x0)) * 4];
+                for (int i = 0; i < 4; ++i) d[i] = (i < 3 ? rgb[i] : 255.f) * a + d[i] * (1.f - a);
+            }
+            continue;
+        }
         std::vector<float> part(n * 4, 0.f);
         for (const film::Sheet& s : p.sheets) {
             const auto items = shot.items.find(s.drawing);

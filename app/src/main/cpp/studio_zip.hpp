@@ -189,19 +189,24 @@ private:
     bool ok_ = true;
 };
 
-/** Um ZIP com um só ficheiro. */
-inline bool pack(const std::string& path, const std::string& name, const std::string& file) {
+/** Um ZIP com ficheiros do disco: (o nome lá dentro, onde está). */
+inline bool pack(const std::string& path, const std::vector<std::pair<std::string, std::string>>& files) {
     struct Close { void operator()(FILE* f) const { if (f) std::fclose(f); } };
-    std::unique_ptr<FILE, Close> in(std::fopen(file.c_str(), "rb"));
     Writer to;
-    bool ok = in && to.open(path) && to.begin(name);
+    bool ok = to.open(path);
     std::vector<uint8_t> part(1 << 18);
-    while (ok) {
-        const size_t n = std::fread(part.data(), 1, part.size(), in.get());
-        if (n == 0) { ok = std::ferror(in.get()) == 0; break; }
-        ok = to.write(part.data(), n);
+    for (const auto& [name, file] : files) {
+        std::unique_ptr<FILE, Close> in(std::fopen(file.c_str(), "rb"));
+        ok = ok && in && to.begin(name);
+        while (ok) {
+            const size_t n = std::fread(part.data(), 1, part.size(), in.get());
+            if (n == 0) { ok = std::ferror(in.get()) == 0; break; }
+            ok = to.write(part.data(), n);
+        }
+        ok = ok && to.end();
     }
-    return ok && to.end() && to.finish();
+    return ok && to.finish();
 }
+inline bool pack(const std::string& path, const std::string& name, const std::string& file) { return pack(path, {{name, file}}); }
 
 }  // namespace studio::zip

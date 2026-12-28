@@ -338,6 +338,13 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
 
 **Faixas avançadas, como num editor de vídeo (CapCut, YouCut)** (pedido do dono em 27/12/2026): editar tudo sem sair da app, "uma suíte completa": vídeo, imagens,
 som e desenho em pedaços que se cortam, movem e sobrepõem. O desenho está em `docs/superpowers/specs/2026-12-28-modo-studio-design.md` (com o sim dele)
-e a ordem do que falta também. Já há o ecrã (secção Modo Studio); o movimento nos pedaços, gravar o gesto e exportar o filme; a seguir: vídeo na timeline.
+e a ordem do que falta também. Já há o ecrã (secção Modo Studio); o movimento nos pedaços, gravar o gesto e exportar o filme; vídeo na timeline; a seguir: texto, transições, grupos.
+
+**Vídeo no Studio** (`studio_clip.hpp`, verificado só com um vídeo a fingir; **falta o telemóvel**). O ficheiro fica inteiro ao lado do projeto, `video-<n>.mp4`, e nunca
+se converte nem se mexe nele; duplicar, exportar e importar o projeto levam-no. O que o filme já não usa apaga-se ao voltar a abrir o projeto no Studio. `clip::Player`: um fio por
+pedaço, com 3 imagens à frente da agulha; a saltar mostra logo a mais perto e vai-se chegando. `clip::Booth`: no máximo 3 abertos (mais só se estiverem à vista ao mesmo tempo),
+um para o ecrã e outro para exportar; o pedaço seguinte abre-se um segundo antes. Quem descodifica é `video::Reel` (o mesmo da importação). `studio_glclip.hpp`: a luz e a
+cor vão cruas para a GPU e a conta da cor é a de `yuv::weights`, igual na CPU. O filme vê-se e exporta-se a `film::rate` (a do vídeo mais rápido). O som vem dentro do pedaço
+(`Piece::video.voice`) e "Separar o som" faz dele um pedaço de som no mesmo instante.
 Keyframes dos ossos, no motor que já serve a camada e a câmara.
 Medir abertura, muitas camadas, reprodução, importar e exportar; ossos; arrastar frames. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

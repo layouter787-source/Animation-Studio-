@@ -11,6 +11,7 @@
 #include <string>
 #include <unistd.h>
 
+#include "fake_clip.hpp"
 #include "studio_cover.hpp"
 #include "studio_gpu.hpp"
 #include "studio_reel.hpp"
@@ -835,6 +836,37 @@ int main(int argc, char** argv) {
             CHECK(total / static_cast<double>(bare.size()) < 1. && worst <= 4);
             F.release();
         }
+        for (const int turn : {0, 90, 180, 270}) {  // um vídeo por cima, rodado e transparente: igual na GPU e na CPU, no ecrã e a exportar
+            clip::opener() = [turn](const std::string&) { return std::make_shared<FakeClip>(60, 320, 180, turn); };
+            film::Scene v = now;
+            film::Part p = v.parts.back();
+            p.sheets.clear();
+            p.piece = 900 + turn; p.file = 1; p.us = 500000; p.opacity = 0.8f;
+            p.w = turn % 180 ? 180 : 320; p.h = turn % 180 ? 320 : 180;
+            v.parts.push_back(p);
+            for (const bool screen : {true, false}) {
+                clip::booth(!screen).exact(p.piece, p.file, p.us);
+                std::vector<uint8_t> a(static_cast<size_t>(W) * H * 4), b(a.size(), 255);
+                if (screen) {
+                    R.draw(s, v, {}, out.fbo, false);
+                    CHECK(!R.wants() || clip::booth().working());
+                    glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
+                    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, a.data());
+                    for (size_t i = 0; i < b.size(); i += 4) for (size_t k = 0; k < 3; ++k) b[i + k] = s.outside[k];
+                } else {
+                    gpu::Renderer F;
+                    CHECK(F.init(gpu::Msaa{}) && F.film(s, v, W, H, &a));
+                    F.release();
+                }
+                cover::paintFilm(cover::shotOf(s, v, !screen), b.data(), W * 4, W, H);
+                double sum = 0, plain = 0; int far = 0;
+                for (size_t i = 0; i < a.size(); i += 4) { int m = 0, q = 0; const float x = static_cast<float>(i / 4 % W), y = static_cast<float>(i / 4 / W); if (!screen && (x < 41 || y < 31 || x > 38 + 0.8f * v.w || y > 28 + 0.8f * v.h)) continue; for (size_t k = 0; k < 3; ++k) { m = std::max(m, std::abs(a[i + k] - b[i + k])); q = std::max(q, std::abs(a[i + k] - g[i + k])); } sum += m; plain += q; far += m > 24; }
+                CHECK(sum / (W * H) < 1.5 && far < W * H / 200);
+                if (screen) CHECK(plain / (W * H) > 3);  // e vê-se mesmo
+                if (sum / (W * H) >= 1.5) std::printf("vídeo %d %d: %.2f, longe %d\n", turn, screen, sum / (W * H), far);
+            }
+        }
+        clip::booth().clear(); clip::booth(true).clear();
         if (argc > 1) for (const auto& [name, px] : {std::pair<const char*, const Image&>{"gpu", g}, {"cpu", c}}) {
             std::ofstream f(std::string(argv[1]) + name + ".ppm", std::ios::binary);
             f << "P6 " << W << " " << H << " 255\n";

@@ -2,6 +2,7 @@
 // guardada como fotografia: andar para trás e para a frente nos frames é imediato, e corta-se e mexe-se como qualquer desenho.
 #pragma once
 #include <android/bitmap.h>
+#include <fcntl.h>
 #include <media/NdkImageReader.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaExtractor.h>
@@ -11,11 +12,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "studio_clip.hpp"
 #include "studio_ear.hpp"
 #include "studio_java.hpp"
 #include "studio_media.hpp"
@@ -55,7 +59,7 @@ inline bool encode(const png::Image& img, std::vector<uint8_t>* out) {
     return bytes && !out->empty();
 }
 
-class Reel : public media::Reel {
+class Reel : public media::Reel, public clip::Source {
 public:
     static constexpr int kSide = 2560;  // acima disto (4K) reduz-se para metade: um telemóvel não aguenta mais frame a frame
 
@@ -67,7 +71,10 @@ public:
         if (fd_ >= 0) close(fd_);
     }
     /** Fica com o [fd]. Percorre o vídeo todo para saber o instante de cada imagem: nem todos andam certos. */
-    static std::shared_ptr<media::Reel> open(int fd, const std::string& name) {
+    static std::shared_ptr<media::Reel> open(int fd, const std::string& name) { return make(fd, name, ""); }
+    /** Um dos nossos, ao lado do projeto. Os instantes dele leem-se uma vez só. */
+    static std::shared_ptr<clip::Source> file(const std::string& path) { return make(::open(path.c_str(), O_RDONLY | O_CLOEXEC), "", path); }
+    static std::shared_ptr<Reel> make(int fd, const std::string& name, const std::string& path) {
         auto r = std::make_shared<Reel>();
         r->fd_ = fd;
         r->name = name;
@@ -91,12 +98,19 @@ public:
         while (std::max(r->codedW_, r->codedH_) / r->k_ > kSide) r->k_ *= 2;
         r->w = (side ? r->codedH_ : r->codedW_) / r->k_;
         r->h = (side ? r->codedW_ : r->codedH_) / r->k_;
-        for (int64_t t; (t = AMediaExtractor_getSampleTime(r->from_)) >= 0;) {
-            r->times.push_back(t);
-            if (!AMediaExtractor_advance(r->from_)) break;
+        const std::string key = path + "|" + std::to_string(static_cast<long long>(st.st_size)) + "|" + std::to_string(static_cast<long long>(st.st_mtime));
+        static std::mutex m;
+        static std::map<std::string, std::pair<std::vector<int64_t>, std::vector<int64_t>>> known;
+        const bool had = !path.empty() && [&] { std::lock_guard<std::mutex> g(m); const auto k = known.find(key); if (k == known.end()) return false; r->times = k->second.first; r->starts_ = k->second.second; return true; }();
+        if (!had) {
+            for (int64_t t; (t = AMediaExtractor_getSampleTime(r->from_)) >= 0;) {
+                r->times.push_back(t);
+                if (AMediaExtractor_getSampleFlags(r->from_) & AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC) r->starts_.push_back(t);
+                if (!AMediaExtractor_advance(r->from_)) break;
+            }
+            for (std::vector<int64_t>* v : {&r->times, &r->starts_}) { std::sort(v->begin(), v->end()); v->erase(std::unique(v->begin(), v->end()), v->end()); }
+            if (!path.empty()) { std::lock_guard<std::mutex> g(m); known[key] = {r->times, r->starts_}; }
         }
-        std::sort(r->times.begin(), r->times.end());
-        r->times.erase(std::unique(r->times.begin(), r->times.end()), r->times.end());
         AMediaExtractor_seekTo(r->from_, 0, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
         return r->times.empty() ? nullptr : r;
     }
@@ -111,7 +125,36 @@ public:
     }
     bool load(size_t i, media::Loaded* out) override {
         if (i >= times.size() || broken_ || (!codec_ && !start())) { broken_ = true; return false; }
-        const int64_t want = times[i];
+        return reach(times[i]) && picture(out);
+    }
+
+    // ---------- para a timeline do Studio ----------
+    const std::vector<int64_t>& frames() const override { return times; }
+    std::pair<int, int> size() const override { return {w, h}; }
+    size_t sync(size_t i) const override {
+        const auto s = std::upper_bound(starts_.begin(), starts_.end(), times[i]);
+        return s == starts_.begin() ? 0 : static_cast<size_t>(std::lower_bound(times.begin(), times.end(), *(s - 1)) - times.begin());
+    }
+    bool shot(size_t i, clip::Shot* out) override {
+        if (i >= times.size() || (!codec_ && !start())) return false;
+        const size_t from = sync(i);
+        if (clip::jumps(last_, i, from) && (last_ >= 0 || from > 0)) {
+            AMediaExtractor_seekTo(from_, times[from], AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+            AMediaCodec_flush(codec_);
+            fed_ = ended_ = false;
+        }
+        broken_ = false;
+        last_ = static_cast<int64_t>(i);
+        Lent lent;
+        if (!reach(times[i]) || !borrow(&lent)) { last_ = static_cast<int64_t>(times.size()); return false; }  // a seguir volta-se sempre a saltar
+        clip::gather(lent.p, turn_, k_, out);
+        return true;
+    }
+    bool lift(std::vector<uint8_t>* file, int64_t* late) override { return sound(file, late); }
+
+private:
+    /** Anda para a frente até à imagem do instante [want], que fica à espera no leitor. */
+    bool reach(int64_t want) {
         const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(8);
         while (!ended_ && std::chrono::steady_clock::now() < limit) {
             feed();
@@ -120,14 +163,12 @@ public:
             if (b == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) { colours(); continue; }
             if (b < 0) { if (b != AMEDIACODEC_INFO_TRY_AGAIN_LATER && b != AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) { broken_ = true; return false; } continue; }
             if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) ended_ = true;
-            const bool shown = info.size > 0 && info.presentationTimeUs >= want - 500;
+            const bool shown = (info.size > 0 || !ended_) && info.presentationTimeUs >= want - 500;
             AMediaCodec_releaseOutputBuffer(codec_, static_cast<size_t>(b), shown);
-            if (shown) return picture(out);
+            if (shown) return true;
         }
         return false;
     }
-
-private:
     bool start() {
         if (AImageReader_new(codedW_, codedH_, AIMAGE_FORMAT_YUV_420_888, 3, &reader_) != AMEDIA_OK) return false;
         ANativeWindow* window = nullptr;
@@ -167,12 +208,13 @@ private:
             AMediaExtractor_advance(from_);
         }
     }
-    bool picture(media::Loaded* out) {
-        AImage* image = nullptr;
+    /** Uma imagem emprestada pelo leitor: devolve-se ao acabar. */
+    struct Lent { AImage* image = nullptr; yuv::Picture p; ~Lent() { if (image) AImage_delete(image); } };
+    bool borrow(Lent* lent) {
+        AImage*& image = lent->image;
         for (int i = 0; i < 1000 && AImageReader_acquireNextImage(reader_, &image) != AMEDIA_OK; ++i) { image = nullptr; std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
         if (!image) { broken_ = true; return false; }
-        struct Free { AImage* i; ~Free() { AImage_delete(i); } } free{image};
-        yuv::Picture p;
+        yuv::Picture& p = lent->p;
         yuv::Plane* const planes[3] = {&p.y, &p.u, &p.v};
         for (int i = 0; i < 3; ++i) {
             uint8_t* at = nullptr;
@@ -189,7 +231,12 @@ private:
         p.w = std::min(w - p.x0, codedW_); p.h = std::min(h - p.y0, codedH_);
         if (p.w < 1 || p.h < 1) return false;
         p.bt = bt_; p.full = full_;
-        yuv::toRgba(p, turn_, &out->img);
+        return true;
+    }
+    bool picture(media::Loaded* out) {
+        Lent lent;
+        if (!borrow(&lent)) return false;
+        yuv::toRgba(lent.p, turn_, &out->img);
         if (k_ > 1) out->img = photo::reduced(out->img, std::max(out->img.w, out->img.h) / k_);
         out->w = out->img.w; out->h = out->img.h;
         return encode(out->img, &out->file);
@@ -199,6 +246,8 @@ private:
     int32_t codedW_ = 0, codedH_ = 0, turn_ = 0;
     bool full_ = false, fed_ = false, ended_ = false, broken_ = false;
     std::string mime_;
+    std::vector<int64_t> starts_;  // os instantes por onde se pode começar
+    int64_t last_ = -1;            // a última imagem que se leu para a timeline
     AMediaExtractor* from_ = nullptr;
     AMediaFormat* track_ = nullptr;
     AMediaCodec* codec_ = nullptr;
