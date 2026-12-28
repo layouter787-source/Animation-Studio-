@@ -109,6 +109,7 @@ void loadPrefs(android_app* a, State& s) {
     bool whole = std::fscanf(f, "%d", &look.opacity) == 1;
     for (int& v : order) whole = whole && std::fscanf(f, "%d", &v) == 1;
     if (whole && look.arrange(order)) s.ui.setLook(look);
+    if (tones::Tone tone; whole && std::fscanf(f, "%d %d", &tone.which, &tone.hue) == 2 && tone.sound()) s.ui.setTone(tone);
     std::fclose(f);
 }
 
@@ -125,7 +126,7 @@ void savePrefs(android_app* a, const State& s) {
                  S.eraserBrush.empty() ? "-" : S.eraserBrush.c_str(), static_cast<double>(S.eraserWidth), static_cast<double>(S.eraserOpacity));
     std::fprintf(f, "%d", s.ui.panelOpacity);
     for (const int v : s.ui.places) std::fprintf(f, " %d", v);
-    std::fprintf(f, "\n");
+    std::fprintf(f, "\n%d %d\n", s.ui.tone.which, s.ui.tone.hue);
     std::fclose(f);
 }
 

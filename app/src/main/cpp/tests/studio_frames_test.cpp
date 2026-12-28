@@ -186,45 +186,51 @@ int main(int argc, char** argv) {
     tap(Btn::Layer, me); tap(Btn::Layer, me);
     CHECK(U.popup() == ui::Popup::LayerProps);
     look("g_normal");
-    tap(Btn::Time, -1, 1);
-    CHECK(S.document().layers[static_cast<size_t>(me)].timing == pdoc::TimeLoop && S.length() == 6 && U.popup() == ui::Popup::LayerProps);
-    tap(Btn::Time, -1, 4);
-    CHECK(S.document().delay() == 10 && S.length() == 11);
+    // um só interruptor: as camadas já são independentes, e nenhuma muda por causa do loop de outra
+    const auto topAt = [&] { std::vector<int64_t> o; for (int f = 0; f < 12; ++f) o.push_back(S.document().drawingAt(S.document().layers[static_cast<size_t>(top)], f)); return o; };
+    const std::vector<int64_t> alone = topAt();
+    const auto mineTime = [&]() -> const pdoc::Layer& { return S.document().layers[static_cast<size_t>(me)]; };
+    CHECK(U.boxOf(S, Btn::Time, -1, 1).w <= 0);  // desligado, o resto não se carrega
+    tap(Btn::Time, -1, 0);
+    CHECK(mineTime().timing == pdoc::TimeLoop && mineTime().repeats == 0 && S.length() == 5 && U.popup() == ui::Popup::LayerProps);
+    tap(Btn::Time, -1, 3);
+    CHECK(mineTime().repeats == 2 && S.length() == 10 && topAt() == alone);
     look("h_loop");
-    tap(Btn::Time, -1, 3); tap(Btn::Time, -1, 3);
-    CHECK(S.document().delay() == 5);
-    tap(Btn::Time, -1, 5);
-    CHECK(S.document().delay() == 0 && S.length() == 5);
-    tap(Btn::Time, -1, 5); tap(Btn::Time, -1, 4);
-    CHECK(S.document().delay() == 10);
-    S.setFrame(6);
     tap(Btn::Time, -1, 2);
-    tap(Btn::Time, -1, 5);
-    CHECK(S.document().layers[static_cast<size_t>(me)].start == S.frame());
-    look("i_livre");
-    CHECK(S.undo());
-    tap(Btn::Time, -1, 1);
+    CHECK(mineTime().repeats == 3 && S.length() == 15 && topAt() == alone);
+    tap(Btn::Time, -1, 1); tap(Btn::Time, -1, 0);
+    CHECK(mineTime().timing == pdoc::TimeNormal && S.length() == 5);
+    tap(Btn::Time, -1, 0);
+    CHECK(mineTime().timing == pdoc::TimeLoop && mineTime().repeats == 2 && S.length() == 10);
     U.touch(S, app::Down, 1, 1500, 600, t += 500); U.touch(S, app::Up, 1, 1500, 600, t += 20);
     look("j_fita");
     // na repetição não se escolhe; nas originais sim
-    CHECK(S.length() == 11 && U.popup() == ui::Popup::None);
+    CHECK(S.length() == 10 && U.popup() == ui::Popup::None);
     a = mid(Btn::Frame, me, 6); down(a); idle(480); up(a);
     CHECK(!chosen());
     a = mid(Btn::Frame, me, 3); b = mid(Btn::Frame, me, 7);
     down(a); idle(480); to(a, b); up(b);
     CHECK(std::fabs(U.boxOf(S, Btn::Frames, part(Part::Body)).w - 2 * cell) < 3);  // pára no último original
     tap(Btn::Frames, part(Part::Body)); act(Twice);
-    CHECK(mine().size() == 7 && S.document().delay() == 14 && S.undo());
-    // antes de a camada começar não se desenha: diz-se quando começa
+    CHECK(mine().size() == 7 && S.length() == 14 && S.undo());
+    // a camada nova tem um só frame, vazio; o resto da linha dela é um fundo seguido, sem divisões, mas desenha-se lá na mesma
     look();
     U.touch(S, app::Down, 1, 1500, 600, t += 500); U.touch(S, app::Up, 1, 1500, 600, t += 20);
-    S.setLayer(top); S.setFrame(1); look();
+    CHECK(S.document().layers[static_cast<size_t>(top)].frames.size() == 1 && S.document().drawings.at(S.document().layers[static_cast<size_t>(top)].frames[0]).strokes.empty());
+    S.setLayer(top); S.setFrame(8); look();
+    {
+        std::vector<uint8_t> px(static_cast<size_t>(1640) * 720 * 4, 0);
+        U.draw(px.data(), 1640 * 4, S);
+        const ui::Box q = U.boxOf(S, Btn::Frame, top, 3), n = U.boxOf(S, Btn::Frame, top, 4);
+        const auto at = [&](float x) { return px[(static_cast<size_t>(q.y + q.h / 2) * 1640 + static_cast<size_t>(x)) * 4]; };
+        CHECK(at(q.x + q.w / 2) == at((q.x + q.w + n.x) / 2) && at(q.x + q.w / 2) == at(n.x + n.w / 2));
+    }
     const uint64_t r = S.revision();
     line(400);
     U.tick(S, t += 16);
-    look("k_espera");
-    CHECK(S.revision() == r && U.boxOf(S, Btn::Hold).w <= 0);
-    a = mid(Btn::Frame, top, 10); down(a); idle(480); up(a);
+    look("k_nova");
+    CHECK(S.revision() != r && S.undo());
+    a = mid(Btn::Frame, top, 0); down(a); idle(480); up(a);
     CHECK(chosen());
     S.play(true, t); look(); CHECK(!chosen()); S.play(false, t);
     // o cenário não tem estas opções

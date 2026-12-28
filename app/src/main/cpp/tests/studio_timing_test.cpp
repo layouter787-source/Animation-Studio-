@@ -1,4 +1,4 @@
-// O tempo de cada camada (normal, loop, independente) e as operações com vários frames seguidos: no documento, no disco, na sessão e na exportação.
+// O tempo de cada camada (normal, loop, livre) e as operações com vários frames seguidos: no documento, no disco, na sessão e na exportação.
 #include <cstdio>
 #include <string>
 #include <unistd.h>
@@ -26,23 +26,21 @@ static void line(app::Session& s, float y, int64_t& t) {
 }
 
 int main() {
-    {   // quem espera por quem
+    {   // nenhuma camada espera por outra
         pdoc::Doc d;
         d.layers = {layer(1, {90}, 0, 1, 0, 1), layer(2, {10, 11, 12}, pdoc::TimeLoop, 2), layer(3, {20, 21}), layer(4, {30, 31}, pdoc::TimeFree, 1, 4)};
         d.layers[3].tail = pdoc::TailEmpty;
-        CHECK(d.delay() == 6 && d.length() == 8);
-        CHECK(seen(d, 0, 8) == (Ids{90, 90, 90, 90, 90, 90, 90, 90}));       // o cenário vê-se desde o primeiro
-        CHECK(seen(d, 1, 8) == (Ids{10, 11, 12, 10, 11, 12, -1, -1}));
-        CHECK(seen(d, 2, 8) == (Ids{-1, -1, -1, -1, -1, -1, 20, 21}));
-        CHECK(seen(d, 3, 8) == (Ids{-1, -1, -1, -1, 30, 31, -1, -1}));
-        d.layers[1].frames.push_back(13);                                    // o ciclo cresceu: o atraso também
-        CHECK(d.delay() == 8 && d.length() == 10 && d.startOf(d.layers[3]) == 4);
-        d.layers.push_back(layer(5, {40, 41, 42}, pdoc::TimeLoop, 5));       // vale o maior; os loops não esperam uns pelos outros
-        CHECK(d.delay() == 15 && d.drawingAt(d.layers[4], 0) == 40 && d.drawingAt(d.layers[1], 0) == 10);
-        d.layers[1].repeats = d.layers[4].repeats = 0;                       // até ao fim: ninguém espera
-        CHECK(d.delay() == 0 && d.length() == 6 && d.drawingAt(d.layers[2], 0) == 20 && d.drawingAt(d.layers[4], 5) == 42);
-        d.layers[4].visible = false; d.layers[4].repeats = 2;                // esconder um loop não muda o tempo dos outros
-        CHECK(d.delay() == 6);
+        CHECK(d.length() == 6);
+        CHECK(seen(d, 0, 6) == (Ids{90, 90, 90, 90, 90, 90}));               // o cenário vê-se desde o primeiro
+        CHECK(seen(d, 1, 7) == (Ids{10, 11, 12, 10, 11, 12, -1}));
+        CHECK(seen(d, 2, 4) == (Ids{20, 21, 21, 21}));                       // com um loop ao lado, começa na mesma no primeiro
+        CHECK(seen(d, 3, 7) == (Ids{-1, -1, -1, -1, 30, 31, -1}));
+        const Ids before = seen(d, 2, 40);
+        d.layers[1].frames.push_back(13);                                    // o ciclo cresceu, as repetições também: as outras ficam iguais
+        d.layers[1].repeats = 9;
+        CHECK(d.length() == 36 && seen(d, 2, 40) == before && d.startOf(d.layers[2]) == 0 && d.startOf(d.layers[3]) == 4);
+        d.layers[1].repeats = 0;                                             // até ao fim não estica a animação
+        CHECK(d.length() == 6 && d.drawingAt(d.layers[1], 5) == 11 && seen(d, 2, 40) == before);
         d.sceneLength = 40;
         CHECK(d.length() == 40 && d.drawingAt(d.layers[1], 39) == 13);
         CHECK(d.drawingAt(d.layers[1], -1) == -1);
@@ -63,7 +61,7 @@ int main() {
         d.layers = {layer(1, {10, 11, 12}, pdoc::TimeLoop, 2), layer(2, {20, 21})};
         const auto ghosts = [&](int64_t t, int64_t of) { Ids o; for (const auto& g : dcomp::Compositor::onionGhosts(d, t, 1, 1)) if (g.layerId == of) o.push_back(g.drawing); return o; };
         CHECK(ghosts(0, 1) == (Ids{12, 11}) && ghosts(2, 1) == (Ids{11, 10}) && ghosts(3, 1) == (Ids{12, 11}));
-        CHECK(ghosts(6, 2) == (Ids{21}) && ghosts(7, 2) == (Ids{20}));
+        CHECK(ghosts(0, 2) == (Ids{21}) && ghosts(1, 2) == (Ids{20}));
         d.layers[0].frames = {10};
         CHECK(ghosts(0, 1).empty());
     }
@@ -85,14 +83,9 @@ int main() {
         CHECK(strokes(ink, 0) == 0 || s.frame() == 2);
         s.setFrame(0);
         const Ids before = lay(ink).frames;
-        CHECK(s.timeLayer(loop, pdoc::TimeLoop, 2, 0) && s.length() == 6 + static_cast<int>(before.size()));
-        // antes de começar não se desenha nem se acrescenta: diz-se porquê
-        s.setFrame(1);
-        const uint64_t was = s.revision();
-        line(s, 120, t);
-        CHECK(s.takeRefused() && s.refusal() == "A camada começa no frame 7" && s.revision() == was && !s.addFrame() && s.takeRefused() && lay(ink).frames == before);
-        s.setFrame(6);
-        CHECK(s.localFrame() == 0 && s.document().drawingAt(lay(s.layer()), s.frame()) == before[0]);
+        CHECK(s.timeLayer(loop, pdoc::TimeLoop, 2, 0) && s.length() == 6);
+        s.setFrame(0);
+        CHECK(s.localFrame() == 0 && s.document().drawingAt(lay(ink), 0) == before[0]);  // o loop não a empurra
         // desenhar numa repetição muda o frame do ciclo, sem criar nenhum
         s.setLayer(loop);
         s.setFrame(4);
@@ -100,21 +93,28 @@ int main() {
         line(s, 150, t);
         CHECK(strokes(loop, 1) == 1 && lay(loop).frames.size() == 3 && s.document().drawingAt(lay(loop), 1) == s.document().drawingAt(lay(s.layer()), s.frame()));
         // um frame novo numa repetição entra no ciclo; as outras esperam mais
-        CHECK(s.addFrame() && lay(loop).frames.size() == 4 && s.document().delay() == 8 && s.frame() == 6 && s.localFrame() == 2);
-        CHECK(s.removeFrame() && s.frame() == 5 && s.document().delay() == 6 && s.undo() && s.redo());
+        CHECK(s.addFrame() && lay(loop).frames.size() == 4 && s.frame() == 6 && s.localFrame() == 2 && lay(ink).frames == before);
+        CHECK(s.removeFrame() && s.frame() == 5 && s.length() == 6 && s.undo() && s.redo());
+        CHECK(s.timeLayer(ink, pdoc::TimeFree, 1, 8));
         s.setFrame(6);
         line(s, 170, t);
         CHECK(s.takeRefused() && s.refusal() == "O loop acaba no frame 6");
+        s.setLayer(ink);  // uma camada livre ainda não começou: não se desenha nem se acrescenta, e diz-se porquê
+        const uint64_t was = s.revision();
+        line(s, 120, t);
+        CHECK(s.takeRefused() && s.refusal() == "A camada começa no frame 9" && s.revision() == was && !s.addFrame() && s.takeRefused() && lay(ink).frames == before);
+        s.setLayer(loop);
+        CHECK(s.undo());
         // exportar vê o mesmo que o ecrã
         const auto takes = out::takesOf(s.document());
         int all = 0;
         for (const auto& k : takes) all += k.hold;
         CHECK(all == s.length() && cover::shownAt(s.document(), 1, lay(loop)) == lay(loop).frames[1] && cover::shownAt(s.document(), 4, lay(loop)) == lay(loop).frames[1] && cover::shownAt(s.document(), 6, lay(loop)) < 0);
-        // independente: começa onde se quer, e mexer nela não mexe nas outras
+        // livre: começa onde se quer, e mexer nela não mexe nas outras
         CHECK(s.timeLayer(ink, pdoc::TimeFree, 1, 2) && s.document().startOf(lay(ink)) == 2);
         s.setLayer(ink); s.setFrame(2);
         const Ids others = lay(loop).frames;
-        CHECK(s.addFrame() && s.frame() == 3 && lay(loop).frames == others && s.document().delay() == 6);
+        CHECK(s.addFrame() && s.frame() == 3 && lay(loop).frames == others);
         CHECK(s.undo() && s.undo() && lay(ink).timing == pdoc::TimeNormal && s.redo() && lay(ink).start == 2 && lay(ink).timing == pdoc::TimeFree);
         CHECK(!s.timeLayer(0, pdoc::TimeLoop, 1, 0) || lay(0).kind == 0);  // o cenário não muda de tempo
         CHECK(s.save(true));
@@ -163,7 +163,7 @@ int main() {
         // apagar alguns, e apagar todos
         CHECK(k.removeFrames(1, 3) && mine().frames == (Ids{was[0], was[4]}) && mine().drawingIds.size() == 2 && k.document().drawings.size() == drawings - 3 && k.undo() && mine().frames == was && count(3) == 4);
         CHECK(k.removeFrames(0, 4) && mine().frames.size() == 1 && count(0) == 0 && k.undo() && mine().frames == was && k.redo() && mine().frames.size() == 1 && k.undo() && count(4) == 5 && alone());
-        // numa camada independente o frame acompanha o sítio dela
+        // numa camada livre o frame acompanha o sítio dela
         CHECK(k.timeLayer(me, pdoc::TimeFree, 1, 7) && k.copyFrames(0, 1, 5) && k.frame() == 12 && k.localFrame() == 5);
         CHECK(k.save(true));
         const Ids kept = mine().frames;

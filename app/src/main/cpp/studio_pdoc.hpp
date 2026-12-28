@@ -110,9 +110,10 @@ struct Drawing {
 enum Tail : int32_t { TailHold = 0, TailEmpty = 1, TailLoop = 2 };
 
 // Como uma camada de desenho entra no tempo da animação.
-//  - Normal: começa quando acabam os loops com um número certo de repetições.
+// Nenhuma camada espera por outra: mexer no tempo de uma nunca muda o das restantes.
+//  - Normal: começa no primeiro frame da animação.
 //  - Loop: os seus frames são um ciclo que se repete a partir do primeiro frame da animação; acabadas as repetições não mostra nada.
-//  - Livre (independente): começa no frame escolhido e não espera por ninguém.
+//  - Livre: começa no frame escolhido (os vídeos importados, que têm de acertar com o som deles).
 enum Timing : int32_t { TimeNormal = 0, TimeLoop = 1, TimeFree = 2 };
 constexpr int32_t kMostRepeats = 99, kMostStart = 99999;
 
@@ -127,7 +128,7 @@ struct Layer {
     int32_t tail = TailHold;
     int32_t timing = TimeNormal;
     int32_t repeats = 1;       // do loop; 0 = até ao fim da animação
-    int32_t start = 0;         // da camada independente: o frame em que começa
+    int32_t start = 0;         // da camada livre: o frame em que começa
     std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
     std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários frames)
 
@@ -173,14 +174,8 @@ struct Doc {
     // ---------- o tempo de cada camada: é daqui que o ecrã, a reprodução, as miniaturas e a exportação sabem o que se vê ----------
 
     static bool loops(const Layer& l) { return l.kind == 0 && l.timing == TimeLoop && !l.frames.empty(); }
-    /** Quantos frames as camadas normais esperam: o loop que demora mais (um "até ao fim" não faz esperar ninguém). */
-    int64_t delay() const {
-        int64_t n = 0;
-        for (const Layer& l : layers) if (loops(l)) n = std::max(n, l.repeats * static_cast<int64_t>(l.frames.size()));
-        return n;
-    }
-    /** O frame da animação em que a camada começa. O cenário e os loops começam sempre no primeiro. */
-    int64_t startOf(const Layer& l) const { return l.kind != 0 || l.timing == TimeLoop ? 0 : l.timing == TimeFree ? l.start : delay(); }
+    /** O frame da animação em que a camada começa: o primeiro, a não ser numa camada livre. */
+    static int64_t startOf(const Layer& l) { return l.kind == 0 && l.timing == TimeFree ? l.start : 0; }
     /** O frame da animação [t] visto de dentro da camada (num loop, o frame do ciclo); -1 = a camada ainda não começou, ou o loop já acabou. */
     int64_t localOf(const Layer& l, int64_t t) const {
         if (t < 0) return -1;

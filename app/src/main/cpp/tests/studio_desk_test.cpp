@@ -161,11 +161,103 @@ int main(int argc, char** argv) {
         const ui::Box m = U.boxOf(S, ui::Btn::Menu);
         U.touch(S, app::Down, 1, m.x + 9, m.y + 9, t += 500);
         U.touch(S, app::Up, 1, m.x + 9, m.y + 9, t += 30);
-        const ui::Box b = U.boxOf(S, ui::Btn::Item, -1, 5);
+        const ui::Box b = U.boxOf(S, ui::Btn::Item, -1, 4);
         U.touch(S, app::Down, 1, b.x + 9, b.y + 9, t += 500);
         U.touch(S, app::Up, 1, b.x + 9, b.y + 9, t += 30);
         run(*D, S, 1);
         CHECK(D->atHome());
+    }
+    {   // as definições: a arrumação e a cor da interface, só na lista dos projetos
+        using K = settings::Btn;
+        settings::Settings& o = h.options();
+        const auto mid = [](const ui::Box& q) { return std::pair<float, float>(q.x + q.w / 2, q.y + q.h / 2); };
+        const auto put = [&](int a, float x, float y) { h.touch(a, 1, x, y, t += a == app::Down ? 500 : 16); };
+        const auto hit = [&](K b, int i = 0) { const auto m = mid(o.boxOf(b, i)); put(app::Down, m.first, m.second); put(app::Up, m.first, m.second); };
+        const auto pull = [&](std::pair<float, float> a, std::pair<float, float> b, bool drop = true) { put(app::Down, a.first, a.second); put(app::Move, (a.first + b.first) / 2, (a.second + b.second) / 2); put(app::Move, b.first, b.second); if (drop) put(app::Up, b.first, b.second); };
+        const auto slot = [&](int i) { return mid(o.board().homes()[static_cast<size_t>(i)]); };
+        const auto places = [&] { return o.choice().look.places; };
+        const organize::Look before = U.look();
+        const uint32_t bar = ui::theme::kBar;
+        CHECK(tap(h, Btn::Settings) && h.page() == home::Page::Settings);
+        shot(h, "definicoes");
+        {   // segurar diz o nome e não carrega
+            const auto m = mid(o.boxOf(K::Side, 3));
+            put(app::Down, m.first, m.second);
+            h.tick(t); CHECK(h.waiting()); h.tick(t += 500);
+            shot(h, "definicoes-nome");
+            put(app::Up, m.first, m.second);
+            CHECK(!o.choice().look.right);
+        }
+        {   // a borracha por cima do pincel: antes de largar já se vê a troca; largar fora desfaz
+            const auto a = slot(7), b = slot(6);
+            pull(a, b, false);
+            run(*D, S, 60);
+            shot(h, "definicoes-troca");
+            CHECK(std::fabs(mid(o.board().shown(6)).first - a.first) < 1 && o.choice().look == before);
+            const auto c = mid(o.board().screen());
+            put(app::Move, c.first, c.second); put(app::Up, c.first, c.second);
+            run(*D, S, 60);
+            CHECK(o.choice().look == before && std::fabs(mid(o.board().shown(6)).first - b.first) < 1);
+            pull(slot(7), slot(6)); CHECK(places()[6] == 7 && places()[7] == 6);
+            pull(slot(7), slot(6)); CHECK(o.choice().look == before);
+            pull(slot(15), slot(3)); CHECK(places()[3] == 15 && places()[15] == 3);  // a cor também muda de sítio
+            pull(slot(15), slot(3));
+        }
+        pull(slot(6), slot(4));   // o pincel vai para a timeline, no lugar do modo Studio
+        pull(slot(12), slot(0));  // e o menu para o botão largo
+        const ui::Box sc = o.board().screen(), mb = o.board().bar();
+        pull(mid(mb), {mb.x + mb.w / 2, sc.y + sc.h - 10});
+        run(*D, S, 60);
+        const ui::Box mp = o.board().panel();
+        pull({mp.x + 8, mp.y + 8}, {sc.x + sc.w - 30, mp.y + 8});
+        run(*D, S, 60);
+        CHECK(o.choice().look.bottom && o.choice().look.right && !h.moving());
+        const ui::Box op = o.boxOf(K::Opacity);
+        pull({op.x + 30, op.y + 20}, {op.x + op.w + 50, op.y + 20});
+        CHECK(o.choice().look.opacity == organize::kLeast);
+        hit(K::Tone, 6);
+        CHECK(o.choice().tone.which == 6 && ui::theme::kBar != bar);
+        shot(h, "definicoes-vinho");
+        CHECK(U.look() == before && U.tone == tones::Tone{});  // sem confirmar nada muda
+        CHECK(h.back() && h.page() == home::Page::Projects && ui::theme::kBar == bar && U.look() == before);
+        // confirmar: o ecrã a sério fica igual à pré-visualização
+        CHECK(tap(h, Btn::Settings));
+        h.draw(std::vector<uint8_t>(static_cast<size_t>(W) * H * 4).data(), W * 4);
+        pull(slot(6), slot(4));
+        hit(K::Side, 1); hit(K::Side, 3);
+        run(*D, S, 60);
+        const ui::Box hue = o.boxOf(K::Hue);
+        pull({hue.x + 20, hue.y + 20}, {hue.x + hue.w * 0.45f, hue.y + 20});
+        const auto brush = slot(4), rubber = slot(7), corner = std::pair<float, float>(o.board().screen().x, o.board().screen().y);
+        const float k = o.board().k();
+        hit(K::Done);
+        CHECK(h.page() == home::Page::Projects && U.timelineBottom && U.toolsRight && U.tone.which == tones::kOwn && ui::theme::kBar != bar);
+        shot(h, "lista-cor");
+        CHECK(tap(h, Btn::Card, 0));
+        run(*D, S);
+        const auto real = mid(U.boxOf(S, ui::Btn::Eraser));
+        CHECK(S.isOpen() && std::fabs((rubber.first - corner.first) / k - real.first) < 4 && std::fabs((rubber.second - corner.second) / k - real.second) < 4 &&
+              std::fabs((brush.second - corner.second) / k - mid(U.boxOf(S, ui::Btn::Brush)).second) < 4);
+        if (!shots.empty()) {
+            std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 90);
+            S.render();
+            std::copy(S.screen().begin(), S.screen().end(), px.begin());
+            U.draw(px.data(), W * 4, S);
+            std::ofstream f(shots + "/desenho-cor.ppm", std::ios::binary);
+            f << "P6\n" << W << " " << H << "\n255\n";
+            for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
+        }
+        CHECK(D->leave(t));
+        // repor volta tudo ao que veio
+        CHECK(tap(h, Btn::Settings));
+        hit(K::Reset); hit(K::Done);
+        CHECK(U.look() == organize::Look{} && U.tone == tones::Tone{} && ui::theme::kBar == bar);
+        // em todas as cores a letra lê-se, nos painéis e em cima da cor de ação
+        for (int i = 0; i < 8 + 36; ++i) {
+            const tones::Colors c = tones::colors(i < 8 ? tones::Tone{i, 0} : tones::Tone{tones::kOwn, (i - 8) * 10});
+            CHECK(tones::contrast(c.bar, ui::theme::kInk) > 7 && tones::contrast(c.cell, ui::theme::kInk) > 5 && tones::contrast(c.back, 0xFFA9ADB4u) > 4.5f &&
+                  tones::contrast(c.act, 0xFFFFFFFFu) > 3.8f && tones::contrast(c.accent, c.dark) > 7);
+        }
     }
     D->finish();
     run(*D, S);

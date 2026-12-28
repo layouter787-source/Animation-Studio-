@@ -110,7 +110,7 @@ public:
     /** [photo]: pinta a miniatura de um desenho numa caixa. */
     template <class Photo> void draw(Painter& g, const app::Session& S, const View& v, Photo&& photo) const {
         const Box r = range(S, v);
-        g.rrect(r, dp(theme::kCel), mode_ == Mode::Carry && moving_ ? 0xA01B1E24u : 0x505279F0u);
+        g.rrect(r, dp(theme::kCel), mode_ == Mode::Carry && moving_ ? 0xA01B1E24u : ((theme::kBlue & 0xFFFFFFu) | 0x50000000u));
         g.border(r, dp(theme::kCel), dp(2.5f), theme::kBlue);
         if (!armed_ && mode_ != Mode::Carry)
             for (const float x : {r.x, r.x + r.w - dp(8)}) {

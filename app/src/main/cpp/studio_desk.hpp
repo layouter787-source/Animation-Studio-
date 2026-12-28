@@ -16,7 +16,12 @@ namespace studio::desk {
 class Desk {
 public:
     /** [root]: a pasta da aplicação. A [ui] já tem as letras e a densidade. */
-    Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()) { home_.density = u.density; u.room = [this] { return shelf_.room(); }; }
+    Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()) { 
+        home_.density = u.density;
+        u.room = [this] { return shelf_.room(); };
+        home_.chosenLook = [this] { return settings::Choice{ui_.look(), ui_.tone}; };
+        home_.chooseLook = [this](const settings::Choice& c) { ui_.setLook(c.look); ui_.setTone(c.tone); };
+    }
 
     /** Quem guarda o que se exporta, e quem pinta (a GPU; sem ela pinta-se na CPU). [painted]: acabou, pode largar o que tinha. */
     out::Device* device = nullptr;
@@ -209,6 +214,7 @@ private:
     }
     void say(const std::string& text, int64_t t) { if (atHome()) home_.say(text, t, 4000); else ui_.announce(text, t, 4000); }
     void enter(const std::string& id) {
+        home_.settle();
         id_ = id;
         shot_ = session_.revision();
         warnAt_ = 0;

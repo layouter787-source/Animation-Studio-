@@ -174,7 +174,7 @@ private:
         const float x0 = std::max(v.x(c.start), v.strip.x - dp(20)), x1 = std::min(v.x(c.start + c.length), v.strip.x + v.strip.w + dp(20));
         const Box body{x0, y, std::max(dp(2), x1 - x0), dp(kLine)};
         const float r = std::min(dp(theme::kCel), body.w * 0.4f);
-        g.rrect(body, r, t.muted ? 0x40A9ADB4u : on ? 0xC05279F0u : 0x805279F0u);
+        g.rrect(body, r, t.muted ? 0x40A9ADB4u : on ? ((theme::kBlue & 0xFFFFFFu) | 0xC0000000u) : ((theme::kBlue & 0xFFFFFFu) | 0x80000000u));
         if (const auto pcm = S.sound().pcm(c.blob); pcm && pcm->ready() > 0) {
             const float step = dp(2), first = v.x(c.start), mid = y + dp(kLine) * 0.5f, tall = dp(kLine) * 0.5f - dp(2.5f);
             const double per = static_cast<double>(sound::kRate) / S.fps() / v.cell;

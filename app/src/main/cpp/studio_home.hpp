@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <future>
 #include <map>
 #include <string>
@@ -16,6 +17,7 @@
 #include "studio_cover.hpp"
 #include "studio_dthumb.hpp"
 #include "studio_painter.hpp"
+#include "studio_settings.hpp"
 #include "studio_shelf.hpp"
 #include "studio_typing.hpp"
 
@@ -38,8 +40,8 @@ constexpr int kFormatCount = 5, kCustom = 4;
 constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};
 constexpr int kRateCount = 8;
 
-enum class Btn : int { None, Swallow, Card, More, New, Bin, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place };
-enum class Page : int { Projects, Bin, New };
+enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place };
+enum class Page : int { Projects, Bin, New, Settings };
 enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip, From, Move, Break };
 
 struct Hit {
@@ -60,11 +62,13 @@ class Home {
 public:
     float density = 2.f;
     media::Source* photos = nullptr;  // a galeria do telemóvel
+    std::function<settings::Choice()> chosenLook;  // a arrumação e a cor da interface, como estão e como passam a ser
+    std::function<void(const settings::Choice&)> chooseLook;
     static constexpr int64_t kLongPressMs = 420, kToastMs = 2200;
 
     Home(shelf::Shelf& s, const font::Font& f) : shelf_(s), font_(f) { refresh(); }
 
-    void layout(int w, int h) { if (w != w_ || h != h_) { w_ = w; h_ = h; cards_.clear(); clampScroll(); } }
+    void layout(int w, int h) { if (w != w_ || h != h_) { w_ = w; h_ = h; settings_.layout(w, h); cards_.clear(); clampScroll(); } }
     /** Volta a ler a pasta (ao voltar de um projeto, por exemplo). */
     void refresh() {
         list_ = page_ == Page::Bin ? shelf_.trash() : shelf_.list();
@@ -85,7 +89,10 @@ public:
     }
     /** As capas mudaram. */
     void recover() { cards_.clear(); }
-    void show() { page_ = Page::Projects; sheet_ = Sheet::None; busy_.clear(); scroll_ = speed_ = 0; release(); refresh(); }
+    /** Sai das definições sem guardar, se lá se está. */
+    void settle() { if (page_ == Page::Settings) { settings_.leave(); turn(Page::Projects); } }
+    settings::Settings& options() { return settings_; }
+    void show() { settle(); page_ = Page::Projects; sheet_ = Sheet::None; busy_.clear(); scroll_ = speed_ = 0; release(); refresh(); }
     void say(const std::string& text, int64_t tMs, int64_t ms = kToastMs) { toast_ = text; toastUntil_ = tMs + ms; }
     /** Um aviso no meio do ecrã enquanto se faz algo demorado; vazio = acabou. */
     void busy(const std::string& text) { busy_ = text; }
@@ -104,8 +111,8 @@ public:
     /** O que se quer importar para um projeto novo; vazio = nada. Lê-se uma vez. */
     media::Finder::Open takeSeek() { return std::exchange(seek_, nullptr); }
     /** O próximo ecrã tem de vir já (a lista a deslizar)? */
-    bool moving() const { return speed_ != 0 || edge() != 0; }
-    bool waiting() const { return copying_.valid() || album_.waiting() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && (down_.b == Btn::Card || down_.b == Btn::Folder)); }
+    bool moving() const { return speed_ != 0 || edge() != 0 || (page_ == Page::Settings && settings_.moving()); }
+    bool waiting() const { return (page_ == Page::Settings && settings_.waiting()) || copying_.valid() || album_.waiting() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && (down_.b == Btn::Card || down_.b == Btn::Folder)); }
 
     /** O campo onde se está a escrever, ou nulo: enquanto houver um, o teclado do telemóvel está aberto. */
     typing::Field* typing() { return sheet_ == Sheet::Write ? &field_ : nullptr; }
@@ -117,6 +124,7 @@ public:
         if (!busy_.empty()) return true;
         if (sheet_ != Sheet::None) { sheet_ = sheet_ == Sheet::Zip ? Sheet::From : Sheet::None; return true; }
         if (lifting_) { release(); return true; }
+        if (page_ == Page::Settings) { settle(); return true; }
         if (page_ != Page::Projects) { turn(Page::Projects); return true; }
         if (!folder_.empty()) { enter({}); return true; }
         return false;
@@ -134,6 +142,10 @@ public:
             if (s == album::Step::Show) sheet_ = Sheet::Album;
             if (s == album::Step::Chosen) taken();
             redraw = s != album::Step::None;
+        }
+        if (page_ == Page::Settings) {
+            redraw = settings_.tick(tMs) || redraw;
+            if (const std::string told = settings_.takeTold(); !told.empty()) say(told, tMs);
         }
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !held_ && (down_.b == Btn::Card || down_.b == Btn::Folder) && tMs - downT_ >= kLongPressMs) {
@@ -166,6 +178,15 @@ public:
     }
 
     bool touch(int action, int id, float x, float y, int64_t t) {
+        if (page_ == Page::Settings && busy_.empty() && sheet_ == Sheet::None) {
+            const settings::End end = settings_.touch(action == app::Down ? 0 : action == app::Move ? 1 : action == app::Up ? 2 : 3, id, x, y, t);
+            if (end == settings::End::Kept) {
+                if (chooseLook) chooseLook(settings_.choice());
+                turn(Page::Projects);
+                say("Interface guardada", t);
+            } else if (end == settings::End::Left) settle();
+            return true;
+        }
         if (action == app::Down) {
             if (ptr_ >= 0) return false;
             ptr_ = id; dx_ = lx_ = x; dy_ = ly_ = y; downT_ = lastT_ = t;
@@ -217,9 +238,10 @@ public:
 
     void draw(uint8_t* dst, int stride) {
         if (w_ < 1) return;
-        fill(dst, stride, w_, h_, kBack);
+        fill(dst, stride, w_, h_, theme::kBack);
         Painter g(dst, stride, w_, h_, &masks_);
         if (page_ == Page::New) drawNew(g);
+        else if (page_ == Page::Settings) settings_.draw(g);
         else drawGrid(g, dst, stride);
         drawSheet(g);
         if (!busy_.empty()) {
@@ -244,8 +266,9 @@ public:
     }
 
 private:
-    static constexpr uint32_t kBack = 0xFF25282Du, kPaper = 0xFF31353Bu, kSoft = 0xFFA9ADB4u, kGo = theme::kBlue, kRed = 0xFFD9534Fu;
+    static constexpr uint32_t kSoft = 0xFFA9ADB4u, kRed = 0xFFD9534Fu;
     static constexpr const char* kBinIcon = "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+    static constexpr const char* kGearIcon = "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
     static constexpr const char* kBackIcon = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
 
     struct Zone { Box box; Hit hit; };
@@ -256,9 +279,11 @@ private:
     // ---------- medidas ----------
 
     Box topBar() const { return Box{0, 0, static_cast<float>(w_), dp(54)}; }
-    Box newButton() const { return Box{w_ - dp(16 + 138), dp(10), dp(138), dp(34)}; }
+    // à direita, do canto para dentro: as definições, criar, importar e os apagados
+    Box settingsButton() const { return Box{w_ - dp(10 + 36), dp(9), dp(36), dp(36)}; }
+    Box newButton() const { return Box{settingsButton().x - dp(10 + 138), dp(10), dp(138), dp(34)}; }
     Box importButton() const { return Box{newButton().x - dp(10 + 108), dp(10), dp(108), dp(34)}; }
-    Box binButton() const { return Box{importButton().x - dp(10 + 104), dp(10), dp(104), dp(34)}; }
+    Box binButton() const { return Box{(bare() ? settingsButton() : importButton()).x - dp(8 + 36), dp(9), dp(36), dp(36)}; }
     Box folderButton() const { return Box{dp(10), dp(9), dp(36), dp(36)}; }
     int columns() const { return std::max(1, static_cast<int>((w_ - dp(32) + dp(12)) / dp(176 + 12))); }
     float cardW() const { return std::floor((w_ - dp(32) - static_cast<float>(columns() - 1) * dp(12)) / static_cast<float>(columns())); }
@@ -373,6 +398,7 @@ private:
             if (page_ == Page::Bin || !folder_.empty()) add(backButton(), Btn::Back);
             else add(folderButton(), Btn::NewFolder);
             if (page_ != Page::Bin) {
+                add(settingsButton(), Btn::Settings);
                 if (!bare()) add(newButton(), Btn::New);
                 add(bare() ? secondButton() : importButton(), Btn::Import);
                 if (binned_) add(binButton(), Btn::Bin);
@@ -541,6 +567,10 @@ private:
             case Btn::Album: part(static_cast<album::Part>(h.i)); break;
             case Btn::Files: photos->browse(); break;
             case Btn::Bin: turn(Page::Bin); break;
+            case Btn::Settings:
+                settings_.open(chosenLook ? chosenLook() : settings::Choice{});
+                turn(Page::Settings);
+                break;
             case Btn::Back: if (page_ == Page::Projects) enter({}); else turn(Page::Projects); break;
             case Btn::No: sheet_ = Sheet::None; break;
             case Btn::Item: choose(h.i, t); break;
@@ -660,10 +690,10 @@ private:
         if (p.key == key && p.w == w && p.h == h) return p;
         p.key = key; p.w = w; p.h = h;
         p.rgba.resize(static_cast<size_t>(w) * h * 4);
-        fill(p.rgba.data(), w * 4, w, h, kBack);
+        fill(p.rgba.data(), w * 4, w, h, theme::kBack);
         Painter g(p.rgba.data(), w * 4, w, h, &cardMasks_);
         const Box all{0, 0, static_cast<float>(w), static_cast<float>(h)}, top{0, 0, all.w, coverH()};
-        g.rrect(top, dp(theme::kKey), kPaper);  // só a capa tem caixa: o nome assenta na página
+        g.rrect(top, dp(theme::kKey), theme::kPaper);  // só a capa tem caixa: o nome assenta na página
         picture(g, c, bin, top, dp(6));
         label(g, all, c.name, note, dp(3));
         trim();
@@ -681,7 +711,7 @@ private:
         if (p.key == key && p.w == w && p.h == h) return p;
         p.key = key; p.w = w; p.h = h;
         p.rgba.resize(static_cast<size_t>(w) * h * 4);
-        fill(p.rgba.data(), w * 4, w, h, kBack);
+        fill(p.rgba.data(), w * 4, w, h, theme::kBack);
         Painter g(p.rgba.data(), w * 4, w, h, &cardMasks_);
         const Box all{0, 0, static_cast<float>(w), static_cast<float>(h)};
         g.rrect(Box{0, 0, all.w, coverH()}, dp(theme::kKey), theme::kBar);
@@ -689,7 +719,7 @@ private:
         const float gap = dp(6), cw = std::floor((all.w - 3 * gap) * 0.5f), ch = std::floor((coverH() - 2 * gap) * 0.5f);
         for (size_t k = 0; k < f.first.size(); ++k) {
             const Box b{gap + static_cast<float>(k % 2) * (cw + gap), gap + static_cast<float>(k / 2) * (ch + gap), cw, ch};
-            g.rrect(b, dp(theme::kCel), kPaper);
+            g.rrect(b, dp(theme::kCel), theme::kPaper);
             g.clip(b);
             picture(g, f.first[k], false, b, dp(3));
             g.unclip();
@@ -747,7 +777,7 @@ private:
     }
     void shadeCard(Painter& g, const Box& b, int from) const {
         g.clip(Box{0, static_cast<float>(from), static_cast<float>(w_), static_cast<float>(h_ - from)});
-        g.rrect(b, dp(theme::kKey), 0xB025282Du);
+        g.rrect(b, dp(theme::kKey), (theme::kBack & 0xFFFFFFu) | 0xB0000000u);
         g.unclip();
     }
     /** O projeto que vai na mão, e o que acontece se se largar aqui. */
@@ -755,7 +785,7 @@ private:
         const Box c = cardBox(chosen_), b{lx_ - c.w * 0.5f, ly_ - c.h * 0.6f, c.w, c.h};
         if (!folder_.empty()) {
             const Box t = topBar();
-            g.rrect(t, 0, over.b == Btn::Back ? kGo : theme::kBar);
+            g.rrect(t, 0, over.b == Btn::Back ? theme::kBlue : theme::kBar);
             g.icon(kBackIcon, backButton(), dp(20), theme::kWhite);
             g.text(font_, "Larga aqui para tirar da pasta", dp(56), t.h * 0.5f + dp(5), dp(14), theme::kWhite);
         }
@@ -765,7 +795,7 @@ private:
         const std::string say = over.b == Btn::Card ? "Juntar os dois numa pasta" : "Pôr em “" + folders_[static_cast<size_t>(over.i)].is.name + "”";
         const float ts = dp(12), tw = font_.width(say, ts) + dp(28);
         const Box tag{(w_ - tw) * 0.5f, h_ - dp(46), tw, dp(32)};
-        g.rrect(tag, dp(16), kGo);
+        g.rrect(tag, dp(16), theme::kBlue);
         middle(g, say, tag, ts, theme::kWhite);
     }
 
@@ -787,7 +817,7 @@ private:
             if (pressed(Btn::Folder, i) || (about && onFolder_ && chosen_ == i) || over == Hit{Btn::Folder, i}) ring(g, b, from);
         }
         const Box t = topBar();
-        g.rrect(t, 0, kBack);
+        g.rrect(t, 0, theme::kBack);
         const bool bin = page_ == Page::Bin;
         if (bin) {
             g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
@@ -796,18 +826,23 @@ private:
         } else {
             const std::string* open = nullptr;
             for (const shelf::Folder& f : all_) if (f.id == folder_) open = &f.name;
-            const float room = (binned_ ? binButton().x : importButton().x) - dp(54 + 12);
+            const float room = (binned_ ? binButton() : bare() ? settingsButton() : importButton()).x - dp(54 + 12);
             if (open) g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
             else {
                 const Box b = folderButton();
-                g.rrect(b, dp(theme::kKey), pressed(Btn::NewFolder) ? theme::kAccent : theme::kCell);
-                const uint32_t ink = pressed(Btn::NewFolder) ? theme::kDark : theme::kWhite;
+                if (pressed(Btn::NewFolder)) g.rrect(b, dp(theme::kKey), theme::kAccent);
+                const uint32_t ink = pressed(Btn::NewFolder) ? theme::kDark : theme::kInk;
                 g.icon(ui::path::kNewFolder, b, dp(21), ink);
             }
             g.text(font_, fitted(open ? *open : "Os meus projetos", dp(18), room), dp(56), dp(33), dp(18), theme::kWhite);
-            if (!bare()) button(g, newButton(), "Novo projeto", Btn::New, kGo, ui::path::kAdd);
+            if (!bare()) button(g, newButton(), "Novo projeto", Btn::New, theme::kBlue, ui::path::kAdd);
             if (!bare()) button(g, importButton(), "Importar", Btn::Import, theme::kCell, ui::path::kImage);
-            if (binned_) button(g, binButton(), "Apagados", Btn::Bin, theme::kCell, kBinIcon);
+            const auto corner = [&](const Box& b, const char* icon, Btn k) {  // só o desenho, sem caixa, como a seta de voltar
+                if (pressed(k)) g.rrect(b, dp(theme::kKey), theme::kAccent);
+                g.icon(icon, b, dp(21), pressed(k) ? theme::kDark : theme::kInk);
+            };
+            corner(settingsButton(), kGearIcon, Btn::Settings);
+            if (binned_) corner(binButton(), kBinIcon, Btn::Bin);
         }
         if (lifting_) carry(g, dst, stride, over);
         if (!bare()) return;
@@ -815,7 +850,7 @@ private:
         if (bin) { middle(g, "Não há nada apagado", mid, dp(15), kSoft); return; }
         middle(g, folder_.empty() ? "Ainda não há projetos" : "Esta pasta está vazia", mid, dp(20), theme::kWhite);
         middle(g, folder_.empty() ? "Cria o primeiro e começa a desenhar" : "Cria aqui um projeto, ou traz um que já tenhas", Box{0, mid.y + dp(30), mid.w, dp(24)}, dp(12.5f), kSoft);
-        button(g, firstButton(), "Novo projeto", Btn::New, kGo, ui::path::kAdd);
+        button(g, firstButton(), "Novo projeto", Btn::New, theme::kBlue, ui::path::kAdd);
         button(g, secondButton(), "Importar", Btn::Import, theme::kCell, ui::path::kImage);
     }
 
@@ -828,7 +863,7 @@ private:
     void drawNew(Painter& g) const {
         g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
         g.text(font_, "Novo projeto", dp(54), dp(33), dp(18), theme::kWhite);
-        button(g, createButton(), "Criar", Btn::Create, kGo);
+        button(g, createButton(), "Criar", Btn::Create, theme::kBlue);
         for (int i = 0; i < kFormatCount; ++i) {
             const Box b = formatBox(i);
             const bool on = i == format_;
@@ -914,7 +949,7 @@ private:
             title(g, what, m.x + dp(12), m.y + dp(19));
             field_.draw(g, font_, fieldBox(), density, digits() ? "1080" : what);
             button(g, dropBox(), "Cancelar", Btn::No, theme::kCell);
-            button(g, keepBox(), "OK", Btn::Yes, kGo);
+            button(g, keepBox(), "OK", Btn::Yes, theme::kBlue);
             return;
         }
         const Box a = askBox();
@@ -945,6 +980,7 @@ private:
     std::string name_;
     int format_ = 0, customW_ = 1280, customH_ = 720, rate_ = 12;
     album::Album album_{density, font_};  // a galeria, para importar
+    settings::Settings settings_{density, font_};
     media::Finder::Open seek_;
     typing::Field field_;
     Btn writing_ = Btn::None;

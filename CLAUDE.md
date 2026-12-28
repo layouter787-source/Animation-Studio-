@@ -97,17 +97,17 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 
 - **`Doc::localOf(camada, t)` e `Doc::drawingAt` (`studio_pdoc.hpp`) são o único sítio que diz o que uma camada mostra no frame `t`.** O ecrã, a reprodução, as capas,
   a casca e a exportação perguntam-lhe. Nunca indexar `Layer::frames` com o frame da animação: é o frame *da camada* (`Session::localFrame`).
-- Normal: espera pelo maior loop com número de repetições (`Doc::delay`, sempre calculado). Loop: o ciclo repete-se desde o frame 1; acabadas as repetições
-  a camada não mostra nada; com 0 repetições vai até ao fim e ninguém espera. Independente: começa em `Layer::start`. O cenário começa sempre no 1 e não
-  tem estas opções. Um loop escondido continua a contar: esconder nunca muda os tempos.
+- **As camadas são independentes por defeito e nenhuma espera por outra** (regra do dono): mexer no tempo ou nos frames de uma nunca muda as restantes. Não há opção
+  para isso no menu. Uma camada nova traz sempre **um só frame, vazio**.
+- Normal: começa no frame 1. Loop (um interruptor no menu da camada): o ciclo repete-se desde o frame 1, até ao fim ou um número certo de vezes; acabadas, a camada
+  não mostra nada. Livre: começa em `Layer::start`; é só dos vídeos importados, para acertarem com o som deles. O cenário começa sempre no 1 e não tem estas opções.
 - Desenhar numa repetição muda o frame do ciclo. Fora do tempo da camada não se desenha: um aviso diz onde começa ou acaba (`Session::refusal`).
 - No ficheiro é um bloco opcional (`TIME`) no fim do registo da camada: uma camada normal grava-se byte a byte como antes.
-- Um vídeo importado entra numa camada independente, para nunca se desencontrar do som dele.
 - **Painel dos frames, como no Kotlin antigo** (pedido do dono; não voltar a um menu de ícones junto à escolha): tocar no frame atual abre-o, **ao meio do ecrã, em botões soltos, sem painel nem título**. Colar e Novo à
   esquerda, Copiar, Vários, Duplicar, Apagar, Novo e Colar à direita (`Ui::frameAct`). O que se copia cola-se também noutra camada (`Session::keepFrames`).
 - Vários frames (`studio_frames.hpp`): por "Vários" (o primeiro arrasto escolhe) ou segurando num frame e arrastando. Arrastar os escolhidos leva uma **cópia**, que se
   **insere** onde está a marca; segurar neles e arrastar leva-os a eles; tocar neles abre o painel, que vale para todos; tocar fora larga-os. Um passo de
-  desfazer cada (`Editor::copyFrames`, `moveFrames`, `removeFrames`), e só numa camada. Só frames verdadeiros (`Pick::real`): nem repetições nem o último a durar.
+  desfazer cada (`Editor::copyFrames`, `moveFrames`, `removeFrames`), e só numa camada. Só frames verdadeiros (`Pick::real`): nem repetições nem o que vem depois do último.
 - O dono quer os menus baixos: o da camada (`kPropsTall`) e o dos frames não devem crescer em altura.
 - Testes: `studio_timing_test` e `studio_frames_test`.
 
@@ -213,18 +213,23 @@ O dono não quer "cara de app feito por IA". As medidas estão em `studio_painte
 - Escolhido é sempre claro (`kAccent`): uma tecla enche-se, um objeto (frame, camada, pincel, formato, projeto) leva um contorno. **Azul** (`kBlue`, um só) é da ação
   principal de cada painel, do que se arrasta e do que está ligado.
 - Três letras: `kTitle`, `kText`, `kNote`. Nos painéis o texto fica à esquerda e os valores à direita; só o nome de um botão vai ao meio. Sem "·" a separar.
-- Menus compridos vão por grupos, com uma linha; apagar um projeto fica à parte. O painel das cores abre ao centro (pedido do dono).
+- Menus compridos vão por grupos, com uma linha; apagar um projeto fica à parte. **Todos os menus e painéis abrem ao centro do ecrã** (pedido do dono), menos o tamanho do pincel, que abre junto da ferramenta.
 - Na lista de projetos só a capa tem caixa; por baixo, o nome e "12 frames, ontem".
 
-## Arrumação da interface
+## Definições: arrumação e cor da interface
 
-`studio_organize.hpp`, aberta pelo menu: uma pré-visualização onde se arrastam os botões (trocam de lugar entre si, e a troca vê-se antes de largar; nenhum se perde; a cor também), a timeline e as
-ferramentas; transparência dos painéis (10% de base, até 40%); só vale com Confirmar. `organize::slots` dá os lugares ao ecrã e à pré-visualização: um botão
-novo na barra ou no painel entra em `Ui::kMovable` e desenha-se em `Ui::glyph`. Guarda-se em `interface.txt`.
+A roda dentada no canto da lista dos projetos abre-as (`studio_settings.hpp`); **não estão no menu do projeto** (pedido do dono): o que é da app fica fora do projeto.
+Uma pré-visualização (`studio_organize.hpp`) onde se arrastam os botões (trocam de lugar entre si, e a troca vê-se antes de largar; nenhum se perde; a cor também), a
+timeline e as ferramentas; transparência dos painéis (10% de base, até 40%); cor. Vê-se logo, só fica com Confirmar, e sair é cancelar. `organize::slots` dá os
+lugares ao ecrã e à pré-visualização: um botão novo entra em `Ui::kMovable` e em `ui::Tool` (a mesma ordem) e desenha-se em `ui::glyph` (`studio_glyphs.hpp`).
+Cor (`studio_tones.hpp`): oito temas e uma cor própria (só a matiz). Muda a matiz e guarda a claridade, por isso a letra clara lê-se sempre (o teste mede o contraste); não há
+tema claro. O que rodeia a folha fica neutro. As cores que mudam são variáveis em `theme`: nunca as guardar numa constante nem escrever o número delas.
+Guarda-se tudo em `interface.txt`.
 O painel das ferramentas mede-se em `organize::kTool` e `kPanelW` (alargado a pedido do dono).
 As células são `kTint` (branco muito leve por cima do painel), para a transparência passar.
 
-Uma camada mais curta do que a animação segura o último frame: na fita veem-se todos os frames, os segurados mais escuros. Nunca deixar um buraco.
+Uma camada mais curta do que a animação segura o último frame. Na fita só os frames dela são células numeradas; o resto da linha é **um fundo seguido, sem divisões**: nem um buraco
+(o dono tomou-o por um bug), nem células que parecem frames que não existem. Tocar ou desenhar lá funciona na mesma.
 
 **Ícones em vez de palavras** onde o desenho se percebe (pedido do dono): `studio_signs.hpp`. Segurar num ícone diz o nome dele (`Ui::nameOf`). O menu principal
 tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes escritos** (o dono não quer ícones aí).
@@ -282,5 +287,5 @@ O dono achou o laço incompleto e estranho (só pegava em traços inteiros) e pe
 
 **Faixas avançadas, como num editor de vídeo (CapCut, YouCut)** (pedido do dono em 27/12/2026): editar tudo sem sair da app, "uma suíte completa": vídeo, imagens,
 som e desenho em pedaços que se cortam, movem e sobrepõem. Primeiro acertar com ele a arquitetura.
-Cor da interface: temas prontos e cor própria (painéis e destaque) no painel de arrumação, com letras e contornos calculados; o fundo da folha fica neutro.
+Keyframes: um só motor para a camada, a câmara e, depois, os ossos (proposto ao dono em 28/12/2026).
 Medir abertura, muitas camadas, reprodução, importar e exportar; câmara; ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
