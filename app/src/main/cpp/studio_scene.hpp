@@ -38,9 +38,12 @@ struct Part {
     std::string words;
     text::Look look;
     int letters = -1;
-    bool blank() const { return sheets.empty() && file < 0 && !plain && !written; }
+    int64_t world = -1;     // ou um cenário 3D: que ficheiro, no instante [us], visto como se vê a folha que estiver em [place], de lado ([turn], [tilt])
+    Xform place;
+    float turn = 0.f, tilt = 0.f;
+    bool blank() const { return sheets.empty() && file < 0 && world < 0 && !plain && !written; }
     /** Pinta-se igual? (de que pedaço é não interessa) */
-    bool operator==(const Part& o) const { return frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters; }
+    bool operator==(const Part& o) const { return world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters; }
 };
 struct Scene {
     float w = 0.f, h = 0.f;  // o filme
@@ -67,7 +70,7 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
     // [by]: para onde a passagem o leva; [fade]: quanto dele se vê; devolve se ficou alguma coisa
     const auto put = [&](const Piece* p, const Xform& by, float fade, bool mixed) {
         const pdoc::Animation* a = p->kind == Animation || p->kind == Picture ? doc.animation(p->source) : nullptr;
-        if (!a && p->kind != Video && p->kind != Text) return false;
+        if (!a && p->kind != Video && p->kind != Text && p->kind != World) return false;
         Part part;
         part.piece = p->id;
         part.mixed = mixed;
@@ -78,6 +81,14 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
         part.opacity = static_cast<float>(p->opacity) / 100.f * std::max(0.f, std::min(1.f, poseAt(*p, t).alpha)) * fade * seen;
         part.whole = place.identity() && part.opacity >= 1.f;
         if (part.opacity <= 0.f) return false;
+        if (p->kind == World) {  // a câmara anda lá dentro: o quadro dele é sempre o do filme
+            part.world = p->source; part.us = microseconds(sourceAt(*p, t)); part.turn = p->turn; part.tilt = p->tilt;
+            part.place = seenFrom(cam, cx, cy, p->depth).after(home);
+            part.frame = view.after(by);
+            part.whole = by.identity() && part.opacity >= 1.f;
+            s.parts.push_back(std::move(part));
+            return true;
+        }
         if (p->kind == Text) {
             part.written = true; part.whole = false;
             part.words = p->name; part.look = p->look;

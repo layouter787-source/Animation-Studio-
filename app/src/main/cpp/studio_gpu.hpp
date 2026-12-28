@@ -24,6 +24,7 @@
 #include "studio_blocks.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_glclip.hpp"
+#include "studio_glworld.hpp"
 #include "studio_glstyle.hpp"
 #include "studio_gldabs.hpp"
 #include "studio_glcut.hpp"
@@ -105,7 +106,7 @@ public:
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(gl::kBlockVs, fill.c_str());
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
-        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !styles_.init()) return false;
+        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !worlds_.init() || !styles_.init()) return false;
         quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_); fillBend_.find(fill_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
@@ -176,7 +177,8 @@ public:
         for (GLuint& t : parts_) glDeleteTextures(1, &t);  // eram do modo Studio
         parts_.clear();
         clips_.trim();
-        late_ = false;
+        worlds_.trim();
+        late_ = unmade_ = false;
         at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper()};
         compose(S, out, flip);
     }
@@ -213,6 +215,7 @@ public:
         cutter_.release();
         images_.release();
         clips_.release();
+        worlds_.release();
         for (auto& t : words_) glDeleteTextures(1, &t.second.tex);
         words_.clear();
         styles_.release();
@@ -231,7 +234,7 @@ public:
     }
 
     /** Vale a pena voltar a desenhar, mesmo sem nada ter mudado: abriu-se uma imagem que faltava, ou há mais para preparar. */
-    bool wants() const { return more_ || (waiting_ && photo::opener().arrivals() != arrivals_) || (late_ && clip::booth().news() != news_); }
+    bool wants() const { return more_ || (waiting_ && photo::opener().arrivals() != arrivals_) || (late_ && clip::booth().news() != news_) || (unmade_ && scenery::cabinet().news() != made_); }
 
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
     /** Só para os testes: false pinta tudo pelo caminho comprido (sem quadradinhos, em dois grupos). A imagem tem de ser a mesma. */
@@ -259,7 +262,7 @@ private:
         spared_ = 0;
     }
     /** O alvo pronto a juntar: branco (o papel) ou, para um pedaço à parte, transparente. */
-    void clear(GLuint fbo, float paper) {
+    void clear(GLuint fbo, float paper, bool wipe = true) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         glViewport(0, 0, at_.w, at_.h);
         glDisable(GL_SCISSOR_TEST);
@@ -267,7 +270,7 @@ private:
         glDisable(GL_BLEND);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glClearColor(paper, paper, paper, paper);
-        glClear(GL_COLOR_BUFFER_BIT);
+        if (wipe) glClear(GL_COLOR_BUFFER_BIT);
         gl::blendFor(canvas::Layer::OVER);
     }
     /** O retângulo [w] x [h] visto por [X], para o que se pinta só dentro ou só fora dele. */
@@ -334,8 +337,18 @@ private:
         std::vector<GLuint> apart(n, 0);
         std::map<int64_t, Xform> at;
         size_t used = 0;
+        made_ = scenery::cabinet().news();
+        unmade_ = false;
         for (size_t i = 0; i < n; ++i) {
             const film::Part& p = now.parts[i];
+            if (p.world >= 0) {
+                const auto ready = at_.film ? scenery::cabinet().exact(p.world) : scenery::cabinet().look(p.world, &unmade_);
+                if (!ready) continue;
+                if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+                if (worlds_.draw(p.world, ready, cover::sightOf(p, now.w, now.h), parts_[used], w_, h_)) apart[i] = parts_[used++];
+                clear(plainFbo_, 0.f, false);
+                continue;
+            }
             const bool styled = std::any_of(p.sheets.begin(), p.sheets.end(), [](const film::Sheet& s) { return !s.style.plain(); });
             bool alone = styled || ((!p.whole || p.mixed) && p.sheets.size() > 1);
             for (const film::Sheet& s : p.sheets) { const auto had = at.emplace(s.drawing, s.view); alone = alone || (!had.second && had.first->second != s.view); }
@@ -407,6 +420,7 @@ private:
             if (pair[i]) quad(pair[i], 0, 0, 0, fh, 1.f, none); else put(i, fh);
         }
         clips_.trim();
+        worlds_.trim();
         for (auto it = words_.begin(); it != words_.end();) if (std::exchange(it->second.used, false)) ++it; else { glDeleteTextures(1, &it->second.tex); it = words_.erase(it); }
         surroundings(S, fh);
         overlay(fh);
@@ -1837,6 +1851,9 @@ private:
     Hold hold_;
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     gl::Clips clips_;
+    gl::Worlds worlds_;
+    uint64_t made_ = 0;    // quantos cenários 3D estavam abertos quando se pintou, e se faltava algum
+    bool unmade_ = false;
     gl::Styles styles_;
     std::list<Light> lights_;
     std::vector<GLuint> spare_;  // texturas para juntar camadas com aspeto

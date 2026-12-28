@@ -54,6 +54,7 @@ public:
         if (std::shared_ptr<media::Reel> reel; (!atHome() || job_.kind == home::Want::None) && finder_.take(&reel)) {
             redraw = true;
             if (reel && reel->tune() && atHome()) { toHome_ = false; home_.busy(""); home_.say(tr("Abre primeiro o projeto e volta a mandar o som"), t, 5000); return true; }
+            if (reel && reel->space() && atHome()) { toHome_ = false; home_.busy(""); home_.say(tr("Abre primeiro o projeto e volta a mandar o cenário"), t, 5000); return true; }
             if (!atHome() && toHome_) { toHome_ = false; ui_.reading(session_); }  // entretanto abriu-se um projeto: pergunta-se
             if (!atHome()) { if (!ui_.seeking()) ui_.offer(session_, std::move(reel), t); }  // já se quer outro: este não conta
             else if (toHome_) { home_.busy(""); if (reel) make(std::move(reel), t); else home_.say(tr("Não se conseguiu ler este ficheiro"), t, 5000); }

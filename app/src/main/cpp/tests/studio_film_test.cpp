@@ -182,6 +182,21 @@ int main() {
     // gestos ao acaso: as regras valem sempre, e o que se grava lê-se igual
     std::mt19937 rng(7);
     const auto any = [&](int64_t lo, int64_t hi) { return std::uniform_int_distribution<int64_t>(lo, hi)(rng); };
+    {   // um cenário 3D: fica por trás dos desenhos, que mudam de faixa sem mudar de instante; e guarda-se de que lado se vê
+        Film r;
+        r.lanes.resize(1);
+        insert(r, 0, piece(1, Animation, 0, 2 * s, 2 * s)); insert(r, 0, piece(2, Animation, 2 * s, 3 * s, 3 * s));
+        const std::vector<uint8_t> was = encode(r);
+        Piece w = piece(9, World, s, 3 * s, 0);
+        w.turn = 0.7f; w.tilt = -0.2f;
+        CHECK(behind(r, w) && r.lanes[0].pieces.size() == 1 && r.lanes[0].pieces[0].kind == World && r.lanes[0].pieces[0].start == 0 && r.lanes[0].pieces[0].length == 5 * s);
+        CHECK(r.lanes[1].pieces.size() == 2 && r.lanes[1].pieces[1].start == 2 * s);
+        Film b;
+        CHECK(decode(encode(r), &b) && encode(b) == encode(r) && pieceOf(b, 9)->turn == 0.7f && pieceOf(b, 9)->tilt == -0.2f);
+        CHECK(behind(r, piece(10, World, 0, s, 0)) && r.lanes[0].pieces.size() == 2);  // o segundo cenário fica na mesma faixa
+        remove(r, 9); remove(r, 10);
+        CHECK(was[0] == encode(r)[0]);  // sem cenários o filme grava-se como dantes
+    }
     for (int round = 0; round < 60; ++round) {
         Film r;
         r.lanes.resize(4);
@@ -192,8 +207,8 @@ int main() {
             if (any(0, 5) == 0) if (Piece* p = pieceOf(r, id)) { p->depth = static_cast<int32_t>(any(-100, 100)); if (any(0, 1)) p->depths[any(1, 5)] = static_cast<int32_t>(any(1, 90)); p->group = any(0, 4); p->joint = static_cast<int32_t>(any(0, kJoints - 1)); p->blend = p->joint ? any(kShortJoint, kLongJoint) : 0; }
             if (any(0, 9) == 0) { std::vector<int64_t> made; const std::set<int64_t> ids = together(r, {id, any(1, next)}); if (any(0, 1)) moveAll(r, ids, id, at); else if (ids.size() < 6) twiceAll(r, ids, [&] { return next++; }, &made); CHECK(sound(r)); }
             switch (any(0, 7)) {
-                case 0: case 1: { const int32_t kind = static_cast<int32_t>(any(0, kKinds - 1)); const int64_t total = kind == Picture || kind == Text ? 0 : any(1, 12 * s);
-                                  Piece p = piece(next++, kind, at, total ? total : any(1, 5 * s), total); p.fadeIn = p.length / 3; p.fadeOut = p.length / 2; insert(r, static_cast<size_t>(any(0, 3)), p); break; }
+                case 0: case 1: { const int32_t kind = static_cast<int32_t>(any(0, kKinds - 1)); const int64_t total = kind == Picture || kind == Text || kind == World ? 0 : any(1, 12 * s);
+                                  Piece p = piece(next++, kind, at, total ? total : any(1, 5 * s), total); p.fadeIn = p.length / 3; p.fadeOut = p.length / 2; if (kind == World) p.turn = static_cast<float>(any(-3, 3)) * 0.5f; insert(r, static_cast<size_t>(any(0, 3)), p); break; }
                 case 2: move(r, id, static_cast<size_t>(any(0, 3)), at); break;
                 case 3: trim(r, id, true, at); break;
                 case 4: trim(r, id, false, at); break;

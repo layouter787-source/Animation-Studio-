@@ -375,6 +375,12 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
 - Gravar o gesto (`studio_take.hpp`): botão vermelho dentro de Movimento; o filme só corre enquanto o dedo mexe, e o gesto reduz-se a poucos keyframes. O cursor Suavizar refaz o último.
   Grava-se **por passagens** (pedido do dono, como o Perform do Procreate): três botões dizem o que fica gravado (lugar, tamanho, rotação); só isso se escreve e o resto
   fica da passagem anterior. Sem o lugar, um só dedo aumenta e roda à volta do meio (`Suite::reach`, `what_`).
+- **Cenário 3D** (`film::World`; +, "Cenário 3D"): o ficheiro vem de outra app (Abrir com / Partilhar), porque o seletor do Android não devolve ficheiros sem Java.
+  `studio_scenery.hpp` abre qualquer formato (`studio_gltf`, `studio_mesh3d` = OBJ e STL, `studio_prisma`; todos dão um `world::World`), guarda-o pronto num fio à parte
+  (`scenery::cabinet`), faz as contas da vista e pinta sem GPU; `studio_glworld.hpp` pinta na GPU e **tem de dar a mesma imagem** (studio_gpu_test). O ficheiro vai inteiro
+  no projeto (`keepFile`). É a mesma câmara das folhas: uma folha no plano dela e o ponto do cenário que lá está andam juntos (studio_scenery_test mede-o).
+  Entra na faixa principal, por trás dos desenhos, que passam para cima (`film::behind`). Um dedo anda à volta (`Piece::turn`, `tilt`), dois levam a câmara. Sem cenários o
+  filme grava-se exatamente como dantes (só com eles é a versão 5).
 - **Câmara com profundidade**: `Film::camera` é um pedaço que dura o filme todo (`film::kCamera`), com os mesmos keyframes e a mesma gravação; entra-se por +, Câmara, ou pela
   linha dela na fita. `Piece::depth` e `Piece::depths` (por camada): -100 perto, 0 o plano da câmara, 100 o horizonte, que não se mexe. As contas são só `film::seenFrom`/`lensAt`; com a
   câmara parada a distância não muda nada, e a ordem de quem tapa continua a ser a das camadas. O dedo mexe no que se vê: `Suite::within` passa o gesto para trás da câmara.

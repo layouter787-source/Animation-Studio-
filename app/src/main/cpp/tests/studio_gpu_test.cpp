@@ -1,6 +1,7 @@
 // Desenho na GPU comparado com a CPU, com OpenGL ES 3 por programa (Mesa, sem ecrã). Não está na lista do CI (testNativeCpp) porque
 // precisa das bibliotecas: apt-get install libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri. A partir de app/src/main/cpp:
 //   g++ -std=c++17 -O1 -Wall -Wextra -pthread -I. -Itests tests/studio_gpu_test.cpp -lEGL -lGLESv2 -o /tmp/t && EGL_PLATFORM=surfaceless /tmp/t
+#include <thread>
 #include <cstring>
 #include <fstream>
 #include <EGL/egl.h>
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 #include "fake_clip.hpp"
+#include "world_case.hpp"
 #include "studio_cover.hpp"
 #include "studio_gpu.hpp"
 #include "studio_reel.hpp"
@@ -1169,6 +1171,26 @@ int main(int argc, char** argv) {
             same(v, "letra a letra");
             v.parts.back().words = "";
             same(v, "vazio");
+            {   // um cenário 3D: por trás dos desenhos, visto de lado, com a câmara e com transparência
+                std::vector<uint8_t> glb;
+                gltf::base64(world_case::kGlb, std::strlen(world_case::kGlb), &glb);
+                film::Reel three;
+                three.open(s);
+                CHECK(three.add(s, "cena", glb, scenery::open(glb).ready));
+                const int64_t id = three.chosen;
+                same(three.scene(s, film::kRate / 3, view), "cenário 3D");
+                three.edit(s, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, id); p->turn = 0.5f; p->tilt = -0.2f; p->base = {60, 30, 1.4f, 0.3f, 0.6f}; f.camera.base = {-40, 20, 1.3f, 0.1f, 1}; return true; });
+                same(three.scene(s, film::kRate / 2, view), "cenário 3D com a câmara");
+                three.edit(s, [&](film::Film& f) { film::pieceOf(f, id)->flip = true; return true; });
+                same(three.scene(s, film::kRate / 2, view), "cenário 3D ao espelho");
+                scenery::cabinet().clear();  // como quando se abre o projeto: pinta-se sem ele e avisa-se que falta
+                R.draw(s, three.scene(s, 0, view), {}, out.fbo, false);
+                for (int i = 0; i < 500 && !R.wants(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                CHECK(R.wants());
+                same(three.scene(s, 0, view), "cenário 3D lido do projeto");
+                CHECK(!R.wants());
+                while (three.undo(s)) {}
+            }
             glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         }
         clip::booth().clear(); clip::booth(true).clear();

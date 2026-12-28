@@ -1,0 +1,400 @@
+// Os cenários 3D no filme: abri-los (seja qual for o formato), tê-los prontos num fio à parte, e o que a câmara do filme vê deles. É a mesma câmara
+// das folhas desenhadas: uma folha no plano dela e o ponto do cenário para onde ela olha andam, crescem e rodam juntos.
+#pragma once
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#include "studio_gltf.hpp"
+#include "studio_mesh3d.hpp"
+#include "studio_photo.hpp"
+#include "studio_prisma.hpp"
+#include "studio_world.hpp"
+#include "studio_xform.hpp"
+#include "studio_zip.hpp"
+
+namespace studio::scenery {
+
+using world::Mat;
+using world::Vec;
+
+constexpr size_t kMost = size_t{120} << 20;  // o maior ficheiro que se aceita
+
+/** Um cenário pronto a pintar, com as imagens já abertas. */
+struct Ready {
+    world::World world;
+    std::vector<png::Image> images;  // a par de world.pictures; as que não se abriram ficam vazias
+    Vec middle;                      // onde está o que se vê, no primeiro instante, e até onde chega
+    float reach = 1.f;
+    int lens = -1;                   // a câmara que veio com ele
+    static constexpr int kFaceW = 128, kFaceH = 72;
+    std::vector<uint8_t> face;       // uma amostra pequena, sobre branco, para a fita
+    float length = 0.f;              // quanto duram as animações, em segundos (0 = está parado)
+};
+struct Shot;
+inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height);
+inline void portrait(Ready& r);
+struct Opened { std::shared_ptr<const Ready> ready; world::Trouble trouble = world::Trouble::None; };
+
+inline std::string lower(std::string s) { for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32); return s; }
+inline bool ends(const std::string& s, const char* with) { const size_t n = std::strlen(with); return s.size() >= n && s.compare(s.size() - n, n, with) == 0; }
+
+/** Só as formas. Um ZIP pode trazer o cenário e os ficheiros que ele usa. */
+inline world::Loaded parse(const uint8_t* d, size_t n, const gltf::Beside& beside = {}) {
+    using world::Trouble;
+    if (n < 16) return {nullptr, Trouble::Broken};
+    if (!std::memcmp(d, "glTF", 4)) return gltf::read(d, n, beside);
+    if (d[1] == 'K' && d[2] == 3 && d[3] == 4 && !beside) {  // um ZIP; no do Prisma o primeiro byte vem trocado
+        zip::Archive z;
+        if (!z.open(d, n)) return {nullptr, Trouble::Broken};
+        for (const zip::Entry& e : z.list()) if (ends(e.name, ".proj")) return prisma::read(z);
+        for (const char* kind : {".glb", ".gltf", ".obj", ".prisma", ".stl"}) for (const zip::Entry& e : z.list()) {
+            if (!ends(lower(e.name), kind) || e.name.compare(0, 8, "__MACOSX") == 0) continue;
+            std::vector<uint8_t> file;
+            if (!z.read(e, &file)) return {nullptr, Trouble::Broken};
+            if (!std::strcmp(kind, ".prisma")) return parse(file.data(), file.size());
+            const std::string folder = e.name.substr(0, e.name.rfind('/') + 1);
+            return parse(file.data(), file.size(), [&](const std::string& name, std::vector<uint8_t>* out) {
+                std::string want = name;
+                while (want.compare(0, 2, "./") == 0) want.erase(0, 2);
+                for (const zip::Entry& q : z.list()) if (q.name == folder + want) return z.read(q, out);
+                const std::string leaf = lower("/" + want.substr(want.rfind('/') + 1));  // noutra pasta, ou com outras maiúsculas
+                for (const zip::Entry& q : z.list()) if (ends(lower("/" + q.name), leaf.c_str())) return z.read(q, out);
+                return false;
+            });
+        }
+        return {nullptr, Trouble::Empty};
+    }
+    size_t i = d[0] == 0xEF ? 3 : 0;
+    while (i < n && (d[i] == ' ' || d[i] == '\n' || d[i] == '\r' || d[i] == '\t')) ++i;
+    if (i < n && d[i] == '{') return gltf::read(d, n, beside);
+    if (world::isBinaryStl(d, n) || (!std::memcmp(d, "solid", 5) && std::string(reinterpret_cast<const char*>(d), std::min<size_t>(n, 1000)).find("facet") != std::string::npos)) return world::readStl(d, n);
+    if (std::memchr(d, 0, std::min<size_t>(n, 4096))) return {nullptr, Trouble::Broken};  // não é texto
+    return world::readObj(d, n, beside);
+}
+
+inline Opened open(const std::vector<uint8_t>& file) {
+    world::Loaded got = parse(file.data(), file.size());
+    if (!got.world) return {nullptr, got.trouble};
+    auto r = std::make_shared<Ready>();
+    r->world = *got.world;
+    got.world.reset();
+    world::World& w = r->world;
+    const int side = w.pictures.size() <= 6 ? 2048 : w.pictures.size() <= 24 ? 1024 : 512;  // todas juntas têm de caber num telemóvel
+    r->images.resize(w.pictures.size());
+    for (size_t i = 0; i < w.pictures.size(); ++i) {
+        std::vector<uint8_t> f = std::move(w.pictures[i].file);
+        png::Image img;
+        if (f.empty() || !photo::open(f.data(), f.size(), &img)) continue;
+        r->images[i] = std::max(img.w, img.h) > side ? photo::reduced(img, side) : std::move(img);
+    }
+    const std::vector<Mat> pose = w.pose(0);
+    const world::World::Box b = w.box(pose);
+    r->middle = (b.low + b.high) * 0.5f;
+    const Vec half = b.high - r->middle;
+    r->reach = std::max(1e-4f, std::sqrt(world::dot(half, half)));
+    if (!std::isfinite(r->reach) || !std::isfinite(r->middle.x + r->middle.y + r->middle.z)) return {nullptr, world::Trouble::Broken};
+    for (size_t i = 0; i < w.nodes.size() && r->lens < 0; ++i) if (w.nodes[i].lens >= 0) r->lens = static_cast<int>(i);
+    r->length = w.length();
+    portrait(*r);
+    return {std::move(r), world::Trouble::None};
+}
+
+/** O que se diz de um ficheiro que não dá. */
+inline const char* why(world::Trouble t) {
+    switch (t) {
+        case world::Trouble::Packed: return "Este cenário está comprimido. Exporta-o sem compressão";
+        case world::Trouble::Missing: return "Faltam ficheiros do cenário. Junta-os todos num ZIP, ou usa GLB";
+        case world::Trouble::Empty: return "Este ficheiro não tem nada para ver em 3D";
+        case world::Trouble::Huge: return "Este cenário é demasiado pesado para o telemóvel";
+        default: return "Não se conseguiu ler este cenário";
+    }
+}
+
+// ---------- o que se vê ----------
+/** O que se quer ver: o instante, quanto se rodou à volta dele, e o que a câmara do filme faz a uma folha que está no plano dela. */
+struct Shot {
+    float time = 0.f, turn = 0.f, tilt = 0.f;
+    Xform place;             // no filme, que tem [fw] x [fh]
+    Xform frame;             // do filme para a imagem
+    float fw = 1.f, fh = 1.f;
+};
+struct View {
+    std::vector<Mat> pose;   // onde está cada coisa do cenário
+    Mat back;                // do cenário para diante da câmara (ela olha para -Z)
+    Vec eye;
+    float yfov = 0.8f;
+    bool mirrored = false;   // as faces dão a volta ao contrário
+};
+inline Mat move(Vec v) { Mat m; m.m[12] = v.x; m.m[13] = v.y; m.m[14] = v.z; return m; }
+inline Mat spin(Vec axis, float a) { world::Place p; const float s = std::sin(a * 0.5f); p.turn = {axis.x * s, axis.y * s, axis.z * s, std::cos(a * 0.5f)}; return p.matrix(); }
+
+inline View view(const Ready& r, const Shot& s) {
+    View v;
+    const float t = r.length > 0.f ? std::fmod(std::max(0.f, s.time), r.length) : 0.f;  // acaba e volta ao princípio
+    v.pose = r.world.pose(t);
+    Mat eye;
+    if (r.lens >= 0) {
+        world::Place p = world::placeOf(v.pose[static_cast<size_t>(r.lens)]);
+        p.size = {1, 1, 1};
+        eye = p.matrix();
+        v.yfov = std::max(0.05f, std::min(2.8f, r.world.lenses[static_cast<size_t>(r.world.nodes[static_cast<size_t>(r.lens)].lens)].yfov));
+    } else {  // não trouxe câmara: um pouco de cima e de lado, com tudo à vista
+        const float narrow = std::min(v.yfov, 2.f * std::atan(std::tan(v.yfov * 0.5f) * s.fw / s.fh));
+        eye = move(r.middle) * spin({0, 1, 0}, 0.6f) * spin({1, 0, 0}, -0.42f) * move({0, 0, r.reach / std::sin(narrow * 0.5f)});
+    }
+    const Vec at{eye.m[12], eye.m[13], eye.m[14]}, ahead{-eye.m[8], -eye.m[9], -eye.m[10]};
+    const float straight = world::dot(r.middle - at, ahead), far = straight > r.reach * 0.05f ? straight : std::max(r.reach * 0.5f, 1e-3f);  // a que distância está o plano dela
+    if (s.turn != 0.f || s.tilt != 0.f) {
+        const Vec to = at + ahead * far;
+        eye = move(to) * spin({0, 1, 0}, s.turn) * move({-to.x, -to.y, -to.z}) * eye * move({0, 0, -far}) * spin({1, 0, 0}, s.tilt) * move({0, 0, far});
+    }
+    // andar com uma folha no plano da câmara é andar com a câmara: o que fica mais perto anda mais, o que está longe anda menos
+    const float unit = s.fh * 0.5f / std::tan(v.yfov * 0.5f) / far;  // píxeis do filme por cada unidade do cenário, no plano dela
+    const float cx = s.fw * 0.5f, cy = s.fh * 0.5f, grow = std::max(1e-3f, s.place.scale);
+    float x, y;
+    s.place.apply(cx, cy, &x, &y);
+    Mat flip;
+    if (s.place.flip) flip.m[0] = -1.f;
+    v.back = move({(x - cx) / (unit * grow), -(y - cy) / (unit * grow), far - far / grow}) * spin({0, 0, 1}, -s.place.angle) * flip * world::inverse(eye);
+    v.eye = world::inverse(v.back).point({});
+    v.mirrored = s.place.flip;
+    return v;
+}
+/** De diante da câmara para a imagem de [w] x [h]: a primeira linha é a de cima, e a profundidade vai de -1 ([near]) a 1 ([far]). */
+inline Mat lens(const View& v, const Shot& s, int w, int h, float near, float far) {
+    const float k = s.fh * 0.5f / std::tan(v.yfov * 0.5f);
+    float a[4], cx, cy;
+    s.frame.linear(a);
+    s.frame.apply(s.fw * 0.5f, s.fh * 0.5f, &cx, &cy);
+    const float px = 2.f / static_cast<float>(w), py = 2.f / static_cast<float>(h);
+    Mat m;
+    m.m = {a[0] * k * px, a[1] * k * py, 0, 0, -a[2] * k * px, -a[3] * k * py, 0, 0, 1 - cx * px, 1 - cy * py, -(far + near) / (far - near), -1, 0, 0, -2 * far * near / (far - near), 0};
+    return m;
+}
+
+// ---------- a luz ----------
+constexpr float kSun[3] = {0.4494f, 0.7990f, 0.3995f};
+constexpr float kLow[3] = {0.17f, 0.16f, 0.15f}, kHigh[3] = {0.27f, 0.29f, 0.32f}, kRay[3] = {0.62f, 0.60f, 0.56f};
+constexpr float kShine = 0.08f;
+
+// ---------- tê-los prontos ----------
+/** Abre-os num fio e guarda os últimos. Chama-se só do fio da interface. */
+class Cabinet {
+public:
+    static constexpr size_t kKept = 4;
+    using Key = std::pair<uint64_t, int64_t>;  // o projeto e o ficheiro nele
+    using Read = std::function<bool(int64_t, std::vector<uint8_t>*)>;
+    ~Cabinet() { { std::lock_guard<std::mutex> g(m_); quit_ = true; } wake_.notify_all(); if (worker_.joinable()) worker_.join(); }
+    uint64_t project = 0;
+    Read read;  // como se lê um ficheiro do projeto
+
+    /** O cenário [file], se já está pronto; se não, fica pedido e [late] diz que há de chegar. */
+    std::shared_ptr<const Ready> look(int64_t file, bool* late) {
+        const Key k{project, file};
+        std::unique_lock<std::mutex> g(m_);
+        if (const auto it = find(k); it != ready_.end()) { if (it != ready_.begin()) std::rotate(ready_.begin(), it, it + 1); return ready_.front().second; }
+        if (busy_ != k && !files_.count(k)) {
+            g.unlock();
+            std::vector<uint8_t> f;
+            if (!read || !read(file, &f)) f.clear();
+            g.lock();
+            files_[k] = std::move(f);
+            line_.push_back(k);
+            if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
+            wake_.notify_all();
+        }
+        if (late) *late = true;
+        return nullptr;
+    }
+    /** O mesmo, mas espera por ele: para exportar. */
+    std::shared_ptr<const Ready> exact(int64_t file) {
+        bool late = false;
+        if (auto r = look(file, &late); r || !late) return r;
+        std::unique_lock<std::mutex> g(m_);
+        done_.wait(g, [&] { return find({project, file}) != ready_.end(); });
+        return find({project, file})->second;
+    }
+    /** Acabou de se importar: já está aberto. */
+    void put(int64_t file, std::shared_ptr<const Ready> r) { std::lock_guard<std::mutex> g(m_); keep({project, file}, std::move(r)); }
+    bool working() const { std::lock_guard<std::mutex> g(m_); return !line_.empty() || busy_.second >= 0; }
+    /** Muda quando fica mais algum pronto. */
+    uint64_t news() const { std::lock_guard<std::mutex> g(m_); return news_; }
+    void clear() { std::lock_guard<std::mutex> g(m_); ready_.clear(); files_.clear(); line_.clear(); }
+
+private:
+    using Kept = std::deque<std::pair<Key, std::shared_ptr<const Ready>>>;
+    Kept::iterator find(Key k) { return std::find_if(ready_.begin(), ready_.end(), [&](const auto& r) { return r.first == k; }); }
+    void keep(Key k, std::shared_ptr<const Ready> r) {
+        if (find(k) != ready_.end()) return;
+        ready_.emplace_front(k, std::move(r));
+        while (ready_.size() > kKept) ready_.pop_back();
+        ++news_;
+        done_.notify_all();
+    }
+    void work() {
+        std::unique_lock<std::mutex> g(m_);
+        for (;;) {
+            wake_.wait(g, [&] { return quit_ || !line_.empty(); });
+            if (quit_) return;
+            busy_ = line_.front();
+            line_.pop_front();
+            const std::vector<uint8_t> f = std::move(files_[busy_]);
+            files_.erase(busy_);
+            g.unlock();
+            auto r = f.empty() ? nullptr : open(f).ready;  // o que não se consegue abrir fica nulo, e não se volta a tentar
+            g.lock();
+            keep(busy_, std::move(r));
+            busy_ = {0, -1};
+        }
+    }
+    mutable std::mutex m_;
+    std::condition_variable wake_, done_;
+    std::map<Key, std::vector<uint8_t>> files_;
+    std::deque<Key> line_;
+    Kept ready_;
+    Key busy_{0, -1};
+    uint64_t news_ = 0;
+    bool quit_ = false;
+    std::thread worker_;
+};
+inline Cabinet& cabinet() { static Cabinet c; return c; }
+
+// ---------- pintar sem GPU ----------
+/** Pinta-o na CPU numa imagem RGBA com as cores multiplicadas pela transparência. É para as capas e para quando não há GPU: a imagem é a mesma. */
+inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height) {
+    constexpr int kFine = 2;  // cada píxel são 2 x 2
+    const int W = width * kFine, H = height * kFine;
+    const View v = view(r, shot);
+    const Mat to = lens(v, shot, width, height, 1.f, 2.f) * v.back;  // a profundidade que conta é 1/w
+    std::vector<float> near(static_cast<size_t>(W) * static_cast<size_t>(H), 0.f), ink(near.size() * 4, 0.f);
+    struct Corner { float x, y, w; Vec at, normal; float uv[2], tint[4]; };
+    const auto clipW = [&](Vec p) { return to.m[3] * p.x + to.m[7] * p.y + to.m[11] * p.z + to.m[15]; };
+    const float least = r.reach * 1e-3f;
+    const auto shown = [](float x) { x = std::max(0.f, std::min(1.f, x)); return x <= 0.0031308f ? x * 12.92f : 1.055f * std::pow(x, 1.f / 2.4f) - 0.055f; };
+    const auto lit = [](uint8_t c) { static const std::vector<float> t = [] { std::vector<float> q; for (int i = 0; i < 256; ++i) q.push_back(world::light(static_cast<float>(i) / 255.f)); return q; }(); return t[c]; };
+    const auto sample = [&](const png::Image& img, const world::Picture& p, float u, float w, float out[4]) {
+        u = u * static_cast<float>(img.w) - 0.5f; w = w * static_cast<float>(img.h) - 0.5f;
+        if (!std::isfinite(u + w) || std::fabs(u) > 1e8f || std::fabs(w) > 1e8f) u = w = 0.f;
+        const float fu = std::floor(u), fv = std::floor(w), du = u - fu, dv = w - fv;
+        const auto wrap = [](int i, int n, bool repeat) { return repeat ? ((i % n) + n) % n : std::max(0, std::min(n - 1, i)); };
+        for (int k = 0; k < 4; ++k) out[k] = 0.f;
+        for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
+            const uint8_t* q = &img.rgba[(static_cast<size_t>(wrap(static_cast<int>(fv) + j, img.h, p.repeatY)) * static_cast<size_t>(img.w) + static_cast<size_t>(wrap(static_cast<int>(fu) + i, img.w, p.repeatX))) * 4];
+            const float k = (i ? du : 1 - du) * (j ? dv : 1 - dv);
+            for (int c = 0; c < 3; ++c) out[c] += lit(q[c]) * k;
+            out[3] += static_cast<float>(q[3]) / 255.f * k;
+        }
+    };
+    const auto draw = [&](const world::Node& o, const world::Part& p) {
+        static const world::Material plain;
+        const world::Material& m = p.material >= 0 ? r.world.materials[static_cast<size_t>(p.material)] : plain;
+        const png::Image* img = m.picture >= 0 && !p.uv.empty() && r.images[static_cast<size_t>(m.picture)].w > 0 ? &r.images[static_cast<size_t>(m.picture)] : nullptr;
+        const std::vector<Vec> at = r.world.points(o, p, v.pose);
+        const Mat& place = v.pose[static_cast<size_t>(&o - r.world.nodes.data())];
+        const bool bent = o.bones >= 0 && !p.bone.empty();
+        const std::vector<Mat> by = bent ? r.world.bend(r.world.bones[static_cast<size_t>(o.bones)], v.pose) : std::vector<Mat>{};
+        const auto normalOf = [&](uint32_t i) {
+            if (!bent) return place.face(p.normal[i]);
+            Vec n;
+            for (size_t k = 0; k < 4; ++k) if (p.weight[i][k] > 0) n = n + (by[p.bone[i][k]].point(p.normal[i]) - by[p.bone[i][k]].point({})) * p.weight[i][k];
+            return world::unit(n);
+        };
+        const Vec a = place.point({1, 0, 0}) - place.point({}), b = place.point({0, 1, 0}) - place.point({}), c = place.point({0, 0, 1}) - place.point({});
+        const bool turned = (!bent && world::dot(world::cross(a, b), c) < 0) != v.mirrored;
+        for (size_t t = 0; t + 2 < p.index.size(); t += 3) {
+            Corner q[4];
+            int n = 0;
+            Corner in[3];
+            float ws[3];
+            for (size_t k = 0; k < 3; ++k) {
+                const uint32_t i = p.index[t + k];
+                Corner& z = in[k];
+                z.at = at[i]; z.normal = normalOf(i);
+                ws[k] = clipW(z.at);
+                for (size_t j = 0; j < 2; ++j) z.uv[j] = p.uv.empty() ? 0.f : p.uv[i][j];
+                for (size_t j = 0; j < 4; ++j) z.tint[j] = p.tint.empty() ? 1.f : p.tint[i][j];
+            }
+            for (int k = 0; k < 3; ++k) {  // corta o que está atrás da câmara
+                const int e = (k + 1) % 3;
+                if (ws[k] >= least) q[n++] = in[k];
+                if ((ws[k] >= least) != (ws[e] >= least)) {
+                    const float u = (least - ws[k]) / (ws[e] - ws[k]);
+                    Corner z;
+                    z.at = in[k].at + (in[e].at - in[k].at) * u; z.normal = in[k].normal + (in[e].normal - in[k].normal) * u;
+                    for (int j = 0; j < 2; ++j) z.uv[j] = in[k].uv[j] + (in[e].uv[j] - in[k].uv[j]) * u;
+                    for (int j = 0; j < 4; ++j) z.tint[j] = in[k].tint[j] + (in[e].tint[j] - in[k].tint[j]) * u;
+                    q[n++] = z;
+                }
+            }
+            for (int k = 0; k < n; ++k) {
+                const Vec e = q[k].at;
+                q[k].w = 1.f / std::max(least * 0.5f, clipW(e));
+                q[k].x = ((to.m[0] * e.x + to.m[4] * e.y + to.m[8] * e.z + to.m[12]) * q[k].w + 1.f) * 0.5f * static_cast<float>(W);
+                q[k].y = ((to.m[1] * e.x + to.m[5] * e.y + to.m[9] * e.z + to.m[13]) * q[k].w + 1.f) * 0.5f * static_cast<float>(H);
+            }
+            for (int k = 2; k < n; ++k) {
+                const Corner &A = q[0], &B = q[k - 1], &C = q[k];
+                const float area = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);
+                if (area == 0.f || !std::isfinite(area)) continue;
+                const bool front = (area < 0.f) != turned;  // o Y da imagem é para baixo
+                if (!front && !m.bothSides) continue;
+                const int x0 = static_cast<int>(std::max(0.f, std::floor(std::min({A.x, B.x, C.x})))), x1 = static_cast<int>(std::min(static_cast<float>(W), std::ceil(std::max({A.x, B.x, C.x})) + 1.f));
+                const int y0 = static_cast<int>(std::max(0.f, std::floor(std::min({A.y, B.y, C.y})))), y1 = static_cast<int>(std::min(static_cast<float>(H), std::ceil(std::max({A.y, B.y, C.y})) + 1.f));
+                for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+                    const float X = static_cast<float>(x) + 0.5f, Y = static_cast<float>(y) + 0.5f;
+                    float f = ((B.x - X) * (C.y - Y) - (B.y - Y) * (C.x - X)) / area, g = ((C.x - X) * (A.y - Y) - (C.y - Y) * (A.x - X)) / area, h = 1.f - f - g;
+                    if (f < 0.f || g < 0.f || h < 0.f) continue;
+                    f *= A.w; g *= B.w; h *= C.w;
+                    const float deep = f + g + h;
+                    const size_t i = static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x);
+                    if (deep < near[i]) continue;
+                    f /= deep; g /= deep; h /= deep;
+                    float k4[4], tex[4] = {1, 1, 1, 1};
+                    if (img) sample(*img, r.world.pictures[static_cast<size_t>(m.picture)], A.uv[0] * f + B.uv[0] * g + C.uv[0] * h, A.uv[1] * f + B.uv[1] * g + C.uv[1] * h, tex);
+                    for (size_t j = 0; j < 4; ++j) k4[j] = m.color[j] * tex[j] * (A.tint[j] * f + B.tint[j] * g + C.tint[j] * h);
+                    if (k4[3] < m.cut) continue;
+                    if (!m.glass) k4[3] = 1.f;
+                    if (!m.flat) {
+                        Vec e = world::unit(A.normal * f + B.normal * g + C.normal * h);
+                        if (!front) e = e * -1.f;
+                        const Vec sun{kSun[0], kSun[1], kSun[2]}, to2 = world::unit(world::unit(v.eye - (A.at * f + B.at * g + C.at * h)) + sun);
+                        const float s = std::max(0.f, world::dot(e, sun)), up = 0.5f + 0.5f * e.y, shine = std::pow(std::max(0.f, world::dot(e, to2)), 40.f) * kShine * s;
+                        for (size_t j = 0; j < 3; ++j) k4[j] = k4[j] * (kLow[j] + (kHigh[j] - kLow[j]) * up + kRay[j] * s) + shine;
+                    }
+                    for (size_t j = 0; j < 3; ++j) k4[j] = shown(k4[j] + m.glow[j]);
+                    if (!m.glass) near[i] = deep;
+                    for (size_t j = 0; j < 4; ++j) ink[i * 4 + j] = (j < 3 ? k4[j] : 1.f) * k4[3] + ink[i * 4 + j] * (1.f - k4[3]);
+                }
+            }
+        }
+    };
+    std::vector<std::pair<float, std::pair<const world::Node*, const world::Part*>>> clear;
+    for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)].parts) {
+        if (p.material < 0 || !r.world.materials[static_cast<size_t>(p.material)].glass) { draw(o, p); continue; }
+        Vec low = p.at[0], high = low;
+        for (const Vec e : p.at) { low = {std::min(low.x, e.x), std::min(low.y, e.y), std::min(low.z, e.z)}; high = {std::max(high.x, e.x), std::max(high.y, e.y), std::max(high.z, e.z)}; }
+        clear.push_back({v.back.point(v.pose[static_cast<size_t>(&o - r.world.nodes.data())].point((low + high) * 0.5f)).z, {&o, &p}});
+    }
+    std::stable_sort(clear.begin(), clear.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& c : clear) draw(*c.second.first, *c.second.second);
+    std::vector<uint8_t> out(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+    for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) for (size_t c = 0; c < 4; ++c) {
+        float sum = 0.f;
+        for (int j = 0; j < kFine; ++j) for (int i = 0; i < kFine; ++i) sum += ink[(static_cast<size_t>(y * kFine + j) * static_cast<size_t>(W) + static_cast<size_t>(x * kFine + i)) * 4 + c];
+        out[(static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 4 + c] = static_cast<uint8_t>(sum / (kFine * kFine) * 255.f + 0.5f);
+    }
+    return out;
+}
+inline void portrait(Ready& r) {
+    Shot s;
+    s.fw = static_cast<float>(Ready::kFaceW); s.fh = static_cast<float>(Ready::kFaceH);
+    r.face = paint(r, s, Ready::kFaceW, Ready::kFaceH);
+    for (size_t i = 0; i < r.face.size(); i += 4) { for (size_t k = 0; k < 3; ++k) r.face[i + k] = static_cast<uint8_t>(r.face[i + k] + 255 - r.face[i + 3]); r.face[i + 3] = 255; }
+}
+
+}  // namespace studio::scenery

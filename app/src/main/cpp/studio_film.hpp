@@ -25,7 +25,7 @@ constexpr int64_t kLongest = kRate * 60 * 60 * 6;
 constexpr int64_t kStep = kRate / 60;         // os keyframes de um pedaço contam-se em sexagésimos de segundo da fonte
 constexpr int32_t kSlowest = 100, kFastest = 10000;  // a velocidade, em milésimos
 
-enum Kind : int32_t { Animation = 0, Video, Picture, Sound, Text, kKinds };
+enum Kind : int32_t { Animation = 0, Video, Picture, Sound, Text, World, kKinds };
 
 /** Como se passa de um pedaço para o que está colado a seguir. Guarda-se no segundo. */
 enum Joint : int32_t { Straight = 0, Melt, Dark, Flash, Push, Rise, Near, kJoints };
@@ -57,6 +57,7 @@ struct Piece {
     int64_t blend = 0;                        // e quanto isso dura, metade para cada lado do corte
     text::Look look;                          // o aspeto, se for um texto
     int32_t depth = 0;                        // a que distância está da câmara do filme: -100 perto, 0 no plano dela, 100 tão longe que não mexe
+    float turn = 0.f, tilt = 0.f;             // num cenário 3D, quanto se andou à volta dele (o resto do lugar é a câmara que faz)
     std::map<int64_t, int32_t> depths;        // e as camadas dele que estão noutra, a contar da dele (pelo id da camada)
     int64_t end() const { return start + length; }
 };
@@ -159,7 +160,7 @@ inline int64_t halfOf(const Lane& l, size_t i);
 inline bool moves(const Film& f) {
     if (f.camera.move.keys.size() > 1) return true;
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.move.keys.size() > 1) return true;
-    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.kind == Text && p.look.typed) return true;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if ((p.kind == Text && p.look.typed) || p.kind == World) return true;
     for (const Lane& l : f.lanes) for (size_t i = 1; i < l.pieces.size(); ++i) if (halfOf(l, i) > 0) return true;
     return false;
 }
@@ -401,6 +402,16 @@ inline size_t laneFor(Film& f, int32_t kind, int64_t start, int64_t length) {
     f.lanes.insert(f.lanes.begin() + static_cast<std::ptrdiff_t>(at), l);
     return at;
 }
+/** Um cenário fica por trás de tudo: com desenhos na principal, passam estes para a faixa de cima, no mesmo instante, e ele apanha o filme inteiro. */
+inline bool behind(Film& f, Piece p) {
+    if (f.lanes.empty()) f.lanes.resize(1);
+    const std::vector<Piece>& main = f.lanes[0].pieces;
+    if (main.empty() || std::any_of(main.begin(), main.end(), [](const Piece& q) { return q.kind == World; })) return insert(f, 0, p);
+    p.length = std::max(p.length, f.length());
+    p.start = 0;
+    f.lanes.insert(f.lanes.begin(), Lane{});
+    return insert(f, 0, p);
+}
 /** As faixas à vista: a principal, as de cima com uma vazia por cima delas, e as de som (pelo menos uma). */
 inline void lanes(Film& f) {
     std::vector<Lane> over, sound;
@@ -525,6 +536,7 @@ inline void tidy(Film& f) {
             p.group = std::max<int64_t>(0, p.group);
             p.depth = std::max(-100, std::min(100, p.depth));
             for (auto it = p.depths.begin(); it != p.depths.end();) { it->second = std::max(-200, std::min(200, it->second)); it = it->second ? std::next(it) : p.depths.erase(it); }
+            if (p.kind != World || !std::isfinite(p.turn) || !std::isfinite(p.tilt)) p.turn = p.tilt = 0.f;
             p.look.face = std::max(0, std::min(text::Faces::kCount - 1, p.look.face));
             p.fadeIn = std::max<int64_t>(0, std::min(p.fadeIn, p.length));
             p.fadeOut = std::max<int64_t>(0, std::min(p.fadeOut, p.length - p.fadeIn));
@@ -539,9 +551,12 @@ inline std::vector<uint8_t> encode(const Film& f) {
     bool joined = false, deep = !f.camera.move.empty();
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) deep = deep || p.depth || !p.depths.empty();
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) joined = joined || p.group || p.joint != Straight || p.kind == Text;
+    bool solid = false;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) solid = solid || p.kind == World;
+    deep = deep || solid;
     joined = joined || deep;
     const bool filmed = joined || quickest(f) > 0;
-    o.u32(deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
+    o.u32(solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
     o.i32(f.w); o.i32(f.h); o.i32(f.fps);
     o.u32(static_cast<uint32_t>(f.lanes.size()));
     for (const Lane& l : f.lanes) {
@@ -558,6 +573,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
             if (filmed) { for (const int32_t v : {p.video.w, p.video.h, p.video.fps}) o.i32(v); for (const int64_t v : {p.video.voice, p.video.late, p.video.spoken}) o.i64(v); }
             if (joined) { o.i64(p.group); o.i32(p.joint); o.i64(p.blend); o.u32(p.look.rgb); o.i32(p.look.face); o.i32((p.look.line ? 1 : 0) | (p.look.typed ? 2 : 0)); }
             if (deep) { o.i32(p.depth); o.u32(static_cast<uint32_t>(p.depths.size())); for (const auto& d : p.depths) { o.i64(d.first); o.i32(d.second); } }
+            if (solid) { o.f32(p.turn); o.f32(p.tilt); }
         }
     }
     if (deep) pdoc::writeMotion(o, f.camera.move);
@@ -566,7 +582,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
 inline bool decode(const std::vector<uint8_t>& v, Film* f) {
     pdoc::In in(v.data(), v.size());
     const uint32_t version = in.u32();
-    if (version < 1 || version > 4) return false;
+    if (version < 1 || version > 5) return false;
     Film r;
     r.w = in.i32(); r.h = in.i32(); r.fps = in.i32();
     const uint32_t lanes = in.count(16);
@@ -587,6 +603,7 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
             if (version > 1) { for (int32_t* q : {&p.video.w, &p.video.h, &p.video.fps}) *q = in.i32(); for (int64_t* q : {&p.video.voice, &p.video.late, &p.video.spoken}) *q = in.i64(); }
             if (version > 2) { p.group = in.i64(); p.joint = in.i32(); p.blend = in.i64(); p.look.rgb = in.u32() & 0xFFFFFFu; p.look.face = in.i32(); const int32_t w = in.i32(); p.look.line = w & 1; p.look.typed = w & 2; }
             if (version > 3) { p.depth = in.i32(); for (uint32_t d = in.count(12); d > 0 && in.ok(); --d) { const int64_t id = in.i64(); p.depths[id] = in.i32(); } }
+            if (version > 4) { p.turn = in.f32(); p.tilt = in.f32(); }
             l.pieces.push_back(std::move(p));
         }
         r.lanes.push_back(std::move(l));

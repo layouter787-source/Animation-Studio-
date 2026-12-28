@@ -153,8 +153,8 @@ public:
         }
         g.unclip();
     }
-    void drawHelp(Painter& g, const Box& M) const {
-        const char* const lines[] = {tr("Junta as imagens num ZIP."), tr("Escolhe-o nos ficheiros,"), tr("toca em Partilhar ou Abrir com"), tr("e depois em Animation Studio.")};
+    void drawHelp(Painter& g, const Box& M, bool world = false) const {
+        const char* const lines[] = {world ? tr("GLB, glTF, OBJ, STL ou Prisma 3D.") : tr("Junta as imagens num ZIP."), tr("Escolhe-o nos ficheiros,"), tr("toca em Partilhar ou Abrir com"), tr("e depois em Animation Studio.")};
         for (int i = 0; i < 4; ++i) g.text(font_, lines[i], M.x + dp(14), M.y + dp(24) + static_cast<float>(i) * dp(19), dp(theme::kText), theme::kInk);
         g.rrect(filesBox(M), dp(theme::kKey), theme::kBlue);
         middle(g, tr("Abrir os ficheiros"), filesBox(M), dp(13), theme::kWhite);

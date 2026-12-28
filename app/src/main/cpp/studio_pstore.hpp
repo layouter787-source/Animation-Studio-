@@ -224,6 +224,8 @@ public:
     }
 
     /** Guarda um ficheiro (um som) e devolve o número por que se pede. */
+    /** Um ficheiro que se guardou com [keepFile]. */
+    bool openFile(int64_t file, std::vector<uint8_t>* out) { return file >= 0 && readBlob(static_cast<uint64_t>(file), out); }
     int64_t keepFile(std::vector<uint8_t> bytes) { return static_cast<int64_t>(stageBlob(std::move(bytes))); }
     /** Onde está no ficheiro do projeto, para outro fio o ler; ou, se ainda não se gravou, os próprios bytes. */
     bool whereIs(int64_t blob, uint64_t* off, uint32_t* len, const std::vector<uint8_t>** staged) const {

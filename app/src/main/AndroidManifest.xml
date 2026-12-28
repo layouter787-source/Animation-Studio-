@@ -30,7 +30,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Receber um ZIP (uma sequência de imagens) um vídeo ou um som de outra app: copia-o e chama a app (studio_gallery.hpp). -->
+        <!-- Receber um ZIP (uma sequência de imagens), um cenário 3D, um vídeo ou um som de outra app: copia-o e chama a app (studio_gallery.hpp). -->
         <activity-alias
             android:name="com.animationstudio.Receber"
             android:targetActivity="android.app.NativeActivity"
@@ -48,6 +48,12 @@
                 <data android:mimeType="video/*" />
                 <data android:mimeType="audio/*" />
                 <data android:mimeType="application/ogg" />
+                <!-- Um cenário 3D. Quase nenhum telemóvel conhece estes ficheiros, e chama-lhes "octet-stream". -->
+                <data android:mimeType="model/*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/sla" />
+                <data android:mimeType="application/vnd.ms-pki.stl" />
+                <data android:mimeType="application/x-tgif" />
             </intent-filter>
         </activity-alias>
     </application>

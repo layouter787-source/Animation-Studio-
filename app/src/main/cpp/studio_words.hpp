@@ -161,6 +161,14 @@ inline constexpr Word kWords[] = {
     {"Modo Studio", "Studio mode", "Modo Studio"}, {"Voltar ao Desenho", "Back to Drawing", "Volver al Dibujo"}, {"Juntar ao filme", "Add to the film", "Añadir a la película"}, {"Cortar na agulha", "Cut at the needle", "Cortar en la aguja"},
     {"Mudar entre a faixa principal e a de cima", "Switch between the main track and the one above", "Cambiar entre la pista principal y la de arriba"}, {"Gravar o gesto", "Record the gesture", "Grabar el gesto"}, {"Separar o som", "Detach the sound", "Separar el sonido"},
     {"Repor o lugar", "Reset the position", "Restablecer la posición"}, {"Suavizar", "Smooth", "Suavizar"}, {"Arrasta na folha: grava enquanto mexes", "Drag on the sheet: it records while you move", "Arrastra en la hoja: graba mientras mueves"},
+    {"Cenário 3D", "3D scene", "Escenario 3D"}, {"GLB, glTF, OBJ, STL ou Prisma 3D.", "GLB, glTF, OBJ, STL or Prisma 3D.", "GLB, glTF, OBJ, STL o Prisma 3D."},
+    {"Um dedo anda à volta do cenário, dois aproximam", "One finger goes around the scene, two move closer", "Un dedo gira alrededor del escenario, dos acercan"},
+    {"Abre primeiro o projeto e volta a mandar o cenário", "Open the project first and send the scene again", "Abre primero el proyecto y vuelve a enviar el escenario"},
+    {"Este cenário está comprimido. Exporta-o sem compressão", "This scene is compressed. Export it without compression", "Este escenario está comprimido. Expórtalo sin compresión"},
+    {"Faltam ficheiros do cenário. Junta-os todos num ZIP, ou usa GLB", "Some of the scene's files are missing. Put them all in a ZIP, or use GLB", "Faltan archivos del escenario. Júntalos todos en un ZIP, o usa GLB"},
+    {"Este ficheiro não tem nada para ver em 3D", "This file has nothing to see in 3D", "Este archivo no tiene nada que ver en 3D"},
+    {"Este cenário é demasiado pesado para o telemóvel", "This scene is too heavy for the phone", "Este escenario es demasiado pesado para el teléfono"},
+    {"Não se conseguiu ler este cenário", "This scene could not be read", "No se pudo leer este escenario"},
     {"Nova animação", "New animation", "Nueva animación"}, {"Animações", "Animations", "Animaciones"}, {"Imagem ou vídeo", "Picture or video", "Imagen o vídeo"},
 
     // tutoriais

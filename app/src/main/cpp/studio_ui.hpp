@@ -32,6 +32,7 @@
 #include "studio_reference.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_signs.hpp"
+#include "studio_space.hpp"
 #include "studio_suite.hpp"
 #include "studio_tuning.hpp"
 #include "studio_tones.hpp"
@@ -253,6 +254,15 @@ public:
         reading_ = false;
         film_ = std::move(reel);
         if (!film_) { popup_ = Popup::None; announce(tr("Não se conseguiu ler este ficheiro"), t, 4000); }
+        else if (film_->space()) {  // um cenário também não: vai para o Studio
+            popup_ = Popup::None;
+            const std::shared_ptr<media::Reel> all = std::exchange(film_, nullptr);
+            auto& s = static_cast<media::Space&>(*all);
+            if (!s.opened.ready) { announce(tr(scenery::why(s.opened.trouble)), t, 5000); return; }
+            openStudio(S, t);
+            if (!suite_.on() || !suite_.space(S, s.name, std::move(s.file), s.opened.ready)) announce(tr("Não se conseguiu ler este cenário"), t, 4000);
+            else say(tr("Um dedo anda à volta do cenário, dois aproximam"), t);
+        }
         else if (film_->tune()) {  // um som não se pergunta: vai para a timeline
             std::string name = film_->name;
             hearSong(S, std::move(name), 0, [reel = std::exchange(film_, nullptr)](std::vector<uint8_t>* f) { int64_t late; return reel->sound(f, &late); });
@@ -703,6 +713,7 @@ private:
     bool tinting_ = false;      // o painel das cores está aberto para o brilho da camada
     uint32_t inkBefore_ = 0;    // a cor do pincel, para a repor
     std::vector<media::Entry> films_;   // vídeos que ainda vão entrar no Studio
+    bool forWorld_ = false;  // a ajuda que se mostra é a de um cenário 3D, e não a de um ZIP
     std::shared_ptr<clip::Came> came_;  // o que está a entrar
     std::string layerName_;                    // a camada nova onde entra o que se importa; vazio = na camada atual
     bool reading_ = false, wantsProject_ = false;
@@ -1720,7 +1731,7 @@ private:
                     if (h.frame < 2) { setDrop(S, S.dropMs + (h.frame ? 10 : -10)); break; }  // ao centésimo
                 } else if (popup_ == Popup::Main) {
                     if (h.frame == 0) { openPhotos(S, t, false); break; }
-                    if (h.frame == 1) { popup_ = Popup::Zip; break; }
+                    if (h.frame == 1) { forWorld_ = false; popup_ = Popup::Zip; break; }
                     if (h.frame == 2) S.showGuides(!S.field().shown);
                     if (h.frame == 3) { askExport(S); break; }
                     if (h.frame == 4) leaving_ = true;
@@ -2210,6 +2221,7 @@ private:
                 break;
             }
             case suite::Ask::Picture: openPhotos(S, t, false); break;
+            case suite::Ask::World: forWorld_ = true; popup_ = Popup::Zip; break;
             case suite::Ask::Sound: openSongs(S, t); break;
             case suite::Ask::Export: askExport(S); break;
             default: break;
@@ -3202,7 +3214,7 @@ private:
         if (popup_ == Popup::LayerStyle) { drawStyle(g, S, M); return; }
         if (popup_ == Popup::LayerMode) { drawModes(g, S, M); return; }
         if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
-        if (popup_ == Popup::Zip) { album_.drawHelp(g, M); return; }
+        if (popup_ == Popup::Zip) { album_.drawHelp(g, M, forWorld_); return; }
         if (popup_ == Popup::Film) { drawFilm(g, M); return; }
         if (popup_ == Popup::Export || popup_ == Popup::Exporting) { drawExport(g, S, M); return; }
         if (popup_ == Popup::Rename) { drawRename(g, M); return; }

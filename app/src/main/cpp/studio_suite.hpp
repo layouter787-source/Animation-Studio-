@@ -30,13 +30,13 @@ namespace studio::ui::suite {
 enum class Act : int {
     None = -1, Back, Undo, Redo, Export, Play, Add,
     Draw, Write, Style, Move, Cut, Twice, Lift, Many, Group, Prev, Mark, Next, Record, Carry, Grow, Turn, Ease, Fade, Depth, Volume, Voice, Reset, Clear, Trash, Done, kKeys,
-    New, List, Words, Picture, Sound, Camera, Row, Sheet, Slider, Rhythm, Joint, Passage, Face, Ink, Field, Key, Card, Stage, Tape, Piece, Left, Right
+    New, List, Words, Picture, World, Sound, Camera, Row, Sheet, Slider, Rhythm, Joint, Passage, Face, Ink, Field, Key, Card, Stage, Tape, Piece, Left, Right
 };
 constexpr uint32_t kWritten = 0xFF7A5CC8u;  // os pedaços de texto na fita
 constexpr uint32_t kRecord = 0xFFE5483Du;  // o vermelho de gravar, igual em todos os temas
 constexpr int kFirstAction = static_cast<int>(Act::Draw), kKeys = static_cast<int>(Act::kKeys);
 /** O que o ecrã pede a quem o tem: abrir uma animação para desenhar, voltar ao Desenho, ir buscar uma imagem ou um som. */
-enum class Ask : int { None, Draw, Leave, Picture, Sound, Export };
+enum class Ask : int { None, Draw, Leave, Picture, World, Sound, Export };
 
 class Suite {
 public:
@@ -79,6 +79,9 @@ public:
     /** Vão chegar vídeos: o primeiro entra junto à agulha. */
     void expect() { first_ = 0; }
     bool sound(app::Session& S, sound::Heard& h) { const bool ok = reel_.add(S, h); reveal(); return ok; }
+
+    /** Um cenário 3D, já aberto. */
+    bool space(app::Session& S, const std::string& name, std::vector<uint8_t> file, std::shared_ptr<const scenery::Ready> ready) { const bool ok = reel_.add(S, name, std::move(file), std::move(ready)); reveal(); return ok; }
 
     // ---------- escrever ----------
     /** O campo em que se escreve um texto do filme, ou nulo. */
@@ -198,6 +201,7 @@ public:
             for (const film::Lane& l : reel_.film().lanes) for (const film::Piece& p : l.pieces)
                 if (p.kind == film::Video && !l.hidden && p.start > reel_.needle() && p.start - reel_.needle() < film::kRate) clip::booth().ready(p.id, p.source, film::microseconds(p.from));
         if (const uint64_t n = clip::stills().news(); n != stills_) { stills_ = n; redraw = true; }
+        if (const uint64_t n = scenery::cabinet().news(); n != solid_) { solid_ = n; redraw = true; }
         if (!note_.empty()) { *say = std::exchange(note_, {}); redraw = true; }
         if (mode_ == Mode::Take) { sample(S, t); return true; }
         if (open_ == Open::Depth && !shows(S, Act::Depth) && !reel_.playing()) { open_ = Open::None; redraw = true; }
@@ -337,7 +341,7 @@ private:
         if (static_cast<int>(a) < kFirstAction) return true;
         const film::Piece* p = reel_.picked();
         if (!p || (reel_.playing() && mode_ != Mode::Take)) return false;
-        const bool words = p->kind == film::Text, seen = p->kind == film::Animation || p->kind == film::Picture || p->kind == film::Video || words;
+        const bool words = p->kind == film::Text, seen = p->kind == film::Animation || p->kind == film::Picture || p->kind == film::Video || p->kind == film::World || words, solid = p->kind == film::World;
         if (open_ == Open::Words) return false;
         if (live_ && a == Act::Fade) return !onCamera();
         if (live_ && armed_) return a == Act::Record || a == Act::Carry || a == Act::Grow || a == Act::Turn || a == Act::Done;  // o que se grava
@@ -345,14 +349,15 @@ private:
         if (choosing() || reel_.several()) return a == Act::Many || a == Act::Group || a == Act::Twice || a == Act::Trash;
         switch (a) {
             case Act::Prev: case Act::Mark: case Act::Next: case Act::Record: case Act::Carry: case Act::Grow: case Act::Turn: case Act::Ease: case Act::Clear: case Act::Done: return false;
-            case Act::Draw: return seen && !words && p->kind != film::Video;
+            case Act::Draw: return seen && !words && !solid && p->kind != film::Video;
             case Act::Write: case Act::Style: return words;
             case Act::Group: return false;
             case Act::Many: return many();
             case Act::Voice: return p->kind == film::Video && p->video.voice >= 0;
-            case Act::Move: case Act::Lift: case Act::Fade: case Act::Depth: return seen;
-            case Act::Volume: { const pdoc::Animation* an = seen && p->kind != film::Video ? S.document().animation(p->source) : nullptr; return p->kind == film::Sound || p->video.voice >= 0 || (an && !an->tracks.empty()); }
-            case Act::Reset: return seen && (!p->base.still() || p->flip);
+            case Act::Move: case Act::Lift: case Act::Fade: return seen;
+            case Act::Depth: return seen && !solid;
+            case Act::Volume: { const pdoc::Animation* an = seen && !solid && p->kind != film::Video ? S.document().animation(p->source) : nullptr; return p->kind == film::Sound || p->video.voice >= 0 || (an && !an->tracks.empty()); }
+            case Act::Reset: return seen && (!p->base.still() || p->flip || p->turn != 0.f || p->tilt != 0.f);
             default: return true;
         }
     }
@@ -398,7 +403,7 @@ private:
         static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Escrever", "Aspeto do texto", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Escolher vários", "Agrupar", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Gravar o lugar", "Gravar o tamanho", "Gravar a rotação", "Ritmo", "Transparência", "Distância à câmara", "Volume", "Separar o som", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
         return tr(kNames[static_cast<int>(a)]);
     }
-    int menuRows(const app::Session& S) const { return open_ == Open::Menu ? 6 : static_cast<int>(S.document().parked.size()) + 1; }
+    int menuRows(const app::Session& S) const { return open_ == Open::Menu ? 7 : static_cast<int>(S.document().parked.size()) + 1; }
     Box menuBox(const app::Session& S) const {
         const float tall = std::min(static_cast<float>(menuRows(S)) * dp(kMenuRow) + dp(8), h_ - top_ - bottom_ - dp(48));
         return Box{std::round((w_ - dp(kMenuW)) * 0.5f), std::round(top_ + (h_ - top_ - bottom_ - tall) * 0.5f), dp(kMenuW), tall};
@@ -639,6 +644,19 @@ private:
      * movimento, fica no keyframe da agulha; senão, vai o pedaço inteiro, com os keyframes que tiver.
      */
     void shape(app::Session& S) {
+        if (from0_.kind == film::World && !live_ && fingers_.size() == 1) {  // um dedo anda à volta do cenário; dois levam a câmara
+            const Finger& f = fingers_.begin()->second;
+            const float whole = 3.1415927f / (view_.scale * static_cast<float>(S.field().fw));  // de um lado ao outro do filme é meia volta
+            reel_.preview([&](film::Film& m) {
+                film::Piece* q = film::pieceOf(m, from0_.id);
+                if (!q) return false;
+                q->turn = std::remainder(from0_.turn - (f.x - f.x0) * whole, 6.2831853f);
+                q->tilt = std::max(-1.5f, std::min(1.5f, from0_.tilt - (f.y - f.y0) * whole));
+                return true;
+            });
+            held_ = {};
+            return;
+        }
         const float cx = static_cast<float>(S.field().fw) * 0.5f, cy = static_cast<float>(S.field().fh) * 0.5f, k = 1.f / view_.scale;
         const motion::Pose was = film::poseAt(from0_, eye_);
         const motion::Motion* m = live_ && reel_.held() ? now() : nullptr;
@@ -1010,6 +1028,7 @@ private:
             case Act::Reset: reel_.edit(S, [&](film::Film& f) {
                 film::Piece* p = film::pieceOf(f, reel_.chosen);
                 if (!p) return false;
+                p->turn = p->tilt = 0.f;
                 Xform home = Xform::around(middle_[0], middle_[1], p->base.scale, p->base.angle);
                 home.ox += p->base.dx; home.oy += p->base.dy;
                 if (!p->flip) film::carry(*p, home.inverse(), -p->base.angle, middle_[0], middle_[1]);
@@ -1068,6 +1087,7 @@ private:
             case Act::New: open_ = Open::None; if (const int64_t n = S.newAnimation(); n >= 0 && reel_.add(S, n)) ask_ = Ask::Draw; break;
             case Act::List: open_ = Open::List; list_ = 0.f; break;
             case Act::Picture: open_ = Open::None; ask_ = Ask::Picture; break;
+            case Act::World: open_ = Open::None; ask_ = Ask::World; break;
             case Act::Sound: open_ = Open::None; ask_ = Ask::Sound; break;
             case Act::Row: { const auto v = all(S); open_ = Open::None; if (static_cast<size_t>(id) < v.size()) { reel_.add(S, v[static_cast<size_t>(id)]->number); reveal(); } break; }
             case Act::Piece:
@@ -1096,7 +1116,7 @@ private:
         for (const int64_t id : reel_.picks()) {
             const film::Piece* o = reel_.piece(id);
             if (!o || o->kind == film::Sound || eye() < o->start || eye() >= o->end()) continue;
-            const Xform X = v.after(film::lensAt(reel_.film(), o->depth, eye(), w * 0.5f, h * 0.5f)).after(film::placeAt(*o, eye(), w * 0.5f, h * 0.5f));
+            const Xform X = o->kind == film::World ? v : v.after(film::lensAt(reel_.film(), o->depth, eye(), w * 0.5f, h * 0.5f)).after(film::placeAt(*o, eye(), w * 0.5f, h * 0.5f));
             Box in{0, 0, w, h};
             if (o->kind == film::Text) {
                 const text::Lines l = text::arrange(o->name, o->look, w, h);
@@ -1323,6 +1343,20 @@ private:
             return;
         }
         g.rect(Box{x0, b.y, x1 - x0, b.h}, theme::kWhite);
+        if (p.kind == film::World) {
+            const Box in{t.x, std::max(t.y, b.y), t.w, std::min(t.y + t.h, b.y + b.h) - std::max(t.y, b.y)};
+            const auto ready = scenery::cabinet().look(p.source, nullptr);
+            const float cell = std::max(dp(12), b.h * 16.f / 9.f);
+            if (ready && in.h > 0) for (int64_t k = static_cast<int64_t>((x0 - b.x) / cell); b.x + static_cast<float>(k) * cell < x1; ++k) {
+                const float x = b.x + static_cast<float>(k) * cell, l = std::max(x, x0);
+                g.clip(Box{l, in.y, std::min(x + cell, x1) - l, in.h});
+                g.thumbnail(ready->face, scenery::Ready::kFaceW, scenery::Ready::kFaceH, Box{x, b.y, cell, b.h}, 0.f);
+            }
+            g.clip(t);
+            if (b.w > dp(6)) g.border(b, 0.f, dp(1), theme::kCell);
+            if (!p.move.empty() && !(live_ && p.id == reel_.chosen)) keys(g, p, b, false);
+            return;
+        }
         const bool filmed = p.kind == film::Video;
         const pdoc::Animation* a = filmed ? nullptr : S.document().animation(p.source);
         if (!a && !filmed) return;
@@ -1353,6 +1387,13 @@ private:
         g.clip(t);
         if (b.w > dp(6)) g.border(b, 0.f, dp(1), theme::kCell);
         if (!p.move.empty() && !(live_ && p.id == reel_.chosen)) keys(g, p, b, false);
+    }
+    /** Um cubo, só com as arestas que se veem. */
+    void cube(Painter& g, const Box& b, float s) const {
+        const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f, r = s * 0.5f, k = r * 0.866f, w = dp(1.7f);
+        const float at[6][2] = {{cx, cy - r}, {cx + k, cy - r * 0.5f}, {cx + k, cy + r * 0.5f}, {cx, cy + r}, {cx - k, cy + r * 0.5f}, {cx - k, cy - r * 0.5f}};
+        for (int i = 0; i < 6; ++i) g.line(at[i][0], at[i][1], at[(i + 1) % 6][0], at[(i + 1) % 6][1], w, theme::kInk);
+        for (const int i : {1, 3, 5}) g.line(cx, cy, at[i][0], at[i][1], w, theme::kInk);
     }
     void key(Painter& g, const app::Session& S, Act a) const {
         const Box b = keyBox(S, a);
@@ -1495,12 +1536,13 @@ private:
             if (act_ == a && !fingers_.empty() && !roamed_ && (a != Act::Row || actId_ == i)) g.rrect(r, dp(theme::kKey), theme::kPress);
             const float mid = r.y + r.h * 0.5f + ts * 0.36f;
             if (open_ == Open::Menu) {
-                static constexpr const char* kNames[] = {"Nova animação", "Animações", "Texto", "Imagem ou vídeo", "Som", "Câmara"};
+                static constexpr const char* kNames[] = {"Nova animação", "Animações", "Texto", "Imagem ou vídeo", "Cenário 3D", "Som", "Câmara"};
                 const Box k{r.x + dp(6), r.y, dp(32), r.h};
                 if (i == 0) glyph(g, Tool::Brush, k, dp(18), d_, theme::kInk);
                 else if (i == 1) sign(g, Sign::Many, k, dp(18), theme::kInk);
                 else if (i == 2) g.text(font_, "T", k.x + (k.w - font_.width("T", dp(19))) * 0.5f, k.y + k.h * 0.5f + dp(7), dp(19), theme::kInk);
-                else if (i == 5) glyph(g, Tool::Camera, k, dp(18), d_, theme::kInk);
+                else if (i == 4) cube(g, k, dp(18));
+                else if (i == 6) glyph(g, Tool::Camera, k, dp(18), d_, theme::kInk);
                 else sign(g, i == 3 ? Sign::Picture : Sign::Music, k, dp(18), theme::kInk);
                 g.text(font_, tr(kNames[i]), r.x + dp(48), mid, ts, theme::kInk);
                 continue;
@@ -1696,6 +1738,7 @@ private:
     Ask ask_ = Ask::None;
     int64_t first_ = 0;                // o último vídeo que chegou desta vez
     uint64_t stills_ = 0;
+    uint64_t solid_ = 0;     // e quantos cenários 3D
     float w_ = 1.f, h_ = 1.f, top_ = 0.f, bottom_ = 0.f;
     float pps_ = 64.f;                 // dp por segundo na fita
     float roll_ = 0.f, list_ = 0.f, rollFrom_ = 0.f;

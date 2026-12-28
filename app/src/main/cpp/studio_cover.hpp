@@ -19,6 +19,7 @@
 #include "studio_dpaint.hpp"
 #include "studio_pool.hpp"
 #include "studio_scene.hpp"
+#include "studio_scenery.hpp"
 
 namespace studio::cover {
 
@@ -163,7 +164,9 @@ inline Picture paint(const Scene& c, bool clear = false) {
 }
 
 /** O filme num instante, com os desenhos já lidos: pinta-se em qualquer fio. */
-struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; std::vector<std::shared_ptr<const clip::Shot>> videos; };
+struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; std::vector<std::shared_ptr<const clip::Shot>> videos; std::vector<std::shared_ptr<const scenery::Ready>> worlds; };
+/** Um cenário 3D do filme, visto numa imagem. */
+inline scenery::Shot sightOf(const film::Part& p, float w, float h) { scenery::Shot s; s.time = static_cast<float>(static_cast<double>(p.us) * 1e-6); s.turn = p.turn; s.tilt = p.tilt; s.place = p.place; s.frame = p.frame; s.fw = w; s.fh = h; return s; }
 /** [exact]: para exportar, com a imagem certa de cada vídeo; se não, a que houver. */
 inline Shot shotOf(app::Session& S, film::Scene c, bool exact = false) {
     Shot s;
@@ -171,6 +174,7 @@ inline Shot shotOf(app::Session& S, film::Scene c, bool exact = false) {
     videos.turn();
     bool late = false;
     for (const film::Part& p : c.parts) s.videos.push_back(p.file < 0 ? nullptr : exact ? videos.exact(p.piece, p.file, p.us) : videos.look(p.piece, p.file, p.us, &late));
+    for (const film::Part& p : c.parts) s.worlds.push_back(p.world < 0 ? nullptr : exact ? scenery::cabinet().exact(p.world) : scenery::cabinet().look(p.world, &late));
     for (const film::Part& p : c.parts) for (const film::Sheet& d : p.sheets) if (!s.items.count(d.drawing)) dpaint::loadDrawing(*S.project(), d.drawing, &s.items[d.drawing]);
     s.scene = std::move(c);
     return s;
@@ -233,6 +237,12 @@ inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) 
             continue;
         }
         std::vector<float> part(n * 4, 0.f);
+        if (const auto world = at < shot.worlds.size() ? shot.worlds[at] : nullptr) {
+            scenery::Shot see = sightOf(p, c.w, c.h);
+            see.frame = Xform::shift(static_cast<float>(-x0), static_cast<float>(-y0)).after(p.frame);
+            const std::vector<uint8_t> px = scenery::paint(*world, see, x1 - x0, y1 - y0);
+            for (size_t i = 0; i < px.size(); ++i) part[i] = static_cast<float>(px[i]);
+        }
         const bool styled = std::any_of(p.sheets.begin(), p.sheets.end(), [](const film::Sheet& s) { return !s.style.plain(); });
         if (styled) {
             std::vector<style::Leaf> list;

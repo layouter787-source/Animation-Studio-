@@ -28,6 +28,7 @@
 #include "studio_lang.hpp"
 #include "studio_java.hpp"
 #include "studio_media.hpp"
+#include "studio_space.hpp"
 #include "studio_video.hpp"
 
 namespace studio::gallery {
@@ -144,8 +145,9 @@ private:
     std::mutex m_;
     std::deque<Parcel> all_;
 };
-/** Abre o que chegou: um ZIP, ou então um vídeo. */
+/** Abre o que chegou: um cenário 3D, um ZIP, ou então um vídeo. */
 inline std::shared_ptr<media::Reel> open(const Parcel& p) {
+    if (auto s = media::Space::open(p.path, p.name)) { std::remove(p.path.c_str()); return s; }
     uint8_t head[4] = {0, 0, 0, 0};
     const int fd = ::open(p.path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return nullptr;

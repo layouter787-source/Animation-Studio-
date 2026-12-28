@@ -182,6 +182,8 @@ public:
     virtual bool sound(std::vector<uint8_t>* file, int64_t* late) { (void)file; (void)late; return false; }
     /** É só um som? */
     virtual bool tune() const { return false; }
+    /** É um cenário 3D (studio_space.hpp)? */
+    virtual bool space() const { return false; }
 
     bool video() const { return !times.empty(); }
     /** A velocidade de um projeto feito só para isto. */

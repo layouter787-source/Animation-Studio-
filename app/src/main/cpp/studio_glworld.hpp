@@ -1,0 +1,314 @@
+// Pinta um cenário 3D (studio_scenery.hpp) na GPU, numa textura só dele, transparente onde não há nada: quem monta o filme põe-na no seu lugar entre as
+// folhas. As peças enviam-se uma vez; de imagem para imagem só vão os lugares e os ossos, e dobrar pelos ossos faz-se na placa.
+#pragma once
+#include <GLES3/gl3.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "studio_glstroke.hpp"
+#include "studio_scenery.hpp"
+#include "studio_world.hpp"
+
+namespace studio::gl {
+
+class Worlds {
+public:
+    bool init() {
+        const char* vs =
+            "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\n"
+            "layout(location=0) in vec3 at; layout(location=1) in vec3 normal; layout(location=2) in vec2 uv; layout(location=3) in vec4 tint;\n"
+            "layout(location=4) in uvec4 bone; layout(location=5) in vec4 weight;\n"
+            "uniform mat4 place, look; uniform mat3 faces; uniform sampler2D bones; uniform int bent;\n"
+            "out vec3 n, p; out vec2 t; out vec4 c;\n"
+            "mat4 one(uint i){ int r = int(i); return mat4(texelFetch(bones, ivec2(0,r), 0), texelFetch(bones, ivec2(1,r), 0), texelFetch(bones, ivec2(2,r), 0), texelFetch(bones, ivec2(3,r), 0)); }\n"
+            "void main(){\n"
+            "  vec4 q; if (bent == 1) { mat4 m = one(bone.x)*weight.x + one(bone.y)*weight.y + one(bone.z)*weight.z + one(bone.w)*weight.w; q = m * vec4(at, 1.0); n = mat3(m) * normal; }\n"
+            "  else { q = place * vec4(at, 1.0); n = faces * normal; }\n"
+            "  p = q.xyz; t = uv; c = tint; gl_Position = look * vec4(q.xyz, 1.0); }";
+        // a cor conta-se em luz e só no fim passa a cor de ecrã. Uma luz do céu e do chão, e um sol: o suficiente para se lerem as formas
+        const char* fs =
+            "#version 300 es\nprecision highp float;\n"
+            "in vec3 n, p; in vec2 t; in vec4 c; uniform sampler2D image; uniform vec4 color; uniform vec3 glow, sun, eye, low, high, ray; uniform float shine; uniform float cut; uniform int flat_, glass; out vec4 o;\n"
+            "vec3 shown(vec3 v){ v = clamp(v, 0.0, 1.0); return mix(v * 12.92, 1.055 * pow(max(v, vec3(1e-6)), vec3(1.0/2.4)) - 0.055, step(0.0031308, v)); }\n"
+            "void main(){\n"
+            "  vec4 k = color * c * texture(image, t); if (k.a < cut) discard; if (glass == 0) k.a = 1.0;\n"
+            "  if (flat_ == 0) { vec3 m = normalize(n); if (!gl_FrontFacing) m = -m;\n"
+            "    float s = max(dot(m, sun), 0.0), g = pow(max(dot(m, normalize(sun + normalize(eye - p))), 0.0), 40.0) * shine * s;\n"
+            "    k.rgb = k.rgb * (mix(low, high, 0.5 + 0.5 * m.y) + ray * s) + g; }\n"
+            "  k.rgb += glow; if (k.a <= 0.0) discard; o = vec4(shown(k.rgb) * k.a, k.a); }";
+        prog_ = link(vs, fs);
+        if (!prog_) return false;
+        const auto u = [&](const char* n) { return glGetUniformLocation(prog_, n); };
+        place_ = u("place"); look_ = u("look"); faces_ = u("faces"); bent_ = u("bent"); color_ = u("color"); glow_ = u("glow"); eye_ = u("eye"); cut_ = u("cut"); flat_ = u("flat_"); glass_ = u("glass");
+        glUseProgram(prog_);
+        glUniform1i(u("image"), 0);
+        glUniform1i(u("bones"), 1);
+        glUniform3fv(u("sun"), 1, scenery::kSun);
+        glUniform3fv(u("low"), 1, scenery::kLow);
+        glUniform3fv(u("high"), 1, scenery::kHigh);
+        glUniform3fv(u("ray"), 1, scenery::kRay);
+        glUniform1f(u("shine"), scenery::kShine);
+        glGenTextures(1, &white_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, white_);
+        const uint8_t w[4] = {255, 255, 255, 255};
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, w);
+        for (const GLenum q : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, q, GL_NEAREST);
+        glGenTextures(1, &bones_);
+        glBindTexture(GL_TEXTURE_2D, bones_);
+        for (const GLenum q : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, q, GL_NEAREST);
+        for (const GLenum q : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glTexParameteri(GL_TEXTURE_2D, q, GL_CLAMP_TO_EDGE);
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &most_);
+        return true;
+    }
+    void release() {
+        for (auto& h : held_) drop(h.second);
+        held_.clear();
+        unsize();
+        if (prog_) glDeleteProgram(prog_);
+        if (white_) glDeleteTextures(1, &white_);
+        if (bones_) glDeleteTextures(1, &bones_);
+        prog_ = white_ = bones_ = 0;
+    }
+    /**
+     * Pinta [r] (que se conhece por [id]) em [out], uma textura RGBA8 de [width] x [height] com a primeira linha em cima.
+     * Muda o alvo, a janela e os estados da profundidade: ao sair ficam desligados, mas o alvo é de quem chama voltar a pôr.
+     */
+    bool draw(int64_t id, const std::shared_ptr<const scenery::Ready>& r, const scenery::Shot& s, GLuint out, int width, int height) {
+        if (!r || width < 1 || height < 1 || !size(width, height)) return false;
+        const world::World* const w = &r->world;
+        Held& h = send(id, r);
+        const scenery::View v = scenery::view(*r, s);
+        const std::vector<world::Mat>& pose = v.pose;
+        const world::Mat& back = v.back;
+        mirrored_ = v.mirrored;
+        // o mais perto e o mais longe que há: a profundidade gasta-se só entre os dois
+        float near = 1e30f, far = 0;
+        for (const Piece& p : h.pieces) {
+            const world::Node& o = w->nodes[p.node];
+            const world::Mat m = o.bones < 0 ? pose[p.node] : pose[static_cast<size_t>(w->bones[static_cast<size_t>(o.bones)].nodes.empty() ? static_cast<int>(p.node) : w->bones[static_cast<size_t>(o.bones)].nodes[0])];
+            const float big = std::sqrt(std::max({world::dot(col(m, 0), col(m, 0)), world::dot(col(m, 1), col(m, 1)), world::dot(col(m, 2), col(m, 2))}));
+            const float r = p.reach * big * (o.bones < 0 ? 1.f : 2.f), d = -back.point(m.point(o.bones < 0 ? p.middle : world::Vec{})).z;
+            near = std::min(near, d - r);
+            far = std::max(far, d + r);
+        }
+        far = std::max(far * 1.01f, 1e-3f);
+        near = std::max(near * 0.99f, far / 4000.f);
+        const world::Mat look = scenery::lens(v, s, width, height, near, far) * back;
+
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+        glViewport(0, 0, width, height);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glDepthMask(GL_TRUE);
+        glClearColor(0, 0, 0, 0);
+        glClearDepthf(1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glUseProgram(prog_);
+        glUniformMatrix4fv(look_, 1, GL_FALSE, look.m.data());
+        glUniform3f(eye_, v.eye.x, v.eye.y, v.eye.z);
+        // primeiro o que tapa; depois o que se vê através, do mais longe para o mais perto
+        std::vector<std::pair<float, const Piece*>> clear;
+        for (const Piece& p : h.pieces) if (glassy(*w, p)) clear.push_back({back.point(pose[p.node].point(p.middle)).z, &p}); else paint(*w, h, p, pose);
+        std::sort(clear.begin(), clear.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        if (!clear.empty()) {
+            glEnable(GL_BLEND);
+            glBlendEquation(GL_FUNC_ADD);
+            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_FALSE);
+            for (const auto& p : clear) paint(*w, h, *p.second, pose);
+            glDepthMask(GL_TRUE);
+        }
+        glBindVertexArray(0);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_DEPTH_TEST);
+        glFrontFace(GL_CCW);
+        const GLenum depth = GL_DEPTH_ATTACHMENT;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, plain_);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, out, 0);
+        glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        const GLenum color = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, &color);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return true;
+    }
+    /** Deita fora os cenários que não se pintaram desde a última vez. */
+    void trim() { for (auto it = held_.begin(); it != held_.end();) if (it->second.used) { it->second.used = false; ++it; } else { drop(it->second); it = held_.erase(it); } if (held_.empty()) unsize(); }
+
+private:
+    struct Piece { size_t node = 0; const world::Part* part = nullptr; GLuint vao = 0; int count = 0; world::Vec middle; float reach = 0; };
+    struct Held {
+        std::shared_ptr<const scenery::Ready> is;
+        std::vector<Piece> pieces;
+        std::vector<GLuint> vaos, buffers, pictures;
+        bool used = false;
+    };
+    static world::Vec col(const world::Mat& m, size_t c) { return {m.m[c * 4], m.m[c * 4 + 1], m.m[c * 4 + 2]}; }
+    static bool glassy(const world::World& w, const Piece& p) { return p.part->material >= 0 && w.materials[static_cast<size_t>(p.part->material)].glass; }
+    static void drop(Held& h) {
+        glDeleteVertexArrays(static_cast<GLsizei>(h.vaos.size()), h.vaos.data());
+        glDeleteBuffers(static_cast<GLsizei>(h.buffers.size()), h.buffers.data());
+        for (const GLuint t : h.pictures) if (t) glDeleteTextures(1, &t);
+    }
+    void paint(const world::World& w, const Held& h, const Piece& p, const std::vector<world::Mat>& pose) {
+        const world::Node& o = w.nodes[p.node];
+        const world::Mat& m = pose[p.node];
+        const bool bent = o.bones >= 0 && !p.part->bone.empty();
+        if (bent) {
+            const std::vector<world::Mat> by = w.bend(w.bones[static_cast<size_t>(o.bones)], pose);
+            if (by.empty() || static_cast<int>(by.size()) > most_) return;
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, bones_);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 4, static_cast<GLsizei>(by.size()), 0, GL_RGBA, GL_FLOAT, by[0].m.data());
+        } else {
+            const world::Vec x = col(m, 0), y = col(m, 1), z = col(m, 2), r0 = world::cross(y, z), r1 = world::cross(z, x), r2 = world::cross(x, y);
+            const float s = world::dot(world::cross(x, y), z) < 0 ? -1.f : 1.f;
+            const float n[9] = {r0.x * s, r0.y * s, r0.z * s, r1.x * s, r1.y * s, r1.z * s, r2.x * s, r2.y * s, r2.z * s};
+            glUniformMatrix3fv(faces_, 1, GL_FALSE, n);
+            glUniformMatrix4fv(place_, 1, GL_FALSE, m.m.data());
+        }
+        glUniform1i(bent_, bent);
+        static const world::Material plain;
+        const world::Material& k = p.part->material >= 0 ? w.materials[static_cast<size_t>(p.part->material)] : plain;
+        glUniform4fv(color_, 1, k.color.data());
+        glUniform3fv(glow_, 1, k.glow.data());
+        glUniform1f(cut_, k.cut);
+        glUniform1i(flat_, k.flat);
+        glUniform1i(glass_, k.glass);
+        glActiveTexture(GL_TEXTURE0);
+        const GLuint t = k.picture >= 0 && !p.part->uv.empty() ? h.pictures[static_cast<size_t>(k.picture)] : 0;
+        glBindTexture(GL_TEXTURE_2D, t ? t : white_);
+        const bool mirrored = (!bent && world::dot(world::cross(col(m, 0), col(m, 1)), col(m, 2)) < 0) != mirrored_;
+        glFrontFace(mirrored ? GL_CCW : GL_CW);  // ao contrário do costume, porque se pinta de cabeça para baixo
+        if (k.bothSides) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
+        glBindVertexArray(p.vao);
+        glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, nullptr);
+    }
+    struct Vertex { float at[3], normal[3], uv[2]; uint8_t tint[4]; uint16_t bone[4]; float weight[4]; };
+    Held& send(int64_t id, const std::shared_ptr<const scenery::Ready>& r) {
+        Held& h = held_[id];
+        h.used = true;
+        if (h.is == r) return h;
+        drop(h);
+        h = {};
+        h.used = true;
+        h.is = r;
+        const world::World* const w = &r->world;
+        std::map<const world::Part*, Piece> sent;  // a mesma peça em vários sítios envia-se uma vez
+        glBindVertexArray(0);
+        for (size_t n = 0; n < w->nodes.size(); ++n) {
+            if (w->nodes[n].mesh < 0) continue;
+            for (const world::Part& p : w->meshes[static_cast<size_t>(w->nodes[n].mesh)].parts) {
+                Piece& q = sent[&p];
+                if (!q.part) q = put(h, p);
+                q.node = n;
+                h.pieces.push_back(q);
+            }
+        }
+        for (size_t i = 0; i < r->images.size(); ++i) h.pictures.push_back(r->images[i].w > 0 ? texture(r->images[i], w->pictures[i]) : 0);
+        return h;
+    }
+    static Piece put(Held& h, const world::Part& p) {
+        Piece q;
+        q.part = &p;
+        q.count = static_cast<int>(p.index.size());
+        std::vector<Vertex> v(p.at.size());
+        world::Vec low = p.at[0], high = low;
+        for (size_t i = 0; i < v.size(); ++i) {
+            Vertex o{{p.at[i].x, p.at[i].y, p.at[i].z}, {p.normal[i].x, p.normal[i].y, p.normal[i].z}, {0, 0}, {255, 255, 255, 255}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+            if (!p.uv.empty()) std::memcpy(o.uv, p.uv[i].data(), sizeof o.uv);
+            if (!p.tint.empty()) for (size_t k = 0; k < 4; ++k) o.tint[k] = static_cast<uint8_t>(std::max(0.f, std::min(1.f, p.tint[i][k])) * 255.f + 0.5f);
+            if (!p.bone.empty()) { std::memcpy(o.bone, p.bone[i].data(), sizeof o.bone); std::memcpy(o.weight, p.weight[i].data(), sizeof o.weight); }
+            v[i] = o;
+            low = {std::min(low.x, p.at[i].x), std::min(low.y, p.at[i].y), std::min(low.z, p.at[i].z)};
+            high = {std::max(high.x, p.at[i].x), std::max(high.y, p.at[i].y), std::max(high.z, p.at[i].z)};
+        }
+        q.middle = (low + high) * 0.5f;
+        q.reach = std::sqrt(world::dot(high - q.middle, high - q.middle));
+        GLuint b[2];
+        glGenVertexArrays(1, &q.vao);
+        glGenBuffers(2, b);
+        h.vaos.push_back(q.vao);
+        h.buffers.insert(h.buffers.end(), b, b + 2);
+        glBindVertexArray(q.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(v.size() * sizeof(Vertex)), v.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b[1]);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(p.index.size() * 4), p.index.data(), GL_STATIC_DRAW);
+        const auto from = [](size_t o) { return reinterpret_cast<const void*>(o); };
+        const GLsizei each = sizeof(Vertex);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, each, from(offsetof(Vertex, at)));
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, each, from(offsetof(Vertex, normal)));
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, each, from(offsetof(Vertex, uv)));
+        glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, each, from(offsetof(Vertex, tint)));
+        glVertexAttribIPointer(4, 4, GL_UNSIGNED_SHORT, each, from(offsetof(Vertex, bone)));
+        glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, each, from(offsetof(Vertex, weight)));
+        for (GLuint i = 0; i < 6; ++i) glEnableVertexAttribArray(i);
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        return q;
+    }
+    static GLuint texture(const png::Image& img, const world::Picture& p) {
+        GLuint t = 0;
+        int levels = 1;
+        while ((std::max(img.w, img.h) >> levels) > 0) ++levels;
+        glGenTextures(1, &t);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexStorage2D(GL_TEXTURE_2D, levels, GL_SRGB8_ALPHA8, img.w, img.h);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.w, img.h, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, p.smooth ? GL_LINEAR : GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, p.repeatX ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, p.repeatY ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+        return t;
+    }
+    bool size(int w, int h) {
+        if (fbo_ && w == w_ && h == h_) return true;
+        unsize();
+        w_ = w; h_ = h;
+        GLint many = 0;
+        glGetIntegerv(GL_MAX_SAMPLES, &many);
+        many = std::min(many, 4);
+        GLuint b[2], r[2];
+        glGenFramebuffers(2, b);
+        glGenRenderbuffers(2, r);
+        fbo_ = b[0]; plain_ = b[1]; ink_ = r[0]; deep_ = r[1];
+        glBindRenderbuffer(GL_RENDERBUFFER, ink_);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, many, GL_RGBA8, w, h);
+        glBindRenderbuffer(GL_RENDERBUFFER, deep_);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, many, GL_DEPTH_COMPONENT24, w, h);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, ink_);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, deep_);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return true;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        unsize();
+        return false;
+    }
+    void unsize() {
+        const GLuint b[2] = {fbo_, plain_}, r[2] = {ink_, deep_};
+        glDeleteFramebuffers(2, b);
+        glDeleteRenderbuffers(2, r);
+        fbo_ = plain_ = ink_ = deep_ = 0;
+        w_ = h_ = 0;
+    }
+    GLuint prog_ = 0, white_ = 0, bones_ = 0, fbo_ = 0, plain_ = 0, ink_ = 0, deep_ = 0;
+    GLint place_ = -1, look_ = -1, faces_ = -1, bent_ = -1, color_ = -1, glow_ = -1, eye_ = -1, cut_ = -1, flat_ = -1, glass_ = -1, most_ = 0;
+    int w_ = 0, h_ = 0;
+    bool mirrored_ = false;
+    std::map<int64_t, Held> held_;
+};
+
+}  // namespace studio::gl

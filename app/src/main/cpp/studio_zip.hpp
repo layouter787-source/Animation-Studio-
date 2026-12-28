@@ -43,35 +43,13 @@ public:
     static constexpr uint32_t kMost = 256u << 20;  // o maior ficheiro que se abre
 
     bool open(const std::string& path) {
-        list_.clear();
         f_.reset(std::fopen(path.c_str(), "rb"));
-        if (!f_ || std::fseek(f_.get(), 0, SEEK_END) != 0) return false;
-        const long whole = std::ftell(f_.get());
-        if (whole < 22 || whole > 0xFFFFFFFFl) return false;
-        // o índice está no fim, antes de um comentário que quase nunca há
-        const size_t tail = static_cast<size_t>(std::min(whole, 65557l));
-        std::vector<uint8_t> t;
-        if (!get(static_cast<uint32_t>(whole - static_cast<long>(tail)), tail, &t)) return false;
-        for (size_t p = tail - 22 + 1; p-- > 0;) {
-            if (u32(&t[p]) != 0x06054b50) continue;
-            const uint32_t count = u16(&t[p + 10]), bytes = u32(&t[p + 12]), at = u32(&t[p + 16]);
-            std::vector<uint8_t> d;
-            if (count == 0xFFFF || uint64_t{at} + bytes > static_cast<uint64_t>(whole) || !get(at, bytes, &d)) return false;
-            size_t q = 0;
-            for (uint32_t i = 0; i < count; ++i) {
-                if (q + 46 > d.size() || u32(&d[q]) != 0x02014b50) return false;
-                const size_t n = u16(&d[q + 28]), skip = size_t{u16(&d[q + 30])} + u16(&d[q + 32]);
-                if (q + 46 + n + skip > d.size()) return false;
-                Entry e;
-                e.name.assign(reinterpret_cast<const char*>(&d[q + 46]), n);
-                e.method = u16(&d[q + 10]); e.packed = u32(&d[q + 20]); e.size = u32(&d[q + 24]); e.at = u32(&d[q + 42]);
-                if (u16(&d[q + 8]) & 1) e.method = 0xFFFF;  // com palavra-passe: não se abre
-                list_.push_back(std::move(e));
-                q += 46 + n + skip;
-            }
-            return true;
-        }
-        return false;
+        return index();
+    }
+    /** O mesmo com um que já está na memória, e lá tem de continuar enquanto se lê. */
+    bool open(const uint8_t* data, size_t n) {
+        f_.reset(n ? fmemopen(const_cast<uint8_t*>(data), n, "rb") : nullptr);
+        return index();
     }
     const std::vector<Entry>& list() const { return list_; }
     bool read(const Entry& e, std::vector<uint8_t>* out) {
@@ -107,6 +85,36 @@ public:
     }
 
 private:
+    bool index() {
+        list_.clear();
+        if (!f_ || std::fseek(f_.get(), 0, SEEK_END) != 0) return false;
+        const long whole = std::ftell(f_.get());
+        if (whole < 22 || whole > 0xFFFFFFFFl) return false;
+        // o índice está no fim, antes de um comentário que quase nunca há
+        const size_t tail = static_cast<size_t>(std::min(whole, 65557l));
+        std::vector<uint8_t> t;
+        if (!get(static_cast<uint32_t>(whole - static_cast<long>(tail)), tail, &t)) return false;
+        for (size_t p = tail - 22 + 1; p-- > 0;) {
+            if (u32(&t[p]) != 0x06054b50) continue;
+            const uint32_t count = u16(&t[p + 10]), bytes = u32(&t[p + 12]), at = u32(&t[p + 16]);
+            std::vector<uint8_t> d;
+            if (count == 0xFFFF || uint64_t{at} + bytes > static_cast<uint64_t>(whole) || !get(at, bytes, &d)) return false;
+            size_t q = 0;
+            for (uint32_t i = 0; i < count; ++i) {
+                if (q + 46 > d.size() || u32(&d[q]) != 0x02014b50) return false;
+                const size_t n = u16(&d[q + 28]), skip = size_t{u16(&d[q + 30])} + u16(&d[q + 32]);
+                if (q + 46 + n + skip > d.size()) return false;
+                Entry e;
+                e.name.assign(reinterpret_cast<const char*>(&d[q + 46]), n);
+                e.method = u16(&d[q + 10]); e.packed = u32(&d[q + 20]); e.size = u32(&d[q + 24]); e.at = u32(&d[q + 42]);
+                if (u16(&d[q + 8]) & 1) e.method = 0xFFFF;  // com palavra-passe: não se abre
+                list_.push_back(std::move(e));
+                q += 46 + n + skip;
+            }
+            return true;
+        }
+        return false;
+    }
     static uint16_t u16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | p[1] << 8); }
     static uint32_t u32(const uint8_t* p) { return uint32_t{p[0]} | uint32_t{p[1]} << 8 | uint32_t{p[2]} << 16 | uint32_t{p[3]} << 24; }
     bool get(uint32_t at, size_t n, std::vector<uint8_t>* out) {

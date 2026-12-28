@@ -13,6 +13,7 @@
 #include "studio_clip.hpp"
 #include "studio_film.hpp"
 #include "studio_scene.hpp"
+#include "studio_scenery.hpp"
 
 namespace studio::film {
 
@@ -48,6 +49,8 @@ public:
             film_.lanes.resize(1);
             film::insert(film_, 0, pieceFor(S, doc.number, 0));
         }
+        scenery::cabinet().project = S.projectSerial();
+        scenery::cabinet().read = [&S](int64_t file, std::vector<uint8_t>* out) { return S.isOpen() && S.project()->openFile(file, out); };
         clip::booth().folder = clip::booth(true).folder = clip::folderOf(S.project()->path());
         if (other && known) {
             std::set<int64_t> files;
@@ -69,7 +72,7 @@ public:
         if (S.isOpen()) S.sound().changed(*S.project());
     }
     /** O projeto fechou. */
-    void drop() { clip::booth().clear(); clip::stills().clear(); film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; more.clear(); serial_ = 0; held_ = playing_ = false; }
+    void drop() { scenery::cabinet().clear(); clip::booth().clear(); clip::stills().clear(); film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; more.clear(); serial_ = 0; held_ = playing_ = false; }
 
     // ---------- mudar ----------
     /** Uma mudança, num passo de desfazer. [how] devolve false se não deu. */
@@ -160,6 +163,22 @@ public:
         if (!edit(S, [&](Film& f) { return film::insert(f, 0, p); })) return false;
         chosen = p.id;
         if (const Piece* q = picked()) seek(q->start);
+        return true;
+    }
+    /** Um cenário 3D, já aberto ([ready]). Fica por trás dos desenhos. */
+    bool add(app::Session& S, const std::string& name, std::vector<uint8_t> file, std::shared_ptr<const scenery::Ready> ready) {
+        if (!ready || file.empty()) return false;
+        Piece p;
+        p.id = S.freshId();
+        p.kind = World;
+        p.name = name;
+        p.start = needle_;
+        p.length = ready->length > 0.f ? std::max(kStill, static_cast<int64_t>(ready->length * static_cast<float>(kRate))) : kStill;
+        p.source = S.project()->keepFile(std::move(file));
+        scenery::cabinet().put(p.source, std::move(ready));
+        if (!edit(S, [&](Film& f) { return film::behind(f, p); })) return false;
+        chosen = p.id;
+        if (const Piece* q = picked(); q && (needle_ < q->start || needle_ >= q->end())) seek(q->start);
         return true;
     }
     /** O som do vídeo escolhido passa a ser um pedaço de som, no mesmo instante. */
@@ -282,7 +301,7 @@ private:
     static constexpr size_t kSteps = 200;
     static void blobs(const Film& f, std::set<uint64_t>* used) {
         for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) {
-            if (p.kind == Sound && p.source >= 0) used->insert(static_cast<uint64_t>(p.source));
+            if ((p.kind == Sound || p.kind == World) && p.source >= 0) used->insert(static_cast<uint64_t>(p.source));
             if (p.kind == Video && p.video.voice >= 0) used->insert(static_cast<uint64_t>(p.video.voice));
         }
     }

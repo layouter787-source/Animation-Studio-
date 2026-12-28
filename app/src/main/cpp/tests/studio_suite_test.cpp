@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <vector>
 #include "../studio_ui.hpp"
+#include "world_case.hpp"
 using namespace studio;
 using ui::Btn;
 using ui::suite::Act;
@@ -631,6 +632,57 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 40 && film::encode(R.film()) != film::encode(before); ++i) R.undo(S);
         CHECK(film::encode(R.film()) == film::encode(before));
         CHECK(S.save());
+    }
+
+    {   // 14. um cenário 3D: o + pede o ficheiro, o que chega entra por trás dos desenhos, e um dedo anda à volta dele
+        look();
+        R.chosen = 0;
+        press(Act::Add);
+        look("z3_menu");
+        press(Act::World);
+        CHECK(U.popup() == ui::Popup::Zip);
+        look("z3_ajuda");
+        tapAt(20, 300);
+        std::vector<uint8_t> glb;
+        gltf::base64(world_case::kGlb, std::strlen(world_case::kGlb), &glb);
+        const std::vector<uint8_t> was = film::encode(R.film());
+        const size_t drawings = main().size();
+        const int64_t whole = R.length();
+        const auto send = [&](scenery::Opened o) { auto r = std::make_shared<media::Space>(); r->name = "Quarto"; r->file = glb; r->opened = std::move(o); U.reading(S); U.offer(S, r, t); };
+        send({nullptr, world::Trouble::Huge});
+        CHECK(!Z.on());
+        send(scenery::open(glb));
+        CHECK(Z.on() && main()[0].kind == film::World && R.chosen == main()[0].id && R.film().lanes[1].pieces.size() == drawings && main()[0].length >= whole);
+        const int64_t id = R.chosen;
+        const auto me = [&] { return *R.piece(id); };
+        R.edit(S, [&](film::Film& f) { f.camera = film::Film{}.camera; return true; });
+        look("z3_cenario");
+        R.seek(K / 2);
+        drag(820, 250, 920, 210);
+        CHECK(me().turn < -0.1f && me().tilt > 0.05f && me().base.still());
+        look("z3_de_lado");
+        CHECK(R.undo(S) && me().turn == 0.f && R.redo(S) && me().turn < 0.f);
+        {   // dois dedos aproximam, sem o rodar
+            const float turn = me().turn;
+            t += 500; touch(app::Down, 1, 720, 200); t += 10; touch(app::Down, 2, 920, 200);
+            for (int i = 1; i <= 10; ++i) { t += 16; touch(app::Move, 1, 720.f - 5 * i, 200); touch(app::Move, 2, 920.f + 5 * i, 200); }
+            t += 16; touch(app::Up, 1, 670, 200); touch(app::Up, 2, 970, 200);
+            CHECK(me().base.scale > 1.2f && std::fabs(me().turn - turn) < 0.01f);
+        }
+        look("z3_perto");
+        CHECK(Z.boxOf(S, Act::Draw).w <= 0 && Z.boxOf(S, Act::Volume).w <= 0 && Z.boxOf(S, Act::Trash).w > 0);
+        press(Act::Reset);
+        CHECK(me().turn == 0.f && me().tilt == 0.f && me().base.still());
+        CHECK(S.save());
+        {   // gravar e abrir: o ficheiro foi com o projeto
+            app::Session O;
+            CHECK(O.open(path));
+            std::vector<uint8_t> back;
+            CHECK(O.project()->openFile(me().source, &back) && back == glb);
+            O.close();
+        }
+        for (int i = 0; i < 40 && film::encode(R.film()) != was; ++i) R.undo(S);
+        CHECK(film::encode(R.film()) == was);
     }
 
     S.close();
