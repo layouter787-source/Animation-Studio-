@@ -36,8 +36,11 @@
 
 namespace studio::app {
 
-enum class Tool : int { Pen = 0, Eraser = 1, Bucket = 2, EraseStroke = 3, Lasso = 4 };
+enum class Tool : int { Pen = 0, Eraser = 1, Bucket = 2, EraseStroke = 3, Lasso = 4, Move = 5 };  // Move: o dedo durante [Session::moving]; nunca se escolhe
 enum PointerAction : int { Down = 0, Move = 1, Up = 2, Cancel = 3 };
+
+/** O papel no ecrã: o que está fora dele leva a cor de fora. */
+struct Paper { Xform view; float w = 0.f, h = 0.f; };
 
 /** O que o laço tem na mão enquanto o dedo o mexe: esses traços veem-se mudados por [move]; o documento só muda ao largar. */
 struct Lifted {
@@ -215,10 +218,10 @@ public:
     int layerCount() const { return P_ ? static_cast<int>(P_->doc.layers.size()) : 0; }
     void setFrame(int f) {
         if (!P_ || strokeActive_) return;
-        f = std::max(0, std::min(f, length() - 1));
+        f = std::max(0, std::min(f, moving_ != Moving::Off && !playing_ ? motion::kLastFrame : length() - 1));  // com um keyframe para lá do fim, a animação cresce
         if (f != frame_) { frame_ = f; }
     }
-    void setLayer(int l) { if (P_ && !strokeActive_) layer_ = std::max(0, std::min(l, layerCount() - 1)); }
+    void setLayer(int l) { if (P_ && !strokeActive_) endMotion(true); if (P_ && !strokeActive_) layer_ = std::max(0, std::min(l, layerCount() - 1)); }
 
     /** Novo frame vazio na camada atual, logo depois do frame atual; passa a ele. */
     bool addFrame() {
@@ -367,6 +370,9 @@ public:
         if (y.kind != 0 || (y.timing == timing && y.repeats == repeats && y.start == start)) return false;
         dedit::Editor::Props p;
         p.timing = &timing; p.repeats = &repeats; p.start = &start;
+        motion::Motion move = y.move;  // quando muda o frame em que ela começa, os keyframes dela vão atrás
+        motion::shift(move, (timing == pdoc::TimeFree ? start : 0) - static_cast<int32_t>(pdoc::Doc::startOf(y)));
+        p.move = &move;
         if (!ed_->setLayerProps(static_cast<size_t>(l), p)) return false;
         frame_ = std::min(frame_, length() - 1);
         touched();
@@ -454,7 +460,7 @@ public:
     bool bucketAt(float x, float y) {
         if (!P_ || strokeActive_ || playing_) return false;
         float cx, cy;
-        screenToSheet(x, y, &cx, &cy);
+        toLayer(x, y, &cx, &cy);
         const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
         if (sx < 0 || sy < 0 || sx >= W_ || sy >= H_) return false;
         if (blocked()) { refused_ = true; return false; }
@@ -471,6 +477,8 @@ public:
 
     void play(bool on, int64_t nowMs) {
         if (!P_ || strokeActive_) return;
+        endMotion(true);
+        if (on && frame_ >= length()) frame_ = 0;
         playing_ = on;
         playStartMs_ = nowMs;
         playStartFrame_ = frame_;
@@ -570,6 +578,7 @@ public:
         if (r.action == gesture::Undo) undo();
         else if (r.action == gesture::Redo) redo();
         holdStill(tMs);
+        holdPivot(tMs);
         if (playing_) {
             const int n = length();
             if (n != playLength_) { frame_ = std::min(frame_, n - 1); play(true, tMs); }
@@ -604,8 +613,8 @@ public:
         canvas::Rect none;
         if (gpu_) return renderGpu();
         if (!P_ || !vrend_) return none;
-        if (view_ != painted_) {
-            painted_ = view_;
+        if (seen() != painted_) {
+            painted_ = seen();
             vrend_->viewChanged();
             livePatched_ = false;
             liveDirty_ = strokeActive_ && (used_ == Tool::Pen || used_ == Tool::Eraser);
@@ -668,7 +677,7 @@ public:
     uint64_t placedSerial() const { return placed_; }
     /** Há traços escolhidos no desenho que está à vista? */
     bool picked() const {
-        return P_ && tool == Tool::Lasso && !playing_ && pick_.drawing >= 0 && !hidden() && pick_.drawing == drawingHere() && pick_.version == drawingVersion(pick_.drawing);
+        return P_ && tool == Tool::Lasso && !playing_ && moving_ == Moving::Off && pick_.drawing >= 0 && !hidden() && pick_.drawing == drawingHere() && pick_.version == drawingVersion(pick_.drawing);
     }
     size_t pickedCount() const { return picked() ? pick_.what.seen.size() : 0; }
     const pick::Frame& pickedFrame() const { return pick_.frame; }
@@ -747,7 +756,9 @@ public:
         if (!idle() || blocked() || film.empty()) return false;
         ed_->beginGroup();
         const int64_t d = currentDrawing();
-        const bool one = film.size() == 1, ok = d >= 0 && ed_->addStroke(d, std::move(film[0].strokes[0]));
+        const bool one = film.size() == 1;
+        if (one) film[0].strokes[0].place = motion::xformAt(P_->doc.layers[static_cast<size_t>(layer_)].move, frame_).inverse().after(film[0].strokes[0].place);  // numa camada que anda, vê-se ao centro na mesma
+        const bool ok = d >= 0 && ed_->addStroke(d, std::move(film[0].strokes[0]));
         if (ok && !one) {
             film.erase(film.begin());
             ed_->insertFilm(static_cast<size_t>(layer_), static_cast<size_t>(holdLast()) + 1, std::move(film));
@@ -804,17 +815,19 @@ public:
         std::vector<marks::Mark> out;
         if (!P_) return out;
         if (field_.shown && !playing_) field::show(out, field_, view_, dp, static_cast<float>(vw_), static_cast<float>(vh_));
+        if (moving_ != Moving::Off) { if (!playing_) showMotion(out); return out; }
         if (tool != Tool::Lasso) return out;
+        const Xform lens = this->lens();
         if (strokeActive_ && grab_ == pick::None) {
             std::vector<float> xy = lassoLine();
-            for (size_t i = 0; i + 1 < xy.size(); i += 2) view_.apply(xy[i], xy[i + 1], &xy[i], &xy[i + 1]);
+            for (size_t i = 0; i + 1 < xy.size(); i += 2) lens.apply(xy[i], xy[i + 1], &xy[i], &xy[i + 1]);
             marks::line(out, xy, 0.5f * dp, 0.4f * dp, 5.f * dp, lassoRect, static_cast<float>(vw_), static_cast<float>(vh_));
         } else if (dragging_) {
             pick::Frame f = pick_.frame;
             f.pose = lifted_.move.after(f.pose);
-            pick::show(out, f, view_, dp, true);
+            pick::show(out, f, lens, dp, true);
         } else if (picked()) {
-            pick::show(out, pick_.frame, view_, dp, false);
+            pick::show(out, pick_.frame, lens, dp, false);
         }
         return out;
     }
@@ -835,6 +848,114 @@ public:
         missed_ = in.seen.empty();
         take(d, std::move(in), box);
         return picked();
+    }
+
+    // ---------- movimento por keyframes (studio_motion.hpp): da camada ativa ou da câmara ----------
+    /** Enquanto está ligado, o dedo na folha move, aumenta e roda; cada mudança fica marcada no frame em que se está. */
+    enum class Moving : int { Off, Layer, Camera };
+    Moving moving() const { return moving_; }
+    bool beginMoving(Moving what) {
+        if (!idle() || what == Moving::Off) return false;
+        if (what == Moving::Layer && hidden()) { refused_ = true; return false; }
+        endMotion(true);
+        unpick();
+        moving_ = what;
+        cameFrom_ = frame_;
+        screenInvalid_ = true;
+        return true;
+    }
+    void endMoving() {
+        if (moving_ == Moving::Off || strokeActive_) return;
+        endMotion(true);
+        moving_ = Moving::Off;
+        frame_ = std::min(frame_, length() - 1);
+        screenInvalid_ = true;
+    }
+    /** O movimento em que se está a mexer; sem keyframes, roda à volta do meio do que se vê. */
+    motion::Motion motionNow() const {
+        motion::Motion m = moving_ == Moving::Camera ? P_->doc.camera : P_->doc.layers[static_cast<size_t>(layer_)].move;
+        if (m.empty()) { const pick::Frame f = contents(); m.px = (f.x0 + f.x1) * 0.5f; m.py = (f.y0 + f.y1) * 0.5f; }
+        return m;
+    }
+    motion::Pose poseNow() const { return motion::at(motionNow(), static_cast<float>(frame_)); }
+    bool keyHere() const { return motionNow().find(frame_) >= 0; }
+    /** Marca este frame tal como está, ou desmarca-o. */
+    void toggleKey() {
+        if (!canMove()) return;
+        motion::Motion m = motionNow();
+        if (!motion::remove(m, frame_)) motion::put(m, frame_, poseNow());
+        previewMotion(std::move(m));
+        endMotion(true);
+    }
+    /** O keyframe a seguir (1) ou o de trás (-1). */
+    bool jumpKey(int way) {
+        if (!canMove()) return false;
+        const motion::Motion m = motionNow();
+        int to = -1;
+        for (const motion::Key& k : m.keys) if (k.at >= 0 && (way > 0 ? k.at > frame_ && to < 0 : k.at < frame_)) to = k.at;
+        if (to < 0) return false;
+        setFrame(to);
+        return true;
+    }
+    /** Como se anda no troço em que se está; -1 = ainda não há dois keyframes. */
+    int easeNow() const { const motion::Motion m = motionNow(); const int i = m.segment(frame_); return i < 0 ? -1 : m.keys[static_cast<size_t>(i)].ease; }
+    void setEase(int ease) {
+        if (!canMove() || easeNow() < 0) return;
+        motion::Motion m = motionNow();
+        m.keys[static_cast<size_t>(m.segment(frame_))].ease = std::max(0, std::min(motion::kEases - 1, ease));
+        previewMotion(std::move(m));
+        endMotion(true);
+    }
+    /** Tira os keyframes todos: volta ao sítio de sempre. */
+    bool resetMotion() {
+        if (!canMove() || motionNow().empty()) return false;
+        cameFrom_ = frame_;
+        previewMotion({});
+        endMotion(true);
+        return true;
+    }
+    /** Enquanto se arrasta vê-se logo, e só conta como um passo em [endMotion]. */
+    void previewFade(float alpha) {
+        if (!canMove()) return;
+        motion::Motion m = started(motionNow());
+        motion::Pose p = poseNow();
+        p.alpha = alpha;
+        motion::put(m, frame_, p);
+        previewMotion(std::move(m));
+    }
+    /** O keyframe [i] vai para o frame [to] (não passa pelos vizinhos), e o frame atual vai com ele. */
+    void previewSlide(int i, int to) {
+        if (!canMove() || i < 0) return;
+        motion::Motion m = motionNow();
+        if (static_cast<size_t>(i) >= m.keys.size()) return;
+        frame_ = std::max(0, motion::slide(m, i, to));
+        previewMotion(std::move(m));
+    }
+    void endMotion(bool keep) {
+        if (!moveHeld_ || !P_) return;
+        moveHeld_ = false;
+        motion::Motion& at = moving_ == Moving::Camera ? P_->doc.camera : P_->doc.layers[static_cast<size_t>(layer_)].move;
+        motion::Motion now = std::move(at);
+        at = std::move(moveFrom_);
+        screenInvalid_ = true;
+        if (!keep || now == at) return;
+        if (moving_ == Moving::Camera) ed_->setCamera(std::move(now));
+        else {
+            dedit::Editor::Props p;
+            p.move = &now;
+            ed_->setLayerProps(static_cast<size_t>(layer_), p);
+        }
+        touched();
+    }
+
+    /** [view] mostrava a folha; passa a mostrá-la pela câmara, no frame [frame]. Sem keyframes de câmara fica igual. */
+    Xform through(const Xform& view, int64_t frame) const { return !P_ || P_->doc.camera.empty() ? view : view.after(motion::xformAt(P_->doc.camera, frame).inverse()); }
+    /** Por onde se vê a folha: a vista e, a reproduzir, a câmara. */
+    Xform seen() const { return playing_ ? through(view_, frame_) : view_; }
+    /** O papel no ecrã. A reproduzir com câmara vê-se só o quadro do vídeo, que não sai do sítio. */
+    Paper paper() const {
+        if (!playing_ || P_->doc.camera.empty()) return {view_, static_cast<float>(W_), static_cast<float>(H_)};
+        return {view_.after(Xform::shift(static_cast<float>(field_.fx), static_cast<float>(field_.fy))), static_cast<float>(field_.fw), static_cast<float>(field_.fh)};
     }
 
     bool strokeActive() const { return strokeActive_; }
@@ -871,8 +992,8 @@ private:
         }
         const bool ghosts = onion && !playing_;
         const uint64_t onionKey = ghosts ? 1u + static_cast<uint64_t>(onionBefore) * 8 + static_cast<uint64_t>(onionAfter) : 0u;
-        const bool changed = screenInvalid_ || view_ != painted_ || frame_ != paintedFrame_ || revision_ != paintedRevision_ || onionKey != paintedOnion_;
-        painted_ = view_;
+        const bool changed = screenInvalid_ || seen() != painted_ || frame_ != paintedFrame_ || revision_ != paintedRevision_ || onionKey != paintedOnion_;
+        painted_ = seen();
         paintedFrame_ = frame_;
         paintedRevision_ = revision_;
         paintedOnion_ = onionKey;
@@ -892,15 +1013,158 @@ private:
     };
     /** Por onde se corta (na folha): o risco em curva, ou o retângulo direito no ecrã. O que se vê é isto. */
     std::vector<float> lassoLine() const {
-        if (!lassoRect || path_.size() < 4) return cut::smooth(path_, 0.2f / view_.scale);
+        if (!lassoRect || path_.size() < 4) return cut::smooth(path_, 0.2f / lens().scale);
         float ax, ay, bx, by;
-        view_.apply(path_[0], path_[1], &ax, &ay);
-        view_.apply(path_[path_.size() - 2], path_.back(), &bx, &by);
+        lens().apply(path_[0], path_[1], &ax, &ay);
+        lens().apply(path_[path_.size() - 2], path_.back(), &bx, &by);
         std::vector<float> r = {ax, ay, bx, ay, bx, by, ax, by};
-        for (size_t i = 0; i < 8; i += 2) screenToSheet(r[i], r[i + 1], &r[i], &r[i + 1]);
+        for (size_t i = 0; i < 8; i += 2) toLayer(r[i], r[i + 1], &r[i], &r[i + 1]);
         return r;
     }
     bool idle() const { return P_ && !strokeActive_ && !playing_; }
+
+    /** Por onde se desenha na camada ativa: a vista e o sítio para onde o movimento a levou neste frame. */
+    Xform lens() const {
+        if (!P_ || layer_ < 0 || layer_ >= layerCount()) return view_;
+        const motion::Motion& m = P_->doc.layers[static_cast<size_t>(layer_)].move;
+        return m.empty() ? view_ : view_.after(motion::xformAt(m, frame_));
+    }
+    void toLayer(float x, float y, float* cx, float* cy) const { lens().invert(x, y, cx, cy); }
+
+    // ---------- movimento ----------
+    bool canMove() const { return idle() && moving_ != Moving::Off; }
+    /** Sem keyframes, o frame de onde se veio fica marcado tal como estava: basta mudar de frame e mexer para haver movimento. */
+    motion::Motion started(motion::Motion m) const {
+        if (m.empty() && cameFrom_ != frame_) motion::put(m, cameFrom_, {});
+        return m;
+    }
+    /** O dedo parou em cima do ponto de rodar: leva-o a ele, e não ao desenho. */
+    void holdPivot(int64_t t) {
+        if (!strokeActive_ || used_ != Tool::Move || !onPivot_ || roamed_ || ptrs_.size() != 1 || t - heldFrom_ < 350) return;
+        onPivot_ = false;
+        grab_ = pick::Hinge;
+        screenInvalid_ = true;
+    }
+    void previewMotion(motion::Motion m) {
+        motion::Motion& at = moving_ == Moving::Camera ? P_->doc.camera : P_->doc.layers[static_cast<size_t>(layer_)].move;
+        if (!moveHeld_) { moveHeld_ = true; moveFrom_ = at; }
+        at = std::move(m);
+        screenInvalid_ = true;
+    }
+    /** A caixa do que se move, no sítio de onde partiu: o quadro do vídeo, ou o desenho que se vê (em branco, o quadro também). */
+    pick::Frame contents() const {
+        pick::Frame f;
+        f.sides = false;
+        f.pad = 0.f;
+        f.x0 = static_cast<float>(field_.fx); f.y0 = static_cast<float>(field_.fy);
+        f.x1 = f.x0 + static_cast<float>(field_.fw); f.y1 = f.y0 + static_cast<float>(field_.fh);
+        if (moving_ == Moving::Camera) { f.pivot = false; return f; }
+        const int64_t d = drawingHere();
+        if (d < 0) return f;
+        if (d != boxOf_ || drawingVersion(d) != boxVersion_) {
+            boxOf_ = d; boxVersion_ = drawingVersion(d);
+            const float x0 = -8.f * W_, y0 = -8.f * H_, x1 = 9.f * W_, y1 = 9.f * H_, all[8] = {x0, y0, x1, y0, x1, y1, x0, y1};
+            box_ = {};
+            dlasso::select(*P_, d, all, 4, {}, dlasso::Join::New, false, &box_);
+        }
+        if (box_.empty()) return f;
+        f.pad = 8.f;
+        f.x0 = box_.x0; f.y0 = box_.y0; f.x1 = box_.x1; f.y1 = box_.y1;
+        return f;
+    }
+    /** A mesma caixa onde ela está agora. */
+    pick::Frame moveFrame() const {
+        const motion::Motion m = motionNow();
+        pick::Frame f = contents();
+        f.pose = motion::xformAt(m, frame_);
+        f.hinged = moving_ == Moving::Layer;
+        f.hx = m.px; f.hy = m.py;
+        return f;
+    }
+    /** O caminho (um ponto por frame, uma bola por keyframe) e a caixa com as pegas. */
+    void showMotion(std::vector<marks::Mark>& out) const {
+        const motion::Motion m = motionNow();
+        const bool busy = strokeActive_;
+        if (m.keys.size() > 1) {
+            const auto spot = [&](float t, float* x, float* y) { motion::xform(motion::at(m, t), m.px, m.py).apply(m.px, m.py, x, y); view_.apply(*x, *y, x, y); };
+            const int from = m.keys.front().at, to = m.keys.back().at, step = std::max(1, (to - from) / 240);
+            std::vector<float> xy;
+            for (int t = from; t < to + step; t += step) {
+                float x, y;
+                spot(static_cast<float>(std::min(t, to)), &x, &y);
+                xy.push_back(x); xy.push_back(y);
+            }
+            marks::line(out, xy, 0.4f * dp, 0.3f * dp, 0.f, false, static_cast<float>(vw_), static_cast<float>(vh_));
+            float wx = -1e9f, wy = -1e9f;
+            for (size_t i = 0; i + 1 < xy.size(); i += 2) {  // os pontos dizem a velocidade: juntos, devagar
+                if (std::hypot(xy[i] - wx, xy[i + 1] - wy) < 3.f * dp) continue;
+                wx = xy[i]; wy = xy[i + 1];
+                marks::dot(out, wx, wy, 1.1f * dp, 0.6f * dp);
+            }
+            for (const motion::Key& k : m.keys) {
+                float x, y;
+                spot(static_cast<float>(k.at), &x, &y);
+                marks::dot(out, x, y, 3.5f * dp, 0.8f * dp);
+                if (k.at == frame_) out.push_back({x, y, x, y, 2.f * dp, 0xFF6E96FFu});
+            }
+        }
+        const pick::Frame f = moveFrame();
+        pick::show(out, f, view_, dp, busy);
+        if (busy && grab_ == pick::Hinge) {  // o ponto vai com o dedo
+            const pick::OnScreen o = pick::onScreen(f, view_, dp);
+            marks::dot(out, o.p[18], o.p[19], 7.f * dp, 0.9f * dp);
+            out.push_back({o.p[18], o.p[19], o.p[18], o.p[19], 4.5f * dp, 0xFF6E96FFu});
+        }
+    }
+    void beginMove(int id, float x, float y, int64_t t) {
+        if (playing_) return;
+        if (moving_ == Moving::Layer && hidden()) { refusing_ = true; return; }
+        endMotion(true);
+        used_ = Tool::Move;
+        moveBox_ = moveFrame();
+        grab_ = pick::hit(moveBox_, view_, dp, x, y);
+        onPivot_ = grab_ == pick::Hinge;  // arrastar pelo meio do desenho move-o; o ponto, só depois de parar em cima dele
+        heldFrom_ = t;
+        if (grab_ == pick::None || onPivot_) grab_ = pick::Body;  // o dedo não precisa de acertar no desenho
+        strokeId_ = id;
+        strokeActive_ = true;
+        roamed_ = false;
+        turned_ = turnedAt_ = 0.f;
+        downX_ = x; downY_ = y;
+        moveBase_ = started(motionNow());
+        movePose_ = poseNow();
+    }
+    void followMove(float x, float y) {
+        if (!roamed_) {
+            if (std::hypot(x - downX_, y - downY_) <= 4.f * dp) return;
+            roamed_ = true;
+            downX_ = x; downY_ = y;
+        }
+        float ax, ay, bx, by;
+        screenToSheet(downX_, downY_, &ax, &ay);
+        screenToSheet(x, y, &bx, &by);
+        motion::Motion m = moveBase_;
+        if (grab_ == pick::Hinge) {
+            pick::Frame f = moveBox_;
+            pick::setHinge(&f, bx, by, 8.f * dp / view_.scale);
+            f.hinge(&f.hx, &f.hy);
+            if (m.empty()) motion::put(m, frame_, movePose_);
+            motion::repivot(m, f.hx, f.hy);
+            previewMotion(std::move(m));
+            return;
+        }
+        Xform by_;
+        if (moving_ == Moving::Camera && grab_ <= pick::Corner3) {  // o quadro cresce à volta do meio
+            float cx, cy;
+            moveBox_.pose.apply(m.px, m.py, &cx, &cy);
+            const float d2 = (ax - cx) * (ax - cx) + (ay - cy) * (ay - cy);
+            by_ = Xform::around(cx, cy, std::max(0.05f, ((bx - cx) * (ax - cx) + (by - cy) * (ay - cy)) / std::max(1e-3f, d2)), 0.f);
+        } else by_ = pick::moveFor(moveBox_, grab_, ax, ay, bx, by);
+        turned_ += std::remainder(by_.angle - turnedAt_, 6.2831853f);  // conta as voltas todas
+        turnedAt_ = by_.angle;
+        motion::put(m, frame_, motion::poseOf(by_.after(moveBox_.pose), m.px, m.py, movePose_.angle + turned_, movePose_.alpha));
+        previewMotion(std::move(m));
+    }
     /** O desenho do frame atual na camada atual, sem criar nada. -1 se não há. */
     int64_t drawingHere() const {
         return layer_ >= 0 && layer_ < layerCount() ? P_->doc.drawingAt(P_->doc.layers[static_cast<size_t>(layer_)], frame_) : -1;
@@ -908,8 +1172,8 @@ private:
     /** Um bocado para o lado e para baixo, igual no ecrã com qualquer zoom. */
     Xform aside() const {
         float ax, ay, bx, by;
-        screenToSheet(0.f, 0.f, &ax, &ay);
-        screenToSheet(16.f * dp, 16.f * dp, &bx, &by);
+        toLayer(0.f, 0.f, &ax, &ay);
+        toLayer(16.f * dp, 16.f * dp, &bx, &by);
         return Xform::shift(bx - ax, by - ay);
     }
     /** O que estava escolhido mudou de lugar por [by]: a caixa vai atrás. */
@@ -947,7 +1211,7 @@ private:
     void beginLasso(int id, float x, float y) {
         if (playing_) return;
         if (!picked()) lassoJoin = dlasso::Join::New;
-        grab_ = picked() && lassoJoin == dlasso::Join::New ? pick::hit(pick_.frame, view_, dp, x, y) : pick::None;
+        grab_ = picked() && lassoJoin == dlasso::Join::New ? pick::hit(pick_.frame, lens(), dp, x, y) : pick::None;
         drawing_ = drawingHere();
         strokeId_ = id;
         strokeActive_ = true;
@@ -971,18 +1235,18 @@ private:
             }
         }
         float cx, cy;
-        screenToSheet(x, y, &cx, &cy);
+        toLayer(x, y, &cx, &cy);
         screenInvalid_ = true;
         if (grab_ == pick::None) {
             const size_t n = path_.size();
-            if (n < 2 || std::hypot(cx - path_[n - 2], cy - path_[n - 1]) * view_.scale >= 2.f) { path_.push_back(cx); path_.push_back(cy); }
+            if (n < 2 || std::hypot(cx - path_[n - 2], cy - path_[n - 1]) * lens().scale >= 2.f) { path_.push_back(cx); path_.push_back(cy); }
             return;
         }
-        if (grab_ == pick::Hinge && roamed_) pick::setHinge(&pick_.frame, cx, cy, 8.f * dp / view_.scale);  // o desenho não muda: não é um passo de desfazer
+        if (grab_ == pick::Hinge && roamed_) pick::setHinge(&pick_.frame, cx, cy, 8.f * dp / lens().scale);  // o desenho não muda: não é um passo de desfazer
         if (!dragging_) return;
         float ax, ay;
-        screenToSheet(downX_, downY_, &ax, &ay);
-        const Xform move = lassoLean && grab_ >= pick::Corner0 && grab_ <= pick::Corner3 ? pick::leanFor(pick_.frame, grab_, view_, dp, ax, ay, cx, cy) : pick::moveFor(pick_.frame, grab_, ax, ay, cx, cy);
+        toLayer(downX_, downY_, &ax, &ay);
+        const Xform move = lassoLean && grab_ >= pick::Corner0 && grab_ <= pick::Corner3 ? pick::leanFor(pick_.frame, grab_, lens(), dp, ax, ay, cx, cy) : pick::moveFor(pick_.frame, grab_, ax, ay, cx, cy);
         if (move == lifted_.move) return;
         lifted_.move = move;
         showLifted();
@@ -1030,8 +1294,8 @@ private:
         } else if (drawing_ >= 0 && (grab_ == pick::None || grab_ == pick::Body || grab_ == pick::Hinge)) {
             // um toque escolhe o que está debaixo do dedo; no vazio, fora da caixa, larga o que estava escolhido
             float cx, cy;
-            screenToSheet(x, y, &cx, &cy);
-            std::vector<size_t> at = dlasso::selectAt(*P_, drawing_, cx, cy, 10.f * dp / view_.scale);
+            toLayer(x, y, &cx, &cy);
+            std::vector<size_t> at = dlasso::selectAt(*P_, drawing_, cx, cy, 10.f * dp / lens().scale);
             const bool inside = grab_ != pick::None;
             if (!inside || (!at.empty() && !std::binary_search(pick_.what.seen.begin(), pick_.what.seen.end(), at[0]))) {
                 dlasso::Picked what;
@@ -1060,6 +1324,9 @@ private:
         origin_.clear();
         pick_ = {};
         picks_.clear();
+        moving_ = Moving::Off;
+        moveHeld_ = false;
+        boxOf_ = -1;
         clip_ = {};
         cels_.clear();
         dragging_ = false;
@@ -1075,7 +1342,7 @@ private:
     void makeViewRenderer() {
         if (!P_ || vw_ < 1 || gpu_) return;
         vrend_ = std::make_unique<dpaint::DocRenderer>(P_.get(), vw_, vh_, size_t{192} << 20, &painted_);
-        painted_ = view_;
+        painted_ = seen();
         livePatched_ = false;
     }
 
@@ -1160,12 +1427,13 @@ private:
         if (!ed_ || strokeActive_) return false;
         endOpacity(true);
         endTracks(true);
+        endMotion(true);
         const int64_t active = layerId();
         std::vector<int64_t> were;
         for (const pdoc::Layer& l : P_->doc.layers) were.push_back(l.id);
         const bool ok = (ed_.get()->*fn)();
         if (ok) {
-            frame_ = std::max(0, std::min(frame_, length() - 1));
+            frame_ = std::max(0, moving_ != Moving::Off ? frame_ : std::min(frame_, length() - 1));
             // a camada ativa é a mesma, esteja onde estiver; uma que apareceu (voltou de apagada, ou refez-se) passa a ser a ativa
             int at = indexOfLayer(active);
             for (int i = 0; i < layerCount(); ++i)
@@ -1233,9 +1501,10 @@ private:
         if (navigating_ && ptrs_.size() >= 2) { navUpdate(); return; }
         if (ignoreSingle_) return;
         if (strokeActive_ && id == strokeId_) {
+            if (used_ == Tool::Move) { followMove(x, y); return; }
             if (used_ == Tool::Lasso) { followLasso(x, y); return; }
             float cx, cy;
-            screenToSheet(x, y, &cx, &cy);
+            toLayer(x, y, &cx, &cy);
             if ((used_ == Tool::Pen || used_ == Tool::Eraser) && snapped_.kind) pullShape(x, y);
             else if (used_ == Tool::Pen || used_ == Tool::Eraser) {
                 if (std::hypot(x - restX_, y - restY_) > kRestPx) { restX_ = x; restY_ = y; restT_ = t; restTried_ = false; }
@@ -1256,7 +1525,7 @@ private:
         refusing_ = false;
         if (strokeActive_ && id == strokeId_ && !ignoreSingle_) {
             float cx, cy;
-            screenToSheet(x, y, &cx, &cy);
+            toLayer(x, y, &cx, &cy);
             if ((used_ == Tool::Pen || used_ == Tool::Eraser) && !snapped_.kind) {
                 follow(x, y, p, t);
                 // a corda junta-se ao dedo por uma curva
@@ -1282,6 +1551,7 @@ private:
 
     // ---------- ferramentas ----------
     void beginTool(int id, float x, float y, float p, int64_t t) {
+        if (moving_ != Moving::Off) { beginMove(id, x, y, t); return; }
         if (blocked()) { refusing_ = true; return; }  // não se desenha às cegas
         used_ = tool;
         if (used_ == Tool::Lasso) { beginLasso(id, x, y); return; }
@@ -1293,13 +1563,13 @@ private:
         downX_ = x; downY_ = y;
         bucketMoved_ = false;
         float cx, cy;
-        screenToSheet(x, y, &cx, &cy);
+        toLayer(x, y, &cx, &cy);
         if (used_ == Tool::Pen || used_ == Tool::Eraser) {
             cur_ = pdoc::Stroke{};
             const bool rubber = used_ == Tool::Eraser;
             const float strength = std::min(1.f, std::max(0.f, rubber ? eraserOpacity : opacity)) * static_cast<float>(color >> 24);
             cur_.color = (color & 0xFFFFFFu) | (static_cast<uint32_t>(std::lround(strength)) << 24);
-            cur_.width = rubber ? eraserWidth : width;
+            cur_.width = (rubber ? eraserWidth : width) * view_.scale / lens().scale;  // numa camada aumentada pelo movimento, o traço sai da grossura que se pediu
             cur_.taper = brushspec::taperOf(rubber ? eraserTune : penTune, rubber ? eraserTaper : taper);
             cur_.hardness = rubber ? eraserHardness : hardness;
             cur_.brush = rubber ? eraserBrush : brush.empty() ? std::string(brushspec::kPen) : brush;
@@ -1336,7 +1606,7 @@ private:
             hand.push_back({raw_[i], raw_[i + 1]});
             if (i) walked += std::hypot(raw_[i] - raw_[i - 4], raw_[i + 1] - raw_[i - 3]);
         }
-        if (walked * view_.scale < 60.f) return;  // um ponto ou um risquinho
+        if (walked * lens().scale < 60.f) return;  // um ponto ou um risquinho
         snapped_ = snap::recognize(hand);
         if (!snapped_.kind) return;
         // a mesma força do princípio ao fim: a do meio do traço da mão
@@ -1355,8 +1625,8 @@ private:
         const float dx = x - restX_, dy = y - restY_, d = std::hypot(dx, dy);
         const float k = d > kPullPx ? 1.f - kPullPx / d : 0.f;  // a folga: o tremor não mexe na forma
         float ax, ay, bx, by;
-        screenToSheet(restX_, restY_, &ax, &ay);
-        screenToSheet(restX_ + dx * k, restY_ + dy * k, &bx, &by);
+        toLayer(restX_, restY_, &ax, &ay);
+        toLayer(restX_ + dx * k, restY_ + dy * k, &bx, &by);
         const snap::V from = snapped_.closed() ? snap::V{ax, ay} : snapped_.outline.back();
         setShape(snap::pulled(snapped_, from, from + snap::V{bx - ax, by - ay}));
     }
@@ -1393,7 +1663,7 @@ private:
         float at = now;
         for (size_t i = 0; i + 1 < tail.size(); i += 2) {
             float cx, cy;
-            screenToSheet(tail[i], tail[i + 1], &cx, &cy);
+            toLayer(tail[i], tail[i + 1], &cx, &cy);
             const size_t n = raw_.size();
             if (n >= 4) at = std::max(at, raw_[n - 1]) + std::max(1.f, std::hypot(cx - raw_[n - 4], cy - raw_[n - 3]) / speed);
             addScreenPoint(tail[i], tail[i + 1], p, t0_ + static_cast<int64_t>(at));
@@ -1403,10 +1673,10 @@ private:
     void addScreenPoint(float x, float y, float p, int64_t t) {
         if (!strokeActive_) return;
         float cx, cy;
-        screenToSheet(x, y, &cx, &cy);
+        toLayer(x, y, &cx, &cy);
         const size_t n = raw_.size();
         // distância mínima medida no ecrã: com zoom não se perde detalhe
-        if (n >= 4 && std::hypot(cx - raw_[n - 4], cy - raw_[n - 3]) * view_.scale < 0.4f) return;
+        if (n >= 4 && std::hypot(cx - raw_[n - 4], cy - raw_[n - 3]) * lens().scale < 0.4f) return;
         float ms = static_cast<float>(t - t0_);
         if (n >= 4 && ms <= raw_[n - 1]) ms = raw_[n - 1] + 1.f;
         raw_.push_back(cx);
@@ -1438,7 +1708,7 @@ private:
         buildPoints();
         dpaint::Item it;
         if (!dpaint::inkItem(cur_, true, &it, /*live=*/true)) return;
-        livePatched_ = vrend_->compositor().patchDrawing(drawing_, base_, [&](canvas::Layer& L) { dpaint::paintItem(L, it, &painted_); });
+        livePatched_ = vrend_->compositor().patchDrawing(drawing_, base_, [&](canvas::Layer& L) { const Xform v = painted_.after(motion::xformAt(P_->doc.layers[static_cast<size_t>(layer_)].move, frame_)); dpaint::paintItem(L, it, &v); });
     }
 
     void dropLive() {
@@ -1451,6 +1721,7 @@ private:
         if (!strokeActive_) return;
         if (used_ == Tool::Pen || used_ == Tool::Eraser) dropLive();
         if (used_ == Tool::Lasso) cancelLasso();
+        if (used_ == Tool::Move) endMotion(false);
         strokeActive_ = false;
         liveDirty_ = false;
         cur_ = pdoc::Stroke{};
@@ -1460,6 +1731,7 @@ private:
 
     void endTool(float x, float y) {
         if (used_ == Tool::Lasso) { endLasso(x, y); return; }
+        if (used_ == Tool::Move) { followMove(x, y); strokeActive_ = false; grab_ = pick::None; screenInvalid_ = true; endMotion(true); return; }
         strokeActive_ = false;
         if (used_ == Tool::Pen || used_ == Tool::Eraser) {
             dropLive();
@@ -1473,12 +1745,12 @@ private:
         } else if (used_ == Tool::Bucket) {
             if (!bucketMoved_) {
                 float cx, cy;
-                screenToSheet(x, y, &cx, &cy);
+                toLayer(x, y, &cx, &cy);
                 const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
                 if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color)) touched();
             }
         } else if (used_ == Tool::EraseStroke) {
-            if (!path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f)) > 0) touched();
+            if (!path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f) * view_.scale / lens().scale) > 0) touched();
             path_.clear();
         }
     }
@@ -1546,10 +1818,11 @@ private:
     }
 
     void drawRows(const canvas::Rect& r, int ya, int yb) {
-        const ViewState& v = view_;
+        const Paper sheet = paper();
+        const ViewState& v = sheet.view;
         const float c = std::cos(v.angle), s = std::sin(v.angle);
         const uint8_t* img = vrend_->pixels().data();
-        const float W = static_cast<float>(W_), H = static_cast<float>(H_);
+        const float W = sheet.w, H = sheet.h;
         // sem rotação, o miolo de cada linha (todo dentro da folha) copia-se de uma vez
         int fx0 = r.x0, fx1 = r.x0;
         if (v.angle == 0.f) {
@@ -1627,6 +1900,19 @@ private:
     bool strokeActive_ = false;
     int strokeId_ = -1;
     Tool used_ = Tool::Pen;  // a ferramenta com que o gesto em curso começou (outro dedo pode trocá-la a meio)
+    // movimento
+    Moving moving_ = Moving::Off;
+    bool moveHeld_ = false;            // o documento mostra um movimento que ainda não conta
+    motion::Motion moveFrom_, moveBase_;
+    motion::Pose movePose_;
+    pick::Frame moveBox_;
+    float turned_ = 0.f, turnedAt_ = 0.f;
+    int cameFrom_ = 0;                 // o frame em que se estava ao começar
+    bool onPivot_ = false;             // o dedo pousou no ponto de rodar
+    int64_t heldFrom_ = 0;
+    mutable int64_t boxOf_ = -1;       // a caixa de um desenho calcula-se uma vez
+    mutable uint32_t boxVersion_ = 0;
+    mutable dlasso::Box box_;
     // laço
     Pick pick_, held_;                 // o que está escolhido; e o que estava antes de o dedo mexer
     std::map<uint64_t, Pick> picks_;   // o que estava escolhido em cada ponto do histórico

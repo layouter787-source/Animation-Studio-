@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
 
     // importar: pede autorização, mostra a lista, e o som entra numa faixa nova; um projeto por começar passa a durar o que ele dura
     draw();
-    CHECK(tap(Btn::Menu) && tap(Btn::Item, -1, 2) && U.popup() == ui::Popup::Sounds && phone.asked == 1);
+    CHECK(tap(Btn::More) && tap(Btn::Item, -1, 2) && U.popup() == ui::Popup::Sounds && phone.asked == 1);
     CHECK(U.boxOf(S, Btn::SongAsk).w > 0 && U.boxOf(S, Btn::Song).w <= 0);
     shot("som-autorizar");
     phone.ok = true;
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
     shot("som-importar");
     wait();
     CHECK(S.tracks().empty() && !U.message().empty());  // não é um som: diz, e nada muda
-    CHECK(tap(Btn::Menu) && tap(Btn::Item, -1, 2));
+    CHECK(tap(Btn::More) && tap(Btn::Item, -1, 2));
     U.tick(S, t += 16);
     CHECK(tap(Btn::Song, -1, 0));
     wait();
@@ -136,20 +136,20 @@ int main(int argc, char** argv) {
 
     // nos ficheiros do próprio telemóvel: nada nosso no ecrã; o que se escolhe entra; desistir não muda nada
     phone.own = 1;
-    CHECK(tap(Btn::Menu) && tap(Btn::Item, -1, 2) && U.popup() == ui::Popup::None && U.busy());
+    CHECK(tap(Btn::More) && tap(Btn::Item, -1, 2) && U.popup() == ui::Popup::None && U.busy());
     U.tick(S, t += 16);
     CHECK(U.popup() == ui::Popup::None);
     phone.own = 2;
     U.tick(S, t += 16);
     CHECK(U.popup() == ui::Popup::None && S.tracks().size() == 1 && U.message() == "Nenhum som escolhido");
     phone.got = {{-7, "Batida", 0, 0}};
-    CHECK(tap(Btn::Menu) && tap(Btn::Item, -1, 2));
+    CHECK(tap(Btn::More) && tap(Btn::Item, -1, 2));
     U.tick(S, t += 16);
     CHECK(U.popup() == ui::Popup::Hearing);
     wait();
     CHECK(S.tracks().size() == 2 && S.tracks()[1].name == "Batida" && S.undo() && S.tracks().size() == 1);
     phone.own = 3;
-    CHECK(tap(Btn::Menu) && tap(Btn::Item, -1, 2));
+    CHECK(tap(Btn::More) && tap(Btn::Item, -1, 2));
     U.tick(S, t += 16);
     CHECK(U.popup() == ui::Popup::Sounds);  // este Android não os tem: a nossa lista
     U.back(S);

@@ -167,7 +167,7 @@ public:
     /** Desenha o ecrã no framebuffer [out]. [flip]: a primeira linha do alvo é a de baixo (janela). */
     void draw(app::Session& S, GLuint out, bool flip) {
         if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
-        at_ = Look{S.frame(), S.view(), S.viewportW(), S.viewportH(), false};
+        at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper()};
         compose(S, out, flip);
     }
     /**
@@ -176,7 +176,7 @@ public:
      */
     bool film(app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba) {
         if (!S.isOpen() || w < 1 || h < 1 || w > maxTexture_ || h > maxTexture_) return false;
-        at_ = Look{frame, view, w, h, true};
+        at_ = Look{frame, view, w, h, true, {}};
         if (!film_ || filmW_ != w || filmH_ != h) {
             if (film_) glDeleteTextures(1, &film_);
             film_ = makeTexture(w, h);
@@ -235,7 +235,7 @@ public:
 
 private:
     /** O que se está a pintar: o ecrã, ou uma imagem para exportar. */
-    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; };
+    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; };
 
     void compose(app::Session& S, GLuint out, bool flip) {
         const int w = at_.w, h = at_.h;
@@ -256,28 +256,35 @@ private:
         const int64_t frame = at_.frame;
         const bool ghosting = S.onion && !S.playing() && !at_.film;
         const auto ghosts = dcomp::Compositor::onionGhosts(doc, frame, ghosting ? S.onionBefore : 0, ghosting ? S.onionAfter : 0);
-        struct Shown { int64_t drawing; int opacity; uint32_t tint; GLuint tex; };
+        const Xform seen = at_.view;
+        struct Shown { int64_t drawing; int opacity; uint32_t tint; GLuint tex; Xform view; };  // [view]: cada camada vê-se de onde ela está neste frame
         std::vector<Shown> list;
         bool placed = false;
+        const auto where = [&](int64_t id) {
+            const auto l = std::find_if(doc.layers.begin(), doc.layers.end(), [&](const pdoc::Layer& y) { return y.id == id; });
+            return l == doc.layers.end() || l->move.empty() ? seen : seen.after(motion::xformAt(l->move, frame));
+        };
         auto place = [&]() {
             placed = true;
-            for (const auto& g : ghosts) list.push_back({g.drawing, g.opacity, g.tint, 0});
+            for (const auto& g : ghosts) list.push_back({g.drawing, g.opacity, g.tint, 0, where(g.layerId)});
         };
         for (const pdoc::Layer& l : doc.layers) {
             if (!placed && l.kind == 0) place();
-            const int op = std::max(0, std::min(100, static_cast<int>(l.opacity)));
-            const int64_t d = l.visible && op > 0 ? doc.drawingAt(l, frame) : -1;
-            if (d >= 0) list.push_back({d, op, 0, 0});
+            const int op = pdoc::Doc::opacityAt(l, frame);
+            const int64_t d = op > 0 ? doc.drawingAt(l, frame) : -1;
+            if (d >= 0) list.push_back({d, op, 0, 0, where(l.id)});
         }
 
         // 2. pintar (ou reaproveitar) a textura de cada desenho
         const dpaint::Item* live = at_.film ? nullptr : S.liveItem();
         for (Shown& s : list) {
+            at_.view = s.view;
             Cel& c = cel(S, s.drawing);
             s.tex = c.tex;
             if (live && !s.tint && s.drawing == S.liveDrawing()) s.tex = liveTexture(S, c, *live);
         }
 
+        at_.view = seen;
         if (!S.lifted() && hold_.drawing >= 0) dropHold();
         missing_ = waiting_;
         if (!live && !S.lifted() && !S.navigating()) ahead(S);
@@ -306,13 +313,13 @@ private:
         }
         if (at_.film) { trim(); return; }
         // fora da folha
-        const Xform& X = at_.view;
-        if (!sheetCovers(S)) {
+        const Xform& X = at_.paper.view;
+        if (!sheetCovers()) {
             glEnable(GL_BLEND);
             glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
             glUseProgram(quad_);
             glUniform4f(uView_, X.ox, X.oy, X.scale, 0.f);
-            glUniform2f(uSheet_, static_cast<float>(S.sheetW()), static_cast<float>(S.sheetH()));
+            glUniform2f(uSheet_, at_.paper.w, at_.paper.h);
             glUniform2f(uRot_, std::cos(X.angle), std::sin(X.angle));
             const float outside[4] = {S.outside[0] / 255.f, S.outside[1] / 255.f, S.outside[2] / 255.f, 1.f};
             quad(0, 2, 0, 0, fh, 1.f, outside);
@@ -394,13 +401,13 @@ private:
     };
 
     /** A folha tapa o ecrã inteiro (de perto): fora dela não há nada para pintar. */
-    bool sheetCovers(app::Session& S) const {
-        const Xform& X = at_.view;
+    bool sheetCovers() const {
+        const Xform& X = at_.paper.view;
         const float edge = 1.f / std::max(0.01f, X.scale);
         for (int i = 0; i < 4; ++i) {
             float x, y;
             X.invert(i & 1 ? static_cast<float>(w_) : 0.f, i & 2 ? static_cast<float>(h_) : 0.f, &x, &y);
-            if (x < edge || y < edge || x > S.sheetW() - edge || y > S.sheetH() - edge) return false;
+            if (x < edge || y < edge || x > at_.paper.w - edge || y > at_.paper.h - edge) return false;
         }
         return true;
     }
@@ -507,7 +514,7 @@ private:
             if (S.playing() && f >= S.length()) f -= S.length();
             if (f < 0 || f >= S.length()) continue;
             for (const pdoc::Layer& l : doc.layers) {
-                const int64_t id = l.visible && l.opacity > 0 ? doc.drawingAt(l, f) : -1;
+                const int64_t id = pdoc::Doc::opacityAt(l, f) > 0 ? doc.drawingAt(l, f) : -1;
                 const auto d = doc.drawings.find(id);
                 if (id < 0 || d == doc.drawings.end() || std::none_of(d->second.strokes.begin(), d->second.strokes.end(), [](const pdoc::Stroke& s) { return s.imageBlob >= 0; })) continue;
                 const auto had = cels_.find(id);

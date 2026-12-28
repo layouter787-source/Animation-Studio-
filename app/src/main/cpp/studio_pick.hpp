@@ -17,6 +17,8 @@ struct Frame {
     // o ponto à volta do qual roda, na caixa antes de [pose]; enquanto ninguém lhe mexe é o meio
     bool hinged = false;
     float hx = 0, hy = 0;
+    bool sides = true, pivot = true;  // tem as pegas dos lados, e o ponto de rodar à vista?
+    float pad = 8.f;                  // a folga à volta do desenho, em dp
     void hinge(float* x, float* y) const { *x = hinged ? hx : (x0 + x1) * 0.5f; *y = hinged ? hy : (y0 + y1) * 0.5f; }
 };
 
@@ -24,7 +26,7 @@ struct Frame {
 enum Grab : int { None = -1, Corner0 = 0, Corner1, Corner2, Corner3, Body, Turn, Top, Right, Bottom, Left, Hinge };
 
 /** Tamanhos em píxeis do ecrã, por dp. */
-constexpr float kPad = 8.f, kLeast = 26.f, kStem = 30.f, kKnob = 5.f, kTouch = 22.f;
+constexpr float kLeast = 26.f, kStem = 30.f, kKnob = 5.f, kTouch = 22.f;
 constexpr float kHinge = 70.f, kHingeTouch = 12.f;  // numa caixa mais pequena do que isto (meio lado maior), o meio é só para mover
 constexpr float kBar = 6.f;    // meio comprimento das pegas dos lados, em dp
 
@@ -42,7 +44,7 @@ inline OnScreen onScreen(const Frame& f, const Xform& view, float dp) {
         X.apply(cx, f.y0, &ax, &ay); X.apply(cx, f.y1, &bx, &by);
         if (f.y1 > f.y0) ky = std::max(1e-4f, std::hypot(bx - ax, by - ay) / (f.y1 - f.y0));
     }
-    const float hw = std::max(kLeast * dp / kx, (f.x1 - f.x0) * 0.5f + kPad * dp / kx), hh = std::max(kLeast * dp / ky, (f.y1 - f.y0) * 0.5f + kPad * dp / ky);
+    const float hw = std::max(kLeast * dp / kx, (f.x1 - f.x0) * 0.5f + f.pad * dp / kx), hh = std::max(kLeast * dp / ky, (f.y1 - f.y0) * 0.5f + f.pad * dp / ky);
     OnScreen o;
     const float at[8] = {-hw, -hh, hw, -hh, hw, hh, -hw, hh};
     for (int i = 0; i < 4; ++i) X.apply(cx + at[2 * i], cy + at[2 * i + 1], &o.p[2 * i], &o.p[2 * i + 1]);
@@ -54,7 +56,7 @@ inline OnScreen onScreen(const Frame& f, const Xform& view, float dp) {
     float hx, hy;
     f.hinge(&hx, &hy);
     X.apply(hx, hy, &o.p[18], &o.p[19]);
-    o.hinge = f.hinged || std::max(hw * kx, hh * ky) >= kHinge * dp;
+    o.hinge = f.pivot && (f.hinged || std::max(hw * kx, hh * ky) >= kHinge * dp);
     // a haste sai a direito do lado de cima, para fora
     float ux = o.p[3] - o.p[1], uy = o.p[0] - o.p[2];
     const float len = std::max(1e-3f, std::hypot(ux, uy)), side = flat.flip ? -1.f : 1.f;
@@ -69,7 +71,7 @@ inline Grab hit(const Frame& f, const Xform& view, float dp, float x, float y) {
     static constexpr Grab kWhat[9] = {Corner0, Corner1, Corner2, Corner3, Turn, Top, Right, Bottom, Left};
     Grab best = None;
     float near = kTouch * dp;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < (f.sides ? 9 : 5); ++i) {
         // numa caixa pequena os cantos mandam, e o meio dela continua a servir para a mover
         const float d = std::hypot(x - o.p[2 * i], y - o.p[2 * i + 1]) * (i > 4 ? 1.5f : 1.f);
         if (d < near) { near = d; best = kWhat[i]; }
@@ -167,7 +169,7 @@ inline void show(std::vector<marks::Mark>& out, const Frame& f, const Xform& vie
         marks::dot(out, o.p[18], o.p[19], kKnob * dp, 0.9f * dp);
         out.push_back({o.p[18], o.p[19], o.p[18], o.p[19], (kKnob - 2.5f) * dp, 0xFF6E96FFu});
     }
-    for (int i = 0; i < 4; ++i) {  // as dos lados são compridas, ao longo do lado: não se confundem com os cantos
+    for (int i = 0; f.sides && i < 4; ++i) {  // as dos lados são compridas, ao longo do lado: não se confundem com os cantos
         const int j = (i + 1) % 4;
         const float dx = o.p[2 * j] - o.p[2 * i], dy = o.p[2 * j + 1] - o.p[2 * i + 1], len = std::max(1e-3f, std::hypot(dx, dy));
         const float half = std::min(kBar * dp, len * 0.12f), ux = dx / len * half, uy = dy / len * half, mx = o.p[10 + 2 * i], my = o.p[11 + 2 * i];

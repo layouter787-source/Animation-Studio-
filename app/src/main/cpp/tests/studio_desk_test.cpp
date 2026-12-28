@@ -164,7 +164,7 @@ int main(int argc, char** argv) {
         const ui::Box m = U.boxOf(S, ui::Btn::Menu);
         U.touch(S, app::Down, 1, m.x + 9, m.y + 9, t += 500);
         U.touch(S, app::Up, 1, m.x + 9, m.y + 9, t += 30);
-        const ui::Box b = U.boxOf(S, ui::Btn::Item, -1, 5);
+        const ui::Box b = U.boxOf(S, ui::Btn::Item, -1, 4);
         U.touch(S, app::Down, 1, b.x + 9, b.y + 9, t += 500);
         U.touch(S, app::Up, 1, b.x + 9, b.y + 9, t += 30);
         run(*D, S, 1);
@@ -559,7 +559,7 @@ int main(int argc, char** argv) {
     };
     CHECK(press(ui::Btn::Menu) && U.popup() == ui::Popup::Main);
     screen("menu-projeto");
-    CHECK(press(ui::Btn::Item, 4) && U.popup() == ui::Popup::Export);
+    CHECK(press(ui::Btn::Item, 3) && U.popup() == ui::Popup::Export);
     screen("exportar");
     CHECK(press(ui::Btn::ExportSide, 0) && U.exportSide == 720 && press(ui::Btn::ExportSide, 1) && U.exportSide == 1080);
     phone.can = false;

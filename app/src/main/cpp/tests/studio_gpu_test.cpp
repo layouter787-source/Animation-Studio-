@@ -720,6 +720,53 @@ int main(int argc, char** argv) {
         CHECK(!gpu::Renderer::failed() && out.shot(R, s) == screen);
     }
 
+    // ---- movimento por keyframes: a GPU e a CPU põem a camada e a câmara no mesmo sítio, a desenhar, a reproduzir e a exportar ----
+    {
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        for (const char* b : {"caneta-b", "pencil_6b"}) { s.brush = b; s.width = 24; s.color = 0xFF2040C0u; swipe(s, 80, b[0] == 'c' ? 80.f : 140.f, 260, 120, t); }
+        CHECK(s.beginMoving(app::Session::Moving::Layer));
+        s.toggleKey();
+        s.setFrame(8);
+        for (const int a : {app::Down, app::Move, app::Move, app::Up}) s.pointer(a, 1, a == app::Down ? 160.f : 230.f, a == app::Down ? 100.f : 150.f, 1.f, t += 16);
+        s.previewFade(0.5f);
+        s.endMotion(true);
+        s.endMoving();
+        CHECK(s.length() == 9);
+        CHECK(s.beginMoving(app::Session::Moving::Camera));
+        s.toggleKey();
+        s.setFrame(8);
+        for (const int a : {app::Down, app::Move, app::Move, app::Up}) s.pointer(a, 1, a == app::Down ? 160.f : 190.f, a == app::Down ? 100.f : 130.f, 1.f, t += 16);
+        s.endMoving();
+        const auto both = [&](const char* what) {
+            s.render();
+            const Image g = out.shot(R, s);
+            const cover::Picture c = cover::paint(cover::sceneAt(s, s.frame(), s.seen(), W, H));
+            const Diff d = compare(averaged(g, W, H), averaged(c.rgba, W, H));
+            std::printf("movimento, %s: diferença média %.2f\n", what, d.mean);
+            return d.mean;
+        };
+        Image last;
+        for (const int f : {0, 4, 8}) {
+            s.setFrame(f);
+            CHECK(both("a desenhar") < 6);
+            const Image now = out.shot(R, s);
+            CHECK(now != last);
+            last = now;
+            CHECK(out.shot(R, s) == now);
+            std::vector<uint8_t> film;
+            gpu::Renderer F;
+            CHECK(F.init(gpu::Msaa{}));
+            CHECK(F.film(s, f, s.through(Xform{}, f), W, H, &film));
+            const cover::Picture c = cover::paint(cover::sceneAt(s, f, s.through(Xform{}, f), W, H));
+            const Diff d = compare(averaged(film, W, H), averaged(c.rgba, W, H));
+            std::printf("movimento, a exportar: diferença média %.2f\n", d.mean);
+            CHECK(d.mean < 6);
+            F.release();
+        }
+    }
+
     CHECK(!gpu::Renderer::failed());
     R.release();
     std::printf(fails ? "%d falhas\n" : "studio_gpu_test OK\n", fails);

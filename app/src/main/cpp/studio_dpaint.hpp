@@ -418,6 +418,16 @@ public:
 
     /** Compõe o frame; devolve o retângulo de píxeis que mudou (vazio se nada mudou). */
     canvas::Rect render(int64_t frame) {
+        // cada camada vê-se de onde está neste frame, e os fantasmas dela também: um desenho pintado noutro sítio pinta-se de novo
+        for (const pdoc::Layer& l : P_->doc.layers) {
+            const Xform to = motion::xformAt(l.move, frame);
+            for (const int64_t id : l.drawingIds) {
+                const auto was = moved_.find(id);
+                if (was == moved_.end() ? to.identity() : was->second == to) continue;
+                if (to.identity()) moved_.erase(was); else moved_[id] = to;
+                comp_.invalidateDrawing(id);
+            }
+        }
         return comp_.compose(P_->doc, frame, [this](int64_t id, canvas::Layer& L) { return paint(id, L); });
     }
     /** O desenho foi editado. */
@@ -455,10 +465,11 @@ public:
         if (d == P_->doc.drawings.end()) { comp_.invalidateDrawing(id); return; }
         for (size_t i = 0; i < d->second.strokes.size(); ++i)
             if (d->second.strokes[i].fillBlob >= 0 || (i >= first && (d->second.strokes[i].set || !d->second.strokes[i].cuts.empty()))) { comp_.invalidateDrawing(id); return; }
+        Xform v;
         comp_.patchDrawing(id, first, [&](canvas::Layer& L) {
             for (size_t i = first; i < first + count; ++i) {
                 Item it;
-                if (itemAt(*P_, id, i, true, &it)) paintItem(L, it, view_);
+                if (itemAt(*P_, id, i, true, &it)) paintItem(L, it, seen(id, &v));
             }
         });
     }
@@ -472,8 +483,16 @@ private:
     bool paint(int64_t id, canvas::Layer& L) {
         const auto it = load(id);
         if (it == items_.end()) return false;
-        paintLoaded(L, it->second, view_);
+        Xform v;
+        paintLoaded(L, it->second, seen(id, &v));
         return true;
+    }
+    /** Por onde se vê o desenho [id]: a vista e o movimento da camada dele ([v] é onde se faz a conta). */
+    const Xform* seen(int64_t id, Xform* v) const {
+        const auto m = moved_.find(id);
+        if (m == moved_.end()) return view_;
+        *v = view_ ? view_->after(m->second) : m->second;
+        return v;
     }
     std::map<int64_t, std::vector<Item>>::iterator load(int64_t id) {
         const auto it = items_.find(id);
@@ -483,6 +502,7 @@ private:
     }
 
     std::map<int64_t, std::vector<Item>> items_;
+    std::map<int64_t, Xform> moved_;  // onde está cada desenho cuja camada anda
     pstore::Project* P_;
     const Xform* view_;
     dcomp::Compositor comp_;

@@ -186,6 +186,8 @@ inline int assemble(const State& s, pdoc::Doc* d, bool* scene) {
     if (m != s.end() && !pdoc::decodeMeta(bytes(m->second), d)) d->meta.clear();
     const auto snd = s.find({pfile::Extra, pdoc::kSoundKey});
     if (snd != s.end() && !pdoc::decodeSound(bytes(snd->second), d)) ++bad;
+    const auto cam = s.find({pfile::Extra, pdoc::kCameraKey});
+    if (cam != s.end() && !pdoc::decodeCamera(bytes(cam->second), d)) ++bad;
     std::map<int64_t, pdoc::Layer> layers;
     for (auto it = s.lower_bound({pfile::LayerRec, 0}); it != s.end() && it->first.first == pfile::LayerRec; ++it) {
         pdoc::Layer l;
@@ -275,7 +277,7 @@ inline Report recover(const std::string& path, const std::map<std::string, std::
         return {};
     };
     bool patched = false;
-    for (const pfile::Key& k : {pfile::Key{pfile::Meta, 0}, pfile::Key{pfile::Frames, 0}, pfile::Key{pfile::Extra, pdoc::kSoundKey}})
+    for (const pfile::Key& k : {pfile::Key{pfile::Meta, 0}, pfile::Key{pfile::Frames, 0}, pfile::Key{pfile::Extra, pdoc::kSoundKey}, pfile::Key{pfile::Extra, pdoc::kCameraKey}})
         if (!state.count(k)) if (const Piece p = elsewhere(k); p.p) { state[k] = p; patched = true; ++rep.older; }
     if (const auto f = state.find({pfile::Frames, 0}); f != state.end()) {
         pdoc::Doc t;

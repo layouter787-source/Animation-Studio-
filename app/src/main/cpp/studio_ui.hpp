@@ -24,6 +24,7 @@
 #include "studio_frames.hpp"
 #include "studio_library.hpp"
 #include "studio_media.hpp"
+#include "studio_motionbar.hpp"
 #include "studio_organize.hpp"
 #include "studio_reference.hpp"
 #include "studio_glyphs.hpp"
@@ -84,7 +85,8 @@ public:
 
     Popup popup() const { return popup_; }
     bool popoverOpen() const { return popup_ != Popup::None; }
-    bool holding() const { return ptr_ >= 0 || ref_.holding(); }
+    bool holding() const { return ptr_ >= 0 || ref_.holding() || moves_.holding(); }
+    const moves::Bar& moves() const { return moves_; }
     /** Há algo que muda com o tempo (um aviso para apagar). */
     bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || opening_; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
@@ -98,6 +100,7 @@ public:
         loader_.stop();
         listener_.drop();
         rows_.leave();
+        framed_ = false;
         film_.reset();
         ref_.drop();
         album_.forget();
@@ -120,6 +123,11 @@ public:
         if (loader_.active()) { cancelImport(S); return true; }
         if (popup_ == Popup::Hearing) { listener_.drop(); popup_ = Popup::None; return true; }
         if (popup_ != Popup::None) { release(); popup_ = Popup::None; return true; }
+        if (S.moving() != app::Session::Moving::Off) {
+            if (moves_.open() != moves::Bar::Open::None) moves_.shut();
+            else { if (S.playing()) S.play(false, tickT_); S.endMoving(); unframe(S); }
+            return true;
+        }
         if (S.picked()) { S.unpick(); return true; }
         return false;
     }
@@ -225,6 +233,15 @@ public:
         S.dp = density;
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, tMs - tickT_)));
         tickT_ = tMs;
+        if (S.moving() != app::Session::Moving::Off) {
+            std::string name;
+            place();
+            redraw = moves_.tick(S, tMs, dt, &name);
+            if (!name.empty()) announce(name, tMs, kToastMs);
+            if (S.takeRefused()) { announce(S.refusal(), tMs, kToastMs); redraw = true; }
+            if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
+            return redraw;
+        }
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && (down_.b == Btn::Layer || down_.b == Btn::LayerGrip)) {
             longDone_ = true;
             lift(S, down_.layer);
@@ -296,6 +313,7 @@ public:
 
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
+        if (S.moving() != app::Session::Moving::Off) { place(); const bool mine = moves_.touch(S, action, id, x, y, tMs); unframe(S); return mine; }
         if ((ref_.holding() || (action == app::Down && popup_ == Popup::None && !loader_.active())) && ref_.touch(action, id, x, y, tMs)) return true;
         if (action == app::Down) {
             if (ptr_ >= 0) return startPinch(S, id, x, y);
@@ -391,6 +409,12 @@ public:
         if (!S.gpu()) marks::paint(dst, stride, w_, h_, S.marks());  // com a GPU é ela que as pinta
         const Layout L = arrange(S);
         Painter g(dst, stride, w_, h_, &masks_);
+        if (S.moving() != app::Session::Moving::Off) {  // a marcar keyframes: só a barra do movimento e a folha
+            place();
+            moves_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); });
+            drawToast(g);
+            return;
+        }
         if (loader_.active() || popup_ == Popup::Exporting || popup_ == Popup::Hearing) { drawPopup(g, S, L); return; }  // a importar ou a exportar: só o progresso
         ref_.layout(w_, h_, topReserve());
         drawExpandTab(g, L);
@@ -404,6 +428,11 @@ public:
             g.circle(lx_, ly_ - dp(24), dp(17), theme::kInk);
             g.circle(lx_, ly_ - dp(24), dp(15), S.color | 0xFF000000u);
         }
+        drawToast(g);
+    }
+
+private:
+    void drawToast(Painter& g) const {
         if (!toast_.empty()) {
             const float ts = dp(12), tw = font_.width(toast_, ts) + dp(24);
             const Box b{(w_ - tw) * 0.5f, h_ - bottomReserve() - dp(48), tw, dp(32)};
@@ -411,8 +440,26 @@ public:
             g.text(font_, toast_, b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
         }
     }
-
-private:
+    void place() { moves_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_, timelineBottom); }
+    /** Passa a marcar keyframes da camada ativa ou da câmara. */
+    void startMoving(app::Session& S, app::Session::Moving what, int64_t t) {
+        if (S.playing()) S.play(false, t);
+        frames_.clear();
+        if (!S.beginMoving(what)) return;
+        release();
+        popup_ = Popup::None;
+        place();
+        moves_.begin(S);
+        viewFrom_ = S.view();
+        framed_ = what == app::Session::Moving::Camera;
+        if (framed_) S.fitView(dp(8), bottomReserve() + dp(4), topReserve() + dp(34));  // o quadro todo e a pega de rodar à vista
+        if (S.motionNow().empty()) announce(framed_ ? "Vai a outro frame e arrasta o quadro" : "Vai a outro frame e arrasta o desenho", t, 3500);
+    }
+    /** Acabou-se com a câmara: a folha volta a ver-se como estava. */
+    void unframe(app::Session& S) { if (framed_ && S.moving() == app::Session::Moving::Off) { framed_ = false; S.setView(viewFrom_); } }
+    moves::Bar moves_{density, font_};    // o movimento por keyframes
+    Xform viewFrom_;
+    bool framed_ = false;
     media::Loader loader_;
     sound::Listener listener_;            // o som que se está a importar
     tracks::Rows rows_{density, font_};
@@ -653,7 +700,7 @@ private:
                 add(Box{M.x + dp(8), M.y + dp(120), M.w - dp(16), dp(32)}, Btn::Slider, 1);                     // seguintes
                 add(Box{M.x + M.w - dp(76), M.y + M.h - dp(44), dp(64), dp(34)}, Btn::Item, -1, 1);             // OK
             } else if (popup_ == Popup::LayerProps) {
-                for (int i = 0; i < 5; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(kPropRow) + (i > 1 ? dp(36) : 0.f), dp(kProps - 8), dp(kPropRow)}, Btn::Item, -1, i);
+                for (int i = 0; i < kPropCount; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(kPropRow) + (i > 1 ? dp(36) : 0.f), dp(kProps - 8), dp(kPropRow)}, Btn::Item, -1, kPropOrder[i]);
                 add(Box{M.x + dp(8), M.y + dp(kPropRow * 2 + 21), dp(kProps - 16), dp(22)}, Btn::Slider, 2);
                 for (int i = 0; i < (counted(S) ? 4 : timed(S) ? 1 : 0); ++i) add(timeBox(M, i), Btn::Time, -1, i);
             } else if (popup_ == Popup::Rename) {
@@ -663,7 +710,7 @@ private:
             } else if (popup_ == Popup::FrameMenu) {
                 for (int i = 0; i < frames::kActs; ++i) add(Box{M.x + static_cast<float>(i) * M.w / frames::kActs, M.y, M.w / frames::kActs, M.h}, Btn::Item, -1, i);
             } else if (popup_ == Popup::Main || popup_ == Popup::LayerMenu)
-                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : 3); ++i) add(popup_ == Popup::Main ? mainRow(M, i) : Box{M.x + dp(4), M.y + dp(4) + i * dp(36), M.w - dp(8), dp(36)}, Btn::Item, -1, i);
+                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : kLayerCount); ++i) add(popup_ == Popup::Main ? mainRow(M, i) : Box{M.x + dp(4), M.y + dp(4) + i * dp(32), M.w - dp(8), dp(32)}, Btn::Item, -1, i);
             else if (popup_ == Popup::Colors)
                 colorZones(M, add);
             else if (popup_ == Popup::Library)
@@ -714,7 +761,8 @@ private:
 
     // ---------- o tempo da camada (no menu dela) ----------
     /** Uma coluna ao lado das outras opções; o cenário não a tem. */
-    static constexpr float kProps = 180.f, kTime = 140.f, kPropRow = 28.f, kPropsTall = 184.f;  // baixo, por pedido do dono
+    static constexpr float kProps = 180.f, kTime = 140.f, kPropRow = 26.f, kPropsTall = 200.f;  // baixo, por pedido do dono
+    static constexpr int kPropCount = 6, kPropMove = 5, kPropOrder[kPropCount] = {0, 1, kPropMove, 2, 3, 4};  // o movimento logo a seguir à opacidade
     static bool timed(const app::Session& S) { return S.document().layers[static_cast<size_t>(S.layer())].kind == 0; }
     /** Um vídeo importado pode começar noutro frame; as outras camadas começam sempre no primeiro. */
     static bool placed(const pdoc::Layer& l) { return l.timing == pdoc::TimeFree || (l.timing == pdoc::TimeNormal && l.tail == pdoc::TailEmpty); }
@@ -779,7 +827,7 @@ private:
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + std::max(dp(4), (h_ - insetTop_ - insetBottom_ - h) * 0.5f)), w, h};
         }
         if (popup_ == Popup::Main) { w = dp(156); h = dp(8 + 34 * kMainCount + 18); }
-        if (popup_ == Popup::LayerMenu) h = dp(116);
+        if (popup_ == Popup::LayerMenu) h = dp(8 + 32 * kLayerCount);
         if (popup_ == Popup::FrameMenu) {  // ao meio do ecrã, com as medidas do Kotlin antigo, mas botões soltos, sem painel nem título (pedido do dono)
             w = std::min(w_ - dp(8), dp(52 * frames::kActs)); h = dp(45);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
@@ -1111,7 +1159,7 @@ private:
         lastTap_ = h.b; lastTapT_ = t;
         switch (h.b) {
             case Btn::Menu: popup_ = Popup::Main; break;
-            case Btn::Camera: say("Câmara: ainda por fazer", t); break;
+            case Btn::Camera: startMoving(S, app::Session::Moving::Camera, t); break;
             case Btn::Studio: say("Modo Studio: ainda por fazer", t); break;
             case Btn::Reference:  // mostra e esconde; sem nenhuma, escolhe-se
                 if (ref_.loading()) break;
@@ -1250,18 +1298,19 @@ private:
                 } else if (popup_ == Popup::Main) {
                     if (h.frame == 0) { openPhotos(S, t, false); break; }
                     if (h.frame == 1) { popup_ = Popup::Zip; break; }
-                    if (h.frame == 2) { openSongs(S, t); break; }
-                    if (h.frame == 3) S.showGuides(!S.field().shown);
-                    if (h.frame == 4) { askExport(S); break; }
-                    if (h.frame == 5) leaving_ = true;
+                    if (h.frame == 2) S.showGuides(!S.field().shown);
+                    if (h.frame == 3) { askExport(S); break; }
+                    if (h.frame == 4) leaving_ = true;
                 } else if (popup_ == Popup::LayerMenu) {
-                    if (h.frame == 2) { popup_ = Popup::Onion; break; }
+                    if (h.frame == 2) { openSongs(S, t); break; }
+                    if (h.frame == 3) { popup_ = Popup::Onion; break; }
                     if (h.frame == 0) S.addLayer(); else S.addScenery();
                 }
                 else if (popup_ == Popup::LayerProps) {
                     const int l = S.layer();
                     const pdoc::Layer& layer = S.project()->doc.layers[static_cast<size_t>(l)];
                     if (h.frame == 0) { name_.set(layer.name); popup_ = Popup::Rename; break; }
+                    if (h.frame == kPropMove) { startMoving(S, app::Session::Moving::Layer, t); break; }
                     if (h.frame == 1) S.showLayer(l, !layer.visible);
                     if (h.frame == 2 || h.frame == 3) S.duplicateLayer(l, h.frame == 3);
                     if (h.frame == 4) say(S.removeLayer(l) ? "Camada apagada. Dois dedos desfazem" : "A última camada não se apaga", t);
@@ -2409,6 +2458,13 @@ private:
             g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, drawn ? theme::kNight : theme::kStrong);
         }
         lay();
+        for (size_t i = 0; i < doc.layers.size(); ++i)  // onde o movimento de cada camada está marcado
+            for (const motion::Key& k : doc.layers[i].move.keys) {
+                const float x = L.strip.x + (static_cast<float>(k.at) + 0.5f) * cellW() - scroll_, y = L.y[i] + dp(25), r = dp(4);
+                if (k.at < 0 || x < L.strip.x - r || x > L.strip.x + L.strip.w + r) continue;
+                g.polys({4.f, x, y - r - dp(1), x + r + dp(1), y, x, y + r + dp(1), x - r - dp(1), y}, theme::kDark);
+                g.polys({4.f, x, y - r, x + r, y, x, y + r, x - r, y}, theme::kAccent);
+            }
         const bool some = frames_.on(S) && lifted_ < 0;
         if (some) {
             g.clip(inside(Box{L.strip.x - dp(3), L.strip.y - dp(2), L.strip.w + dp(6), L.strip.h + dp(4)}, L.names.inset(-dp(2))));
@@ -2473,15 +2529,15 @@ private:
 
     /** O desenho e o nome de cada linha do menu aberto. */
     Sign itemSign(int i) const {
-        static constexpr Sign kMain[kMainCount] = {Sign::Picture, Sign::Zip, Sign::Music, Sign::Guides, Sign::Out, Sign::Projects};
+        static constexpr Sign kMain[kMainCount] = {Sign::Picture, Sign::Zip, Sign::Guides, Sign::Out, Sign::Projects};
         static constexpr Sign kFrames[frames::kActs] = {Sign::PasteLeft, Sign::NewLeft, Sign::Copy, Sign::Many, Sign::Twice, Sign::Trash, Sign::NewRight, Sign::PasteRight};
         return popup_ == Popup::Main ? kMain[i] : kFrames[i];
     }
     const char* itemName(app::Session& S, int i) const {
-        static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Som", "Guias", "Exportar", "Projetos"};
-        static constexpr const char* kLayer[3] = {"Adicionar camada", "Adicionar cenário", "Configurar onion"};
+        static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
+        static constexpr const char* kLayer[kLayerCount] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Apagar", "Novo", "Colar"};
-        const char* const props[5] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar"};
+        const char* const props[kPropCount] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento"};
         return popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i];
     }
     /** O nome do que se está a segurar; nulo se segurar serve para outra coisa ou se já está escrito. */
@@ -2555,7 +2611,7 @@ private:
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         const float ts = dp(13);
         if (popup_ == Popup::LayerProps) drawTime(g, S, M);
-        if (popup_ == Popup::Main) for (const int i : {4, 5}) { const float y = std::round(mainRow(M, i).y - dp(4.5f)); g.rrect(Box{M.x + dp(12), y, M.w - dp(24), dp(1)}, 0.f, theme::kTintOn); }
+        if (popup_ == Popup::Main) for (const int i : {3, 4}) { const float y = std::round(mainRow(M, i).y - dp(4.5f)); g.rrect(Box{M.x + dp(12), y, M.w - dp(24), dp(1)}, 0.f, theme::kTintOn); }
         for (const Zone& z : L.zones) {
             if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
                 if (z.hit.frame == 0) {  // interruptor
@@ -2666,7 +2722,7 @@ private:
     std::vector<uint32_t> ring_;
     int ringN_ = 0;
     std::vector<uint8_t> shade_;
-    static constexpr int kMainCount = 6;
+    static constexpr int kMainCount = 5, kLayerCount = 4;
     bool leaving_ = false;
     typing::Field name_;             // o nome que se está a escrever
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;

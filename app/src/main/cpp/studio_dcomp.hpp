@@ -232,8 +232,8 @@ public:
             if (!ghostsPlaced && l.kind == 0) placeGhosts();
             State s;
             s.layerId = l.id;
-            s.opacity = std::max(0, std::min(100, static_cast<int>(l.opacity)));
-            s.drawing = (l.visible && s.opacity > 0) ? doc.drawingAt(l, frame) : -1;
+            s.opacity = pdoc::Doc::opacityAt(l, frame);
+            s.drawing = s.opacity > 0 ? doc.drawingAt(l, frame) : -1;
             if (s.drawing >= 0) s.layer = cache.get(s.drawing, w_, h_, paint);
             now.push_back(std::move(s));
         }
@@ -272,7 +272,8 @@ public:
         if (onionBefore <= 0 && onionAfter <= 0) return out;
         const int64_t length = doc.length();
         for (const pdoc::Layer& l : doc.layers) {
-            if (l.kind != 0 || !l.visible || l.opacity <= 0) continue;
+            const int seen = pdoc::Doc::opacityAt(l, frame);
+            if (l.kind != 0 || seen <= 0) continue;
             const int64_t current = doc.drawingAt(l, frame);
             // dentro de um loop os vizinhos são os do ciclo: antes do primeiro vem o último
             const int64_t cycle = static_cast<int64_t>(l.frames.size()), local = pdoc::Doc::loops(l) ? doc.localOf(l, frame) : -1;
@@ -289,7 +290,7 @@ public:
                 }
                 for (size_t k = found.size(); k-- > 0;) {
                     const int alpha = 34 / static_cast<int>(k + 1);
-                    out.push_back({l.id, found[k], std::max(1, std::min(100, static_cast<int>(l.opacity)) * alpha / 100),
+                    out.push_back({l.id, found[k], std::max(1, seen * alpha / 100),
                                    side == 0 ? kOnionBefore : kOnionAfter});
                 }
             }

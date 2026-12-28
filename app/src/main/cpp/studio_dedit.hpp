@@ -444,6 +444,7 @@ public:
         const int32_t* timing = nullptr;
         const int32_t* repeats = nullptr;  // 0 = até ao fim
         const int32_t* start = nullptr;
+        const motion::Motion* move = nullptr;
     };
     bool setLayerProps(size_t index, const Props& p) {
         if (index >= P_->doc.layers.size()) return false;
@@ -456,10 +457,16 @@ public:
         if (p.timing) l.timing = std::max<int32_t>(0, std::min<int32_t>(2, *p.timing));
         if (p.repeats) l.repeats = std::max(0, std::min(pdoc::kMostRepeats, *p.repeats));
         if (p.start) l.start = std::max(0, std::min(pdoc::kMostStart, *p.start));
+        if (p.move) l.move = *p.move;
         finishStructure(std::move(before), {});
         return true;
     }
 
+    void setCamera(motion::Motion m) {
+        Snap before = snap();
+        P_->doc.camera = std::move(m);
+        finishStructure(std::move(before), {});
+    }
     /** As faixas de som passam a ser estas. */
     void setTracks(std::vector<pdoc::Track> tracks) {
         Change c;
@@ -493,6 +500,7 @@ private:
     struct Snap {
         std::vector<pdoc::Layer> layers;
         int32_t sceneLength = 0;
+        motion::Motion camera;
         std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawings;  // só os desenhos que a operação vai tocar
     };
     struct Change {
@@ -507,6 +515,7 @@ private:
         // estrutura
         std::vector<pdoc::Layer> layersBefore, layersAfter;
         int32_t sceneBefore = 0, sceneAfter = 0;
+        motion::Motion cameraBefore, cameraAfter;
         std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawingsBefore, drawingsAfter;  // nulo = não existia
     };
     struct Step {
@@ -519,6 +528,7 @@ private:
         Snap s;
         s.layers = P_->doc.layers;
         s.sceneLength = P_->doc.sceneLength;
+        s.camera = P_->doc.camera;
         return s;
     }
 
@@ -551,6 +561,8 @@ private:
         c.layersAfter = P_->doc.layers;
         c.sceneBefore = before.sceneLength;
         c.sceneAfter = P_->doc.sceneLength;
+        c.cameraBefore = std::move(before.camera);
+        c.cameraAfter = P_->doc.camera;
         // Só guarda o que mudou de facto: desenhos que existiam e já não existem (antes), e os que não existiam e agora existem (depois).
         for (auto& kv : before.drawings)
             if (P_->doc.drawings.find(kv.first) == P_->doc.drawings.end()) c.drawingsBefore[kv.first] = std::move(kv.second);
@@ -638,6 +650,7 @@ private:
         if (c.kind == Change::Sound) { P_->doc.tracks = forward ? c.tracksAfter : c.tracksBefore; return; }
         P_->doc.layers = forward ? c.layersAfter : c.layersBefore;
         P_->doc.sceneLength = forward ? c.sceneAfter : c.sceneBefore;
+        P_->doc.camera = forward ? c.cameraAfter : c.cameraBefore;
         // desenhos: ao ir para a frente, os "depois" aparecem e os que só existiam "antes" desaparecem; ao voltar, o contrário
         for (auto& kv : c.drawingsBefore) {
             const bool existsAfter = c.drawingsAfter.find(kv.first) != c.drawingsAfter.end();

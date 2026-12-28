@@ -70,18 +70,23 @@ inline Frame frameFor(int sheetW, int sheetH, int side) {
     return f;
 }
 
-/** Os frames que é preciso pintar e quanto dura cada um: frames seguidos com os mesmos desenhos são uma imagem só. */
+/** Os frames que é preciso pintar e quanto dura cada um: frames seguidos com os mesmos desenhos, no mesmo sítio, são uma imagem só. */
 struct Take { int64_t frame = 0; int hold = 1; };
 inline std::vector<Take> takesOf(const pdoc::Doc& doc) {
     std::vector<Take> out;
-    std::vector<std::pair<size_t, int64_t>> last, now;
+    struct Seen {
+        size_t layer; int64_t drawing; motion::Pose pose;
+        bool operator==(const Seen& o) const { return layer == o.layer && drawing == o.drawing && pose == o.pose; }
+    };
+    std::vector<Seen> last, now;
     for (int64_t f = 0; f < doc.length(); ++f) {
         now.clear();
+        if (!doc.camera.empty()) now.push_back({doc.layers.size(), 0, motion::at(doc.camera, static_cast<float>(f))});
         for (size_t i = 0; i < doc.layers.size(); ++i) {
             const pdoc::Layer& l = doc.layers[i];
-            const int64_t d = l.visible && l.opacity > 0 ? doc.drawingAt(l, f) : -1;
+            const int64_t d = pdoc::Doc::opacityAt(l, f) > 0 ? doc.drawingAt(l, f) : -1;
             const auto it = doc.drawings.find(d);
-            if (d >= 0 && it != doc.drawings.end() && !it->second.strokes.empty()) now.emplace_back(i, d);
+            if (d >= 0 && it != doc.drawings.end() && !it->second.strokes.empty()) now.push_back({i, d, motion::at(l.move, static_cast<float>(f))});
         }
         if (f > 0 && now == last) ++out.back().hold;
         else out.push_back({f, 1});
@@ -150,8 +155,9 @@ public:
         }
         const Take t = takes_[next_];
         s.hold = t.hold;
-        cpu_ = cpu_ || !paint || !paint(S, t.frame, size_.view, size_.w, size_.h, &s.rgba);
-        if (cpu_) { s.rgba.clear(); s.scene = cover::sceneAt(S, t.frame, size_.view, size_.w, size_.h); }
+        const Xform view = S.through(size_.view, t.frame);
+        cpu_ = cpu_ || !paint || !paint(S, t.frame, view, size_.w, size_.h, &s.rgba);
+        if (cpu_) { s.rgba.clear(); s.scene = cover::sceneAt(S, t.frame, view, size_.w, size_.h); }
         ++next_;
         {
             std::lock_guard<std::mutex> g(m_);

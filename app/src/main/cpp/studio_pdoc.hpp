@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "studio_motion.hpp"
 #include "studio_pfile.hpp"
 #include "studio_tune.hpp"
 #include "studio_xform.hpp"
@@ -131,6 +132,7 @@ struct Layer {
     int32_t timing = TimeNormal;
     int32_t repeats = 1;       // do loop; 0 = até ao fim da animação
     int32_t start = 0;         // da camada livre: o frame em que começa
+    motion::Motion move;       // para onde a camada anda (studio_motion.hpp); os keyframes são frames da animação
     std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
     std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários frames)
 
@@ -171,6 +173,7 @@ struct Doc {
     std::vector<Track> tracks;             // de cima para baixo
     int32_t currentFrame = 0;
     int32_t sceneLength = 0;               // 0 = automático (a camada mais longa)
+    motion::Motion camera;                 // onde está o quadro do vídeo sobre a folha
     int64_t nextId = 1;
 
     // ---------- o tempo de cada camada: é daqui que o ecrã, a reprodução, as miniaturas e a exportação sabem o que se vê ----------
@@ -190,10 +193,17 @@ struct Doc {
     /** O desenho que a camada mostra no frame [t] da animação; -1 = nenhum. */
     int64_t drawingAt(const Layer& l, int64_t t) const { return l.drawingAt(localOf(l, t)); }
 
-    /** Número de frames da animação: até ao último de qualquer camada. */
+    /** Quanto se vê a camada no frame [t], de 0 a 100: 0 = não se vê. */
+    static int opacityAt(const Layer& l, int64_t t) {
+        if (!l.visible) return 0;
+        const int own = std::max(0, std::min(100, static_cast<int>(l.opacity)));
+        return l.move.empty() ? own : static_cast<int>(std::lround(static_cast<float>(own) * motion::at(l.move, static_cast<float>(t)).alpha));
+    }
+
+    /** Número de frames da animação: até ao último de qualquer camada, ou ao último keyframe. */
     int32_t length() const {
-        int64_t n = sceneLength;
-        for (const Layer& l : layers) n = std::max(n, loops(l) ? std::max(1, l.repeats) * static_cast<int64_t>(l.frames.size()) : startOf(l) + static_cast<int64_t>(l.frames.size()));
+        int64_t n = std::max<int64_t>(sceneLength, motion::length(camera));
+        for (const Layer& l : layers) n = std::max({n, motion::length(l.move), loops(l) ? std::max(1, l.repeats) * static_cast<int64_t>(l.frames.size()) : startOf(l) + static_cast<int64_t>(l.frames.size())});
         return static_cast<int32_t>(std::max<int64_t>(n, 1));
     }
 };
@@ -329,6 +339,41 @@ inline void blobsOf(const Doc& d, std::set<uint64_t>* used) {
 }
 
 constexpr uint32_t kTimeMagic = 0x454D4954u;   // "TIME"
+constexpr uint32_t kMoveMagic = 0x45564F4Du;   // "MOVE"
+
+inline void writeMotion(Out& o, const motion::Motion& m) {
+    o.f32(m.px); o.f32(m.py);
+    o.u32(static_cast<uint32_t>(m.keys.size()));
+    for (const motion::Key& k : m.keys) {
+        o.i32(k.at); o.i32(k.ease);
+        for (const float v : {k.pose.dx, k.pose.dy, k.pose.scale, k.pose.angle, k.pose.alpha}) o.f32(v);
+    }
+}
+inline motion::Motion readMotion(In& in) {
+    motion::Motion m;
+    m.px = in.f32(); m.py = in.f32();
+    m.keys.resize(in.count(28));
+    for (motion::Key& k : m.keys) {
+        k.at = in.i32(); k.ease = in.i32();
+        for (float* v : {&k.pose.dx, &k.pose.dy, &k.pose.scale, &k.pose.angle, &k.pose.alpha}) *v = in.f32();
+    }
+    motion::tidy(m);
+    return m;
+}
+constexpr uint64_t kCameraKey = 2;         // o registo Extra da câmara
+inline std::vector<uint8_t> encodeCamera(const Doc& d) {
+    Out o;
+    o.u32(1);  // versão
+    writeMotion(o, d.camera);
+    return o.b;
+}
+inline bool decodeCamera(const std::vector<uint8_t>& v, Doc* d) {
+    In in(v.data(), v.size());
+    if (in.u32() != 1) return false;
+    motion::Motion m = readMotion(in);
+    if (in.ok()) d->camera = std::move(m);
+    return in.ok();
+}
 
 inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     Out o;
@@ -342,8 +387,9 @@ inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     for (int64_t f : l.frames) o.i64(f);
     o.u32(static_cast<uint32_t>(l.drawingIds.size()));
     for (int64_t id : l.drawingIds) o.i64(id);
-    // Bloco opcional: numa camada normal não se escreve nada, e o registo fica igual ao de sempre.
+    // Blocos opcionais: numa camada normal e parada não se escreve nada, e o registo fica igual ao de sempre.
     if (l.timing != TimeNormal || l.repeats != 1 || l.start != 0) { o.u32(kTimeMagic); o.i32(l.timing); o.i32(l.repeats); o.i32(l.start); }
+    if (!l.move.empty()) { o.u32(kMoveMagic); writeMotion(o, l.move); }
     return o.b;
 }
 inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
@@ -361,11 +407,16 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     l->drawingIds.clear();
     for (uint32_t i = 0; i < n && in.ok(); ++i) l->drawingIds.push_back(in.i64());
     l->timing = TimeNormal; l->repeats = 1; l->start = 0;
-    if (in.ok() && in.left() >= 16 && in.u32() == kTimeMagic) {
-        const int32_t timing = in.i32();
-        l->timing = timing == TimeLoop || timing == TimeFree ? timing : TimeNormal;
-        l->repeats = std::max(0, std::min(kMostRepeats, in.i32()));
-        l->start = std::max(0, std::min(kMostStart, in.i32()));
+    l->move = {};
+    while (in.ok() && in.left() >= 16) {
+        const uint32_t magic = in.u32();
+        if (magic == kTimeMagic) {
+            const int32_t timing = in.i32();
+            l->timing = timing == TimeLoop || timing == TimeFree ? timing : TimeNormal;
+            l->repeats = std::max(0, std::min(kMostRepeats, in.i32()));
+            l->start = std::max(0, std::min(kMostStart, in.i32()));
+        } else if (magic == kMoveMagic) l->move = readMotion(in);
+        else break;  // de uma versão mais nova
     }
     return in.ok();
 }
@@ -585,6 +636,7 @@ inline std::vector<uint8_t> canonical(const Doc& d) {
     auto add = [&](const std::vector<uint8_t>& v) { all.insert(all.end(), v.begin(), v.end()); };
     add(encodeFrames(d));
     if (!d.tracks.empty()) add(encodeSound(d));
+    if (!d.camera.empty()) add(encodeCamera(d));
     for (const Layer& l : d.layers) add(encodeLayer(l));
     for (const auto& kv : d.drawings) add(encodeDrawing(kv.second));
     return all;
@@ -623,6 +675,7 @@ public:
         stage(pfile::Meta, 0, encodeMeta(d));
         stage(pfile::Frames, 0, encodeFrames(d));
         if (!d.tracks.empty() || j.has(pfile::Extra, kSoundKey)) stage(pfile::Extra, kSoundKey, encodeSound(d));
+        if (!d.camera.empty() || j.has(pfile::Extra, kCameraKey)) stage(pfile::Extra, kCameraKey, encodeCamera(d));
         std::set<uint64_t> layerIds, drawingIds;
         for (const Layer& l : d.layers) { layerIds.insert(static_cast<uint64_t>(l.id)); stage(pfile::LayerRec, static_cast<uint64_t>(l.id), encodeLayer(l)); }
         for (const auto& kv : d.drawings) {
@@ -680,6 +733,7 @@ inline LoadReport load(const pfile::Journal& j, Doc* d, Saver* saver = nullptr) 
     if (!j.read(pfile::Frames, 0, &v) || !decodeFrames(v, d, &order)) { r.err = "o ficheiro não tem a cena"; return r; }
     if (j.read(pfile::Meta, 0, &v) && !decodeMeta(v, d)) ++r.badRecords;
     if (j.read(pfile::Extra, kSoundKey, &v) && !decodeSound(v, d)) ++r.badRecords;
+    if (j.read(pfile::Extra, kCameraKey, &v) && !decodeCamera(v, d)) ++r.badRecords;
     for (int64_t id : order) {
         Layer l;
         if (j.read(pfile::LayerRec, static_cast<uint64_t>(id), &v) && decodeLayer(v, &l)) d->layers.push_back(std::move(l)); else ++r.badRecords;

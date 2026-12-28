@@ -68,13 +68,13 @@ inline bool load(const std::string& path, Picture* p) {
 struct Scene {
     int w = 0, h = 0;
     Xform view;
-    struct Sheet { std::vector<dpaint::Item> items; int opacity = 100; };
+    struct Sheet { std::vector<dpaint::Item> items; int opacity = 100; Xform view; };
     std::vector<Sheet> sheets;  // de baixo para cima
 };
 
 /** O desenho da camada que se vê nesse frame; -1 = nenhum. */
 inline int64_t shownAt(const pdoc::Doc& doc, int64_t frame, const pdoc::Layer& l) {
-    const int64_t id = l.visible && l.opacity > 0 ? doc.drawingAt(l, frame) : -1;
+    const int64_t id = pdoc::Doc::opacityAt(l, frame) > 0 ? doc.drawingAt(l, frame) : -1;
     const auto d = doc.drawings.find(id);
     return id >= 0 && d != doc.drawings.end() && !d->second.strokes.empty() ? id : -1;
 }
@@ -88,7 +88,8 @@ inline Scene sceneAt(app::Session& S, int64_t frame, const Xform& view, int w, i
         const int64_t id = shownAt(doc, frame, l);
         if (id < 0) continue;
         Scene::Sheet s;
-        s.opacity = std::min(100, static_cast<int>(l.opacity));
+        s.opacity = pdoc::Doc::opacityAt(l, frame);
+        s.view = view.after(motion::xformAt(l.move, frame));
         dpaint::loadDrawing(*S.project(), id, &s.items);
         c.sheets.push_back(std::move(s));
     }
@@ -103,7 +104,7 @@ inline Scene sceneOf(app::Session& S) {
     if (!drawn(frame)) for (int64_t f = 0; f < doc.length(); ++f) if (drawn(f)) { frame = f; break; }
     Xform view;
     view.scale = static_cast<float>(kSide) / static_cast<float>(std::max(S.field().fw, S.field().fh));
-    return sceneAt(S, frame, field::onFrame(view, S.field()), std::max(1, static_cast<int>(std::lround(S.field().fw * view.scale))), std::max(1, static_cast<int>(std::lround(S.field().fh * view.scale))));
+    return sceneAt(S, frame, S.through(field::onFrame(view, S.field()), frame), std::max(1, static_cast<int>(std::lround(S.field().fw * view.scale))), std::max(1, static_cast<int>(std::lround(S.field().fh * view.scale))));
 }
 
 inline Picture paint(const Scene& c) {
@@ -112,7 +113,7 @@ inline Picture paint(const Scene& c) {
     p.rgba.assign(static_cast<size_t>(c.w) * c.h * 4, 255);
     for (const Scene::Sheet& s : c.sheets) {
         canvas::Layer L(c.w, c.h);
-        dpaint::paintLoaded(L, s.items, &c.view);
+        dpaint::paintLoaded(L, s.items, &s.view);
         for (int y = 0; y < c.h; ++y)
             for (int x = 0; x < c.w; ++x) {
                 const canvas::Tile* t = L.tile(x / canvas::kTile, y / canvas::kTile);

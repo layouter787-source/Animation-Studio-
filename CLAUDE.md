@@ -249,6 +249,18 @@ o traço é igual, píxel a píxel, ao do pincel (há um teste que percorre a bi
 **Ícones em vez de palavras** onde o desenho se percebe (pedido do dono): `studio_signs.hpp`. Segurar num ícone diz o nome dele (`Ui::nameOf`). O menu principal
 tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes escritos** (o dono não quer ícones aí).
 
+## Movimento por keyframes
+
+Um motor só (`studio_motion.hpp`) para as camadas e a câmara; os ossos entram depois no mesmo. Pedido do dono: "bem feito e fácil de usar".
+- Keyframes em frames **da animação** (não do desenho): um loop também atravessa o ecrã. Ficam em `Layer::move` e `Doc::camera`; um projeto sem eles grava-se igual.
+- Uma camada vê-se por `vista.after(motion::xformAt(...))` em todo o lado: GPU (`Shown::view`), CPU (`DocRenderer::seen`), vídeo e capa. A
+  opacidade é `Doc::opacityAt`. Desenhar numa camada que anda passa por `Session::lens()`; quem ler o dedo para desenhar usa `toLayer`, não `screenToSheet`.
+- A câmara só se vê a reproduzir e no vídeo (`Session::through`); a desenhar vê-se a folha.
+- Abre-se em Movimento, no menu da camada, e no botão da câmara. A barra (`studio_motionbar.hpp`) toma o lugar da timeline; arrastar na folha marca
+  sozinho. Sem keyframes, o frame de onde se veio fica marcado também: muda-se de frame, arrasta-se, e já anda. Um passo de desfazer por gesto.
+- O ponto de rodar só se leva depois de parar o dedo em cima dele: arrastar pelo meio do desenho tem de o mover.
+- Falta o dono ver no telemóvel.
+
 ## Som
 
 - `studio_sound.hpp`: faixas (mover, aparar, partir), abrir a 48 kHz, misturar e tocar; guardado em `Doc::tracks` (registo Extra) e com desfazer. Guarda-se o
@@ -257,7 +269,7 @@ tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes es
   a imagem segue-o. Sem som, ou se o altifalante não arranca em 0,9 s, vai pelo relógio.
 - `studio_tracks.hpp`: as faixas na timeline, por baixo das camadas (2 à vista, 4 com a barra aberta). Tocar escolhe; só o pedaço escolhido se mexe e
   se apara (senão desliza-se a fita), pelas pegas brancas, com as medidas das dos frames (pedido do dono); a timeline cresce enquanto se estica; tocar outra vez abre o menu (volume, entrada e saída suaves, animar até ao fim do som, partir, duplicar, apagar).
-- Importar: Som, no menu principal, abre **os ficheiros do próprio telemóvel**, só com os sons (pedido do dono: como a galeria, sem lista nossa;
+- Importar: Adicionar som, nos três pontinhos ao pé das camadas (pedido do dono em 28/12/2026; não no menu principal), abre **os ficheiros do próprio telemóvel**, só com os sons (pedido do dono: como a galeria, sem lista nossa;
   `Popup::Sounds` fica para a autorização e para um Android que não os abra), ou Partilhar/Abrir com um som. É a mesma ideia da galeria: tira-se o acesso
   antigo, abre-se (`OPEN_DOCUMENT`) e no fim `Gallery::heard` procura a que som a app ficou com acesso. O endereço depende da pasta por onde se chegou a ele:
   `media::addresses`. Lido no código do Android 15, **falta ver no telemóvel**. Um som que o Android não tenha na lista dele não se reconhece. Cada um entra numa faixa nova, no frame atual. Num projeto ainda com um só
@@ -302,5 +314,5 @@ O dono achou o laço incompleto e estranho (só pegava em traços inteiros) e pe
 
 **Faixas avançadas, como num editor de vídeo (CapCut, YouCut)** (pedido do dono em 27/12/2026): editar tudo sem sair da app, "uma suíte completa": vídeo, imagens,
 som e desenho em pedaços que se cortam, movem e sobrepõem. Primeiro acertar com ele a arquitetura.
-Keyframes: um só motor para a camada, a câmara e, depois, os ossos (proposto ao dono em 28/12/2026).
-Medir abertura, muitas camadas, reprodução, importar e exportar; câmara; ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
+Keyframes dos ossos, no motor que já serve a camada e a câmara.
+Medir abertura, muitas camadas, reprodução, importar e exportar; ossos; arrastar frames; modo Studio. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
