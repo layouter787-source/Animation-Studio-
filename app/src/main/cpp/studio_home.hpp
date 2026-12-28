@@ -9,11 +9,13 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "studio_field.hpp"
+#include "studio_learn.hpp"
 #include "studio_album.hpp"
 #include "studio_cover.hpp"
 #include "studio_dthumb.hpp"
@@ -41,8 +43,8 @@ constexpr int kFormatCount = 5, kCustom = 4;
 constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};
 constexpr int kRateCount = 8;
 
-enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Paper, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place };
-enum class Page : int { Projects, Bin, New, Settings };
+enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Paper, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place, Learn, Lesson };
+enum class Page : int { Projects, Bin, New, Settings, Learn };
 enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip, From, Move, Break };
 
 struct Hit {
@@ -53,10 +55,11 @@ struct Hit {
 
 /** O que se pede a quem tem a sessão. */
 struct Want {
-    enum Kind { None, Open, Create } kind = None;
+    enum Kind { None, Open, Create, Learn } kind = None;
     std::string id, name;
     int w = 0, h = 0, fps = 0, paper = 0;  // [w] x [h]: o quadro; [paper]: field::Paper
     bool sharing = false;  // abrir já com o painel de exportar
+    int lesson = 0;
 };
 
 class Home {
@@ -94,6 +97,24 @@ public:
     void settle() { if (page_ == Page::Settings) { settings_.leave(); turn(Page::Projects); } }
     settings::Settings& options() { return settings_; }
     void show() { settle(); page_ = Page::Projects; sheet_ = Sheet::None; busy_.clear(); scroll_ = speed_ = 0; release(); refresh(); }
+    /** A lista dos tutoriais. */
+    void teach() { show(); turn(Page::Learn); }
+    /** As lições já feitas: um ficheiro com um nome por linha. */
+    std::string learnedFile;
+    void learned(const std::string& id) {
+        if (id.empty() || known_.count(id)) return;
+        known_.insert(id);
+        if (std::FILE* f = learnedFile.empty() ? nullptr : std::fopen(learnedFile.c_str(), "ab")) { std::fprintf(f, "%s\n", id.c_str()); std::fclose(f); }
+    }
+    bool knows(const std::string& id) const { return known_.count(id) > 0; }
+    void readLearned(const std::string& path) {
+        learnedFile = path;
+        if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
+            char line[64];
+            while (std::fgets(line, sizeof line, f)) { std::string s(line); while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back(); if (!s.empty()) known_.insert(s); }
+            std::fclose(f);
+        }
+    }
     void say(const std::string& text, int64_t tMs, int64_t ms = kToastMs) { toast_ = text; toastUntil_ = tMs + ms; }
     /** Um aviso no meio do ecrã enquanto se faz algo demorado; vazio = acabou. */
     void busy(const std::string& text) { busy_ = text; }
@@ -250,6 +271,7 @@ public:
         Painter g(dst, stride, w_, h_, &masks_);
         if (page_ == Page::New) drawNew(g);
         else if (page_ == Page::Settings) settings_.draw(g);
+        else if (page_ == Page::Learn) drawLearn(g);
         else drawGrid(g, dst, stride);
         drawSheet(g);
         if (!busy_.empty()) {
@@ -277,6 +299,7 @@ private:
     static constexpr uint32_t kRed = 0xFFD9534Fu;
     static constexpr const char* kBinIcon = "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
     static constexpr const char* kGearIcon = "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
+    static constexpr const char* kLearnIcon = "M5 13.18v4L12 21l7-3.82v-4L12 17l-7-3.82zM12 3L1 9l11 6 9-4.91V17h2V9L12 3z";
     static constexpr const char* kBackIcon = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
 
     struct Zone { Box box; Hit hit; };
@@ -289,9 +312,10 @@ private:
     Box topBar() const { return Box{0, 0, static_cast<float>(w_), dp(54)}; }
     // à direita, do canto para dentro: as definições, criar, importar e os apagados
     Box settingsButton() const { return Box{w_ - dp(10 + 36), dp(9), dp(36), dp(36)}; }
-    Box newButton() const { return Box{settingsButton().x - dp(10 + 138), dp(10), dp(138), dp(34)}; }
+    Box learnButton() const { return Box{settingsButton().x - dp(2 + 36), dp(9), dp(36), dp(36)}; }
+    Box newButton() const { return Box{learnButton().x - dp(10 + 138), dp(10), dp(138), dp(34)}; }
     Box importButton() const { return Box{newButton().x - dp(10 + 108), dp(10), dp(108), dp(34)}; }
-    Box binButton() const { return Box{(bare() ? settingsButton() : importButton()).x - dp(8 + 36), dp(9), dp(36), dp(36)}; }
+    Box binButton() const { return Box{(bare() ? learnButton() : importButton()).x - dp(8 + 36), dp(9), dp(36), dp(36)}; }
     Box folderButton() const { return Box{dp(10), dp(9), dp(36), dp(36)}; }
     int columns() const { return std::max(1, static_cast<int>((w_ - dp(32) + dp(12)) / dp(176 + 12))); }
     float cardW() const { return std::floor((w_ - dp(32) - static_cast<float>(columns() - 1) * dp(12)) / static_cast<float>(columns())); }
@@ -306,7 +330,20 @@ private:
                    std::floor(topBar().h + dp(4) + static_cast<float>(i / c) * (cardH() + dp(12)) - scroll_), cardW(), cardH()};
     }
     Box moreBox(const Box& b) const { return Box{b.x + b.w - dp(34), b.y + coverH(), dp(34), dp(46)}; }
+    // os tutoriais
+    static int lessonCount() { return static_cast<int>(learn::lessons().size()); }
+    int lessonColumns() const { return std::max(1, static_cast<int>((w_ - dp(32) + dp(10)) / dp(240 + 10))); }
+    Box lessonBox(int i) const {
+        const int c = lessonColumns();
+        const float w = std::floor((w_ - dp(32) - static_cast<float>(c - 1) * dp(10)) / static_cast<float>(c));
+        return Box{std::floor(dp(16) + static_cast<float>(i % c) * (w + dp(10))), std::floor(topBar().h + dp(4) + static_cast<float>(i / c) * dp(60 + 10) - scroll_), w, dp(60)};
+    }
     void clampScroll() {
+        if (page_ == Page::Learn) {
+            const float all = topBar().h + dp(4) + static_cast<float>((lessonCount() + lessonColumns() - 1) / lessonColumns()) * dp(70) + dp(6);
+            scroll_ = std::max(0.f, std::min(scroll_, all - static_cast<float>(h_)));
+            return;
+        }
         const int rows = (static_cast<int>(list_.size() + folders_.size()) + columns() - 1) / columns();
         const float all = topBar().h + dp(4) + static_cast<float>(rows) * (cardH() + dp(12)) + dp(6);
         scroll_ = std::max(0.f, std::min(scroll_, all - static_cast<float>(h_)));
@@ -394,6 +431,10 @@ private:
             if (format_ == kCustom) { add(widthBox(), Btn::Width); add(heightBox(), Btn::Height); }
             for (int i = 0; i < field::kPapers; ++i) add(paperBox(i), Btn::Paper, i);
             for (int i = 0; i < kRateCount; ++i) add(rateBox(i), Btn::Rate, i);
+        } else if (page_ == Page::Learn) {
+            for (int i = 0; i < lessonCount(); ++i) if (const Box b = lessonBox(i); b.y < h_ && b.y + b.h > topBar().h) add(b, Btn::Lesson, i);
+            add(topBar(), Btn::Swallow);
+            add(backButton(), Btn::Back);
         } else {
             for (int i = 0; i < static_cast<int>(list_.size()); ++i) {
                 const Box b = cardBox(i);
@@ -412,6 +453,7 @@ private:
             else add(folderButton(), Btn::NewFolder);
             if (page_ != Page::Bin) {
                 add(settingsButton(), Btn::Settings);
+                add(learnButton(), Btn::Learn);
                 if (!bare()) add(newButton(), Btn::New);
                 add(bare() ? secondButton() : importButton(), Btn::Import);
                 if (binned_) add(binButton(), Btn::Bin);
@@ -580,6 +622,8 @@ private:
             case Btn::Photo: if (album_.tap(photos, h.i) == album::Step::Chosen) taken(); break;
             case Btn::Album: part(static_cast<album::Part>(h.i)); break;
             case Btn::Files: photos->browse(); break;
+            case Btn::Learn: turn(Page::Learn); break;
+            case Btn::Lesson: want_ = Want{Want::Learn, {}, {}, 0, 0, 0}; want_.lesson = h.i; break;
             case Btn::Bin: turn(Page::Bin); break;
             case Btn::Settings:
                 settings_.open(chosenLook ? chosenLook() : settings::Choice{});
@@ -845,7 +889,7 @@ private:
         } else {
             const std::string* open = nullptr;
             for (const shelf::Folder& f : all_) if (f.id == folder_) open = &f.name;
-            const float room = (binned_ ? binButton() : bare() ? settingsButton() : importButton()).x - dp(54 + 12);
+            const float room = (binned_ ? binButton() : bare() ? learnButton() : importButton()).x - dp(54 + 12);
             if (open) g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
             else {
                 const Box b = folderButton();
@@ -861,6 +905,7 @@ private:
                 g.icon(icon, b, dp(21), pressed(k) ? theme::kDark : theme::kInk);
             };
             corner(settingsButton(), kGearIcon, Btn::Settings);
+            corner(learnButton(), kLearnIcon, Btn::Learn);
             if (binned_) corner(binButton(), kBinIcon, Btn::Bin);
         }
         if (lifting_) carry(g, dst, stride, over);
@@ -886,6 +931,32 @@ private:
         field::rules(f, &lines, &holes);
         for (const field::Rule& l : lines) g.line(s.x + l.x0 * k, s.y + l.y0 * k, s.x + l.x1 * k, s.y + l.y1 * k, l.kind == 0 ? dp(0.9f) : dp(0.5f), l.kind == 0 ? 0xFF4A6FA5u : 0xFF8FB0D9u);
         for (const field::Hole& o : holes) g.line(s.x + o.x0 * k - 0.1f, s.y + o.y * k, s.x + o.x1 * k + 0.1f, s.y + o.y * k, std::max(dp(1.6f), 2.f * o.r * k), 0xFF2A2F36u);
+    }
+    void drawLearn(Painter& g) const {
+        for (int i = 0; i < lessonCount(); ++i) {
+            const Box b = lessonBox(i);
+            if (b.y > h_ || b.y + b.h < topBar().h) continue;
+            const learn::Lesson& l = learn::lessons()[static_cast<size_t>(i)];
+            const bool on = pressed(Btn::Lesson, i);
+            g.rrect(b, dp(theme::kKey), on ? theme::kActive : theme::kPaper);
+            const Box pic{b.x + dp(10), b.y + dp(10), dp(40), dp(40)};
+            g.rrect(pic, dp(theme::kKey), theme::kCell);
+            if (l.icon == ui::Tool::Swatch && !l.signed_) g.circle(pic.x + pic.w * 0.5f, pic.y + pic.h * 0.5f, dp(11), theme::kBlue);
+            else if (l.signed_) ui::sign(g, l.sign, pic, dp(20), theme::kInk);
+            else ui::glyph(g, l.icon, pic, dp(20), density, theme::kInk);
+            const float room = b.w - dp(knows(l.id) ? 60 + 34 : 60 + 8);
+            g.text(font_, fitted(l.name, dp(13.5f), room), b.x + dp(60), b.y + dp(26), dp(13.5f), theme::kStrong);
+            g.text(font_, fitted(l.about, dp(11), room), b.x + dp(60), b.y + dp(44), dp(11), theme::kSoft);
+            if (knows(l.id)) {
+                const Box c{b.x + b.w - dp(32), b.y + dp(19), dp(22), dp(22)};
+                g.circle(c.x + dp(11), c.y + dp(11), dp(11), theme::kBlue);
+                ui::sign(g, ui::Sign::Check, c, dp(14), theme::kWhite);
+            }
+        }
+        g.rrect(topBar(), 0, theme::kBack);
+        g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
+        g.text(font_, "Aprender", dp(54), dp(33), dp(18), theme::kStrong);
+        g.text(font_, "Aprende a fazer: cada lição demora menos de um minuto", dp(54) + font_.width("Aprender", dp(18)) + dp(14), dp(33), dp(11), theme::kSoft);
     }
     void drawNew(Painter& g) const {
         g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
@@ -1000,6 +1071,7 @@ private:
     shelf::Shelf& shelf_;
     const font::Font& font_;
     int w_ = 0, h_ = 0;
+    std::set<std::string> known_;  // as lições já feitas
     Page page_ = Page::Projects;
     Sheet sheet_ = Sheet::None;
     std::vector<shelf::Card> list_;

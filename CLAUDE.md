@@ -160,6 +160,13 @@ Tocar na camada → "Efeitos": Modo de mistura (11), Bloquear Alpha, Máscara de
   imagem, só o que se mexe. Ao largar não se repinta nada. Tudo o que se faz num gesto é um passo de desfazer, e a caixa volta com ele.
 - A GPU reaproveita a geometria dos traços pelo `uid`: desfazer não recalcula nada.
 
+### Tutoriais (`studio_learn.hpp`)
+Capelo na lista dos projetos → lista das lições. Cada uma abre uma folha de treino (`treino.studio`, fora dos projetos, apagada no fim) na app
+verdadeira. Um passo = uma frase + o botão marcado (`Spot`) + o gesto do dedo animado (`Show`) + a condição para avançar (`done`, compara
+`Now` de agora com o do início do passo). O cartão escolhe o sítio onde menos tapa e nunca fica em cima do botão nem do caminho do dedo.
+Nada se bloqueia. O pincel, a cor e a ferramenta da pessoa voltam no fim (`Ui::unteach`). `studio_learn_test` faz todas as lições seguindo só
+o que o ecrã mostra: ao mudar um botão ou um fluxo, a lição correspondente tem de continuar a cumprir-se; ferramenta nova = lição nova.
+
 ### Varinha mágica (`studio_wand.hpp`)
 
 - Terceiro botão do laço. Tocar numa cor escolhe a mancha; tocar noutra junta; tocar numa já escolhida tira-a; tocar no vazio larga tudo.

@@ -22,6 +22,7 @@
 #include "studio_brushlist.hpp"
 #include "studio_colors.hpp"
 #include "studio_frames.hpp"
+#include "studio_learn.hpp"
 #include "studio_library.hpp"
 #include "studio_media.hpp"
 #include "studio_motionbar.hpp"
@@ -98,11 +99,77 @@ public:
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
     const std::string& message() const { return toast_; }
+
+    // ---------- tutoriais (studio_learn.hpp) ----------
+    const learn::Coach& coach() const { return coach_; }
+    /** Começa a lição [i] na folha de treino que está aberta. */
+    void teach(app::Session& S, int i) {
+        const learn::Lesson* l = learn::find(i);
+        if (!l || !S.isOpen()) return;
+        mine_ = {true, S.tool, S.color, S.width, S.eraserWidth, S.stabilizer, S.opacity, S.brush, S.penTune, S.lassoWand, S.lassoRect};
+        S.tool = app::Tool::Pen;
+        S.lassoWand = S.lassoRect = false;
+        prepare(S, l->paper);
+        coach_.start(i);
+    }
+    /** Acabou a lição: o pincel, a cor e o resto voltam a ser os que a pessoa tinha. */
+    void unteach(app::Session& S) {
+        coach_.stop();
+        if (!mine_.on) return;
+        S.tool = mine_.tool; S.color = mine_.color; S.width = mine_.width; S.eraserWidth = mine_.eraser; S.stabilizer = mine_.steady; S.opacity = mine_.opacity;
+        S.brush = mine_.brush; S.penTune = mine_.tune; S.lassoWand = mine_.wand; S.lassoRect = mine_.rect;
+        mine_.on = false;
+    }
+    learn::Ask takeLesson() { return coach_.take(); }
+    /** O botão que uma lição marca, onde está agora (sem largura: não se vê). */
+    Box spotBox(const app::Session& S, learn::Spot s) const {
+        using P = learn::Spot;
+        const auto when = [&](Popup p, Btn b, int layer, int frame) { return popup_ == p ? boxOf(S, b, layer, frame) : Box{}; };
+        const auto film = [&](suite::Act a) { return suite_.on() ? suite_.boxOf(S, a) : Box{}; };
+        const auto move = [&](moves::Act a) { return S.moving() != app::Session::Moving::Off ? moves_.boxOf(a) : Box{}; };
+        switch (s) {
+            case P::None: return {};
+            case P::AddLayer: return when(Popup::LayerMenu, Btn::Item, -1, 0);
+            case P::AddSound: return when(Popup::LayerMenu, Btn::Item, -1, 2);
+            case P::Effects: return when(Popup::LayerProps, Btn::Item, -1, kPropStyle);
+            case P::Motion: return when(Popup::LayerProps, Btn::Item, -1, kPropMove);
+            case P::Clip: return when(Popup::LayerStyle, Btn::StyleRow, -1, 2);
+            case P::Export: return when(Popup::Main, Btn::Item, -1, kMainOut);
+            case P::FilmAdd: return film(suite::Act::Add);
+            case P::FilmList: { const Box l = film(suite::Act::List); return l.w > 0 ? l : film(suite::Act::Row); }
+            case P::FilmRow: return film(suite::Act::Row);
+            case P::FilmPlay: return film(suite::Act::Play);
+            case P::FilmBack: return film(suite::Act::Back);
+            case P::MoveNext: return move(moves::Act::Next);
+            case P::MoveKey: return move(moves::Act::Ruler);
+            case P::MovePlay: return move(moves::Act::Play);
+            case P::MoveDone: return move(moves::Act::Done);
+            default: break;
+        }
+        if (suite_.on() || S.moving() != app::Session::Moving::Off) return {};
+        switch (s) {
+            case P::Brush: return boxOf(S, Btn::Brush);
+            case P::Eraser: return boxOf(S, Btn::Eraser);
+            case P::Lasso: return boxOf(S, Btn::Lasso);
+            case P::Swatch: return boxOf(S, Btn::Swatch);
+            case P::Fit: return boxOf(S, Btn::Fit);
+            case P::More: return boxOf(S, Btn::More);
+            case P::Layer: return boxOf(S, Btn::Layer, S.layer());
+            case P::AddFrame: return boxOf(S, Btn::AddFrame);
+            case P::Play: return boxOf(S, Btn::Play);
+            case P::Hold: return boxOf(S, Btn::Hold);
+            case P::Menu: return boxOf(S, Btn::Menu);
+            case P::Wand: return boxOf(S, Btn::Picked, -1, kWand);
+            case P::Studio: return boxOf(S, Btn::Studio);
+            default: return {};
+        }
+    }
     const reference::Window& reference() const { return ref_; }
     const font::Font& letters() const { return font_; }
     /** Abriu-se outro projeto: nada do que estava a meio passa para ele. */
     void enter(app::Session& S) {
         release();
+        coach_.stop();
         suite_.drop();
         came_.reset();
         films_.clear();
@@ -205,7 +272,7 @@ public:
     /** Quanto espaço livre há no telemóvel (quem trata do disco diz). */
     std::function<int64_t()> room;
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
-    bool waiting() const { return loader_.active() || (suite_.on() && clip::stills().working()) || thumbs_.working() || thumbs_.ready(); }
+    bool waiting() const { return coach_.moving() || loader_.active() || (suite_.on() && clip::stills().working()) || thumbs_.working() || thumbs_.ready(); }
     /** Espera por elas (para os testes). */
     void finishThumbs() { thumbs_.wait(); }
     /** Está uma camada levantada, à espera de lugar. */
@@ -244,6 +311,10 @@ public:
 
     /** Devolve true se há algo novo a desenhar (toque longo, aviso que expira). */
     bool tick(app::Session& S, int64_t tMs) {
+        const bool taught = coach_.on() && coach_.tick(learnNow(S), tMs);
+        return ticking(S, tMs) || taught;
+    }
+    bool ticking(app::Session& S, int64_t tMs) {
         bool redraw = false;
         S.dp = density;
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, tMs - tickT_)));
@@ -346,6 +417,7 @@ public:
 
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
+        if (coach_.touch(action, id, x, y)) return true;
         const bool mine = touching(S, action, id, x, y, tMs);
         tintGlow(S);
         return mine;
@@ -448,6 +520,16 @@ public:
     /** Desenha a interface por cima de dst (RGBA). */
     void draw(uint8_t* dst, int stride, app::Session& S) {
         if (w_ < 1 || !S.isOpen()) return;
+        painting(dst, stride, S);
+        if (!coach_.on() || loader_.active() || popup_ == Popup::Exporting || popup_ == Popup::Hearing) return;
+        Painter g(dst, stride, w_, h_, &masks_);
+        const learn::Step* const s = coach_.now();
+        coach_.draw(g, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_ + (toast_.empty() ? 0.f : dp(48)), s ? spotBox(S, s->spot) : Box{}, popup_ == Popup::None ? Box{} : arrange(S).popup, S.view(),
+                    static_cast<float>(S.sheetW()), static_cast<float>(S.sheetH()), [this](Painter& p, const Box& b, float r) { card(p, b, r); });
+    }
+
+private:
+    void painting(uint8_t* dst, int stride, app::Session& S) {
         if (suite_.on()) {
             thumbs_.begin();
             Painter g(dst, stride, w_, h_, &masks_);
@@ -483,8 +565,6 @@ public:
         }
         drawToast(g);
     }
-
-private:
     void drawToast(Painter& g) const {
         if (!toast_.empty()) {
             const float ts = dp(12), tw = font_.width(toast_, ts) + dp(24);
@@ -494,6 +574,64 @@ private:
         }
     }
     void place() { moves_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_, timelineBottom); }
+    /** O que se passa, para a lição saber se a pessoa já fez o que se pediu. */
+    learn::Now learnNow(const app::Session& S) const {
+        learn::Now n;
+        const pdoc::Doc& doc = S.document();
+        if (const auto d = doc.drawings.find(S.drawingShown()); d != doc.drawings.end())
+            for (const pdoc::Stroke& k : d->second.strokes) ++(k.erase ? n.rubbed : k.fillBlob >= 0 ? n.fills : n.ink);
+        n.layers = S.layerCount(); n.frames = S.length(); n.frame = S.frame();
+        n.keys = S.moving() != app::Session::Moving::Off ? static_cast<int>(S.motionNow().keys.size()) : 0;
+        n.sounds = static_cast<int>(doc.tracks.size());
+        n.film = suite_.on();
+        if (n.film) for (const film::Lane& l : suite_.reel().film().lanes) n.pieces += static_cast<int>(l.pieces.size());
+        n.picked = S.pickedCount(); n.placed = S.placedSerial();
+        n.zoom = S.view().scale;
+        const app::Tool tool = S.tool;
+        n.pen = tool == app::Tool::Pen; n.eraser = tool == app::Tool::Eraser; n.lasso = tool == app::Tool::Lasso;
+        n.wand = S.lassoWand;
+        n.width = n.eraser ? S.eraserWidth : S.width;
+        n.color = S.color; n.brush = S.brush;
+        n.playing = n.film ? suite_.reel().playing() : S.playing();
+        n.moving = S.moving() != app::Session::Moving::Off;
+        n.touching = holding() || S.strokeActive() || S.navigating();
+        n.library = popup_ == Popup::Library; n.settings = popup_ == Popup::Size || popup_ == Popup::Tune; n.colors = popup_ == Popup::Colors;
+        n.layerMenu = popup_ == Popup::LayerMenu; n.props = popup_ == Popup::LayerProps; n.effects = popup_ == Popup::LayerStyle;
+        n.menu = popup_ == Popup::Main || (n.film && suite_.menuOpen()); n.exporting = popup_ == Popup::Export;
+        if (S.layer() >= 0 && S.layer() < n.layers) n.styled = doc.layers[static_cast<size_t>(S.layer())].style.clip;
+        return n;
+    }
+    /** Desenha o que a folha de treino traz, como se fosse à mão, sem mexer no pincel nem na cor de quem aprende. */
+    void prepare(app::Session& S, learn::Paper what) {
+        if (what == learn::Paper::Blank) return;
+        const auto color = S.color; const auto width = S.width; const auto brush = S.brush; const auto steady = S.stabilizer; const auto opacity = S.opacity; const auto tune = S.penTune;
+        S.brush.clear(); S.penTune = {}; S.stabilizer = 0.f; S.opacity = 1.f;
+        const float w = static_cast<float>(S.sheetW()), h = static_cast<float>(S.sheetH());
+        const auto draw = [&](const std::vector<float>& xy, uint32_t c, float thick) {
+            S.color = c; S.width = thick;
+            for (size_t i = 0; i + 1 < xy.size(); i += 2) {
+                float x, y;
+                S.sheetToScreen(xy[i], xy[i + 1], &x, &y);
+                const int64_t t = tickT_ + static_cast<int64_t>(i) * 8;
+                S.pointer(i ? app::Move : app::Down, 0, x, y, 1.f, t);
+                if (i + 3 >= xy.size()) S.pointer(app::Up, 0, x, y, 1.f, t + 8);
+            }
+        };
+        const auto round = [&](float cx, float cy, float r, int points, float in) {
+            std::vector<float> v;
+            for (int i = 0; i <= 60; ++i) {
+                const float a = static_cast<float>(i) * 6.2831853f / 60.f - 1.5707963f, k = points ? in + (1.f - in) * std::fabs(std::cos(a * static_cast<float>(points) * 0.5f + 0.7853982f * static_cast<float>(points))) : 1.f;
+                v.push_back(cx + r * k * std::cos(a)); v.push_back(cy + r * k * std::sin(a));
+            }
+            return v;
+        };
+        if (what == learn::Paper::Ball) draw(round(w * 0.25f, h * 0.5f, h * 0.09f, 0, 1.f), 0xFFE0563Bu, h * 0.03f);
+        else {
+            draw(round(w * 0.3f, h * 0.52f, h * 0.18f, 5, 0.55f), 0xFFE8A31Cu, h * 0.045f);
+            draw(round(w * 0.68f, h * 0.52f, h * 0.16f, 0, 1.f), 0xFF3B7DE0u, h * 0.045f);
+        }
+        S.color = color; S.width = width; S.brush = brush; S.stabilizer = steady; S.opacity = opacity; S.penTune = tune;
+    }
     /** Passa a marcar keyframes da camada ativa ou da câmara. */
     void startMoving(app::Session& S, app::Session::Moving what, int64_t t) {
         if (S.playing()) S.play(false, t);
@@ -506,10 +644,12 @@ private:
         viewFrom_ = S.view();
         framed_ = what == app::Session::Moving::Camera;
         if (framed_) S.fitView(dp(8), bottomReserve() + dp(4), topReserve() + dp(34));  // o quadro todo e a pega de rodar à vista
-        if (S.motionNow().empty()) announce(framed_ ? "Vai a outro frame e arrasta o quadro" : "Vai a outro frame e arrasta o desenho", t, 3500);
+        if (S.motionNow().empty() && !coach_.on()) announce(framed_ ? "Vai a outro frame e arrasta o quadro" : "Vai a outro frame e arrasta o desenho", t, 3500);
     }
     /** Acabou-se com a câmara: a folha volta a ver-se como estava. */
     void unframe(app::Session& S) { if (framed_ && S.moving() == app::Session::Moving::Off) { framed_ = false; S.setView(viewFrom_); } }
+    learn::Coach coach_{density, font_};  // os tutoriais
+    struct Mine { bool on = false; app::Tool tool{}; uint32_t color = 0; float width = 0, eraser = 0, steady = 0, opacity = 1; std::string brush; decltype(app::Session::penTune) tune{}; bool wand = false, rect = false; } mine_;
     moves::Bar moves_{density, font_};    // o movimento por keyframes
     suite::Suite suite_{density, font_};  // o modo Studio
     Xform viewFrom_;
@@ -3029,7 +3169,7 @@ private:
     std::vector<uint32_t> ring_;
     int ringN_ = 0;
     std::vector<uint8_t> shade_;
-    static constexpr int kMainCount = 5, kLayerCount = 4;
+    static constexpr int kMainCount = 5, kMainOut = 3, kLayerCount = 4;
     bool leaving_ = false;
     typing::Field name_;             // o nome que se está a escrever
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;

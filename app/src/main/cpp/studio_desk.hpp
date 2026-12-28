@@ -20,6 +20,8 @@ public:
     Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()) { 
         home_.density = u.density;
         u.room = [this] { return shelf_.room(); };
+        home_.readLearned(root + "/licoes.txt");
+        practice_ = root + "/treino.studio";
         home_.chosenLook = [this] { return settings::Choice{ui_.look(), ui_.tone}; };
         home_.chooseLook = [this](const settings::Choice& c) { ui_.setLook(c.look); ui_.setTone(c.tone); };
     }
@@ -61,6 +63,12 @@ public:
             redraw = true;
         }
         redraw = deliver(t) || redraw;
+        if (lesson_ >= 0) if (const learn::Ask a = ui_.takeLesson(); a != learn::Ask::None) {
+            const int next = lesson_ + 1;
+            leave(t);
+            if (a == learn::Ask::Next) teach(next, t);
+            return true;
+        }
         if (ui_.takeLeaving()) { leave(t); redraw = true; }
         if (ui_.seeking() && !finder_.busy()) { toHome_ = false; finder_.start(ui_.takeSeek()); }
         if (std::shared_ptr<media::Reel> reel = ui_.takeProject()) { if (leave(t)) make(std::move(reel), t); redraw = true; }
@@ -92,6 +100,7 @@ public:
         ui_.rest(session_, t);
         if (session_.playing()) session_.play(false, t);
         session_.pointer(app::Cancel, 0, 0, 0, 0, t);
+        if (lesson_ >= 0) { endLesson(); return true; }
         if (!session_.save(false)) {
             ui_.announce("Não foi possível guardar: liberta espaço no telemóvel", t, 6000);
             return false;
@@ -108,6 +117,7 @@ public:
         ui_.rest(session_, t);
         session_.pointer(app::Cancel, 0, 0, 0, 0, t);
         if (session_.playing()) session_.play(false, t);
+        if (lesson_ >= 0) return;  // a folha de treino não se guarda
         const bool changed = session_.revision() != shot_;
         session_.save();
         if (changed) covers_.shoot(session_, shelf_.cover(id_));
@@ -165,7 +175,7 @@ private:
         if (job_.kind == home::Want::None) {
             job_ = home_.take();
             if (job_.kind == home::Want::None) return false;
-            home_.busy(job_.kind == home::Want::Open ? "A abrir “" + job_.name + "”…" : "A criar…");
+            home_.busy(job_.kind == home::Want::Open ? "A abrir “" + job_.name + "”…" : job_.kind == home::Want::Learn ? "A preparar a folha…" : "A criar…");
             shown_ = false;
             return true;
         }
@@ -173,7 +183,7 @@ private:
         const home::Want w = job_;
         job_ = home::Want{};
         home_.busy("");
-        if (w.kind == home::Want::Open) open(w, t); else create(w, t);
+        if (w.kind == home::Want::Learn) teach(w.lesson, t); else if (w.kind == home::Want::Open) open(w, t); else create(w, t);
         return true;
     }
     void open(const home::Want& w, int64_t t) {
@@ -185,6 +195,28 @@ private:
         if (w.sharing) ui_.askExport(session_);
         if (session_.rescued().ok) ui_.announce(session_.rescued().text(), t, 9000);
     }
+    /** Uma folha de treino, à parte dos projetos: deita-se fora no fim. */
+    void teach(int lesson, int64_t t) {
+        const learn::Lesson* l = learn::find(lesson);
+        if (!l) return;
+        forget();
+        if (!session_.create(practice_, 1280, 720, 12, shelf::Shelf::birth("", "Treino"))) { home_.say("Não foi possível abrir a folha de treino: liberta espaço no telemóvel", t, 6000); return; }
+        enter("");
+        lesson_ = lesson;
+        ui_.teach(session_, lesson);
+    }
+    void endLesson() {
+        const learn::Lesson* l = learn::find(lesson_);
+        if (l && ui_.coach().learned()) home_.learned(l->id);
+        ui_.unteach(session_);
+        ui_.enter(session_);
+        session_.close();
+        forget();
+        lesson_ = -1;
+        id_.clear();
+        home_.teach();
+    }
+    void forget() const { std::remove(practice_.c_str()); std::remove((practice_ + ".info").c_str()); }
     void create(const home::Want& w, int64_t t) {
         const std::string id = shelf_.reserve();
         const field::Field f = field::make(w.w, w.h, w.paper);
@@ -254,6 +286,8 @@ private:
     std::string id_;
     uint64_t shot_ = 0;
     int64_t warnAt_ = 0;
+    std::string practice_;  // o ficheiro da folha de treino
+    int lesson_ = -1;       // a lição aberta; -1 = é um projeto a sério
 };
 
 }  // namespace studio::desk

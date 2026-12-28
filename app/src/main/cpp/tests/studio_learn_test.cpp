@@ -1,0 +1,177 @@
+// Os tutoriais: um aprendiz faz todas as lições a seguir só o que o ecrã lhe mostra (o botão marcado e o dedo animado). Se um botão mudar
+// de sítio ou um passo deixar de se poder cumprir, falha aqui. Com <letras.ttf> <pasta> guarda imagens.
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unistd.h>
+
+#include "studio_desk.hpp"
+using namespace studio;
+static int fails = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+constexpr int W = 1640, H = 720;
+static int64_t t = 1000;
+
+int main(int argc, char** argv) {
+    const std::string root = "/tmp/studio_learn_" + std::to_string(::getpid());
+    std::filesystem::create_directories(root);
+    app::Session S;
+    ui::Ui U;
+    if (argc > 1) U.loadFont(argv[1]);
+    U.density = 2.f;
+    S.dp = 2.f;
+    S.setViewport(W, H);
+    U.layout(W, H);
+    desk::Desk d(root, S, U);
+    d.home().layout(W, H);
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 90);
+    const auto keep = [&](const std::string& name) {
+        if (argc < 3) return;
+        std::ofstream f(std::string(argv[2]) + "/" + name + ".ppm", std::ios::binary);
+        f << "P6 " << W << " " << H << " 255\n";
+        for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
+    };
+    const auto paint = [&] {
+        if (!S.isOpen()) { d.home().draw(px.data(), W * 4); return; }
+        S.render();
+        std::copy(S.screen().begin(), S.screen().end(), px.begin());
+        U.draw(px.data(), W * 4, S);
+    };
+    const auto run = [&](int ms) { for (int i = 0; i < ms; i += 40) { t += 40; S.tick(t); if (S.isOpen()) U.tick(S, t); d.tick(t); } };
+    const auto feed = [&](int action, int id, float x, float y) {
+        if (d.atHome()) { d.home().touch(action, id, x, y, t); return; }
+        if ((!S.strokeActive() || U.holding()) && U.touch(S, action, id, x, y, t)) return;
+        if (!U.holding()) S.pointer(action, id, x, y, 1.f, t);
+    };
+    const auto tap = [&](float x, float y) { feed(app::Down, 1, x, y); t += 40; feed(app::Up, 1, x, y); t += 40; };
+    const auto tapBox = [&](const ui::Box& b) { CHECK(b.w > 0); tap(b.x + b.w * 0.5f, b.y + b.h * 0.5f); };
+    const auto drag = [&](float x0, float y0, float x1, float y1) {
+        feed(app::Down, 1, x0, y0);
+        for (int i = 1; i <= 12; ++i) { t += 16; feed(app::Move, 1, x0 + (x1 - x0) * static_cast<float>(i) / 12.f, y0 + (y1 - y0) * static_cast<float>(i) / 12.f); }
+        t += 16;
+        feed(app::Up, 1, x1, y1);
+    };
+    const auto at = [&](float u, float v, float* x, float* y) { S.view().apply(u * static_cast<float>(S.sheetW()), v * static_cast<float>(S.sheetH()), x, y); };
+    const auto away = [&] { tap(W * 0.5f, H - 12.f); };  // fora de qualquer painel
+    using learn::Show;
+    const auto& all = learn::lessons();
+    CHECK(d.home().boxOf(home::Btn::Learn).w > 0);
+    tapBox(d.home().boxOf(home::Btn::Learn));
+    CHECK(d.home().page() == home::Page::Learn);
+    paint(); keep("aprender0");
+    const auto brush = S.brush; const auto color = S.color; const auto width = S.width;
+    for (int l = 0; l < static_cast<int>(all.size()); ++l) {
+        const learn::Lesson& lesson = all[static_cast<size_t>(l)];
+        const std::string id = lesson.id;
+        CHECK(!d.home().knows(id));
+        d.home().tick(t);
+        ui::Box card = d.home().boxOf(home::Btn::Lesson, l);
+        if (card.y + card.h > H) { drag(W * 0.5f, H * 0.8f, W * 0.5f, H * 0.2f); run(1500); card = d.home().boxOf(home::Btn::Lesson, l); }
+        tapBox(card);
+        run(200);
+        CHECK(!d.atHome() && U.coach().on() && d.shelf().list().empty());
+        for (int s = 0; s < static_cast<int>(lesson.steps.size()); ++s) {
+            CHECK(U.coach().step() == s);
+            if (U.coach().step() != s) break;
+            run(120);
+            const learn::Step& step = lesson.steps[static_cast<size_t>(s)];
+            paint();
+            if (s < 9) keep(id + std::to_string(s));
+            const ui::Box b = U.spotBox(S, step.spot), c = U.coach().card();
+            if (step.spot != learn::Spot::None && b.w <= 0) std::printf("%s, passo %d: o botão não se vê\n", id.c_str(), s);
+            CHECK(step.spot == learn::Spot::None || b.w > 0);
+            // o cartão está no ecrã e não tapa o que se tem de tocar
+            CHECK(c.x >= 0 && c.y >= 0 && c.x + c.w <= W && c.y + c.h <= H);
+            if (b.w > 0) CHECK(c.x >= b.x + b.w || b.x >= c.x + c.w || c.y >= b.y + b.h || b.y >= c.y + c.h);
+            const float bx = b.x + b.w * 0.5f, by = b.y + b.h * 0.5f;
+            const auto fill = [&] {
+                if (id == "pinceis" && s == 1) { ui::Box z{}; for (int i = 1; i < 400 && z.w <= 0; ++i) z = U.boxOf(S, ui::Btn::BrushItem, -1, i); tapBox(z); }
+                else if (id == "pinceis" && s == 4) { const ui::Box z = U.boxOf(S, ui::Btn::Slider); drag(z.x + z.w * 0.3f, z.y + z.h * 0.5f, z.x + z.w * 0.8f, z.y + z.h * 0.5f); }
+                else if (id == "cores" && s == 1) { const ui::Box z = U.boxOf(S, ui::Btn::Wheel); drag(z.x + z.w * 0.5f, z.y + z.h * 0.45f, z.x + z.w * 0.6f, z.y + z.h * 0.35f); }
+                else if (id == "movimento" && s == 4) drag(b.x + 16.f, by, b.x + 180.f, by);
+                else if (id == "som" && s == 1) tapBox(U.coach().keyBox(1));
+                else if (id == "exportar" && s == 2) away();
+                else { std::printf("%s, passo %d: o aprendiz não sabe\n", id.c_str(), s); ++fails; }
+            };
+            switch (step.show) {
+                case Show::Press:
+                    if (id == "som" && s == 1) { fill(); break; }
+                    if (b.w > 0) tap(bx, by); else { float x, y; at(step.way[0], step.way[1], &x, &y); tap(x, y); }
+                    if (id == "studio" && s == 2) { run(80); tapBox(U.spotBox(S, step.spot)); }  // primeiro "animações", depois uma delas
+                    break;
+                case Show::Twice: tap(bx, by); tap(bx, by); break;
+                case Show::Pull: drag(bx, by, bx + 220.f, by); break;
+                case Show::Fill: { float x, y; at(step.way[0], step.way[1], &x, &y); drag(bx, by, x, y); break; }
+                case Show::Two: case Show::Three: {
+                    float x, y;
+                    at(step.way[0], step.way[1], &x, &y);
+                    const int n = step.show == Show::Two ? 2 : 3;
+                    for (int i = 0; i < n; ++i) feed(app::Down, i + 1, x + 60.f * static_cast<float>(i), y);
+                    t += 60;
+                    for (int i = 0; i < n; ++i) feed(app::Up, i + 1, x + 60.f * static_cast<float>(i), y);
+                    break;
+                }
+                case Show::Spread: {
+                    float x, y;
+                    at(step.way[0], step.way[1], &x, &y);
+                    feed(app::Down, 1, x - 50, y); feed(app::Down, 2, x + 50, y);
+                    for (int i = 1; i <= 10; ++i) { t += 16; feed(app::Move, 1, x - 50 - 12.f * static_cast<float>(i), y); feed(app::Move, 2, x + 50 + 12.f * static_cast<float>(i), y); }
+                    feed(app::Up, 1, x - 170, y); feed(app::Up, 2, x + 170, y);
+                    break;
+                }
+                case Show::Draw: {
+                    if (U.popup() != ui::Popup::None) away();
+                    t += 400;
+                    float x = 0, y = 0;
+                    for (size_t i = 0; i + 1 < step.way.size(); i += 2) {
+                        const size_t was = i ? i - 2 : 0;
+                        for (int k = 1; k <= 4; ++k) {
+                            const float u = static_cast<float>(k) / 4.f;
+                            at(step.way[was] + (step.way[i] - step.way[was]) * u, step.way[was + 1] + (step.way[i + 1] - step.way[was + 1]) * u, &x, &y);
+                            feed(i == 0 && k == 1 ? app::Down : app::Move, 1, x, y);
+                            t += 8;
+                        }
+                    }
+                    feed(app::Up, 1, x, y);
+                    break;
+                }
+                case Show::None: fill(); break;
+            }
+            run(900);
+            if (U.coach().step() == s) std::printf("%s, passo %d: não se cumpriu\n", id.c_str(), s);
+        }
+        CHECK(U.coach().finished());
+        paint();
+        if (l == 0) keep("fim");
+        CHECK(U.coach().learned());
+        tapBox(U.coach().keyBox(0));
+        run(200);
+        CHECK(d.atHome() && d.home().page() == home::Page::Learn && d.home().knows(id) && d.shelf().list().empty());
+        CHECK(!std::filesystem::exists(root + "/treino.studio"));
+        CHECK(S.brush == brush && S.color == color && S.width == width && S.tool == app::Tool::Pen);  // o que a pessoa tinha não muda
+    }
+    paint(); keep("aprender1");
+    // saltar logo o primeiro passo não conta; "próxima lição" abre a seguinte; o que se aprendeu fica guardado
+    {
+        run(100);
+        drag(W * 0.5f, H * 0.2f, W * 0.5f, H * 0.9f);
+        run(1500);
+        tapBox(d.home().boxOf(home::Btn::Lesson, 0));
+        run(200);
+        paint();
+        while (U.coach().on() && !U.coach().finished()) { tapBox(U.coach().keyBox(1)); run(80); paint(); }
+        CHECK(!U.coach().learned());
+        tapBox(U.coach().keyBox(1));
+        run(300);
+        CHECK(!d.atHome() && U.coach().index() == 1 && U.coach().step() == 0);
+        d.back(t);
+        CHECK(d.atHome() && !U.coach().on());
+        app::Session S2;
+        desk::Desk again(root, S2, U);
+        CHECK(again.home().knows("passos") && again.home().knows("exportar"));
+    }
+    std::filesystem::remove_all(root);
+    std::printf(fails ? "%d falhas\n" : "studio_learn_test OK\n", fails);
+    return fails ? 1 : 0;
+}

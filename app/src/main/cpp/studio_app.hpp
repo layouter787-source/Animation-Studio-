@@ -784,6 +784,8 @@ public:
     bool picked() const {
         return P_ && tool == Tool::Lasso && !playing_ && moving_ == Moving::Off && pick_.drawing >= 0 && !hidden() && pick_.drawing == drawingHere() && pick_.version == drawingVersion(pick_.drawing);
     }
+    /** O desenho do frame atual na camada ativa; -1 = não há. */
+    int64_t drawingShown() const { return P_ ? drawingHere() : -1; }
     size_t pickedCount() const { return picked() ? pick_.what.seen.size() : 0; }
     const pick::Frame& pickedFrame() const { return pick_.frame; }
     bool canPaste() const { return P_ && !clip_.empty() && !blocked(); }
