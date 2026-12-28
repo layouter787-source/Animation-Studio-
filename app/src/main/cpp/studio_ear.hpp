@@ -22,19 +22,56 @@
 
 namespace studio::ear {
 
-/** Lê um bocado de um ficheiro aberto sem lhe mexer na posição: outro pode estar a lê-lo ao mesmo tempo. Escolhe a pista de som. */
+/**
+ * A pista de som de um bocado de um ficheiro aberto. Outro pode estar a ler o mesmo ficheiro (as imagens de um vídeo), por isso nunca se mexe na posição
+ * de [fd]. Por ordem: o ficheiro aberto outra vez, pelo mesmo caminho das imagens; lido aos bocados por nós; e uma cópia, se nem assim.
+ */
 class Track {
 public:
-    ~Track() {
+    ~Track() { drop(); }
+    bool open(int fd, int64_t off, int64_t len, const std::string& folder = "") {
+        if (fd < 0 || len <= 0) return false;
+        const std::string same = "/proc/self/fd/" + std::to_string(fd);
+        own_ = ::open(same.c_str(), O_RDONLY | O_CLOEXEC);
+        if (plain(own_, off, len)) return true;
+        drop();
+        if (pieces(fd, off, len)) return true;
+        drop();
+        if (folder.empty() || len > kCopied) return false;
+        std::string name = folder + "/copia-XXXXXX";
+        own_ = ::mkstemp(&name[0]);
+        if (own_ < 0) return false;
+        ::unlink(name.c_str());
+        std::vector<uint8_t> some(1 << 18);
+        for (int64_t at = 0; at < len;) {
+            const ssize_t n = ::pread64(fd, some.data(), static_cast<size_t>(std::min<int64_t>(static_cast<int64_t>(some.size()), len - at)), off + at);
+            if (n <= 0 || ::write(own_, some.data(), static_cast<size_t>(n)) != n) return false;
+            at += n;
+        }
+        return plain(own_, 0, len);
+    }
+    AMediaExtractor* from = nullptr;
+    AMediaFormat* format = nullptr;
+    std::string mime;
+
+private:
+    static constexpr int64_t kCopied = int64_t{1} << 30;
+    void drop() {
         if (format) AMediaFormat_delete(format);
         if (from) AMediaExtractor_delete(from);
         if (source_) AMediaDataSource_delete(source_);
+        if (own_ >= 0) close(own_);
+        format = nullptr; from = nullptr; source_ = nullptr; own_ = -1;
     }
-    bool open(int fd, int64_t off, int64_t len) {
+    bool plain(int fd, int64_t off, int64_t len) {
+        from = fd >= 0 ? AMediaExtractor_new() : nullptr;
+        return from && AMediaExtractor_setDataSourceFd(from, fd, off, len) == AMEDIA_OK && choose();
+    }
+    bool pieces(int fd, int64_t off, int64_t len) {
         fd_ = fd; off_ = off; len_ = len;
         source_ = AMediaDataSource_new();
         from = AMediaExtractor_new();
-        if (fd < 0 || len <= 0 || !source_ || !from) return false;
+        if (!source_ || !from) return false;
         AMediaDataSource_setUserdata(source_, this);
         AMediaDataSource_setReadAt(source_, [](void* me, off64_t at, void* to, size_t n) -> ssize_t {
             const Track& t = *static_cast<Track*>(me);
@@ -45,7 +82,10 @@ public:
         });
         AMediaDataSource_setGetSize(source_, [](void* me) -> ssize_t { return static_cast<ssize_t>(static_cast<Track*>(me)->len_); });
         AMediaDataSource_setClose(source_, [](void*) {});
-        if (AMediaExtractor_setDataSourceCustom(from, source_) != AMEDIA_OK) return false;
+        return AMediaExtractor_setDataSourceCustom(from, source_) == AMEDIA_OK && choose();
+    }
+    /** A primeira pista de som. */
+    bool choose() {
         for (size_t i = 0; i < AMediaExtractor_getTrackCount(from) && !format; ++i) {
             AMediaFormat* f = AMediaExtractor_getTrackFormat(from, i);
             const char* m = nullptr;
@@ -57,13 +97,8 @@ public:
         }
         return format != nullptr;
     }
-    AMediaExtractor* from = nullptr;
-    AMediaFormat* format = nullptr;
-    std::string mime;
-
-private:
     AMediaDataSource* source_ = nullptr;
-    int fd_ = -1;
+    int fd_ = -1, own_ = -1;
     int64_t off_ = 0, len_ = 0;
 };
 
@@ -144,7 +179,7 @@ inline bool hears(const std::string& path) {
 inline bool lift(int video, const std::string& folder, std::vector<uint8_t>* file, int64_t* begin) {
     struct stat st{};
     Track t;
-    if (video < 0 || fstat(video, &st) != 0 || !t.open(video, 0, st.st_size)) return false;
+    if (video < 0 || fstat(video, &st) != 0 || !t.open(video, 0, st.st_size, folder)) return false;
     *begin = std::max<int64_t>(0, AMediaExtractor_getSampleTime(t.from));
     file->clear();
     if (t.mime == "audio/mp4a-latm") {

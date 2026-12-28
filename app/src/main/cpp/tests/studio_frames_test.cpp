@@ -350,6 +350,23 @@ int main(int argc, char** argv) {
     CHECK(mineTime().timing == pdoc::TimeNormal && S.length() == 5);
     tap(Btn::Time, -1, 0);
     CHECK(mineTime().timing == pdoc::TimeLoop && mineTime().repeats == 2 && S.length() == 10);
+    {   // "Manter": por baixo do loop, sem o mudar; no cenário está sozinho
+        const Ids own = mine();
+        const int len = S.length();
+        tap(Btn::Time, -1, 4);
+        look("k_manter");
+        CHECK(S.keeps(me) && S.length() == len && mine() == own && mineTime().timing == pdoc::TimeLoop && U.popup() == ui::Popup::LayerProps);
+        tap(Btn::Time, -1, 4);
+        CHECK(!S.keeps(me) && mine() == own);
+        S.setLayer(0); look();
+        U.touch(S, app::Down, 1, 1500, 600, t += 500); U.touch(S, app::Up, 1, 1500, 600, t += 20);
+        tap(Btn::Layer, 0);
+        look("k_cenario");
+        CHECK(U.popup() == ui::Popup::LayerProps && U.boxOf(S, Btn::Time, -1, 0).w <= 0);
+        tap(Btn::Time, -1, 4);
+        CHECK(S.keeps(0) && S.undo() && !S.keeps(0));
+        S.setLayer(me); look();
+    }
     U.touch(S, app::Down, 1, 1500, 600, t += 500); U.touch(S, app::Up, 1, 1500, 600, t += 20);
     look("j_fita");
     // na repetição não se escolhe; nas originais sim

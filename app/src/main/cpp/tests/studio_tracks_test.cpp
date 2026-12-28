@@ -299,6 +299,7 @@ int main(int argc, char** argv) {
     U.bring(S, film, t);
     wait();
     CHECK(S.layerCount() == 3 && S.tracks().size() == 2 && S.tracks()[1].name == "praia" && clip(1, 0).start == sound::atFrame(2, 24) + 4800);
+    CHECK(U.sounds().chosen == clip(1, 0).id && U.boxOf(S, Btn::Sound, part(tracks_part::Clip), 1).w > 0);  // a faixa dele fica à vista
     CHECK(S.undo() && S.layerCount() == 2 && S.tracks().size() == 1 && S.redo() && S.tracks().size() == 2);
     // parar a meio não deixa nada
     U.bring(S, film, t);
@@ -313,6 +314,7 @@ int main(int argc, char** argv) {
         wait();
         CHECK(S.layerCount() == 4 && S.tracks().size() == 2);
         CHECK((U.message() == "O vídeo entrou, mas não se conseguiu ler o som dele") == locked);
+        CHECK((U.message() == "Este vídeo não tem som") == !locked);
         CHECK(S.undo() && S.layerCount() == 3);
     }
     // um som que outra app mandou vai direto para a timeline

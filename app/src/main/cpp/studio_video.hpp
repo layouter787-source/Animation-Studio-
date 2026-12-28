@@ -82,10 +82,12 @@ public:
         if (fd < 0 || fstat(fd, &st) != 0) return nullptr;
         r->from_ = AMediaExtractor_new();
         if (!r->from_ || AMediaExtractor_setDataSourceFd(r->from_, fd, 0, st.st_size) != AMEDIA_OK) return nullptr;
-        for (size_t i = 0; i < AMediaExtractor_getTrackCount(r->from_) && !r->track_; ++i) {
+        for (size_t i = 0; i < AMediaExtractor_getTrackCount(r->from_); ++i) {
             AMediaFormat* f = AMediaExtractor_getTrackFormat(r->from_, i);
             const char* mime = nullptr;
-            if (AMediaFormat_getString(f, "mime", &mime) && !std::strncmp(mime, "video/", 6)) {
+            if (!AMediaFormat_getString(f, "mime", &mime)) mime = "";
+            if (!std::strncmp(mime, "audio/", 6)) r->tuned_ = true;
+            if (!r->track_ && !std::strncmp(mime, "video/", 6)) {
                 r->mime_ = mime;
                 r->track_ = f;
                 AMediaExtractor_selectTrack(r->from_, i);
@@ -120,7 +122,7 @@ public:
     bool sound(std::vector<uint8_t>* file, int64_t* late) override {
         int64_t begin = -1;  // fica assim se não houver som nenhum
         const bool ok = ear::lift(fd_, folder(), file, &begin);
-        *late = ok ? begin - times[0] : begin < 0 ? 0 : sound::kUnread;
+        *late = ok ? begin - times[0] : begin < 0 && !tuned_ ? 0 : sound::kUnread;  // tem som e não se tirou: diz-se
         return ok;
     }
     bool load(size_t i, media::Loaded* out) override {
@@ -245,6 +247,7 @@ private:
     int fd_ = -1, k_ = 1, bt_ = 709;
     int32_t codedW_ = 0, codedH_ = 0, turn_ = 0;
     bool full_ = false, fed_ = false, ended_ = false, broken_ = false;
+    bool tuned_ = false;  // o ficheiro diz que tem som
     std::string mime_;
     std::vector<int64_t> starts_;  // os instantes por onde se pode começar
     int64_t last_ = -1;            // a última imagem que se leu para a timeline

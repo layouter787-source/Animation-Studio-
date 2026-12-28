@@ -159,7 +159,8 @@ public:
         stage_.close();
         soundFrom_.reset();
         P_.reset();
-        strokeActive_ = false;
+        strokeActive_ = opened_ = false;
+        copy_ = {-1, -1};
         liveOn_ = false;
         versions_.clear();
         rewrites_.clear();
@@ -298,7 +299,7 @@ public:
         ed_->beginGroup();
         if (l.tail == pdoc::TailHold && !l.frames.empty()) ed_->stretchLayer(static_cast<size_t>(layer_), static_cast<size_t>(here) + 1);  // o que durava até aqui fica, e o novo vem a seguir
         const size_t at = std::min(static_cast<size_t>(here) + 1, l.frames.size());
-        const bool ok = ed_->insertFrame(static_cast<size_t>(layer_), at) >= 0;
+        const bool ok = freshFrame(at) >= 0;
         ed_->endGroup();
         if (!ok) return false;
         goTo(round, static_cast<int64_t>(at));
@@ -372,7 +373,7 @@ public:
     }
     /** Frame em branco antes do frame [at] da camada ativa. */
     bool newFrame(int at) {
-        if (!idle() || localFrame() < 0 || at < 0 || ed_->insertFrame(static_cast<size_t>(layer_), static_cast<size_t>(at)) < 0) return false;
+        if (!idle() || localFrame() < 0 || at < 0 || freshFrame(static_cast<size_t>(at)) < 0) return false;
         goTo(0, at);
         touched();
         return true;
@@ -458,6 +459,19 @@ public:
         touched();
         return true;
     }
+    /** Cada frame da camada continua do desenho do anterior? (-1 = a ativa) */
+    bool keeps(int l = -1) const {
+        if (l < 0) l = layer_;
+        return P_ && l >= 0 && l < layerCount() && P_->doc.layers[static_cast<size_t>(l)].keep;
+    }
+    bool keepDrawing(int l, bool on) {
+        if (!editable(l) || keeps(l) == on) return false;
+        dedit::Editor::Props p;
+        p.keep = &on;
+        return ed_->setLayerProps(static_cast<size_t>(l), p) && (touched(), true);
+    }
+    /** De que desenho saiu a cópia [id] que se acabou de fazer, para quem os pinta aproveitar o que já tem; -1 = não se sabe. */
+    int64_t copiedFrom(int64_t id) const { return id >= 0 && id == copy_.first ? copy_.second : -1; }
     const pdoc::Doc& document() const { return P_->doc; }
     /** Pode-se desenhar no frame atual da camada ativa? */
     bool drawable() const { return P_ && !blocked(); }
@@ -581,10 +595,10 @@ public:
         const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
         if (sx < 0 || sy < 0 || sx >= W_ || sy >= H_) return false;
         if (blocked()) { refused_ = true; return false; }
-        const int64_t d = currentDrawing();
-        if (d < 0 || !dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color, {}, alphaLocked(), within(true))) return false;
-        touched();
-        return true;
+        return inOne([&] {
+            const int64_t d = currentDrawing();
+            return d >= 0 && dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color, {}, alphaLocked(), within(true));
+        }) && (touched(), true);
     }
     /** Muda sempre que o desenho [id] muda (para refazer só as miniaturas que mudaram). */
     uint32_t drawingVersion(int64_t id) const {
@@ -819,7 +833,7 @@ public:
         if (!idle() || !picked()) return false;
         const dlasso::Loose copy = dlasso::loosen(*P_, pick_.drawing, pick_.what, 1);
         const Xform by = aside();
-        if (!dlasso::paste(*ed_, *P_, pick_.drawing, copy, by, &pick_.what)) return false;
+        if (!inOne([&] { ownPick(); return dlasso::paste(*ed_, *P_, pick_.drawing, copy, by, &pick_.what); })) return false;
         return placedPick(by);
     }
     /** Vira o que está escolhido, sem sair do sítio: da esquerda para a direita, ou de cima para baixo ([upright]). */
@@ -829,7 +843,7 @@ public:
         float x, y;
         f.pose.apply((f.x0 + f.x1) * 0.5f, (f.y0 + f.y1) * 0.5f, &x, &y);
         const Xform by = Xform::around(x, y, 1.f, upright ? 3.14159265f : 0.f, true);
-        if (!dlasso::transform(*ed_, *P_, pick_.drawing, &pick_.what, by)) return false;
+        if (!inOne([&] { ownPick(); return dlasso::transform(*ed_, *P_, pick_.drawing, &pick_.what, by); })) return false;
         return placedPick(by);
     }
     bool copyPicked() {
@@ -951,9 +965,13 @@ public:
         if (!idle() || !area()) return false;
         if (blocked()) { refused_ = true; return false; }
         const bool had = picked();
-        const Pick was = pick_;
-        const int64_t d = currentDrawing();
-        if (d < 0 || !wand::fill(*ed_, *P_, d, within(true)[0], W_, H_, color, alphaLocked())) return false;
+        Pick was;
+        int64_t d = -1;
+        if (!inOne([&] {
+            d = currentDrawing();
+            was = pick_;
+            return d >= 0 && wand::fill(*ed_, *P_, d, within(true)[0], W_, H_, color, alphaLocked());
+        })) return false;
         touched();
         if (had && was.drawing == d) {  // a tinta nova vai com o que já estava escolhido
             dlasso::Picked what = was.what;
@@ -994,7 +1012,7 @@ public:
     }
 
     bool erasePicked() {
-        if (!idle() || !picked() || !dlasso::erase(*ed_, *P_, pick_.drawing, pick_.what)) return false;
+        if (!idle() || !picked() || !inOne([&] { ownPick(); return dlasso::erase(*ed_, *P_, pick_.drawing, pick_.what); })) return false;
         pick_ = {};
         remember();
         touched();
@@ -1673,6 +1691,7 @@ private:
                 downX_ = x; downY_ = y;
                 held_ = pick_;
                 ed_->beginGroup();
+                ownPick();
                 if (!dlasso::lift(*ed_, *P_, pick_.drawing, &pick_.what)) { ed_->cancelGroup(); pick_ = held_; strokeActive_ = false; return; }
                 lifted_ = Lifted{pick_.drawing, pick_.what.all, {}};
                 dragging_ = true;
@@ -1949,6 +1968,18 @@ private:
         const int64_t here = localFrame();
         if (here < 0) return -1;
         pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
+        if (l.keep) {
+            const int64_t was = drawingHere(), id = ed_->continueFrame(static_cast<size_t>(layer_), static_cast<size_t>(here));
+            if (id >= 0) {
+                if (id == was) return id;
+                copy_ = {id, was};
+                // o que estava escolhido é o mesmo, agora no desenho deste frame
+                if (pick_.drawing == was) { pick_.drawing = id; pick_.version = drawingVersion(id); }
+                if (gripped_.first == was) gripped_ = {id, drawingVersion(id)};
+                touched();
+                return id;
+            }
+        }
         if (here >= static_cast<int64_t>(l.frames.size())) {
             // A camada acaba antes: acrescenta frames vazios até ao atual (só esta camada cresce).
             ed_->beginGroup();
@@ -1960,6 +1991,28 @@ private:
             touched();
         }
         return P_->doc.layers[static_cast<size_t>(layer_)].frames[static_cast<size_t>(here)];
+    }
+    /** Um frame novo antes do [at] da camada ativa: em branco ou, se ela mantém o desenho, igual ao que vem antes. */
+    int64_t freshFrame(size_t at) {
+        const size_t l = static_cast<size_t>(layer_);
+        if (keeps() && at > 0) {
+            const int64_t id = ed_->duplicateFrame(l, at - 1);
+            if (id >= 0) { copy_ = {id, P_->doc.layers[l].frames[at - 1]}; return id; }
+        }
+        return ed_->insertFrame(l, at);
+    }
+    /** Antes de mexer no que está escolhido: numa camada que mantém o desenho, mexe-se no deste frame. */
+    void ownPick() { if (keeps()) currentDrawing(); }
+    /** Um só passo de desfazer; se [what] não fez nada, é como se não se tivesse tentado. */
+    template <class What> bool inOne(What&& what) {
+        const Pick held = pick_;
+        const auto grip = gripped_;
+        ed_->beginGroup();
+        if (what()) { ed_->endGroup(); return true; }
+        ed_->cancelGroup();
+        pick_ = held;
+        gripped_ = grip;
+        return false;
     }
 
     // ---------- toques ----------
@@ -2049,8 +2102,9 @@ private:
         used_ = tool;
         if (alphaLocked() && (used_ == Tool::Eraser || used_ == Tool::EraseStroke)) { refusing_ = lockedOut_ = true; return; }  // apagar mudava a transparência
         if (used_ == Tool::Lasso) { beginLasso(id, x, y); return; }
+        if (keeps()) { ed_->beginGroup(); opened_ = true; before_ = pick_; from_ = drawingHere(); }  // a cópia deste frame e o traço são um só passo; sem traço, não há cópia
         drawing_ = currentDrawing();
-        if (drawing_ < 0) return;
+        if (drawing_ < 0) { closeStep(false); return; }
         strokeId_ = id;
         strokeActive_ = true;
         ++liveStroke_;
@@ -2237,19 +2291,32 @@ private:
         cur_ = pdoc::Stroke{};
         raw_.clear();
         path_.clear();
+        closeStep(false);
+    }
+    /** Fecha o passo que [beginTool] abriu numa camada que mantém o desenho. */
+    void closeStep(bool done) {
+        if (!opened_) return;
+        opened_ = false;
+        if (done) { ed_->endGroup(); return; }
+        ed_->cancelGroup();
+        if (drawing_ == from_) return;  // não chegou a haver cópia
+        pick_ = before_;
+        drawing_ = from_;
+        touched();
     }
 
     void endTool(float x, float y) {
         if (used_ == Tool::Lasso) { endLasso(x, y); return; }
         if (used_ == Tool::Move) { followMove(x, y); strokeActive_ = false; grab_ = pick::None; screenInvalid_ = true; endMotion(true); return; }
         strokeActive_ = false;
+        bool done = false;
         if (used_ == Tool::Pen || used_ == Tool::Eraser) {
             dropLive();
             liveDirty_ = false;
             buildPoints();
             raw_.clear();
             if (!cur_.pts.empty()) {
-                if (ed_->addStroke(drawing_, std::move(cur_))) touched();
+                done = ed_->addStroke(drawing_, std::move(cur_));
             }
             cur_ = pdoc::Stroke{};
         } else if (used_ == Tool::Bucket) {
@@ -2257,12 +2324,14 @@ private:
                 float cx, cy;
                 toLayer(x, y, &cx, &cy);
                 const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
-                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color, {}, alphaLocked(), within(true))) touched();
+                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color, {}, alphaLocked(), within(true))) done = true;
             }
         } else if (used_ == Tool::EraseStroke) {
-            if (!path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f) * view_.scale / lens().scale) > 0) touched();
+            done = !path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f) * view_.scale / lens().scale) > 0;
             path_.clear();
         }
+        closeStep(done);
+        if (done) touched();
     }
 
     // ---------- navegação (2 dedos) ----------
@@ -2477,6 +2546,10 @@ private:
     float looseFrom_ = 0.f, wandShown_ = -1.f;
     uint64_t placed_ = 0;
     int64_t drawing_ = -1;
+    bool opened_ = false;                         // o traço em curso abriu um passo (closeStep), com isto escolhido e neste desenho
+    Pick before_;
+    int64_t from_ = -1;
+    std::pair<int64_t, int64_t> copy_{-1, -1};    // a última cópia de um desenho, e donde saiu
     size_t base_ = 0;
     bool livePatched_ = false;
     pdoc::Stroke cur_;

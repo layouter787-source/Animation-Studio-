@@ -133,6 +133,7 @@ struct Layer {
     int32_t timing = TimeNormal;
     int32_t repeats = 1;       // do loop; 0 = até ao fim da animação
     int32_t start = 0;         // da camada livre: o frame em que começa
+    bool keep = false;         // cada frame continua do desenho do anterior: o que se muda num vale daí para a frente (Editor::continueFrame)
     style::Style style;        // como se vê: mistura, máscara, quadradinhos, brilho (studio_style.hpp)
     motion::Motion move;       // para onde a camada anda (studio_motion.hpp); os keyframes são frames da animação
     std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
@@ -369,6 +370,7 @@ inline void blobsOf(const Doc& d, std::set<uint64_t>* used) {
 
 constexpr uint32_t kTimeMagic = 0x454D4954u;   // "TIME"
 constexpr uint32_t kStyleMagic = 0x4C4F4F4Bu;  // "LOOK"
+constexpr uint32_t kKeepMagic = 0x5045454Bu;   // "KEEP"
 constexpr uint32_t kMoveMagic = 0x45564F4Du;   // "MOVE"
 
 inline void writeMotion(Out& o, const motion::Motion& m) {
@@ -424,6 +426,7 @@ inline std::vector<uint8_t> encodeLayer(const Layer& l) {
         o.u32(kStyleMagic); o.i32(s.mode); o.u8(static_cast<uint8_t>((s.lock ? 1 : 0) | (s.clip ? 2 : 0) | (s.glow ? 4 : 0)));
         o.i32(s.pixel); o.i32(s.size); o.i32(s.solid); o.i32(s.alpha); o.u32(s.color);
     }
+    if (l.keep) { o.u32(kKeepMagic); o.i32(1); o.i64(0); }  // um bloco tem pelo menos 16 bytes
     return o.b;
 }
 inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
@@ -440,7 +443,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     n = in.count(8);
     l->drawingIds.clear();
     for (uint32_t i = 0; i < n && in.ok(); ++i) l->drawingIds.push_back(in.i64());
-    l->timing = TimeNormal; l->repeats = 1; l->start = 0;
+    l->timing = TimeNormal; l->repeats = 1; l->start = 0; l->keep = false;
     l->move = {};
     l->style = {};
     while (in.ok() && in.left() >= 16) {
@@ -451,6 +454,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
             l->repeats = std::max(0, std::min(kMostRepeats, in.i32()));
             l->start = std::max(0, std::min(kMostStart, in.i32()));
         } else if (magic == kMoveMagic) l->move = readMotion(in);
+        else if (magic == kKeepMagic) { l->keep = in.i32() != 0; in.i64(); }
         else if (magic == kStyleMagic) {
             style::Style s;
             s.mode = in.i32();

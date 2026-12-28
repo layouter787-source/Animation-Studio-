@@ -252,6 +252,29 @@ public:
         return id;
     }
 
+    /**
+     * O frame [at] passa a ter um desenho seu, igual ao que lá se via a durar, e é ele que dura daí para a frente; os de trás ficam como estavam.
+     * Para lá do fim da camada, ela cresce até ele. Devolve o desenho do frame (o mesmo, se já começava aí), ou -1 se não há lá nada para continuar.
+     */
+    int64_t continueFrame(size_t layer, size_t at) {
+        if (layer >= P_->doc.layers.size()) return -1;
+        pdoc::Layer& l = P_->doc.layers[layer];
+        if (l.frames.empty() || (at >= l.frames.size() && l.tail != pdoc::TailHold)) return -1;
+        const int64_t was = l.frames[std::min(at, l.frames.size() - 1)];
+        const auto src = P_->doc.drawings.find(was);
+        if (src == P_->doc.drawings.end()) return -1;
+        if (at < l.frames.size() && (at == 0 || l.frames[at - 1] != was)) return was;
+        Snap before = snap();
+        if (at >= l.frames.size()) l.frames.resize(at + 1, was);
+        pdoc::Drawing nd = src->second;
+        const int64_t id = nd.id = P_->doc.nextId++;
+        P_->doc.drawings[id] = std::move(nd);
+        for (size_t i = at; i < l.frames.size() && l.frames[i] == was; ++i) l.frames[i] = id;
+        l.drawingIds.push_back(id);
+        finishStructure(std::move(before), {id});
+        return id;
+    }
+
     /** Alarga a exposição: acrescenta, a seguir ao frame [at], mais uma vez o MESMO desenho (editar um altera o outro). */
     bool exposeFrame(size_t layer, size_t at) {
         if (layer >= P_->doc.layers.size()) return false;
@@ -524,6 +547,7 @@ public:
         const int32_t* timing = nullptr;
         const int32_t* repeats = nullptr;  // 0 = até ao fim
         const int32_t* start = nullptr;
+        const bool* keep = nullptr;
         const motion::Motion* move = nullptr;
         const style::Style* style = nullptr;
     };
@@ -538,6 +562,7 @@ public:
         if (p.timing) l.timing = std::max<int32_t>(0, std::min<int32_t>(2, *p.timing));
         if (p.repeats) l.repeats = std::max(0, std::min(pdoc::kMostRepeats, *p.repeats));
         if (p.start) l.start = std::max(0, std::min(pdoc::kMostStart, *p.start));
+        if (p.keep) l.keep = *p.keep;
         if (p.move) l.move = *p.move;
         if (p.style) l.style = style::tidy(*p.style);
         finishStructure(std::move(before), {});

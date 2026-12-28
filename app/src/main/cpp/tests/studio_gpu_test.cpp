@@ -687,6 +687,48 @@ int main(int argc, char** argv) {
         L.release();
     }
 
+    // ---- uma camada que mantém o desenho: a cópia aproveita o que já está pintado, e vê-se o mesmo que lido do princípio ----
+    {
+        app::Session s;
+        open(s, true);
+        s.dp = 1.f;
+        int64_t t = 1000;
+        for (int i = 0; i < 160; ++i) {
+            s.brush = i % 4 == 0 ? "pencil_hb" : i % 9 == 0 ? "caneta-b" : "";
+            s.width = 6.f;
+            s.color = 0xFF000000u | static_cast<uint32_t>(i * 9973);
+            swipe(s, 20.f + (i * 37) % 300, 20.f + (i * 53) % 250, 80.f + (i * 71) % 380, 20.f + (i * 91) % 280, t);
+        }
+        s.bucketAt(5, 5);
+        s.keepDrawing(s.layer(), true);
+        s.render();
+        const Image word = out.shot(R, s);
+        const int full = R.fullPaints, had = R.inherited;
+        CHECK(s.addFrame());
+        s.render();
+        const Image copy = out.shot(R, s);
+        std::printf("manter: pior %d, herdados %d, pintados %d, feitos %d\n", compare(word, copy).worst, R.inherited - had, R.fullPaints - full, R.stats.built);
+        CHECK(compare(word, copy).worst == 0 && R.inherited == had + 1 && R.fullPaints == full && R.stats.built == 0);
+        // apagar um bocado e enchê-lo de outra cor, com o dedo no ecrã e depois de largar
+        s.tool = app::Tool::Eraser; s.eraserWidth = 40.f;
+        swipe(s, 60.f, 150.f, 400.f, 160.f, t);
+        s.render();
+        const Image less = out.shot(R, s);
+        s.tool = app::Tool::Pen;
+        CHECK(s.bucketAt(200, 155));
+        s.render();
+        const Image filled = out.shot(R, s);
+        R.release();
+        CHECK(R.init(gpu::Msaa{}));
+        const Diff again = compare(filled, out.shot(R, s));
+        CHECK(compare(word, less).worst > 60 && again.worst <= 5);
+        s.setFrame(0);
+        s.render();
+        const Diff back = compare(word, out.shot(R, s));  // o de trás ficou como estava
+        std::printf("manter: cópia lida de novo pior %d, o de trás pior %d\n", again.worst, back.worst);
+        CHECK(back.worst <= 5);
+    }
+
     // ---- um desenho cheio, com balde e borrachas: o que está quieto pinta-se uma vez só ----
     {
         app::Session s;

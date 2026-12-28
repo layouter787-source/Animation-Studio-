@@ -1,5 +1,6 @@
 // O tempo de cada camada (normal, loop, livre) e as operações com vários frames seguidos: no documento, no disco, na sessão e na exportação.
 #include <cstdio>
+#include <set>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -64,6 +65,105 @@ int main() {
         CHECK(ghosts(0, 2) == (Ids{21}) && ghosts(1, 2) == (Ids{20}));
         d.layers[0].frames = {10};
         CHECK(ghosts(0, 1).empty());
+    }
+
+    {   // "Manter": como apagar uma palavra aos bocados. Cada frame continua do anterior, e mexer num não toca nos de trás
+        const std::string file = tmp("k");
+        app::Session k;
+        CHECK(k.create(file, 400, 300, 12));
+        k.setViewport(500, 400);
+        k.render();
+        int64_t at = 1000;
+        const auto lay = [&](int i) -> const pdoc::Layer& { return k.document().layers[static_cast<size_t>(i)]; };
+        const auto ink = [&](int l, int f) { const auto d = k.document().drawings.find(k.document().drawingAt(lay(l), f)); return d == k.document().drawings.end() ? size_t{0} : d->second.strokes.size(); };
+        const auto inks = [&](int l, int n) { std::vector<size_t> o; for (int f = 0; f < n; ++f) o.push_back(ink(l, f)); return o; };
+        using Counts = std::vector<size_t>;
+        const auto rub = [&](float x) { k.tool = app::Tool::Eraser; k.eraserWidth = 20.f; k.pointer(app::Down, 1, x, 60, 0.7f, at); for (int i = 1; i <= 8; ++i) k.pointer(app::Move, 1, x, 60 + 20.f * static_cast<float>(i), 0.7f, at += 8); k.pointer(app::Up, 1, x, 220, 0.7f, at += 8); at += 600; k.tool = app::Tool::Pen; };
+        const int word = k.layer();
+        line(k, 100, at); line(k, 120, at); line(k, 140, at);
+        // desligado, um frame novo nasce em branco, como sempre
+        CHECK(k.addFrame() && ink(word, 1) == 0 && k.undo());
+        CHECK(!k.keeps() && k.keepDrawing(word, true) && !k.keepDrawing(word, true) && k.keeps());
+        for (int f = 1; f <= 4; ++f) {
+            CHECK(k.addFrame() && k.frame() == f && ink(word, f) == 3u + static_cast<size_t>(f - 1));  // já lá está o que se via
+            rub(150.f + 30.f * static_cast<float>(f));
+        }
+        CHECK(inks(word, 5) == (Counts{3, 4, 5, 6, 7}) && std::set<int64_t>(lay(word).frames.begin(), lay(word).frames.end()).size() == 5);
+        // o que se apagou vê-se na casca: o de trás ainda o tem
+        bool behind = false;
+        for (const auto& g : dcomp::Compositor::onionGhosts(k.document(), 4, 1, 0)) behind = behind || g.drawing == lay(word).frames[3];
+        CHECK(behind);
+        CHECK(k.undo() && inks(word, 5) == (Counts{3, 4, 5, 6, 6}) && k.redo());
+        // sem botão nenhum: noutra camada mais comprida vai-se para a frente, e a palavra muda daí em diante
+        CHECK(k.addLayer());
+        const int eye = k.layer();
+        k.setFrame(0);
+        for (int f = 1; f < 9; ++f) CHECK(k.addFrame());
+        CHECK(!k.keeps() && inks(eye, 9) == Counts(9, 0) && k.length() == 9);
+        k.setLayer(word); k.setFrame(6);
+        const Ids own = lay(word).frames;
+        const uint64_t steps = k.revision();
+        k.pointer(app::Down, 1, 200, 60, 0.7f, at); k.pointer(app::Move, 1, 200, 80, 0.7f, at += 8);  // pousa um dedo e logo outro: era para mexer a vista
+        k.pointer(app::Down, 2, 300, 60, 0.7f, at += 8);
+        CHECK(!k.strokeActive() && lay(word).frames == own && k.document().drawings.size() == 1 + 5 + 9 && k.revision() >= steps);
+        k.pointer(app::Up, 2, 300, 60, 0.7f, at += 8); k.pointer(app::Up, 1, 200, 80, 0.7f, at += 8); at += 600;
+        rub(260);
+        CHECK(inks(word, 9) == (Counts{3, 4, 5, 6, 7, 7, 8, 8, 8}) && lay(word).frames.size() == 7 && k.length() == 9 && k.frame() == 6);
+        CHECK(k.undo() && lay(word).frames == own && k.redo() && ink(word, 8) == 8);  // a cópia e o traço são um só passo
+        k.setLayer(word);
+        // no meio de um desenho que dura: os de trás ficam, os da frente mudam
+        k.setFrame(0);
+        CHECK(k.holdStep(1) && k.holdStep(1) && k.holdStep(1) && inks(word, 6) == (Counts{3, 3, 3, 3, 4, 5}));
+        k.setFrame(2);
+        line(k, 180, at);
+        CHECK(inks(word, 6) == (Counts{3, 3, 4, 4, 4, 5}) && lay(word).frames[2] == lay(word).frames[3] && lay(word).frames[0] == lay(word).frames[1]);
+        k.setFrame(3);
+        CHECK(k.bucketAt(330, 200) && inks(word, 6) == (Counts{3, 3, 4, 5, 4, 5}) && k.undo() && inks(word, 6) == (Counts{3, 3, 4, 4, 4, 5}) && lay(word).frames[2] == lay(word).frames[3]);
+        // o laço também mexe só no deste frame
+        k.setLayer(word); k.setFrame(3);
+        CHECK(k.pickAll() && k.picked() && k.mirrorPicked() && k.picked() && lay(word).frames[2] != lay(word).frames[3] && k.document().drawings.at(lay(word).frames[2]).strokes[0].place.identity() && !k.document().drawings.at(lay(word).frames[3]).strokes[0].place.identity());
+        CHECK(k.undo() && lay(word).frames[2] == lay(word).frames[3]);
+        k.setLayer(word); k.setFrame(3);
+        CHECK(k.pickAll() && k.erasePicked() && ink(word, 3) == 0 && ink(word, 2) == 4 && k.undo() && ink(word, 3) == 4);
+        k.setLayer(word); k.setFrame(3);
+        CHECK(k.pickAll());
+        {   // arrastar o que se escolheu, e desistir a meio com outro dedo
+            const Ids was = lay(word).frames;
+            const auto hold = [&](bool give) {
+                k.pointer(app::Down, 1, 240, 125, 0.7f, at += 600);
+                for (int i = 1; i <= 6; ++i) k.pointer(app::Move, 1, 240.f + 6.f * static_cast<float>(i), 125, 0.7f, at += 8);
+                k.render();
+                if (give) { k.pointer(app::Cancel, 1, 276, 125, 0.7f, at += 8); at += 600; } else k.pointer(app::Up, 1, 276, 125, 0.7f, at += 8);
+            };
+            hold(true);
+            CHECK(lay(word).frames == was && k.picked());
+            hold(false);
+            CHECK(lay(word).frames != was && lay(word).frames[2] == was[2] && k.picked() && k.undo() && lay(word).frames == was);
+        }
+        k.tool = app::Tool::Pen;
+        // "Novo" à esquerda e à direita, no painel, também continuam; antes do primeiro não há de onde
+        k.setLayer(word); k.setFrame(0);
+        CHECK(k.newFrame(0) && ink(word, 0) == 0 && k.undo() && k.newFrame(4) && ink(word, 4) == 4 && k.undo());
+        // num loop, continua dentro do ciclo
+        k.setLayer(word);
+        CHECK(k.timeLayer(word, pdoc::TimeLoop, 0, 0));
+        // guarda-se com o projeto; desligar não muda nada do que está feito
+        const Ids all = lay(word).frames;
+        CHECK(k.save(true));
+        k.close();
+        CHECK(k.open(file) && lay(word).keep && !lay(eye).keep && lay(word).frames == all && lay(word).timing == pdoc::TimeLoop);
+        CHECK(k.keepDrawing(word, false) && lay(word).frames == all && k.undo() && k.keeps(word));
+        // no cenário também
+        CHECK(k.keepDrawing(0, true) && lay(0).kind == 1);
+        k.setLayer(0); k.setFrame(0); line(k, 220, at);
+        k.setFrame(4); line(k, 240, at);
+        CHECK(inks(0, 6) == (Counts{1, 1, 1, 1, 2, 2}));
+        k.close();
+        ::unlink(file.c_str());
+        pdoc::Layer l = layer(5, {1}), back = l;
+        const size_t plain = pdoc::encodeLayer(l).size();
+        l.keep = true;
+        CHECK(pdoc::encodeLayer(l).size() > plain && pdoc::decodeLayer(pdoc::encodeLayer(l), &back) && back.keep && pdoc::decodeLayer(pdoc::encodeLayer(layer(5, {1})), &back) && !back.keep);
     }
 
     const std::string path = tmp("a");

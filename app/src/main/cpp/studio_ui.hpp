@@ -958,6 +958,7 @@ private:
                 for (int i = 0; i < kPropCount; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(kPropRow) + (i > 1 ? dp(36) : 0.f), dp(kProps - 8), dp(kPropRow)}, Btn::Item, -1, kPropOrder[i]);
                 add(Box{M.x + dp(8), M.y + dp(kPropRow * 2 + 21), dp(kProps - 16), dp(22)}, Btn::Slider, 2);
                 for (int i = 0; i < (counted(S) ? 4 : timed(S) ? 1 : 0); ++i) add(timeBox(M, i), Btn::Time, -1, i);
+                add(keepBox(S, M), Btn::Time, -1, kKeep);
             } else if (popup_ == Popup::LayerStyle) {
                 for (int i = 0; i < (styleOf(S).glow ? 6 : 5); ++i) if (i != 3) add(styleBox(M, i), Btn::StyleRow, -1, i);
                 for (int k = kPixels; k <= (styleOf(S).glow ? kAlpha : kPixels); ++k) add(styleSlider(M, k), Btn::Slider, k);
@@ -1024,7 +1025,7 @@ private:
     }
 
     // ---------- o tempo da camada (no menu dela) ----------
-    /** Uma coluna ao lado das outras opções; o cenário não a tem. */
+    /** Uma coluna ao lado das outras opções; o cenário só tem nela o "Manter". */
     static constexpr float kProps = 180.f, kTime = 140.f, kPropRow = 26.f, kPropsTall = 226.f;  // baixo, por pedido do dono
     static constexpr int kPropCount = 7, kPropMove = 5, kPropStyle = 6, kPropOrder[kPropCount] = {0, 1, kPropStyle, kPropMove, 2, 3, 4};  // o movimento logo a seguir à opacidade
     static bool timed(const app::Session& S) { return S.document().layers[static_cast<size_t>(S.layer())].kind == 0; }
@@ -1151,7 +1152,11 @@ private:
         if (i < 3) return Box{i == 1 ? x : x + w - dp(44), M.y + dp(78), dp(44), dp(32)};
         return Box{x, M.y + dp(116), w, dp(32)};
     }
+    /** O interruptor do "Manter": por baixo do loop, ou sozinho no cenário. */
+    static constexpr int kKeep = 4;
+    Box keepBox(const app::Session& S, const Box& M) const { return Box{M.x + dp(kProps + 4), M.y + dp(timed(S) ? 166.f : 6.f), dp(kTime - 8), dp(50)}; }
     void timeTap(app::Session& S, int i) {
+        if (i == kKeep) { S.keepDrawing(S.layer(), !S.keeps()); return; }
         const pdoc::Layer l = S.document().layers[static_cast<size_t>(S.layer())];
         const bool loop = l.timing == pdoc::TimeLoop;
         if (i == 0) {  // ligar com uma só repetição não mudava nada: liga-se até ao fim
@@ -1165,10 +1170,20 @@ private:
     /** O menu principal, por grupos: o que entra, o que sai, a app. */
     Box mainRow(const Box& M, int i) const { return Box{M.x + dp(4), M.y + dp(4) + static_cast<float>(i) * dp(34) + (i > 3 ? dp(9) : 0.f) + (i > 4 ? dp(9) : 0.f), M.w - dp(8), dp(34)}; }
     void drawTime(Painter& g, const app::Session& S, const Box& M) const {
-        if (!timed(S)) return;
         const pdoc::Layer& l = S.document().layers[static_cast<size_t>(S.layer())];
         const float ts = dp(13), x = M.x + dp(kProps);
         g.line(x, M.y + dp(12), x, M.y + M.h - dp(12), dp(1), theme::kOutline);
+        const auto toggle = [&](const Box& b, const char* n, bool on) {
+            const float y = b.y + dp(16), at = b.x + b.w - dp(42);
+            g.text(font_, n, b.x + dp(8), y + ts * 0.36f, ts, theme::kInk);
+            g.rrect(Box{at, y - dp(10), dp(38), dp(20)}, dp(10), on ? theme::kBlue : theme::kOutline);
+            g.circle(at + (on ? dp(28) : dp(10)), y, dp(8), theme::kWhite);
+        };
+        const Box keep = keepBox(S, M);
+        toggle(keep, tr("Manter"), l.keep);
+        g.text(font_, tr("No frame seguinte"), keep.x + dp(8), keep.y + dp(42), dp(theme::kNote), l.keep ? theme::kAccent : theme::kDim);
+        if (!timed(S)) return;
+        g.line(x + dp(12), keep.y - dp(7), M.x + M.w - dp(12), keep.y - dp(7), dp(1), theme::kOutline);
         const bool loop = l.timing == pdoc::TimeLoop, start = !loop && placed(l), live = loop || start;  // sem loop, o resto fica apagado
         const auto word = [&](int i, const std::string& s, bool on) {
             const Box b = timeBox(M, i), c{b.x + dp(1), b.y + dp(2), b.w - dp(2), b.h - dp(4)};
@@ -1176,11 +1191,8 @@ private:
             if (down_ == Hit{Btn::Time, -1, i} && !dragging_) g.rrect(c, dp(theme::kKey), theme::kPress);
             g.text(font_, s, c.x + (c.w - font_.width(s, ts)) * 0.5f, c.y + c.h * 0.5f + ts * 0.36f, ts, on ? theme::kDark : live ? theme::kInk : theme::kDim);
         };
-        const Box z = timeBox(M, 0), less = timeBox(M, 1), more = timeBox(M, 2);
-        const float cy = z.y + z.h * 0.5f, sx = z.x + z.w - dp(42);
-        g.text(font_, tr("Loop"), z.x + dp(8), cy + ts * 0.36f, ts, theme::kInk);
-        g.rrect(Box{sx, cy - dp(10), dp(38), dp(20)}, dp(10), loop ? theme::kBlue : theme::kOutline);
-        g.circle(sx + (loop ? dp(28) : dp(10)), cy, dp(8), theme::kWhite);
+        const Box less = timeBox(M, 1), more = timeBox(M, 2);
+        toggle(timeBox(M, 0), tr("Loop"), loop);
         g.text(font_, start ? tr("Começa no frame") : tr("Repetições"), less.x + dp(8), less.y - dp(6), dp(theme::kNote), live ? theme::kAccent : theme::kDim);
         word(1, "−", false);
         word(2, "+", false);
@@ -1221,7 +1233,7 @@ private:
             w = popup_ == Popup::Hearing ? dp(190) : std::min(w_ - dp(12), dp(260)); h = popup_ == Popup::Hearing ? dp(98) : std::min(tall - dp(12), dp(230));
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
         }
-        if (popup_ == Popup::LayerProps) { w = dp(kProps + (timed(S) ? kTime : 0.f)); h = dp(kPropsTall); }
+        if (popup_ == Popup::LayerProps) { w = dp(kProps + kTime); h = dp(kPropsTall); }
         if (popup_ == Popup::LayerStyle) { w = dp(kLook + (styleOf(S).glow ? kShine : 0.f)); h = dp(12 + 5 * kLookRow + 18); }
         if (popup_ == Popup::LayerMode) { w = dp(330); h = dp(12 + 32 * ((style::kModes + 1) / 2)); }
         if (popup_ == Popup::Rename) {  // em cima: em baixo está o teclado
@@ -2276,7 +2288,7 @@ private:
         }
         if (loader_.finished() && !listener_.working()) {
             sound::Heard* const heard = listener_.good() ? listener_.heard() : nullptr;
-            const bool mute = listener_.active() && muted();
+            const bool mute = listener_.active() && muted(), none = listener_.active() && !heard && !mute;
             const int before = tracks::Rows::shown(S, false);
             const size_t got = S.images();
             loader_.stop();
@@ -2293,6 +2305,11 @@ private:
             else if (!ok) say(tr("Não se conseguiu importar"), t);
             else if (unread_ > 0) say(unread_ == 1 ? tr("Não se conseguiu abrir uma das imagens") : tr("Não se conseguiram abrir algumas imagens"), t);
             else if (mute) announce(tr("O vídeo entrou, mas não se conseguiu ler o som dele"), t, 4000);
+            else if (none) say(tr("Este vídeo não tem som"), t);
+            else if (heard && !S.tracks().empty() && !S.tracks().back().clips.empty()) {  // a faixa do som fica à vista e escolhida
+                rows_.chosen = S.tracks().back().clips.back().id;
+                rows_.reveal(S, expanded_);
+            }
             cancelImport(S);  // já nada está a meio: só arruma
             if (tracks::Rows::shown(S, false) != before) fit(S);
             redraw = true;
@@ -2985,8 +3002,8 @@ private:
             const Box b{z.box.x, L.y[static_cast<size_t>(z.hit.layer)], z.box.w, dp(30)};
             g.rrect(b, dp(theme::kKey), up ? theme::kOutline : on ? theme::kTintOn : theme::kTint);
             if (up || on) g.border(b, dp(theme::kKey), up ? dp(2) : dp(1.5f), up ? theme::kBlue : theme::kAccent);
-            const bool marked = l.kind == 0 && l.timing != pdoc::TimeNormal;  // selo: loop, ou um vídeo que começa mais à frente
-            if (marked) g.icon(l.timing == pdoc::TimeLoop ? path::kLoop : path::kPin, Box{b.x + dp(4), b.y, dp(10), b.h}, dp(10), theme::kBlue);
+            const bool away = l.kind == 0 && l.timing != pdoc::TimeNormal, marked = away || l.keep;  // selo: loop, um vídeo que começa mais à frente, ou o desenho que passa ao frame seguinte
+            if (marked) g.icon(!away ? path::kTwice : l.timing == pdoc::TimeLoop ? path::kLoop : path::kPin, Box{b.x + dp(4), b.y, dp(10), b.h}, dp(10), theme::kBlue);
             const float in = dp(marked ? 16 : 8);
             g.text(font_, ellipsize(l.name, ts, b.w - in - dp(grip ? marked ? 15 : 18 : 8)), b.x + in, b.y + b.h * 0.5f + ts * 0.36f, ts, l.visible ? theme::kStrong : theme::kSoft);
             if (grip)  // pega: seis pontos

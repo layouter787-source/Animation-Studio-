@@ -122,8 +122,12 @@ Tocar na camada → "Efeitos": Modo de mistura (11), Bloquear Alpha, Máscara de
 - **As camadas são independentes por defeito e nenhuma espera por outra** (regra do dono): mexer no tempo ou nos frames de uma nunca muda as restantes. Não há opção
   para isso no menu. Uma camada nova traz sempre **um só frame, vazio**.
 - Normal: começa no frame 1. Loop (um interruptor no menu da camada): o ciclo repete-se desde o frame 1, até ao fim ou um número certo de vezes; acabadas, a camada
-  não mostra nada. Livre: começa em `Layer::start`; é só dos vídeos importados, para acertarem com o som deles. O cenário começa sempre no 1 e não tem estas opções.
+  não mostra nada. Livre: começa em `Layer::start`; é só dos vídeos importados, para acertarem com o som deles. O cenário começa sempre no 1 e só tem o "Manter".
 - Desenhar numa repetição muda o frame do ciclo. Fora do tempo da camada não se desenha: um aviso diz onde começa ou acaba (`Session::refusal`).
+- **"Manter"** (`Layer::keep`, um interruptor por camada; pedido do dono, a partir de um vídeo em que uma palavra se vai apagando de frame em frame): cada frame novo começa com o
+  desenho do anterior, e desenhar ou apagar num frame onde um desenho ainda dura faz lá uma cópia, que vale daí para a frente (`Editor::continueFrame`). **Os frames de trás nunca mudam**:
+  não é um desenho partilhado por todos. A cópia e o que se fez nela são um só passo de desfazer; um traço cancelado não deixa cópia (`Session::closeStep`). Ligar ou desligar não mexe no que
+  já existe. A cópia herda a geometria e a pintura do original (`gpu::Renderer::inherit`): começar um traço num desenho cheio não o volta a pintar. No ficheiro é o bloco opcional `KEEP`.
 - No ficheiro é um bloco opcional (`TIME`) no fim do registo da camada: uma camada normal grava-se byte a byte como antes.
 - **Painel dos frames, como no Kotlin antigo** (pedido do dono; não voltar a um menu de ícones junto à escolha): tocar no frame atual abre-o, **ao meio do ecrã, em botões soltos, sem painel nem título**. Colar e Novo à
   esquerda, Copiar, Vários, Duplicar, Apagar, Novo e Colar à direita (`Ui::frameAct`). O que se copia cola-se também noutra camada (`Session::keepFrames`).
@@ -332,7 +336,8 @@ Um motor só (`studio_motion.hpp`) para as camadas e a câmara; os ossos entram 
   `Popup::Sounds` fica para a autorização e para um Android que não os abra), ou Partilhar/Abrir com um som. É a mesma ideia da galeria: tira-se o acesso
   antigo, abre-se (`OPEN_DOCUMENT`) e no fim `Gallery::heard` procura a que som a app ficou com acesso. O endereço depende da pasta por onde se chegou a ele:
   `media::addresses`. Lido no código do Android 15, **falta ver no telemóvel**. Um som que o Android não tenha na lista dele não se reconhece. Cada um entra numa faixa nova, no frame atual. Num projeto ainda com um só
-  frame a animação passa a durar o que dura o som (`Session::followSound`). Um vídeo importado traz o som dele no mesmo passo de desfazer.
+  frame a animação passa a durar o que dura o som (`Session::followSound`). Um vídeo importado traz o som dele no mesmo passo de desfazer. A faixa fica à vista e escolhida; sem som, ou se não se conseguiu tirar, um aviso di-lo.
+  `ear::Track` procura a pista por três caminhos, o primeiro igual ao das imagens: um telemóvel que abre o vídeo tem de lhe abrir o som.
 - Só no telemóvel, **sem teste no computador**: `studio_speaker.hpp` (AAudio), `studio_ear.hpp` (abrir MP3/AAC/OGG, tirar o som de um vídeo, AAC do vídeo
   exportado), a lista em `studio_gallery.hpp`.
 

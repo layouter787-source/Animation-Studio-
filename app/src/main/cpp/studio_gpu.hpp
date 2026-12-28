@@ -236,7 +236,7 @@ public:
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
     /** Só para os testes: false pinta tudo pelo caminho comprido (sem quadradinhos, em dois grupos). A imagem tem de ser a mesma. */
     bool shortcuts = true;
-    int fullPaints = 0, appendPaints = 0, liftPaints = 0, glows = 0;
+    int fullPaints = 0, appendPaints = 0, liftPaints = 0, glows = 0, inherited = 0;
     Stats stats;
 
 private:
@@ -899,6 +899,35 @@ private:
         }
     }
 
+    /** Uma cópia acabada de fazer fica com a geometria e a pintura do desenho donde saiu: nada se calcula outra vez, tenha ele os traços que tiver. */
+    void inherit(app::Session& S, int64_t id, Cel& c, const pdoc::Drawing& d) {
+        const auto had = cels_.find(S.copiedFrom(id));
+        if (had == cels_.end() || had->second.get() == &c) return;
+        const Cel& o = *had->second;
+        if (!o.loaded || o.waiting || o.strokes > d.strokes.size()) return;
+        for (const dpaint::Item& it : o.items) if (!it.uid || it.stroke >= d.strokes.size() || d.strokes[it.stroke].uid != it.uid || d.strokes[it.stroke].set != it.set || !(d.strokes[it.stroke].place == it.place)) return;
+        c.items = o.items;
+        c.mesh = o.mesh;
+        c.geo = o.geo; c.shaded = o.shaded; c.dabs = o.dabs; c.cells = o.cells;
+        upload(c);
+        c.grids.resize(o.grids.size());  // os baldes enviam-se quando se pintarem
+        for (size_t i = 0; i < o.grids.size(); ++i) if ((c.grids[i].picture = o.grids[i].picture)) c.gridBytes += c.grids[i].picture->bytes();
+        c.strokes = o.strokes;
+        c.rewrite = S.rewriteCount(id);
+        c.placed = o.placed;
+        c.anyFill = o.anyFill; c.plain = o.plain;
+        c.loaded = true;
+        if (!o.valid || !o.tex) return;
+        c.tex = makeTexture(w_, h_);
+        glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, o.tex, 0);
+        glBindTexture(GL_TEXTURE_2D, c.tex);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w_, h_);
+        c.painted = o.painted;
+        c.valid = true;
+        c.ink = c.generation = ++generation_;
+        ++inherited;
+    }
     Cel& cel(app::Session& S, int64_t id, bool early = false) {
         std::unique_ptr<Cel>& slot = cels_[id];
         if (!slot) slot = std::make_unique<Cel>();
@@ -907,6 +936,7 @@ private:
         pstore::Project& P = *project_;
         const auto d = P.doc.drawings.find(id);
         const size_t n = d == P.doc.drawings.end() ? 0 : d->second.strokes.size();
+        if (!c.loaded && d != P.doc.drawings.end()) inherit(S, id, c, d->second);
         arrive(c, early ? 0 : at_.film ? 2000 : S.playing() ? 120 : 25);
         const uint32_t rewrite = S.rewriteCount(id);
         const bool reload = !c.loaded || c.rewrite != rewrite || n < c.strokes;
