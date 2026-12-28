@@ -22,6 +22,7 @@
 #include "studio_blocks.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_glclip.hpp"
+#include "studio_glstyle.hpp"
 #include "studio_gldabs.hpp"
 #include "studio_glcut.hpp"
 #include "studio_glimage.hpp"
@@ -102,7 +103,7 @@ public:
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(gl::kBlockVs, fill.c_str());
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
-        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init()) return false;
+        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !styles_.init()) return false;
         quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_); fillBend_.find(fill_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
@@ -206,6 +207,7 @@ public:
         cutter_.release();
         images_.release();
         clips_.release();
+        styles_.release();
         dabs_.papers.release();
         dabs_.release();
         if (quad_) glDeleteProgram(quad_);
@@ -245,6 +247,8 @@ private:
         ++tick_;
         arrivals_ = photo::opener().arrivals();
         waiting_ = more_ = false;
+        while (spare_.size() > spared_) { glDeleteTextures(1, &spare_.back()); spare_.pop_back(); }  // as que a imagem anterior já não usou
+        spared_ = 0;
     }
     /** O alvo pronto a juntar: branco (o papel) ou, para um pedaço à parte, transparente. */
     void clear(GLuint fbo, float paper) {
@@ -324,12 +328,21 @@ private:
         size_t used = 0;
         for (size_t i = 0; i < n; ++i) {
             const film::Part& p = now.parts[i];
-            bool alone = !p.whole && p.sheets.size() > 1;
+            const bool styled = std::any_of(p.sheets.begin(), p.sheets.end(), [](const film::Sheet& s) { return !s.style.plain(); });
+            bool alone = styled || (!p.whole && p.sheets.size() > 1);
             for (const film::Sheet& s : p.sheets) { const auto had = at.emplace(s.drawing, s.view); alone = alone || (!had.second && had.first->second != s.view); }
             if (!alone) continue;
             std::vector<std::pair<GLuint, float>> list;
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
             const GLuint t = parts_[used++];
+            if (styled) {
+                std::vector<Leaf> list;
+                for (const film::Sheet& s : p.sheets) list.push_back(leaf(S, s.drawing, s.opacity, s.style, s.clip, s.view, s.base, nullptr, {p.frame, now.w, now.h}));
+                clear(aim(t), 0.f);
+                stack(list, t, 0.f, 0.f);
+                apart[i] = t;
+                continue;
+            }
             for (const film::Sheet& s : p.sheets) list.push_back({painted(s), static_cast<float>(s.opacity) / 100.f});
             glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
@@ -377,7 +390,7 @@ private:
         const bool ghosting = S.onion && !S.playing() && !at_.film;
         const auto ghosts = dcomp::Compositor::onionGhosts(doc, frame, ghosting ? S.onionBefore : 0, ghosting ? S.onionAfter : 0);
         const Xform seen = at_.view;
-        struct Shown { int64_t drawing; int opacity; uint32_t tint; GLuint tex; Xform view; };  // [view]: cada camada vê-se de onde ela está neste frame
+        struct Shown { int64_t drawing; int opacity; uint32_t tint; GLuint tex; Xform view; style::Style style; bool clip; };  // [view]: cada camada vê-se de onde ela está neste frame
         std::vector<Shown> list;
         bool placed = false;
         const auto where = [&](int64_t id) {
@@ -386,22 +399,31 @@ private:
         };
         auto place = [&]() {
             placed = true;
-            for (const auto& g : ghosts) list.push_back({g.drawing, g.opacity, g.tint, 0, where(g.layerId)});
+            for (const auto& g : ghosts) list.push_back({g.drawing, g.opacity, g.tint, 0, where(g.layerId), {}, false});
         };
-        for (const pdoc::Layer& l : doc.layers) {
+        const auto shown = [&](const pdoc::Layer& l) { return pdoc::Doc::opacityAt(l, frame) > 0 && doc.drawingAt(l, frame) >= 0; };
+        bool styled = false;
+        style::visible(doc.layers, shown, [&](const pdoc::Layer& l, bool clip) {
             if (!placed && l.kind == 0) place();
-            const int op = pdoc::Doc::opacityAt(l, frame);
-            const int64_t d = op > 0 ? doc.drawingAt(l, frame) : -1;
-            if (d >= 0) list.push_back({d, op, 0, 0, where(l.id)});
-        }
+            list.push_back({doc.drawingAt(l, frame), pdoc::Doc::opacityAt(l, frame), 0, 0, where(l.id), l.style, clip});
+            styled = styled || !l.style.plain();
+        });
+        if (!placed) place();
 
         // 2. pintar (ou reaproveitar) a textura de cada desenho
         const dpaint::Item* live = at_.film ? nullptr : S.liveItem();
+        std::vector<Leaf> leaves;
         for (Shown& s : list) {
+            if (styled && !s.tint) {
+                leaves.push_back(leaf(S, s.drawing, s.opacity, s.style, s.clip, s.view, seen, live && s.drawing == S.liveDrawing() ? live : nullptr,
+                                      at_.paper.w > 0.f ? at_.paper : app::Paper{{}, static_cast<float>(w), static_cast<float>(h)}));
+                continue;
+            }
             at_.view = s.view;
             Cel& c = cel(S, s.drawing);
             s.tex = c.tex;
             if (live && !s.tint && s.drawing == S.liveDrawing()) s.tex = liveTexture(S, c, *live);
+            if (styled) { leaves.emplace_back(); Leaf& f = leaves.back(); f.tex = s.tex; f.opacity = static_cast<float>(s.opacity) / 100.f; f.tint = s.tint; }
         }
 
         at_.view = seen;
@@ -412,23 +434,149 @@ private:
         // 3. juntar no ecrã
         clear(out, at_.bare ? 0.f : 1.f);
         const float fh = flip ? static_cast<float>(h) : 0.f;
-        for (const Shown& s : list) {
-            if (!s.tex) continue;
-            float tint[4] = {0, 0, 0, 0};
-            if (s.tint) {
-                tint[0] = static_cast<float>((s.tint >> 16) & 255) / 255.f;
-                tint[1] = static_cast<float>((s.tint >> 8) & 255) / 255.f;
-                tint[2] = static_cast<float>(s.tint & 255) / 255.f;
-                tint[3] = 1.f;
-            }
-            quad(s.tex, 0, 0, 0, fh, static_cast<float>(s.opacity) / 100.f, tint);
-        }
+        if (styled) stack(leaves, 0, fh, at_.bare ? 0.f : 1.f, out);
+        else for (const Shown& s : list) if (s.tex) ghost(s.tex, s.tint, fh, static_cast<float>(s.opacity) / 100.f);
         if (at_.film) { trim(); return; }
         surroundings(S, fh);
         marks_.draw(S.marks(), w, h, flip);
         overlay(fh);
         trim();
     }
+
+    // ---------- camadas com aspeto (studio_style.hpp) ----------
+    struct Cel;
+    /** Uma camada já pintada, à espera de se juntar às outras. */
+    struct Leaf { GLuint tex = 0; float opacity = 1.f; style::Style style; bool clip = false; uint32_t tint = 0; gl::Styles::Glow glow; };
+
+    void ghost(GLuint tex, uint32_t rgb, float fh, float opacity) {
+        const float tint[4] = {static_cast<float>((rgb >> 16) & 255) / 255.f, static_cast<float>((rgb >> 8) & 255) / 255.f, static_cast<float>(rgb & 255) / 255.f, rgb ? 1.f : 0.f};
+        quad(tex, 0, 0, 0, fh, opacity, tint);
+    }
+    GLuint spare() {
+        if (spared_ == spare_.size()) spare_.push_back(makeTexture(w_, h_));
+        return spare_[spared_++];
+    }
+    /** Põe a textura [t] como alvo. */
+    GLuint aim(GLuint t) {
+        glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+        return plainFbo_;
+    }
+    /** Pinta a camada, com os quadradinhos e o brilho dela. [paper]: a folha no alvo; o que está fora dela não brilha. */
+    Leaf leaf(app::Session& S, int64_t drawing, int opacity, const style::Style& style, bool clip, const Xform& view, const Xform& base, const dpaint::Item* live, const app::Paper& paper) {
+        Leaf l;
+        l.opacity = static_cast<float>(opacity) / 100.f;
+        l.style = style; l.clip = clip;
+        const style::Cells c = style::cellsOf(style, base, w_, h_);
+        const bool small = c.on && c.w <= w_ && c.h <= h_;
+        const int fine = small ? std::max(1, std::min({4, w_ / c.w, h_ / c.h})) : 1;  // a cor de cada quadradinho é a média de vários píxeis
+        Xform larger;
+        larger.scale = static_cast<float>(fine);
+        at_.view = small ? larger.after(c.paint).after(base.inverse().after(view)) : view;
+        Cel& k = cel(S, drawing);
+        l.tex = live ? liveTexture(S, k, *live) : k.tex;
+        if (!l.tex) return l;
+        if (fine > 1) {
+            const GLuint t = spare();
+            clear(aim(t), 0.f);
+            glDisable(GL_BLEND);
+            styles_.fold(l.tex, fine, empty_);
+            l.tex = t;
+        }
+        if (small) {
+            const GLuint t = spare();
+            clear(aim(t), 0.f);
+            glDisable(GL_BLEND);
+            styles_.cells(l.tex, gl::Affine::of([&](float x, float y, float* u, float* v) { c.show.invert(x, y, u, v); }), c.show.scale, empty_);
+            l.tex = t;
+        }
+        if (style.glow && !base.bent) shine(l, k, view, base, paper);
+        return l;
+    }
+    /**
+     * O brilho calcula-se numa folha mais pequena: esbatido, o detalhe não faz falta. Cobre o que se vê e a margem de onde ainda chega luz;
+     * o que está fora do ecrã pinta-se só para isso, para o brilho ser o mesmo em qualquer zoom.
+     */
+    void shine(Leaf& l, Cel& k, const Xform& view, const Xform& base, const app::Paper& paper) {
+        const float sd = style::sigma(l.style), reach = sd * 3.f;
+        const auto box = [&](const Xform& X, float w, float h, float b[4]) {  // na folha
+            b[0] = b[1] = 1e30f; b[2] = b[3] = -1e30f;
+            for (int i = 0; i < 4; ++i) {
+                float x, y, u, v;
+                X.apply(i & 1 ? w : 0.f, i & 2 ? h : 0.f, &x, &y);
+                base.invert(x, y, &u, &v);
+                b[0] = std::min(b[0], u); b[1] = std::min(b[1], v); b[2] = std::max(b[2], u); b[3] = std::max(b[3], v);
+            }
+        };
+        float eye[4], page[4];
+        box({}, static_cast<float>(w_), static_cast<float>(h_), eye);
+        box(paper.view, paper.w, paper.h, page);
+        const bool all = eye[0] <= page[0] && eye[1] <= page[1] && eye[2] >= page[2] && eye[3] >= page[3];
+        const float x0 = std::max(page[0], eye[0] - reach) - reach * 0.02f, y0 = std::max(page[1], eye[1] - reach) - reach * 0.02f;
+        const float x1 = std::min(page[2], eye[2] + reach), y1 = std::min(page[3], eye[3] + reach);
+        if (x1 <= x0 || y1 <= y0) return;
+        // à volta da folha há espaço para a luz que sai dela; se não, a textura acabava onde ainda brilha
+        const float left = x0 - reach, top = y0 - reach, wide = x1 - x0 + 2.f * reach, tall = y1 - y0 + 2.f * reach;
+        const float g = std::max({sd * 0.25f, wide / static_cast<float>(w_ - 4), tall / static_cast<float>(h_ - 4)});  // píxeis da folha por cada um destes
+        Xform to;
+        to.scale = 1.f / g; to.ox = 1.f - std::floor(left / g); to.oy = 1.f - std::floor(top / g);
+        const auto screenOf = [&](float x, float y, float* u, float* v) { float a, b; to.invert(x, y, &a, &b); base.apply(a, b, u, v); };
+        GLuint far = 0;
+        if (!all) { far = spare(); whole(k, far, to.after(base.inverse().after(view))); }
+        const GLuint a = spare(), b = spare();
+        const int cells = std::max(1, std::min(6, static_cast<int>(std::ceil(g * base.scale * 0.5f))));
+        clear(aim(a), 0.f); glDisable(GL_BLEND);
+        styles_.gather(l.tex, far, gl::Affine::of(screenOf), gl::Affine::of([&](float x, float y, float* u, float* v) { paper.view.invert(x, y, u, v); }), paper.w, paper.h, cells, empty_);
+        clear(aim(b), 0.f); glDisable(GL_BLEND);
+        styles_.blur(a, true, sd / g, empty_);
+        clear(aim(a), 0.f); glDisable(GL_BLEND);
+        styles_.blur(b, false, sd / g, empty_);
+        --spared_;  // a do meio já não faz falta
+        const uint32_t c = l.style.color;
+        l.glow = {a, gl::Affine::of([&](float x, float y, float* u, float* v) { float p, q; base.invert(x, y, &p, &q); to.apply(p, q, u, v); }),
+                  static_cast<float>((c >> 16) & 255) / 255.f, static_cast<float>((c >> 8) & 255) / 255.f, static_cast<float>(c & 255) / 255.f, static_cast<float>(l.style.alpha) / 100.f, style::gain(l.style)};
+    }
+    /** Junta-as de baixo para cima ao alvo, a textura [target] ou o framebuffer [out], que já tem o papel. */
+    void stack(const std::vector<Leaf>& list, GLuint target, float fh, float paper, GLuint out = 0) {
+        bool reads = false;  // algum modo precisa de ler o que está por baixo?
+        for (const Leaf& l : list) reads = reads || (!l.clip && l.style.mode != style::Normal);
+        // 1. as que estão presas juntam-se primeiro à sua, para contarem como uma só
+        std::vector<std::pair<const Leaf*, GLuint>> flat;
+        for (size_t i = 0; i < list.size();) {
+            const Leaf& base = list[i++];
+            GLuint t = base.tex;
+            for (bool own = false; i < list.size() && list[i].clip; ++i) {
+                const Leaf& l = list[i];
+                if (!base.tex || !l.tex) continue;
+                if (!own || l.style.mode != style::Normal) {
+                    const GLuint n = spare();
+                    clear(aim(n), 0.f);
+                    if (l.style.mode == style::Normal) { glDisable(GL_BLEND); quad(t, 0, 0, 0, 0.f, 1.f, kNone); styles_.mix(l.tex, l.glow, l.opacity, 0, 0, true, 0.f, empty_); }
+                    else styles_.mix(l.tex, l.glow, l.opacity, l.style.mode, t, true, 0.f, empty_);
+                    t = n;
+                    own = true;
+                } else { aim(t); styles_.mix(l.tex, l.glow, l.opacity, 0, 0, true, 0.f, empty_); }
+            }
+            if (t) flat.push_back({&base, t});
+        }
+        // 2. e depois todas
+        GLuint now = 0, other = 0;
+        if (reads) { now = spare(); other = spare(); clear(aim(now), paper); }
+        else if (target) aim(target);
+        else glBindFramebuffer(GL_FRAMEBUFFER, out);
+        const float up = reads ? 0.f : fh;
+        for (const auto& [l, t] : flat) {
+            if (l->tint) { ghost(t, l->tint, up, l->opacity); continue; }
+            if (l->style.mode != style::Normal) { aim(other); styles_.mix(t, l->glow, l->opacity, l->style.mode, now, false, 0.f, empty_); std::swap(now, other); }
+            else styles_.mix(t, l->glow, l->opacity, 0, 0, false, up, empty_);
+        }
+        if (!reads) return;
+        if (target) aim(target); else glBindFramebuffer(GL_FRAMEBUFFER, out);
+        glDisable(GL_BLEND);
+        quad(now, 0, 0, 0, fh, 1.f, kNone);
+        gl::blendFor(canvas::Layer::OVER);
+    }
+    static constexpr float kNone[4] = {0.f, 0.f, 0.f, 0.f};
 
     static constexpr size_t kBudget = size_t{120} << 20;  // texturas de desenhos guardadas
 
@@ -753,13 +901,8 @@ private:
             ++appendPaints;
         } else if (lift) {
             paintLifted(c, id, X, *lift);
-        } else if (!c.anyFill || c.plain) {
-            paint(c, c.tex, false, X, 0, c.items.size(), c.anyFill ? Ordered : All);
-            ++fullPaints;
         } else {
-            if (!group_) group_ = makeTexture(w_, h_);
-            paint(c, group_, false, X, 0, c.items.size(), Ink);
-            paint(c, c.tex, false, X, 0, c.items.size(), Fills, group_);
+            whole(c, c.tex, X);
             ++fullPaints;
         }
         c.painted = X;
@@ -768,6 +911,13 @@ private:
         return c;
     }
 
+    /** O desenho todo, do princípio, na textura [target]. */
+    void whole(Cel& c, GLuint target, const Xform& X) {
+        if (!c.anyFill || c.plain) { paint(c, target, false, X, 0, c.items.size(), c.anyFill ? Ordered : All); return; }
+        if (!group_) group_ = makeTexture(w_, h_);
+        paint(c, group_, false, X, 0, c.items.size(), Ink);
+        paint(c, target, false, X, 0, c.items.size(), Fills, group_);
+    }
     GLuint liveTexture(app::Session& S, const Cel& base, const dpaint::Item& it) {
         if (!live_) live_ = makeTexture(w_, h_);
         if (liveSerial_ == S.liveSerial() && liveBase_ == base.generation) return live_;
@@ -1374,6 +1524,8 @@ private:
         sets_.clear();
         for (GLuint& t : parts_) glDeleteTextures(1, &t);
         parts_.clear();
+        for (GLuint& t : spare_) glDeleteTextures(1, &t);
+        spare_.clear();
         tip_.stroke = 0;
         if (stencil_) glDeleteRenderbuffers(1, &stencil_);
         if (color_) glDeleteRenderbuffers(1, &color_);
@@ -1521,6 +1673,9 @@ private:
     Hold hold_;
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     gl::Clips clips_;
+    gl::Styles styles_;
+    std::vector<GLuint> spare_;  // texturas para juntar camadas com aspeto
+    size_t spared_ = 0;          // quantas esta imagem já usou
     uint64_t news_ = 0;   // quantas imagens de vídeo tinham chegado quando se pintou
     bool late_ = false;   // e se alguma ainda não era a certa
     std::vector<GLuint> parts_;  // os pedaços do filme que se juntam à parte

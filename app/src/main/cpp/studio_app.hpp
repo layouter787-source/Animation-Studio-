@@ -457,8 +457,44 @@ public:
         y.opacity = percent;
         touched();
     }
+    /** Muda o aspeto da camada. [live]: ainda com o dedo no ecrã; vê-se logo e só conta como um passo em [endOpacity]. */
+    void styleLayer(int l, style::Style s, bool live = false) {
+        if (!editable(l)) return;
+        s = style::tidy(s);
+        pdoc::Layer& y = P_->doc.layers[static_cast<size_t>(l)];
+        if (live) {
+            if (styling_ != y.id) { endOpacity(true); styling_ = y.id; styledFrom_ = y.style; }
+            if (y.style == s) return;
+            y.style = s;
+        } else {
+            endOpacity(true);
+            if (y.style == s) return;
+            dedit::Editor::Props p;
+            p.style = &s;
+            ed_->setLayerProps(static_cast<size_t>(l), p);
+        }
+        touched();
+    }
+    void endStyle(bool keep) {
+        const int l = styling_ >= 0 ? indexOfLayer(styling_) : -1;
+        styling_ = -1;
+        if (l < 0) return;
+        pdoc::Layer& y = P_->doc.layers[static_cast<size_t>(l)];
+        const style::Style now = y.style;
+        if (now == styledFrom_) return;
+        y.style = styledFrom_;
+        if (keep) {
+            dedit::Editor::Props p;
+            p.style = &now;
+            ed_->setLayerProps(static_cast<size_t>(l), p);
+        }
+        touched();
+    }
+    /** Na camada ativa só se pinta onde já há tinta? */
+    bool alphaLocked() const { return P_ && layer_ >= 0 && layer_ < layerCount() && P_->doc.layers[static_cast<size_t>(layer_)].style.lock; }
     /** [keep] = false: volta ao que era (o toque foi cancelado). */
     void endOpacity(bool keep) {
+        endStyle(keep);
         const int l = fading_ >= 0 ? indexOfLayer(fading_) : -1;
         fading_ = -1;
         if (l < 0) return;
@@ -478,6 +514,7 @@ public:
     /** Porque não se pode desenhar aqui. */
     std::string refusal() const {
         if (!P_ || hidden()) return "A camada está escondida";
+        if (lockedOut_) return "Alpha bloqueado: não se apaga nesta camada";
         const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
         return pdoc::Doc::loops(l) ? "O loop acaba no frame " + std::to_string(l.repeats * static_cast<int64_t>(l.frames.size())) : "A camada começa no frame " + std::to_string(P_->doc.startOf(l) + 1);
     }
@@ -529,7 +566,7 @@ public:
         if (sx < 0 || sy < 0 || sx >= W_ || sy >= H_) return false;
         if (blocked()) { refused_ = true; return false; }
         const int64_t d = currentDrawing();
-        if (d < 0 || !dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color)) return false;
+        if (d < 0 || !dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color, {}, alphaLocked())) return false;
         touched();
         return true;
     }
@@ -1779,8 +1816,10 @@ private:
     // ---------- ferramentas ----------
     void beginTool(int id, float x, float y, float p, int64_t t) {
         if (moving_ != Moving::Off) { beginMove(id, x, y, t); return; }
+        lockedOut_ = false;
         if (blocked()) { refusing_ = true; return; }  // não se desenha às cegas
         used_ = tool;
+        if (alphaLocked() && (used_ == Tool::Eraser || used_ == Tool::EraseStroke)) { refusing_ = lockedOut_ = true; return; }  // apagar mudava a transparência
         if (used_ == Tool::Lasso) { beginLasso(id, x, y); return; }
         drawing_ = currentDrawing();
         if (drawing_ < 0) return;
@@ -1801,7 +1840,7 @@ private:
             cur_.hardness = rubber ? eraserHardness : hardness;
             cur_.brush = rubber ? eraserBrush : brush.empty() ? std::string(brushspec::kPen) : brush;
             cur_.erase = rubber;
-            cur_.mode = rubber ? 0 : drawMode;
+            cur_.mode = rubber ? 0 : alphaLocked() ? 1 : drawMode;
             cur_.tune = rubber ? eraserTune : penTune;
             t0_ = t;
             base_ = P_->doc.drawings[drawing_].strokes.size();
@@ -1974,7 +2013,7 @@ private:
                 float cx, cy;
                 toLayer(x, y, &cx, &cy);
                 const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
-                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color)) touched();
+                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color, {}, alphaLocked())) touched();
             }
         } else if (used_ == Tool::EraseStroke) {
             if (!path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f) * view_.scale / lens().scale) > 0) touched();
@@ -2180,6 +2219,9 @@ private:
     std::vector<float> path_;
     float downX_ = 0, downY_ = 0;
     bool bucketMoved_ = false;
+    int64_t styling_ = -1;     // a camada cujo aspeto se está a mudar com o dedo
+    style::Style styledFrom_;
+    bool lockedOut_ = false;
 };
 
 }  // namespace studio::app

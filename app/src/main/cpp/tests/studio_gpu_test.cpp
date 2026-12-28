@@ -776,6 +776,119 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- o aspeto das camadas: cada modo, a máscara de corte, os quadradinhos e o brilho, iguais na GPU e na CPU ----
+    {
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        s.brush = "caneta-b"; s.width = 70; s.color = 0xFFC07030u;
+        swipe(s, 60, 90, 420, 110, t);
+        s.color = 0xFF3060A0u;
+        swipe(s, 60, 200, 420, 210, t);
+        CHECK(s.addLayer());
+        s.color = 0xFF50B070u; s.opacity = 0.7f;
+        swipe(s, 150, 40, 170, 280, t);
+        s.color = 0xFFE0D040u; s.opacity = 1.f;
+        swipe(s, 300, 40, 320, 280, t);
+        const int top = s.layer();
+        const auto same = [&](const char* what, bool export_) {
+            s.render();
+            Image g;
+            if (export_) {
+                gpu::Renderer F;
+                CHECK(F.init(gpu::Msaa{}) && F.film(s, s.frame(), s.seen(), W, H, &g));
+                F.release();
+            } else g = out.shot(R, s);
+            const cover::Picture c = cover::paint(cover::sceneAt(s, s.frame(), s.seen(), W, H));
+            const Diff d = compare(g, c.rgba);
+            if (d.mean > 1.5) {
+                std::printf("aspeto, %s: diferença média %.2f\n", what, d.mean);
+                if (argc > 1) for (const auto& [n, q] : {std::pair<const char*, const Image&>{"difg", g}, {"difc", c.rgba}}) { std::ofstream f(std::string(argv[1]) + n + ".ppm", std::ios::binary); f << "P6 " << W << " " << H << " 255\n"; for (size_t i = 0; i < q.size(); i += 4) f.write(reinterpret_cast<const char*>(&q[i]), 3); }
+            }
+            CHECK(d.mean <= 1.5);
+            CHECK(!gpu::Renderer::failed());
+            return g;
+        };
+        Image before = same("normal", false);
+        style::Style y;
+        for (int m = 1; m < style::kModes; ++m) {
+            y = {};
+            y.mode = m;
+            s.styleLayer(top, y);
+            const Image now = same(style::kNames[m], false);
+            CHECK(now != before);
+            before = now;
+        }
+        same("a exportar", true);
+        for (const int what : {0, 1, 2, 3, 4}) {
+            y = {};
+            y.clip = what == 0 || what == 3; y.pixel = what == 1 || what == 3 ? 14 : 1; y.glow = what == 2 || what >= 3; y.size = 30; y.color = 0xFFFF2080u;
+            y.mode = what == 4 ? style::Multiply : 0;
+            s.styleLayer(top, y);
+            const char* const names[5] = {"máscara", "quadradinhos", "brilho", "tudo", "brilho a multiplicar"};
+            before = same(names[what], false);
+            same(names[what], true);
+            if (argc > 1) { std::ofstream f(std::string(argv[1]) + "aspeto" + std::to_string(what) + ".ppm", std::ios::binary); f << "P6 " << W << " " << H << " 255\n"; for (size_t i = 0; i < before.size(); i += 4) f.write(reinterpret_cast<const char*>(&before[i]), 3); }
+        }
+        // a desenhar vê-se o mesmo que depois de largar
+        y = {}; y.pixel = 10; y.glow = true; y.mode = style::Multiply;
+        s.styleLayer(top, y);
+        s.color = 0xFF802020u;
+        s.pointer(app::Down, 1, 100, 60, 1.f, t += 16);
+        for (int i = 1; i <= 20; ++i) s.pointer(app::Move, 1, 100.f + 12.f * static_cast<float>(i), 60.f + 8.f * static_cast<float>(i), 1.f, t += 16);
+        s.render();
+        const Image live = out.shot(R, s);
+        s.pointer(app::Up, 1, 340, 220, 1.f, t += 16);
+        s.render();
+        const Image let = out.shot(R, s);
+        const Diff kept = compare(live, let);
+        R.release();
+        CHECK(R.init(gpu::Msaa{}));
+        CHECK(compare(let, out.shot(R, s)).mean < 0.05);  // pintado do princípio é igual
+        s.styleLayer(top, {});
+        CHECK(s.undo() && s.undo());
+        s.styleLayer(top, {});
+        s.pointer(app::Down, 1, 100, 60, 1.f, t += 16);
+        for (int i = 1; i <= 20; ++i) s.pointer(app::Move, 1, 100.f + 12.f * static_cast<float>(i), 60.f + 8.f * static_cast<float>(i), 1.f, t += 16);
+        s.render();
+        double own = 0;  // a ponta ainda não tinha chegado ao dedo: é o que já muda sem aspeto nenhum
+        { const Image a = out.shot(R, s); s.pointer(app::Up, 1, 340, 220, 1.f, t += 16); s.render(); own = compare(a, out.shot(R, s)).mean; }
+        std::printf("aspeto, a desenhar e largado: diferença média %.2f\n", kept.mean);
+        CHECK(kept.mean <= own);
+        // o brilho não depende do que cabe no ecrã: de perto é o mesmo, com a tinta que o faz fora da vista
+        CHECK(s.undo());
+        y = {}; y.glow = true; y.size = 60; y.solid = 50;
+        s.styleLayer(top, y);
+        {
+            gpu::Renderer F;
+            CHECK(F.init(gpu::Msaa{}));
+            F.release();
+            s.fitView();
+            auto v = s.view(); const auto far = v;
+            const Image all = out.shot(R, s);
+            v.scale *= 10.f;  // o ecrã todo é um pedaço entre os dois traços: nenhum se vê
+            const float cx = 232.f, cy = 60.f;
+            float px, py;
+            s.seen().apply(cx, cy, &px, &py);
+            v.ox = static_cast<float>(W) / 2 - (px - far.ox) * 10.f; v.oy = static_cast<float>(H) / 2 - (py - far.oy) * 10.f;
+            s.setView(v);
+            s.render();
+            const Image near = out.shot(R, s);
+            if (argc > 1) for (const auto& [n, q] : {std::pair<const char*, const Image&>{"longe", all}, {"perto", near}}) { std::ofstream f(std::string(argv[1]) + n + ".ppm", std::ios::binary); f << "P6 " << W << " " << H << " 255\n"; for (size_t i = 0; i < q.size(); i += 4) f.write(reinterpret_cast<const char*>(&q[i]), 3); }
+            int worst = 0, lit = 0;
+            for (int y = 8; y < 140; y += 16) for (int x = 8; x < W; x += 16) {
+                float u, w;
+                s.seen().invert(static_cast<float>(x), static_cast<float>(y), &u, &w);
+                const int i = static_cast<int>(px + (static_cast<float>(x) - W / 2.f) / 10.f), j = static_cast<int>(py + (static_cast<float>(y) - H / 2.f) / 10.f);
+                if (i < 1 || j < 1 || i >= W - 1 || j >= H - 1) continue;
+                const uint8_t* a = &near[(static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4]; const uint8_t* b = &all[(static_cast<size_t>(j) * W + static_cast<size_t>(i)) * 4];
+                worst = std::max(worst, std::abs(a[2] - b[2])); lit += a[2] < 250;
+            }
+            std::printf("brilho de perto: pior %d, com luz %d\n", worst, lit);
+            CHECK(worst <= 12 && lit > 100);
+        }
+    }
+
     // ---- o filme do modo Studio: duas animações, uma por cima, rodada, mais pequena, meio transparente e a sair do quadro ----
     {
         app::Session s;

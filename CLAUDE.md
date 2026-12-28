@@ -93,6 +93,16 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Mudar a estrutura não copia desenhos (`Editor::discard` só guarda os apagados): manter assim, senão engasga em projetos grandes.
 - Desenho e plano: `docs/superpowers/`.
 
+### Efeitos da camada (`studio_style.hpp`, `studio_glstyle.hpp`)
+
+Tocar na camada → "Efeitos": Modo de mistura (11), Bloquear Alpha, Máscara de corte, Efeito pixel, Efeito de Brilho. Os nomes ficam escritos.
+
+- As contas estão em `style::` (CPU) e as mesmas em `gl::Styles` (GPU); `studio_gpu_test` compara as duas. Uma camada normal não passa por aqui: não custa nada nem muda um píxel. No ficheiro só se escreve o bloco "LOOK" de camadas com efeitos.
+- Bloquear Alpha: os traços e o balde só pintam onde já há tinta (`mode = 1`); a borracha recusa e diz porquê.
+- Máscara de corte: prende-se à primeira camada de baixo que não esteja também presa; se essa está escondida, esconde-se. Um desenho não se prende ao cenário; a de baixo de todas ignora.
+- Efeito pixel: pinta-se em pequeno (média de 4x4 na GPU) e mostra-se aumentado, por isso é nítido em qualquer zoom.
+- Brilho: tamanho em píxeis da folha, igual com qualquer zoom, mesmo quando o traço que brilha está fora do ecrã.
+
 ## O tempo das camadas e vários frames
 
 - **`Doc::localOf(camada, t)` e `Doc::drawingAt` (`studio_pdoc.hpp`) são o único sítio que diz o que uma camada mostra no frame `t`.** O ecrã, a reprodução, as capas,

@@ -44,13 +44,13 @@ enum class Btn : int {
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
     Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop,
-    Time, Frames, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode
+    Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
 enum class ColorTab : int { Wheel, Harmony, Hsb, Rgb, Palettes };
-enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Sound, Sounds, Hearing, Tune };
+enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Sound, Sounds, Hearing, Tune, LayerStyle, LayerMode };
 
 struct Hit {
     Btn b = Btn::None;
@@ -248,6 +248,7 @@ public:
         S.dp = density;
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, tMs - tickT_)));
         tickT_ = tMs;
+        tintGlow(S);
         if (suite_.on()) {
             std::string name;
             suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
@@ -339,6 +340,11 @@ public:
 
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
+        const bool mine = touching(S, action, id, x, y, tMs);
+        tintGlow(S);
+        return mine;
+    }
+    bool touching(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
         if (suite_.on() && (suite_.holding() || (popup_ == Popup::None && ptr_ < 0 && !loader_.active()))) {
             suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
             suite_.touch(S, action, id, x, y, tMs);
@@ -518,6 +524,8 @@ private:
     bool forRef_ = false;                 // o que se está a escolher é a referência
     std::shared_ptr<media::Reel> film_;        // o vídeo ou ZIP de que se está a perguntar o destino
     media::Finder::Open seek_;
+    bool tinting_ = false;      // o painel das cores está aberto para o brilho da camada
+    uint32_t inkBefore_ = 0;    // a cor do pincel, para a repor
     std::vector<media::Entry> films_;   // vídeos que ainda vão entrar no Studio
     std::shared_ptr<clip::Came> came_;  // o que está a entrar
     std::string layerName_;                    // a camada nova onde entra o que se importa; vazio = na camada atual
@@ -747,6 +755,11 @@ private:
                 for (int i = 0; i < kPropCount; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(kPropRow) + (i > 1 ? dp(36) : 0.f), dp(kProps - 8), dp(kPropRow)}, Btn::Item, -1, kPropOrder[i]);
                 add(Box{M.x + dp(8), M.y + dp(kPropRow * 2 + 21), dp(kProps - 16), dp(22)}, Btn::Slider, 2);
                 for (int i = 0; i < (counted(S) ? 4 : timed(S) ? 1 : 0); ++i) add(timeBox(M, i), Btn::Time, -1, i);
+            } else if (popup_ == Popup::LayerStyle) {
+                for (int i = 0; i < (styleOf(S).glow ? 6 : 5); ++i) if (i != 3) add(styleBox(M, i), Btn::StyleRow, -1, i);
+                for (int k = kPixels; k <= (styleOf(S).glow ? kAlpha : kPixels); ++k) add(styleSlider(M, k), Btn::Slider, k);
+            } else if (popup_ == Popup::LayerMode) {
+                for (int i = 0; i < style::kModes; ++i) add(modeBox(M, i), Btn::StyleMode, -1, i);
             } else if (popup_ == Popup::Rename) {
                 add(nameField(M), Btn::Search);
                 if (!name_.text.empty()) add(typing::Field::clearBox(nameField(M), density), Btn::SearchClear);
@@ -809,8 +822,8 @@ private:
 
     // ---------- o tempo da camada (no menu dela) ----------
     /** Uma coluna ao lado das outras opções; o cenário não a tem. */
-    static constexpr float kProps = 180.f, kTime = 140.f, kPropRow = 26.f, kPropsTall = 200.f;  // baixo, por pedido do dono
-    static constexpr int kPropCount = 6, kPropMove = 5, kPropOrder[kPropCount] = {0, 1, kPropMove, 2, 3, 4};  // o movimento logo a seguir à opacidade
+    static constexpr float kProps = 180.f, kTime = 140.f, kPropRow = 26.f, kPropsTall = 226.f;  // baixo, por pedido do dono
+    static constexpr int kPropCount = 7, kPropMove = 5, kPropStyle = 6, kPropOrder[kPropCount] = {0, 1, kPropStyle, kPropMove, 2, 3, 4};  // o movimento logo a seguir à opacidade
     static bool timed(const app::Session& S) { return S.document().layers[static_cast<size_t>(S.layer())].kind == 0; }
     /** Um vídeo importado pode começar noutro frame; as outras camadas começam sempre no primeiro. */
     static bool placed(const pdoc::Layer& l) { return l.timing == pdoc::TimeFree || (l.timing == pdoc::TimeNormal && l.tail == pdoc::TailEmpty); }
@@ -818,6 +831,116 @@ private:
         const pdoc::Layer& l = S.document().layers[static_cast<size_t>(S.layer())];
         return timed(S) && (l.timing == pdoc::TimeLoop || placed(l));
     }
+    // ---------- o aspeto da camada (studio_style.hpp) ----------
+    static constexpr float kLook = 224.f, kShine = 176.f, kLookRow = 34.f;
+    static constexpr int kPixels = 20, kSize = 21, kSolid = 22, kAlpha = 23;  // os cursores; os do brilho à direita
+    static const style::Style& styleOf(const app::Session& S) { return S.document().layers[static_cast<size_t>(S.layer())].style; }
+    /** 0: modo; 1: Bloquear Alpha; 2: Máscara de corte; 3: Efeito pixel; 4: Efeito de Brilho; 5: a cor do brilho. */
+    Box styleBox(const Box& M, int i) const {
+        if (i == 5) return Box{M.x + dp(kLook), M.y + dp(6 + 42 * 3), dp(kShine - 8), dp(kLookRow)};
+        return Box{M.x + dp(6), M.y + dp(6) + static_cast<float>(i) * dp(kLookRow) + (i > 3 ? dp(18) : 0.f), dp(kLook - 12), dp(kLookRow)};
+    }
+    Box styleSlider(const Box& M, int what) const {
+        if (what == kPixels) return Box{M.x + dp(6), M.y + dp(6 + 3 * kLookRow + 22), dp(kLook - 12), dp(28)};
+        return Box{M.x + dp(kLook), M.y + dp(6 + 16 + 42 * (what - kSize)), dp(kShine - 8), dp(26)};
+    }
+    static float slideOf(const style::Style& s, int what) {
+        const auto at = [](int v, int lo, int hi) { return static_cast<float>(v - lo) / static_cast<float>(hi - lo); };
+        return what == kPixels ? std::sqrt(at(s.pixel, 1, style::kMostPixel)) : what == kSize ? std::sqrt(at(s.size, 1, style::kMostGlow)) : what == kSolid ? at(s.solid, 0, 100) : at(s.alpha, 1, 100);
+    }
+    void slideStyle(app::Session& S, int what, float u) {
+        style::Style s = styleOf(S);
+        const auto to = [](float v, int lo, int hi) { return lo + static_cast<int>(std::lround(v * static_cast<float>(hi - lo))); };
+        if (what == kPixels) s.pixel = to(u * u, 1, style::kMostPixel);  // mais devagar nos pequenos, onde um píxel conta
+        if (what == kSize) s.size = to(u * u, 1, style::kMostGlow);
+        if (what == kSolid) s.solid = to(u, 0, 100);
+        if (what == kAlpha) s.alpha = to(u, 1, 100);
+        S.styleLayer(S.layer(), s, true);
+    }
+    void styleTap(app::Session& S, int i) {
+        style::Style s = styleOf(S);
+        if (i == 0) { popup_ = Popup::LayerMode; return; }
+        if (i == 5) { S.endOpacity(true); inkBefore_ = S.color; S.color = s.color; tinting_ = true; popup_ = Popup::Colors; return; }
+        if (i == 1) s.lock = !s.lock;
+        if (i == 2) s.clip = !s.clip;
+        if (i == 4) s.glow = !s.glow;
+        S.styleLayer(S.layer(), s);
+    }
+    /** Enquanto o painel das cores está aberto para o brilho, a cor escolhida vai para ele; ao fechar volta a cor do pincel. */
+    void tintGlow(app::Session& S) {
+        if (!tinting_) return;
+        if (!S.isOpen()) { tinting_ = false; S.color = inkBefore_; return; }
+        style::Style s = styleOf(S);
+        s.color = S.color | 0xFF000000u;
+        const bool open = popup_ == Popup::Colors;
+        if (s != styleOf(S)) S.styleLayer(S.layer(), s, true);
+        if (open) return;
+        S.endOpacity(true);
+        S.color = inkBefore_;
+        tinting_ = false;
+        if (popup_ == Popup::None) popup_ = Popup::LayerStyle;  // volta-se aonde se estava
+    }
+    void drawStyle(Painter& g, const app::Session& S, const Box& M) const {
+        const style::Style& s = styleOf(S);
+        const float ts = dp(13), note = dp(theme::kNote);
+        const auto press = [&](const Box& b, int i) { if (down_ == Hit{Btn::StyleRow, -1, i} && !dragging_) g.rrect(b, dp(theme::kKey), theme::kTintOn); };
+        const auto name = [&](const char* n, const Box& b) { g.text(font_, n, b.x + dp(8), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk); };
+        const auto right = [&](const std::string& v, const Box& b) { g.text(font_, v, b.x + b.w - dp(8) - font_.width(v, note), b.y + b.h * 0.5f + note * 0.36f, note, theme::kAccent); };
+        const auto slider = [&](int what) {
+            const Box b = styleSlider(M, what);
+            const float x0 = b.x + dp(14), x1 = b.x + b.w - dp(14), cy = b.y + b.h * 0.5f, kx = x0 + (x1 - x0) * slideOf(s, what);
+            g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
+            g.line(x0, cy, kx, cy, dp(4), theme::kBlue);
+            g.circle(kx, cy, dp(8), theme::kInk);
+        };
+        const Box mode = styleBox(M, 0);
+        press(mode, 0);
+        name("Modo de mistura", mode);
+        right(style::kNames[s.mode], mode);
+        const auto toggle = [&](int i, const char* n, bool on) {
+            const Box b = styleBox(M, i);
+            press(b, i);
+            name(n, b);
+            const float sx = b.x + b.w - dp(46), cy = b.y + b.h * 0.5f;
+            g.rrect(Box{sx, cy - dp(10), dp(38), dp(20)}, dp(10), on ? theme::kBlue : theme::kOutline);
+            g.circle(sx + (on ? dp(28) : dp(10)), cy, dp(8), theme::kWhite);
+        };
+        toggle(1, "Bloquear Alpha", s.lock);
+        toggle(2, "Máscara de corte", s.clip);
+        Box px = styleBox(M, 3);
+        px.h = dp(26);
+        name("Efeito pixel", px);
+        right(std::to_string(s.pixel) + "px", px);
+        slider(kPixels);
+        toggle(4, "Efeito de Brilho", s.glow);
+        if (!s.glow) return;
+        const float lx = M.x + dp(kLook - 3);
+        g.line(lx, M.y + dp(12), lx, M.y + M.h - dp(12), dp(1), theme::kOutline);
+        const std::pair<const char*, std::string> rows[3] = {{"Tamanho", std::to_string(s.size) + "px"}, {"Solidez", std::to_string(s.solid) + "%"}, {"Alpha", std::to_string(s.alpha) + "%"}};
+        for (int i = 0; i < 3; ++i) {
+            const Box b{M.x + dp(kLook), M.y + dp(6 + 42 * i), dp(kShine - 8), dp(20)};
+            name(rows[i].first, b);
+            right(rows[i].second, b);
+            slider(kSize + i);
+        }
+        const Box tint = styleBox(M, 5);
+        press(tint, 5);
+        name("Colorida", tint);
+        g.circle(tint.x + tint.w - dp(20), tint.y + tint.h * 0.5f, dp(11), theme::kOutline);
+        g.circle(tint.x + tint.w - dp(20), tint.y + tint.h * 0.5f, dp(9.5f), s.color);
+    }
+    Box modeBox(const Box& M, int i) const { return Box{M.x + dp(6) + static_cast<float>(i % 2) * (M.w - dp(12)) * 0.5f, M.y + dp(6) + static_cast<float>(i / 2) * dp(32), (M.w - dp(12)) * 0.5f, dp(32)}; }
+    void drawModes(Painter& g, const app::Session& S, const Box& M) const {
+        const float ts = dp(13);
+        for (int i = 0; i < style::kModes; ++i) {
+            const Box b = modeBox(M, i);
+            const bool on = styleOf(S).mode == i;
+            if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey), theme::kAccent);
+            else if (down_ == Hit{Btn::StyleMode, -1, i} && !dragging_) g.rrect(b, dp(theme::kKey), theme::kTintOn);
+            g.text(font_, style::kNames[i], b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, on ? theme::kDark : theme::kInk);
+        }
+    }
+
     /** 0: o interruptor do loop; 1: menos; 2: mais; 3: "até ao fim" ou "no frame atual". */
     Box timeBox(const Box& M, int i) const {
         const float x = M.x + dp(kProps + 4), w = dp(kTime - 8);
@@ -892,6 +1015,8 @@ private:
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::LayerProps) { w = dp(kProps + (timed(S) ? kTime : 0.f)); h = dp(kPropsTall); }
+        if (popup_ == Popup::LayerStyle) { w = dp(kLook + (styleOf(S).glow ? kShine : 0.f)); h = dp(12 + 5 * kLookRow + 18); }
+        if (popup_ == Popup::LayerMode) { w = dp(330); h = dp(12 + 32 * ((style::kModes + 1) / 2)); }
         if (popup_ == Popup::Rename) {  // em cima: em baixo está o teclado
             w = std::min(w_ - dp(12), dp(356)); h = dp(50);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(6)), w, h};
@@ -1187,7 +1312,9 @@ private:
         }
         float x0 = L.popup.x + dp(20), x1 = L.popup.x + (popup_ == Popup::LayerProps ? dp(kProps) : L.popup.w) - dp(20);
         if (popup_ == Popup::Size) for (const Zone& z : L.zones) if (z.hit == h) { x0 = z.box.x + dp(12); x1 = z.box.x + z.box.w - dp(12); }
+        if (popup_ == Popup::LayerStyle) { const Box b = styleSlider(L.popup, h.layer); x0 = b.x + dp(14); x1 = b.x + b.w - dp(14); }
         const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
+        if (popup_ == Popup::LayerStyle) { slideStyle(S, h.layer, u); return; }
         if (popup_ == Popup::Colors) { setChannel(S, h.layer, u); return; }
         if (h.layer >= 6) { slideSound(S, h.layer - 6, u); return; }
         if (h.layer == kEven || h.layer == kRope) { (h.layer == kEven ? S.smoothing : S.stabilizer) = std::round(u * 100.f) / 100.f; return; }
@@ -1282,6 +1409,8 @@ private:
                 break;
             }
             case Btn::Advanced: popup_ = Popup::Tune; break;
+            case Btn::StyleRow: styleTap(S, h.frame); break;
+            case Btn::StyleMode: { style::Style s = styleOf(S); s.mode = h.frame; S.styleLayer(S.layer(), s); popup_ = Popup::LayerStyle; break; }
             case Btn::TuneTab: tuneTab_ = h.frame; break;
             case Btn::TuneReset: { const brushspec::Knobs k = knobs(S); setTune(S, k.natural, k); say("Pincel reposto", t); break; }
             case Btn::TuneStep:
@@ -1360,6 +1489,7 @@ private:
                     const int l = S.layer();
                     const pdoc::Layer& layer = S.project()->doc.layers[static_cast<size_t>(l)];
                     if (h.frame == 0) { name_.set(layer.name); popup_ = Popup::Rename; break; }
+                    if (h.frame == kPropStyle) { popup_ = Popup::LayerStyle; break; }
                     if (h.frame == kPropMove) { startMoving(S, app::Session::Moving::Layer, t); break; }
                     if (h.frame == 1) S.showLayer(l, !layer.visible);
                     if (h.frame == 2 || h.frame == 3) S.duplicateLayer(l, h.frame == 3);
@@ -2706,7 +2836,7 @@ private:
         static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
         static constexpr const char* kLayer[kLayerCount] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Apagar", "Novo", "Colar"};
-        const char* const props[kPropCount] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento"};
+        const char* const props[kPropCount] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos"};
         return popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i];
     }
     /** O nome do que se está a segurar; nulo se segurar serve para outra coisa ou se já está escrito. */
@@ -2769,6 +2899,8 @@ private:
         card(g, M, dp(theme::kPanel));
         if (popup_ == Popup::Library) { drawLibrary(g, S, M); return; }
         if (popup_ == Popup::Tune) { drawTuning(g, S, M); return; }
+        if (popup_ == Popup::LayerStyle) { drawStyle(g, S, M); return; }
+        if (popup_ == Popup::LayerMode) { drawModes(g, S, M); return; }
         if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
         if (popup_ == Popup::Zip) { album_.drawHelp(g, M); return; }
         if (popup_ == Popup::Film) { drawFilm(g, M); return; }

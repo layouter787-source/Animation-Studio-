@@ -25,6 +25,7 @@
 #include "studio_motion.hpp"
 #include "studio_pfile.hpp"
 #include "studio_tune.hpp"
+#include "studio_style.hpp"
 #include "studio_xform.hpp"
 
 namespace studio::pdoc {
@@ -132,6 +133,7 @@ struct Layer {
     int32_t timing = TimeNormal;
     int32_t repeats = 1;       // do loop; 0 = até ao fim da animação
     int32_t start = 0;         // da camada livre: o frame em que começa
+    style::Style style;        // como se vê: mistura, máscara, quadradinhos, brilho (studio_style.hpp)
     motion::Motion move;       // para onde a camada anda (studio_motion.hpp); os keyframes são frames da animação
     std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
     std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários frames)
@@ -366,6 +368,7 @@ inline void blobsOf(const Doc& d, std::set<uint64_t>* used) {
 }
 
 constexpr uint32_t kTimeMagic = 0x454D4954u;   // "TIME"
+constexpr uint32_t kStyleMagic = 0x4C4F4F4Bu;  // "LOOK"
 constexpr uint32_t kMoveMagic = 0x45564F4Du;   // "MOVE"
 
 inline void writeMotion(Out& o, const motion::Motion& m) {
@@ -417,6 +420,10 @@ inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     // Blocos opcionais: numa camada normal e parada não se escreve nada, e o registo fica igual ao de sempre.
     if (l.timing != TimeNormal || l.repeats != 1 || l.start != 0) { o.u32(kTimeMagic); o.i32(l.timing); o.i32(l.repeats); o.i32(l.start); }
     if (!l.move.empty()) { o.u32(kMoveMagic); writeMotion(o, l.move); }
+    if (const style::Style& s = l.style; s != style::Style{}) {
+        o.u32(kStyleMagic); o.i32(s.mode); o.u8(static_cast<uint8_t>((s.lock ? 1 : 0) | (s.clip ? 2 : 0) | (s.glow ? 4 : 0)));
+        o.i32(s.pixel); o.i32(s.size); o.i32(s.solid); o.i32(s.alpha); o.u32(s.color);
+    }
     return o.b;
 }
 inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
@@ -435,6 +442,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     for (uint32_t i = 0; i < n && in.ok(); ++i) l->drawingIds.push_back(in.i64());
     l->timing = TimeNormal; l->repeats = 1; l->start = 0;
     l->move = {};
+    l->style = {};
     while (in.ok() && in.left() >= 16) {
         const uint32_t magic = in.u32();
         if (magic == kTimeMagic) {
@@ -443,7 +451,14 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
             l->repeats = std::max(0, std::min(kMostRepeats, in.i32()));
             l->start = std::max(0, std::min(kMostStart, in.i32()));
         } else if (magic == kMoveMagic) l->move = readMotion(in);
-        else break;  // de uma versão mais nova
+        else if (magic == kStyleMagic) {
+            style::Style s;
+            s.mode = in.i32();
+            const int flags = in.u8();
+            s.lock = flags & 1; s.clip = flags & 2; s.glow = flags & 4;
+            s.pixel = in.i32(); s.size = in.i32(); s.solid = in.i32(); s.alpha = in.i32(); s.color = in.u32();
+            if (in.ok()) l->style = style::tidy(s);
+        } else break;  // de uma versão mais nova
     }
     return in.ok();
 }

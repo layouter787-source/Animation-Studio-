@@ -17,7 +17,10 @@ namespace studio::film {
 
 struct Sheet {
     int64_t drawing; int opacity; Xform view;
-    bool operator==(const Sheet& o) const { return drawing == o.drawing && opacity == o.opacity && view == o.view; }
+    style::Style style;  // o aspeto da camada
+    bool clip = false;   // presa à última que não o esteja
+    Xform base;          // a folha, sem o movimento da camada
+    bool operator==(const Sheet& o) const { return drawing == o.drawing && opacity == o.opacity && view == o.view && style == o.style && clip == o.clip && base == o.base; }
 };
 /** Um pedaço: os desenhos dele, de baixo para cima, dentro do seu quadro. */
 struct Part {
@@ -69,13 +72,13 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
         const int64_t frame = frameOf(*p, *a, fps, t);
         Xform sheet = field::onFrame(part.frame, field);
         if (!a->camera.empty()) sheet = sheet.after(motion::xformAt(a->camera, frame).inverse());
-        for (const pdoc::Layer& l : a->layers) {
-            const int op = pdoc::Doc::opacityAt(l, frame);
-            const int64_t d = op > 0 ? a->drawingAt(l, frame) : -1;
-            const auto it = doc.drawings.find(d);
-            if (d < 0 || it == doc.drawings.end() || it->second.strokes.empty()) continue;
-            part.sheets.push_back({d, op, l.move.empty() ? sheet : sheet.after(motion::xformAt(l.move, frame))});
-        }
+        const auto inked = [&](const pdoc::Layer& l) {
+            const auto it = doc.drawings.find(pdoc::Doc::opacityAt(l, frame) > 0 ? a->drawingAt(l, frame) : -1);
+            return it != doc.drawings.end() && !it->second.strokes.empty();
+        };
+        style::visible(a->layers, inked, [&](const pdoc::Layer& l, bool clip) {
+            part.sheets.push_back({a->drawingAt(l, frame), pdoc::Doc::opacityAt(l, frame), l.move.empty() ? sheet : sheet.after(motion::xformAt(l.move, frame)), l.style, clip, sheet});
+        });
         s.parts.push_back(std::move(part));
     }
     return s;
