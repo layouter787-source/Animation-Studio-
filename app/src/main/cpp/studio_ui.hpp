@@ -1770,6 +1770,7 @@ private:
             }
             case suite::Ask::Picture: openPhotos(S, t, true); forRef_ = false; break;
             case suite::Ask::Sound: openSongs(S, t); break;
+            case suite::Ask::Export: askExport(S); break;
             default: break;
         }
     }
@@ -1874,9 +1875,11 @@ private:
             return;
         }
         g.text(font_, "Exportar", M.x + dp(14), M.y + dp(24), dp(theme::kTitle), theme::kInk);
-        const int tenths = static_cast<int>(std::lround(S.length() * 10.0 / std::max(1, S.fps())));
+        const bool studio = suite_.on();
+        const int rate = studio ? film::smooth(S.fps()) : S.fps(), many = studio ? static_cast<int>(sound::frameAt(suite_.reel().length() - 1, rate)) + 1 : S.length();
+        const int tenths = static_cast<int>(std::lround(many * 10.0 / std::max(1, rate)));
         const std::string time = tenths < 600 ? std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s" : std::to_string(tenths / 600) + " min " + std::to_string(tenths % 600 / 10) + " s";
-        g.text(font_, std::to_string(S.length()) + (S.length() == 1 ? " frame a " : " frames a ") + std::to_string(S.fps()) + " por segundo", M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
+        g.text(font_, std::to_string(many) + (many == 1 ? " frame a " : " frames a ") + std::to_string(rate) + " por segundo", M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
         g.text(font_, time, M.x + M.w - dp(14) - font_.width(time, dp(theme::kNote)), M.y + dp(43), dp(theme::kNote), theme::kAccent);
         const Box a = sideBox(M, 0), z = sideBox(M, 1);
         g.rrect(Box{a.x, a.y, z.x + z.w - a.x, a.h}, dp(theme::kKey), theme::kTint);

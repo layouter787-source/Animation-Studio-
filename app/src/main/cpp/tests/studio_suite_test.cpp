@@ -1,5 +1,6 @@
 // O modo Studio com o dedo: entrar, juntar animações, imagens e sons, cortar, aparar, levar, mexer no filme, desfazer, reproduzir, e voltar a
 // abrir o projeto. argv[1]: letras (TrueType); argv[2]: princípio do nome das imagens a guardar.
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -224,6 +225,98 @@ int main(int argc, char** argv) {
     CHECK(main().size() == before + 1 && R.picked()->source == second);
     CHECK(U.back(S) && Z.on() && R.chosen == 0);
     CHECK(U.back(S) && !Z.on());
+
+    // 9b. o movimento de um pedaço: entrar, andar com a agulha, mexer; o primeiro keyframe marca-se sozinho
+    tap(Btn::Studio);
+    {
+        const int64_t id = [&] { for (const auto& p : main()) if (p.source == 0) return p.id; return int64_t{0}; }();
+        const auto me = [&] { return *R.piece(id); };
+        R.chosen = id;
+        R.seek(me().start);
+        press(Act::Move);
+        CHECK(Z.marking() && me().move.empty());
+        for (const Act a : {Act::Draw, Act::Cut, Act::Left, Act::Right}) CHECK(Z.boxOf(S, a).w <= 0);
+        R.seek(me().start + 2 * K);
+        drag(820, 200, 920, 240);
+        CHECK(me().move.keys.size() == 2 && me().move.keys[0].at == 0 && me().move.keys[0].pose.still() && me().move.keys[1].at == 120);
+        const float s = Z.view(S).scale, dx = me().move.keys[1].pose.dx * s;
+        CHECK(dx > 78 && dx <= 100 && me().base.still());
+        const film::Film moved = R.film();
+        look("j_movimento");
+        // a meio está a meio do caminho; e o que se vê é isso
+        CHECK(std::fabs(film::poseAt(me(), me().start + K).dx * s - dx * 0.5f) < 2);
+        // dois dedos noutro sítio: outro keyframe, com tamanho e rotação
+        R.seek(me().start + K);
+        t += 500; touch(app::Down, 1, 780, 250); t += 200; touch(app::Down, 2, 860, 250);
+        for (int i = 1; i <= 40; ++i) { t += 8; touch(app::Move, 1, 780.f, 250.f + i); touch(app::Move, 2, 860.f, 250.f - i); }
+        t += 8; touch(app::Up, 1, 780, 290); t += 8; touch(app::Up, 2, 860, 210);
+        CHECK(me().move.keys.size() == 3 && me().move.keys[1].at == 60 && std::fabs(me().move.keys[1].pose.angle + 0.785f) < 0.12f);
+        // transparência só neste keyframe
+        press(Act::Fade);
+        { const ui::Box b = Z.boxOf(S, Act::Slider); tapAt(b.x + 32 + (b.w - 160) * 0.5f, b.y + b.h / 2); }
+        CHECK(std::fabs(me().move.keys[1].pose.alpha - 0.5f) < 0.011f && me().opacity == 100 && me().move.keys[2].pose.alpha == 1.f);
+        press(Act::Fade);
+        // saltar entre keyframes, mudar o ritmo do troço
+        press(Act::Prev);
+        CHECK(R.needle() == me().start);
+        press(Act::Ease);
+        look("k_ritmo");
+        press(Act::Rhythm, motion::Linear);
+        CHECK(!Z.menuOpen() && me().move.keys[0].ease == motion::Linear && me().move.keys[1].ease == motion::Smooth);
+        press(Act::Next); press(Act::Next);
+        CHECK(R.needle() == me().start + 2 * K);
+        // levar um keyframe pela fita: não passa pelo vizinho
+        { const ui::Box b = Z.boxOf(S, Act::Key, 1); CHECK(b.w > 0); const float x = b.x + b.w / 2, y = b.y + b.h / 2, one = Z.xOf(R.needle() + K) - Z.xOf(R.needle()); drag(x, y, x + one * 0.5f, y); CHECK(std::abs(me().move.keys[1].at - 90) <= 5); drag(x + one * 0.5f, y, x + one * 3, y); CHECK(me().move.keys[1].at == 119); CHECK(R.undo(S) && R.undo(S) && me().move.keys[1].at == 60); }
+        // o botão tira o keyframe onde se está, e volta a pô-lo
+        press(Act::Mark);
+        CHECK(me().move.keys.size() == 2);
+        press(Act::Mark);
+        CHECK(me().move.keys.size() == 3);
+        CHECK(U.back(S) && Z.on() && !Z.marking() && R.chosen == id);
+        // fora do movimento, o dedo leva o pedaço inteiro: em todos os instantes anda o mesmo
+        const auto at = [&](int64_t u) { float x, y; film::placeAt(me(), me().start + u, 640, 360).apply(500, 300, &x, &y); return std::pair<float, float>{x, y}; };
+        const std::pair<float, float> before[3] = {at(0), at(K / 2), at(2 * K - 1)};
+        R.seek(me().start + K / 2);
+        drag(820, 200, 700, 260);
+        const auto d0 = at(0);
+        for (int i = 0; i < 3; ++i) { const auto n = at(i == 0 ? 0 : i == 1 ? K / 2 : 2 * K - 1); CHECK(std::fabs((n.first - before[i].first) - (d0.first - before[0].first)) < 0.5f && std::fabs((n.second - before[i].second) - (d0.second - before[0].second)) < 0.5f); }
+        CHECK(std::fabs(d0.first - before[0].first) > 100);
+        press(Act::Reset);
+        { const auto n = at(K / 2); CHECK(me().base.still() && std::fabs(n.first - before[1].first) < 0.5f && std::fabs(n.second - before[1].second) < 0.5f); }
+        // cortar não muda o que se vê
+        const film::Scene whole = Z.scene(S);
+        press(Act::Cut);
+        CHECK(Z.scene(S).parts == whole.parts);
+        CHECK(R.undo(S));
+        look("l_fita");
+        R.chosen = id;
+        press(Act::Move);
+        press(Act::Clear);
+        CHECK(me().move.empty());
+        CHECK(R.undo(S));
+        press(Act::Done);
+        CHECK(!Z.marking());
+        // reproduz-se com pelo menos 24 imagens por segundo
+        CHECK(film::smooth(12) == 24 && film::smooth(10) == 30 && film::smooth(30) == 30 && film::smooth(1) == 24);
+        press(Act::Export);
+        CHECK(U.takeExport() == ui::Ui::Out::None);
+        look("m_exportar");
+        tap(Btn::ExportFilm);
+        CHECK(U.takeExport() == ui::Ui::Out::Film);
+        U.exporting(3, 10);
+        look("n_a_exportar");
+        U.exported("Vídeo guardado na galeria", t);
+        CHECK(Z.on());
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 20; ++i) { std::fill(px.begin(), px.end(), 0); S.setGpu(true); U.draw(px.data(), W * 4, S); }
+        const auto t1 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 20; ++i) std::fill(px.begin(), px.end(), 0);
+        std::printf("limpar %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / 20);
+        S.setGpu(false);
+        std::printf("a interface do Studio pinta-se em %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 20);
+    }
+    U.back(S); U.back(S);
+    CHECK(!Z.on());
 
     // 10. gravar e abrir: tudo igual
     const std::vector<uint8_t> film = S.document().film, whole = pdoc::canonical(S.document());

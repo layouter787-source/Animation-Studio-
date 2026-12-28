@@ -99,9 +99,18 @@ public:
             uint8_t* d = p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x0) * 4;
             const bool solid = (c >> 24) == 255;
             const uint8_t rgba[4] = {static_cast<uint8_t>(c >> 16), static_cast<uint8_t>(c >> 8), static_cast<uint8_t>(c), 255};
+            int same = 0;  // num painel liso a conta é sempre a mesma: faz-se uma vez
+            uint32_t was = 0, is = 0;
             for (int x = x0; x < x1; ++x, ++cov, d += 4) {
-                if (*cov == 255 && solid) std::memcpy(d, rgba, 4);
-                else if (*cov) blend(d, c, *cov);
+                if (!*cov) continue;
+                if (*cov == 255 && solid) { std::memcpy(d, rgba, 4); continue; }
+                uint32_t px;
+                std::memcpy(&px, d, 4);
+                if (*cov != same || px != was) {
+                    was = px; same = *cov;
+                    blend(d, c, *cov);
+                    std::memcpy(&is, d, 4);
+                } else std::memcpy(d, &is, 4);
             }
         }
     }
@@ -174,6 +183,24 @@ public:
         std::vector<float> p;
         stroke::detail::lineStroke(p, {{ax, ay}, {bx, by}}, width);
         polys(p, argb);
+    }
+    /** Uma linha de pontas redondas sem máscara: só passa pelos píxeis dela. Para as que mudam a cada imagem ou atravessam o ecrã. */
+    void capsule(float ax, float ay, float bx, float by, float width, uint32_t argb) {
+        const float r = width * 0.5f, dx = bx - ax, dy = by - ay, len = std::hypot(dx, dy);
+        const bool tall = std::fabs(dy) > std::fabs(dx);
+        const float reach = (r + 1.f) * (len > 0.f ? len / std::max(std::fabs(dx), std::fabs(dy)) : 1.f);  // para cada lado, na outra direção
+        const float p0 = tall ? ay : ax, p1 = tall ? by : bx, q0 = tall ? ax : ay, q1 = tall ? bx : by;
+        const int lo = tall ? cy0_ : cx0_, hi = tall ? cy1_ : cx1_, qlo = tall ? cx0_ : cy0_, qhi = tall ? cx1_ : cy1_;
+        const auto in = [](float v, int l, int h) { return static_cast<int>(std::max(static_cast<float>(l), std::min(static_cast<float>(h), v))); };
+        for (int i = in(std::floor(std::min(p0, p1) - r - 1.f), lo, hi), e = in(std::ceil(std::max(p0, p1) + r + 1.f), lo, hi); i < e; ++i) {
+            const float at = static_cast<float>(i) + 0.5f, u = p1 == p0 ? 0.f : std::max(0.f, std::min(1.f, (at - p0) / (p1 - p0))), mid = q0 + (q1 - q0) * u;
+            for (int j = in(std::floor(mid - reach - 1.f), qlo, qhi), f = in(std::ceil(mid + reach + 1.f), qlo, qhi); j < f; ++j) {
+                const float x = static_cast<float>(tall ? j : i) + 0.5f, y = static_cast<float>(tall ? i : j) + 0.5f;
+                const float k = len > 0.f ? std::max(0.f, std::min(1.f, ((x - ax) * dx + (y - ay) * dy) / (len * len))) : 0.f;
+                const float c = r + 0.5f - std::hypot(x - ax - dx * k, y - ay - dy * k);
+                if (c > 0.f) blend(p_ + static_cast<size_t>(tall ? i : j) * stride_ + static_cast<size_t>(tall ? j : i) * 4, argb, static_cast<int>(std::min(1.f, c) * 255.f + 0.5f));
+            }
+        }
     }
     /** Texto com o peso médio (o contorno repetido um nada ao lado). */
     void text(const font::Font& f, const std::string& s, float x, float baseline, float size, uint32_t argb) {

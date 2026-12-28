@@ -67,6 +67,54 @@ inline Xform placeAt(const Piece& p, int64_t t, float cx, float cy) {
     home.ox += p.base.dx; home.oy += p.base.dy;
     return p.move.empty() ? home : motion::xform(poseAt(p, t), p.move.px, p.move.py).after(home);
 }
+
+// ---------- o movimento de um pedaço: keyframes no tempo do que ele mostra ----------
+/** O keyframe que se marca no instante [t]: o primeiro que não fica para trás dele, dentro do pedaço. */
+inline int32_t tickAt(const Piece& p, int64_t t) {
+    const int64_t s = sourceAt(p, t), k = (s + kStep - 1) / kStep;
+    return static_cast<int32_t>(std::max<int64_t>(0, std::min<int64_t>(motion::kLastFrame, k > 0 && p.start + toFilm(k * kStep - p.from, p.speed) >= p.end() ? k - 1 : k)));
+}
+/** O instante do filme em que passa o keyframe [at]. */
+inline int64_t timeOf(const Piece& p, int32_t at) { return p.start + toFilm(static_cast<int64_t>(at) * kStep - p.from, p.speed); }
+inline bool holds(const Piece& p, int64_t t) { return t >= p.start && t < p.end(); }
+/** O índice do keyframe que está em [t], com [near] de folga; -1 = nenhum. */
+inline int keyNear(const Piece& p, int64_t t, int64_t near) {
+    int best = -1;
+    for (size_t i = 0; i < p.move.keys.size(); ++i) if (const int64_t d = std::llabs(timeOf(p, p.move.keys[i].at) - t); d <= near) { near = d; best = static_cast<int>(i); }
+    return best;
+}
+/** O keyframe visível a seguir a [t] (way = 1) ou antes dele (-1); -1 = não há. */
+inline int keyBeside(const Piece& p, int64_t t, int way, int64_t near) {
+    int best = -1;
+    for (size_t i = 0; i < p.move.keys.size(); ++i) {
+        const int64_t at = timeOf(p, p.move.keys[i].at);
+        if (!holds(p, at)) continue;
+        if (way > 0 ? at > t + near && best < 0 : at < t - near) best = static_cast<int>(i);
+    }
+    return best;
+}
+/** Leva o pedaço inteiro, com o seu movimento, por [by] (que roda [turn]): em todos os instantes fica como estava, levado por [by]. */
+inline void carry(Piece& p, const Xform& by, float turn, float cx, float cy) {
+    Xform home = Xform::around(cx, cy, p.base.scale, p.base.angle, p.flip);
+    home.ox += p.base.dx; home.oy += p.base.dy;
+    p.base = motion::poseOf(by.after(home), cx, cy, p.base.angle + turn, p.base.alpha);
+    if (p.move.empty()) return;
+    by.apply(p.move.px, p.move.py, &p.move.px, &p.move.py);
+    const float c = std::cos(by.angle) * by.scale, s = std::sin(by.angle) * by.scale;
+    for (motion::Key& k : p.move.keys) { const float x = k.pose.dx, y = k.pose.dy; k.pose.dx = c * x - s * y; k.pose.dy = s * x + c * y; }
+}
+inline bool moves(const Film& f) {
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.move.keys.size() > 1) return true;
+    return false;
+}
+/** As imagens por segundo do filme: as dos desenhos, multiplicadas até haver pelo menos 24. Os desenhos trocam quando devem e o movimento não anda aos saltos. */
+inline int smooth(int fps) {
+    fps = std::max(1, fps);
+    int k = 1;
+    while (fps * k < 24) ++k;
+    return fps * k;
+}
+
 /** Quanto pode durar, no filme, um pedaço que começa onde este começa na fonte. */
 inline int64_t room(const Piece& p) { return p.total > 0 ? toFilm(p.total - p.from, p.speed) : kLongest; }
 

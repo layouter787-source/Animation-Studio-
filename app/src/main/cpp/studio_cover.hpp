@@ -129,8 +129,17 @@ inline Picture paint(const Scene& c) {
     return p;
 }
 
-/** O filme pintado na CPU, por cima de [out] ([w] x [h], RGBA opaco): só mexe no que está dentro do quadro dele. */
-inline void paintFilm(app::Session& S, const film::Scene& c, uint8_t* out, int stride, int w, int h) {
+/** O filme num instante, com os desenhos já lidos: pinta-se em qualquer fio. */
+struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; };
+inline Shot shotOf(app::Session& S, film::Scene c) {
+    Shot s;
+    for (const film::Part& p : c.parts) for (const film::Sheet& d : p.sheets) if (!s.items.count(d.drawing)) dpaint::loadDrawing(*S.project(), d.drawing, &s.items[d.drawing]);
+    s.scene = std::move(c);
+    return s;
+}
+/** Pinta-o na CPU, por cima de [out] ([w] x [h], RGBA opaco): só mexe no que está dentro do quadro dele. */
+inline void paintFilm(const Shot& shot, uint8_t* out, int stride, int w, int h) {
+    const film::Scene& c = shot.scene;
     const auto inside = [&](const Xform& X, float x, float y) {
         float u, v;
         X.invert(x, y, &u, &v);
@@ -146,11 +155,11 @@ inline void paintFilm(app::Session& S, const film::Scene& c, uint8_t* out, int s
     for (const film::Part& p : c.parts) {
         std::vector<float> part(n * 4, 0.f);
         for (const film::Sheet& s : p.sheets) {
-            std::vector<dpaint::Item> items;
-            dpaint::loadDrawing(*S.project(), s.drawing, &items);
+            const auto items = shot.items.find(s.drawing);
+            if (items == shot.items.end()) continue;
             const Xform view = Xform::shift(static_cast<float>(-x0), static_cast<float>(-y0)).after(s.view);
             canvas::Layer L(x1 - x0, y1 - y0);
-            dpaint::paintLoaded(L, items, &view);
+            dpaint::paintLoaded(L, items->second, &view);
             for (int y = 0; y < y1 - y0; ++y) for (int x = 0; x < x1 - x0; ++x) {
                 const canvas::Tile* t = L.tile(x / canvas::kTile, y / canvas::kTile);
                 if (!t) continue;

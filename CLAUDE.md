@@ -318,14 +318,18 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
 - `studio_film.hpp`: o filme (faixas, pedaços) e as contas de cortar, aparar, mover. `studio_scene.hpp`: o que se vê num instante; o ecrã e a exportação pedem-lhe a ela.
 - `studio_reel.hpp` (`film::Reel`): o filme aberto, com agulha, desfazer próprio e reprodução. Cada gesto é `preview` … `end`: um só passo de desfazer, sempre a partir de como estava.
 - `studio_suite.hpp`: o ecrã e os dedos. Enquanto está ligado é ele que recebe os toques; `Ui` só lhe serve a galeria, os sons e abrir a animação para desenhar.
+- Movimento de um pedaço (`Piece::move`): botão com dois losangos. Ligado, o dedo na folha marca o keyframe da agulha (o primeiro marca-se sozinho onde se entrou);
+  desligado, leva o pedaço inteiro com os keyframes (`film::carry`). Os keyframes contam-se no tempo da origem: cortar, aparar e mover não mudam o que se vê.
+- Exportar o filme: `Exporter::film(S, Film, ...)`. Com desenhos abaixo de 24 por segundo o vídeo e a reprodução usam o múltiplo seguinte (`film::smooth`): 12 passa
+  a 24, os desenhos trocam quando devem e o movimento não anda aos saltos. Imagens iguais seguidas pintam-se uma vez.
 - A placa pinta o filme (`Renderer::draw` com `film::Scene`); sem ela, `cover::paintFilm`. `studio_gpu_test` compara as duas.
 - Uma animação que cresce ou encolhe no Desenho ajusta os pedaços que a mostravam inteira (`film::follow`). Com um só frame é uma imagem parada de 3 s.
-- Testes: `studio_film_test`, `studio_suite_test`, e várias animações em `studio_rescue_test`. **Ainda não visto no telemóvel.**
+- Testes: `studio_film_test`, `studio_suite_test`, `studio_export_test`, e várias animações em `studio_rescue_test`. **Ainda não visto no telemóvel.**
 
 ## Por fazer
 
 **Faixas avançadas, como num editor de vídeo (CapCut, YouCut)** (pedido do dono em 27/12/2026): editar tudo sem sair da app, "uma suíte completa": vídeo, imagens,
 som e desenho em pedaços que se cortam, movem e sobrepõem. O desenho está em `docs/superpowers/specs/2026-12-28-modo-studio-design.md` (com o sim dele)
-e a ordem do que falta também. Já há o ecrã (secção Modo Studio); a seguir: movimento nos pedaços e exportar o filme. O ecrã não tem botão de exportar enquanto isso não existir.
+e a ordem do que falta também. Já há o ecrã (secção Modo Studio); o movimento nos pedaços e exportar o filme; a seguir: vídeo na timeline.
 Keyframes dos ossos, no motor que já serve a camada e a câmara.
 Medir abertura, muitas camadas, reprodução, importar e exportar; ossos; arrastar frames. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

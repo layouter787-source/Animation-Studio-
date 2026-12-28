@@ -803,11 +803,25 @@ int main(int argc, char** argv) {
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, g.data());
         for (size_t i = 0; i < c.size(); i += 4) for (size_t k = 0; k < 3; ++k) c[i + k] = s.outside[k];
-        cover::paintFilm(s, now, c.data(), W * 4, W, H);
+        cover::paintFilm(cover::shotOf(s, now), c.data(), W * 4, W, H);
         double sum = 0; int far = 0;
         for (size_t i = 0; i < c.size(); i += 4) { int m = 0; for (size_t k = 0; k < 3; ++k) m = std::max(m, std::abs(g[i + k] - c[i + k])); sum += m; far += m > 40; }
         std::printf("filme: diferença média %.2f, longe %d\n", sum / (W * H), far);
         CHECK(sum / (W * H) < 1.5 && far < W * H / 200);
+        {   // para exportar: a mesma imagem, noutro pintor, com o dobro do tamanho e só o quadro do filme
+            gpu::Renderer F;
+            CHECK(F.init(gpu::Msaa{}));
+            Xform twice; twice.scale = 2.f;
+            const film::Scene big = reel.scene(s, 0, twice);
+            std::vector<uint8_t> px, cpu(static_cast<size_t>(W) * H * 16, 255);
+            CHECK(F.film(s, big, 2 * W, 2 * H, &px) && px.size() == cpu.size());
+            cover::paintFilm(cover::shotOf(s, big), cpu.data(), W * 8, 2 * W, 2 * H);
+            double total = 0;
+            for (size_t i = 0; i < px.size() && px.size() == cpu.size(); ++i) total += std::abs(px[i] - cpu[i]);
+            std::printf("filme, a exportar: diferença média %.2f\n", total / static_cast<double>(px.size()));
+            CHECK(total / static_cast<double>(px.size()) < 1.);
+            F.release();
+        }
         if (argc > 1) for (const auto& [name, px] : {std::pair<const char*, const Image&>{"gpu", g}, {"cpu", c}}) {
             std::ofstream f(std::string(argv[1]) + name + ".ppm", std::ios::binary);
             f << "P6 " << W << " " << H << " 255\n";

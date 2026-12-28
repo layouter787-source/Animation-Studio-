@@ -7,17 +7,19 @@
 
 #include "../studio_export.hpp"
 #include "../studio_media.hpp"
+#include "../studio_reel.hpp"
 #include "../studio_yuv.hpp"
 
 using namespace studio;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 
-struct Log { std::vector<int> holds; std::vector<std::vector<uint8_t>> pictures; int w = 0, h = 0, fps = 0; bool finished = false, gone = false; };
+struct Log { std::vector<int> holds; std::vector<std::vector<uint8_t>> pictures; int w = 0, h = 0, fps = 0; int64_t length = 0; bool finished = false, gone = false; };
 struct Fake : out::Sink {
     Log* log; int failAt; int slow;
     Fake(Log* l, int f = -1, int ms = 0) : log(l), failAt(f), slow(ms) {}
     ~Fake() override { log->gone = true; }
+    void sound(std::shared_ptr<const sound::Mix>, int64_t length) override { log->length = length; }
     bool start(int w, int h, int fps) override { log->w = w; log->h = h; log->fps = fps; return failAt != 0; }
     bool frame(const std::vector<uint8_t>& p, int hold) override {
         if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(slow));
@@ -68,6 +70,11 @@ int main() {
         for (int i = 0; i < 5000 && end == out::Exporter::End::None; ++i) { if (!e.step(S, paint)) std::this_thread::sleep_for(std::chrono::milliseconds(1)); end = e.poll(); }
         return end;
     };
+    const auto run2 = [&](out::Exporter& e, const out::PaintFilm& paint) {
+        out::Exporter::End end = out::Exporter::End::None;
+        for (int i = 0; i < 5000 && end == out::Exporter::End::None; ++i) { if (!e.step(S, nullptr, paint)) std::this_thread::sleep_for(std::chrono::milliseconds(1)); end = e.poll(); }
+        return end;
+    };
     {   // na CPU: a linha está onde se desenhou, ao tamanho do vídeo
         Log log; out::Exporter e;
         e.film(S, 720, std::make_unique<Fake>(&log));
@@ -99,6 +106,40 @@ int main() {
         CHECK(run(e, nullptr) == out::Exporter::End::Done && e.total() == 0);
         e.task([] { return false; });
         CHECK(run(e, nullptr) == out::Exporter::End::Failed);
+    }
+
+    // ---- o filme do modo Studio: o desenho parado 1 s, depois a andar durante 1 s, com som por baixo ----
+    {
+        film::Reel reel;
+        reel.open(S);
+        CHECK(reel.length() == film::kRate / 2);
+        const int64_t id = reel.film().lanes[0].pieces[0].id;
+        sound::Heard h;
+        h.name = "Som"; h.file.assign(100, 1);
+        const std::vector<int16_t> wave(96000, 900);
+        CHECK(h.pcm->begin("/tmp") && h.pcm->add(wave.data(), 48000));
+        h.pcm->end(true);
+        CHECK(reel.add(S, h));
+        Log log; out::Exporter e;
+        e.film(S, reel.film(), 720, std::make_unique<Fake>(&log));
+        CHECK(e.total() == 24);  // 1 s a 24: o som acaba depois da imagem
+        CHECK(run(e, nullptr) == out::Exporter::End::Done && e.written() == 24 && log.finished && log.fps == 24 && log.w == 1280 && log.h == 720);
+        CHECK(log.holds == (std::vector<int>{6, 4, 14}));  // o frame vazio e a folha em branco depois dele são a mesma imagem
+        CHECK(log.length == 48000);
+        const auto redAt = [&](const std::vector<uint8_t>& px, int y) { for (int x = 0; x < 1280; ++x) { const uint8_t* p = &px[(static_cast<size_t>(y) * 1280 + static_cast<size_t>(x)) * 4]; if (p[0] > 200 && p[1] < 60) return x; } return -1; };
+        const int home = redAt(log.pictures[0], 160);
+        CHECK(home > 100 && home < 200);
+        // com movimento: cada imagem é outra, e anda sempre para a direita
+        CHECK(reel.edit(S, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, id); if (p) { motion::put(p->move, 0, {}); motion::put(p->move, 15, {100.f, 0.f, 1.f, 0.f, 1.f}); p->move.keys[0].ease = motion::Linear; } return p != nullptr; }));
+        Log two; int calls = 0;
+        e.film(S, reel.film(), 720, std::make_unique<Fake>(&two));
+        CHECK(run2(e, [&](app::Session& s, const film::Scene& now, int w, int h, std::vector<uint8_t>* px) { px->assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 255); cover::paintFilm(cover::shotOf(s, now), px->data(), w * 4, w, h); return ++calls < 4; }) == out::Exporter::End::Done);
+        CHECK(calls == 4 && two.pictures.size() >= 8 && two.holds[0] == 1);
+        for (int i = 0; i < 6; ++i) CHECK(std::abs(redAt(two.pictures[static_cast<size_t>(i)], 160) - home - i * 1280 * 100 / 320 / 6) < 8);
+        int sum = 0;
+        for (const int k : two.holds) sum += k;
+        CHECK(sum == 24);
+        reel.close(S);
     }
 
     // ---- cores: ida e volta, com linhas mais largas do que a imagem, intercaladas ou em planos ----

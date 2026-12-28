@@ -525,14 +525,14 @@ void android_main(android_app* a) {
     gallery::Receiver::tidy(a->activity->internalDataPath, {});
     s.outbox.start(a->activity, &s.gallery);
     s.desk->device = &s.outbox;
-    s.desk->paint = [&s](app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba) {
+    const auto camera = [&s] {  // outro pintor só para exportar: o do ecrã não perde o que tem guardado
         if (!s.gpu) return false;
-        if (!s.film) {
-            s.film = std::make_unique<gpu::Renderer>();
-            if (!s.film->init(s.egl.msaa())) return false;
-        }
-        return s.film->film(S, frame, view, w, h, rgba);
+        if (s.film) return true;
+        s.film = std::make_unique<gpu::Renderer>();
+        return s.film->init(s.egl.msaa());
     };
+    s.desk->paint = [&s, camera](app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba) { return camera() && s.film->film(S, frame, view, w, h, rgba); };
+    s.desk->paintFilm = [&s, camera](app::Session& S, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba) { return camera() && s.film->film(S, now, w, h, rgba); };
     s.desk->painted = [&s] { if (s.film) { s.film->release(); s.film.reset(); } };
     const std::string mode = startGpu(a, s);
     __android_log_print(ANDROID_LOG_INFO, "animstudio", "%s", mode.c_str());

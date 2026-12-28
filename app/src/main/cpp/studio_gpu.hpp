@@ -185,29 +185,11 @@ public:
      * Usa-se noutro Renderer, para o do ecrã não perder o que tem guardado. false = não conseguiu.
      */
     bool film(app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba) {
-        if (!S.isOpen() || w < 1 || h < 1 || w > maxTexture_ || h > maxTexture_) return false;
-        at_ = Look{frame, view, w, h, true, {}};
-        if (!film_ || filmW_ != w || filmH_ != h) {
-            if (film_) glDeleteTextures(1, &film_);
-            film_ = makeTexture(w, h);
-            filmW_ = w; filmH_ = h;
-            if (!filmFbo_) glGenFramebuffers(1, &filmFbo_);
-            glBindFramebuffer(GL_FRAMEBUFFER, filmFbo_);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, film_, 0);
-            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
-        }
-        // as imagens abrem-se noutro fio: aqui espera-se por todas
-        for (int k = 0, still = 0; k < 100; ++k) {
-            compose(S, filmFbo_, false);
-            if (!missing_) break;
-            if (!photo::opener().working() && ++still > 3) break;
-        }
-        if (missing_) return false;
-        rgba->resize(static_cast<size_t>(w) * h * 4);
-        glBindFramebuffer(GL_FRAMEBUFFER, filmFbo_);
-        glPixelStorei(GL_PACK_ALIGNMENT, 4);
-        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba->data());
-        return !failed();
+        return photograph(S, Look{frame, view, w, h, true, {}}, [&] { compose(S, filmFbo_, false); }, rgba);
+    }
+    /** O mesmo para o filme do modo Studio, tal como está em [now]. */
+    bool film(app::Session& S, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba) {
+        return photograph(S, Look{0, now.view, w, h, true, {now.view, now.w, now.h}}, [&] { at_.view = now.view; compose(S, now, {}, filmFbo_, false); }, rgba);
     }
 
     /** Liberta tudo (com o contexto ainda ativo). */
@@ -294,6 +276,34 @@ private:
         gl::blendFor(canvas::Layer::OVER);
         const float none[4] = {0, 0, 0, 0};
         quad(ui_, 0, 0, 0, fh, 1.f, none, &uiAt_);
+    }
+
+    /** Pinta com [paint] numa textura à parte e traz a imagem. */
+    template <class How> bool photograph(app::Session& S, const Look& look, const How& paint, std::vector<uint8_t>* rgba) {
+        const int w = look.w, h = look.h;
+        if (!S.isOpen() || w < 1 || h < 1 || w > maxTexture_ || h > maxTexture_) return false;
+        at_ = look;
+        if (!film_ || filmW_ != w || filmH_ != h) {
+            if (film_) glDeleteTextures(1, &film_);
+            film_ = makeTexture(w, h);
+            filmW_ = w; filmH_ = h;
+            if (!filmFbo_) glGenFramebuffers(1, &filmFbo_);
+            glBindFramebuffer(GL_FRAMEBUFFER, filmFbo_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, film_, 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+        }
+        // as imagens abrem-se noutro fio: aqui espera-se por todas
+        for (int k = 0, still = 0; k < 100; ++k) {
+            paint();
+            if (!missing_) break;
+            if (!photo::opener().working() && ++still > 3) break;
+        }
+        if (missing_) return false;
+        rgba->resize(static_cast<size_t>(w) * h * 4);
+        glBindFramebuffer(GL_FRAMEBUFFER, filmFbo_);
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba->data());
+        return !failed();
     }
 
     /**

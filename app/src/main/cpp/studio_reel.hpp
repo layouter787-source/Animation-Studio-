@@ -179,7 +179,8 @@ public:
         if (heard < 0 && ear_) { ear_ = false; from_ = needle_; since_ = tMs; }
         needle_ = from_ + (heard >= 0 ? heard : (tMs - since_) * kRate / 1000);
         if (needle_ >= length()) { needle_ = length(); play(S, false, tMs); return true; }
-        return sound::frameAt(was, S.fps()) != sound::frameAt(needle_, S.fps());
+        const int fps = moves(film_) ? smooth(S.fps()) : S.fps();
+        return sound::frameAt(was, fps) != sound::frameAt(needle_, fps);
     }
 
     Scene scene(app::Session& S, int64_t t, const Xform& view) const { return sceneAt(film_, S.project()->doc, S.field(), S.fps(), t, view); }

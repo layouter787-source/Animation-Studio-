@@ -26,7 +26,7 @@ Perform = gravar o gesto.
 | Gravação automática, recuperação, desfazer | feito; falta estender ao filme |
 | Várias animações no projeto, ecrã do Studio com animações, imagens e som: aparar, cortar, duplicar, mover, transparência, volume | feito, por ver no telemóvel |
 | Velocidade de um pedaço | motor feito, sem botão |
-| Movimento nos pedaços, exportar o filme | por fazer |
+| Movimento nos pedaços, exportar o filme | feito, por ver no telemóvel |
 | Grupos, escolher vários, texto, vídeo na timeline, gravar o gesto | por fazer |
 | Modos de mistura, máscaras, filtros (desfoque, nitidez, ruído, cor) | por fazer |
 | Ossos, dobrar membros, malha | contas feitas e com testes (`studio_rig`, `studio_skin`, `studio_mesh`), por ligar |
@@ -80,12 +80,24 @@ Cada passo compila, tem testes e deixa o Desenho a funcionar como estava. Os tes
 1. Motor da timeline (`studio_film.hpp`). **Feito.** TL-002 a TL-006, no motor.
 2. Várias animações no mesmo ficheiro e o filme gravado. **Feito.** TL-001, TL-016, TL-018.
 3. O ecrã: ver, correr a fita, escolher, cortar, aparar, mover, desfazer; animações, imagens e som. **Feito**, por ver no telemóvel. TL-015, TL-017.
-4. Movimento nos pedaços, e exportar o filme. TL-007 a TL-009.
+4. Movimento nos pedaços, e exportar o filme. **Feito**, por ver no telemóvel. TL-007 a TL-009.
 5. Vídeo na timeline, com o som dele à parte. TL-013.
 6. Texto, transições, grupos, escolher vários. TL-011.
 7. Personagem: ossos, dobrar membros, malha.
 8. Palco: câmara com profundidade, céu, grade.
 9. Gravar o gesto, modos de mistura, máscaras, filtros. TL-010.
+
+## Gravar o gesto: o que se aprendeu com o Procreate Dreams
+Pedido do dono em 28/12/2026. A app só existe para iPad e iPhone, não se pôde experimentar; isto vem do manual oficial, lido por resumos de pesquisa.
+- **Lá:** põe-se a agulha, liga-se Perform (a agulha vira sinal de gravar) e arrasta-se em qualquer sítio do palco. Levantar o dedo faz pausa, voltar a arrastar
+  continua. Mexer no cursor de um filtro (transparência, desfoque) também grava. Há um acerto "Motion filtering" (0 % = tal e qual, mais = mais suave).
+  O gravado fica em keyframes por baixo do pedaço; gravar outra vez o mesmo tipo de ação substitui o anterior.
+- **Queixas que resolvemos:** funções escondidas, e o movimento que não sai como foi feito por causa da suavização.
+- **Aqui:** um botão vermelho dentro de Movimento (sem um modo à parte). O filme só corre enquanto o dedo mexe, e o que se vê a gravar é o que fica.
+  Move, aumenta, roda e muda a transparência. No fim o gesto reduz-se a poucos keyframes, com um erro que não se vê, para se poderem corrigir à mão;
+  um cursor Suavizar mostra logo o resultado. Cada gravação é um passo de desfazer e só troca o troço por onde passou.
+- **Da timeline dele, para o passo dos grupos:** beliscar depressa mostra o filme todo; rodear pedaços ou keyframes para escolher vários;
+  o ritmo escolhe-se segurando entre dois keyframes. Os três dedos não: aqui são refazer.
 
 ## Caminhos considerados
 1. Várias animações num projeto: permite um filme inteiro. **Escolhido.**

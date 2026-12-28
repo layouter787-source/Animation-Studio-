@@ -280,6 +280,7 @@ private:
         scroll_ = std::max(0.f, scroll_);
     }
 
+public:  // também os usa o modo Studio
     static void diamond(Painter& g, float x, float y, float r, uint32_t c) { g.polys({4.f, x, y - r, x + r, y, x, y + r, x - r, y}, c); }
     /** O ritmo [ease] em desenho: o tempo para a direita, o caminho para cima. É a própria conta que o desenha. */
     static void curve(Painter& g, int ease, const Box& b, float s, uint32_t c) {
@@ -298,6 +299,8 @@ private:
         g.circle(x, y, s * 0.12f, c);
         g.circle(px, py, s * 0.12f, c);
     }
+
+private:
     void time(Painter& g, const app::Session& S, const motion::Motion& m) const {
         const Box s = strip();
         const float ruler = dp(kRuler), c = cell(), low = s.y + ruler, tall = s.h - ruler, ts = dp(8.5f);

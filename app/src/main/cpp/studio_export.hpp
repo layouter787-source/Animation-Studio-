@@ -20,6 +20,7 @@
 
 #include "studio_app.hpp"
 #include "studio_cover.hpp"
+#include "studio_scene.hpp"
 
 namespace studio::out {
 
@@ -95,8 +96,24 @@ inline std::vector<Take> takesOf(const pdoc::Doc& doc) {
     return out;
 }
 
+/** O mesmo para o filme do modo Studio, a [fps] imagens por segundo. */
+inline std::vector<Take> takesOf(const film::Film& f, const pdoc::Doc& doc, const field::Field& field, int fps, int rate) {
+    std::vector<Take> out;
+    film::Scene last;
+    const int64_t end = f.length();
+    for (int64_t k = 0; sound::atFrame(k, rate) < end; ++k) {
+        film::Scene now = film::sceneAt(f, doc, field, fps, sound::atFrame(k, rate), {});
+        now.parts.erase(std::remove_if(now.parts.begin(), now.parts.end(), [](const film::Part& p) { return p.sheets.empty(); }), now.parts.end());  // um frame vazio é a folha em branco
+        if (k > 0 && now.parts == last.parts) ++out.back().hold;
+        else out.push_back({k, 1});
+        last = std::move(now);
+    }
+    return out;
+}
+
 /** Pinta o frame [frame] visto por [view], com [w] x [h]. false = não conseguiu (pinta-se na CPU). */
 using Paint = std::function<bool(app::Session&, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba)>;
+using PaintFilm = std::function<bool(app::Session&, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba)>;
 
 class Exporter {
 public:
@@ -106,22 +123,22 @@ public:
     void film(app::Session& S, int side, std::unique_ptr<Sink> to) {
         stop();
         takes_ = takesOf(S.project()->doc);
+        montage_ = false;
         size_ = frameFor(S.field().fw, S.field().fh, side);
         size_.view = field::onFrame(size_.view, S.field());
-        total_ = S.length();
-        next_ = 0; written_ = 0;
-        quit_ = full_ = cpu_ = false;
-        end_ = End::None;
-        worker_ = std::thread([this, fps = S.fps(), mix = S.sound().mix(), length = sound::atFrame(S.length(), S.fps()), sink = std::shared_ptr<Sink>(std::move(to))]() mutable {
-            if (mix) sink->sound(mix, length);
-            for (; mix && mix->waiting(); std::this_thread::sleep_for(std::chrono::milliseconds(20))) {  // um projeto acabado de abrir ainda pode estar a abrir os sons
-                std::lock_guard<std::mutex> g(m_);
-                if (quit_) break;
-            }
-            const bool ok = write(*sink, fps);
-            sink.reset();
-            end_ = ok ? End::Done : End::Failed;
-        });
+        begin(S, S.length(), S.fps(), sound::atFrame(S.length(), S.fps()), std::move(to));
+    }
+    /** O filme do modo Studio. O som é o que se ouve nele: está aberto. */
+    void film(app::Session& S, const film::Film& what, int side, std::unique_ptr<Sink> to) {
+        stop();
+        rate_ = film::smooth(S.fps());
+        montage_ = true;
+        movie_ = what;
+        takes_ = takesOf(what, S.project()->doc, S.field(), S.fps(), rate_);
+        size_ = frameFor(S.field().fw, S.field().fh, side);
+        int total = 0;
+        for (const Take& t : takes_) total += t.hold;
+        begin(S, total, rate_, what.length(), std::move(to));
     }
     /** Outro trabalho, sem conta de frames. */
     void task(std::function<bool()> what) {
@@ -145,7 +162,7 @@ public:
     int written() const { return written_; }
 
     /** Uma volta do fio principal: pinta a imagem seguinte, se houver lugar. true = pintou. */
-    bool step(app::Session& S, const Paint& paint) {
+    bool step(app::Session& S, const Paint& paint, const PaintFilm& paintFilm = nullptr) {
         if (!active() || total_ < 1 || end_ != End::None || next_ >= takes_.size()) return false;
         Shot s;
         {
@@ -155,9 +172,15 @@ public:
         }
         const Take t = takes_[next_];
         s.hold = t.hold;
-        const Xform view = S.through(size_.view, t.frame);
-        cpu_ = cpu_ || !paint || !paint(S, t.frame, view, size_.w, size_.h, &s.rgba);
-        if (cpu_) { s.rgba.clear(); s.scene = cover::sceneAt(S, t.frame, view, size_.w, size_.h); }
+        if (montage_) {
+            film::Scene now = film::sceneAt(movie_, S.project()->doc, S.field(), S.fps(), sound::atFrame(t.frame, rate_), size_.view);
+            cpu_ = cpu_ || !paintFilm || !paintFilm(S, now, size_.w, size_.h, &s.rgba);
+            if (cpu_) { s.rgba.clear(); s.film = cover::shotOf(S, std::move(now)); }
+        } else {
+            const Xform view = S.through(size_.view, t.frame);
+            cpu_ = cpu_ || !paint || !paint(S, t.frame, view, size_.w, size_.h, &s.rgba);
+            if (cpu_) { s.rgba.clear(); s.scene = cover::sceneAt(S, t.frame, view, size_.w, size_.h); }
+        }
         ++next_;
         {
             std::lock_guard<std::mutex> g(m_);
@@ -176,8 +199,25 @@ public:
     }
 
 private:
+    void begin(app::Session& S, int total, int fps, int64_t length, std::unique_ptr<Sink> to) {
+        total_ = total;
+        next_ = 0; written_ = 0;
+        quit_ = full_ = cpu_ = false;
+        end_ = End::None;
+        worker_ = std::thread([this, fps, mix = S.sound().mix(), length, sink = std::shared_ptr<Sink>(std::move(to))]() mutable {
+            if (mix) sink->sound(mix, length);
+            for (; mix && mix->waiting(); std::this_thread::sleep_for(std::chrono::milliseconds(20))) {  // um projeto acabado de abrir ainda pode estar a abrir os sons
+                std::lock_guard<std::mutex> g(m_);
+                if (quit_) break;
+            }
+            const bool ok = write(*sink, fps);
+            sink.reset();
+            end_ = ok ? End::Done : End::Failed;
+        });
+    }
+
     static constexpr size_t kAhead = 2;  // imagens à espera: chega para nenhum dos fios parar, sem encher a memória
-    struct Shot { std::vector<uint8_t> rgba; cover::Scene scene; int hold = 1; };
+    struct Shot { std::vector<uint8_t> rgba; cover::Scene scene; cover::Shot film; int hold = 1; };
 
     bool write(Sink& sink, int fps) {
         if (!sink.start(size_.w, size_.h, fps)) return false;
@@ -191,7 +231,10 @@ private:
                 s = std::move(ready_.front());
                 ready_.pop_front();
             }
-            if (s.rgba.empty()) s.rgba = cover::paint(s.scene).rgba;
+            if (s.rgba.empty() && montage_) {
+                s.rgba.assign(static_cast<size_t>(size_.w) * static_cast<size_t>(size_.h) * 4, 255);
+                cover::paintFilm(s.film, s.rgba.data(), size_.w * 4, size_.w, size_.h);
+            } else if (s.rgba.empty()) s.rgba = cover::paint(s.scene).rgba;
             if (!sink.frame(s.rgba, s.hold)) return false;
             written_ += s.hold;
             std::lock_guard<std::mutex> g(m_);
@@ -202,6 +245,9 @@ private:
 
     std::vector<Take> takes_;
     Frame size_;
+    film::Film movie_;
+    bool montage_ = false;  // o que se exporta é [movie_], a [rate_] imagens por segundo
+    int rate_ = 24;
     int total_ = 0;
     size_t next_ = 0;
     bool cpu_ = false;

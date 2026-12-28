@@ -26,6 +26,7 @@ public:
     /** Quem guarda o que se exporta, e quem pinta (a GPU; sem ela pinta-se na CPU). [painted]: acabou, pode largar o que tinha. */
     out::Device* device = nullptr;
     out::Paint paint;
+    out::PaintFilm paintFilm;
     std::function<void()> painted;
     bool exporting() const { return exporter_.active(); }
     /** Deixa de exportar (a app vai fechar). */
@@ -126,9 +127,11 @@ private:
         if (const ui::Ui::Out o = ui_.takeExport(); o != ui::Ui::Out::None && device && !exporting()) {
             if (!device->ready()) { ui_.exported("Autoriza e volta a exportar", t); return true; }
             session_.play(false, t);
+            ui_.rest(session_, t);
             const auto name = session_.project()->doc.meta.find("name");
             const std::string called = out::fileName(name == session_.project()->doc.meta.end() ? "" : name->second);
-            if (o == ui::Ui::Out::Film) exporter_.film(session_, ui_.exportSide, device->film(called));
+            if (o == ui::Ui::Out::Film && ui_.studio().on()) exporter_.film(session_, ui_.studio().reel().film(), ui_.exportSide, device->film(called));
+            else if (o == ui::Ui::Out::Film) exporter_.film(session_, ui_.exportSide, device->film(called));
             else if (!session_.save()) { ui_.exported("Não foi possível guardar: liberta espaço no telemóvel", t); return true; }
             else exporter_.task([d = device, file = shelf_.file(id_), called] { return d->project(file, called); });
             film_ = o == ui::Ui::Out::Film;
@@ -137,7 +140,7 @@ private:
         }
         if (ui_.takeStop()) { stopExport(); return true; }
         if (!exporting()) return false;
-        exporter_.step(session_, paint);
+        exporter_.step(session_, paint, paintFilm);
         const out::Exporter::End end = exporter_.poll();
         if (end != out::Exporter::End::None) {
             if (painted) painted();

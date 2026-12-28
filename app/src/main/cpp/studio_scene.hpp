@@ -15,7 +15,10 @@
 
 namespace studio::film {
 
-struct Sheet { int64_t drawing; int opacity; Xform view; };
+struct Sheet {
+    int64_t drawing; int opacity; Xform view;
+    bool operator==(const Sheet& o) const { return drawing == o.drawing && opacity == o.opacity && view == o.view; }
+};
 /** Um pedaço: os desenhos dele, de baixo para cima, dentro do seu quadro. */
 struct Part {
     int64_t piece = 0;
@@ -23,6 +26,8 @@ struct Part {
     float opacity = 1.f;
     bool whole = false;     // o quadro dele é o do filme e não é transparente: não há nada para recortar
     std::vector<Sheet> sheets;
+    /** Pinta-se igual? (de que pedaço é não interessa) */
+    bool operator==(const Part& o) const { return frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets; }
 };
 struct Scene {
     float w = 0.f, h = 0.f;  // o filme
