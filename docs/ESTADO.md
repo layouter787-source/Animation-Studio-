@@ -14,7 +14,7 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 ## Pedido e ainda por fazer, por ordem
 
-1. Vídeos: falta a voz do `caixa` (câmara, laço, perspetiva, forma perfeita, harmonia, referência, som): guião e gravações prontos, a ElevenLabs estava ocupada. **O dos pincéis (gravações `b`) está parado por ordem do dono**: não o fazer até ele dizer.
+1. Vídeos: o `caixa` ("6 truques pra animar no celular") está feito, deitado e ao alto, e à espera do sim do dono para publicar. **Publica-se pelo conector Metricool** (canal do YouTube ligado, fuso de Luanda): só com o sim dele para cada vídeo, o primeiro em privado. O Metricool só aceita vídeos por um endereço público. **O dos pincéis (gravações `b`) está parado por ordem do dono**: não o fazer até ele dizer.
 2. Studio: câmara com profundidade (as camadas a distâncias diferentes, a primeira peça da visão 3D: `docs/superpowers/specs/2026-12-28-visao-3d.md`).
 3. Ossos (keyframes no motor que já existe).
 4. Câmara com profundidade; céu. Máscaras e filtros.
