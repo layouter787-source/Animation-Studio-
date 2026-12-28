@@ -235,7 +235,12 @@ Uma camada mais curta do que a animação segura o último frame. Na fita só os
 
 **Pincel e borracha** (como no Kotlin antigo, pedido do dono): um toque escolhe a ferramenta; na que já está escolhida abre a biblioteca, e segurar também; dois toques
 seguidos abrem as configurações (tamanho com −/+, opacidade, suavização e corda, numa caixa baixa de duas colunas junto da ferramenta). A biblioteca abre logo ao primeiro
-toque, sem esperar pelo segundo. Do Kotlin ainda faltam: desenhar Dentro/Por trás, pontas afinadas e pixelado.
+toque, sem esperar pelo segundo. Dali escolhe-se também desenhar Normal, Dentro ou Por trás. Do Kotlin falta o pixelado.
+
+**Definições avançadas** (`studio_tune.hpp`, `studio_tuning.hpp`): a tabela `tune::kFields` diz o que se pode afinar, entre que valores e em que pincéis (`brushspec::tunable`); o painel,
+a gravação e a leitura saem dela. O número de cada campo fica nos projetos: **os novos entram no fim, nunca se trocam**. O painel só mostra o que mexe mesmo no pincel escolhido.
+A afinação vai com o traço (bloco `TUNE` do desenho) e aplica-se só em `brushspec::make`, por isso ao vivo, largado, CPU, GPU e reaberto são o mesmo; nos valores de origem
+o traço é igual, píxel a píxel, ao do pincel (há um teste que percorre a biblioteca toda). Cada pincel guarda a sua no ficheiro dos pincéis; Repor apaga-a.
 
 **Ícones em vez de palavras** onde o desenho se percebe (pedido do dono): `studio_signs.hpp`. Segurar num ícone diz o nome dele (`Ui::nameOf`). O menu principal
 tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes escritos** (o dono não quer ícones aí).

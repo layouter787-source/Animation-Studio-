@@ -293,7 +293,11 @@ int main(int argc, char** argv) {
             S.render();
             CHECK(S.screen()[(static_cast<size_t>(H) - 3) * W * 4 + 4] > 150);  // à volta da folha também é claro
             inside("desenho");
-            go(ui::Btn::Brush); inside("pinceis"); go(ui::Btn::Brush, -1, -1, 100); inside("tamanho"); U.back(S);
+            go(ui::Btn::Brush); inside("pinceis"); go(ui::Btn::Brush, -1, -1, 100); inside("tamanho"); go(ui::Btn::Advanced); go(ui::Btn::TuneTab, -1, 1); inside("afinar"); for (const int k : {0, 2, 4, 5}) { go(ui::Btn::TuneTab, -1, k); inside(("afinar" + std::to_string(k)).c_str()); } U.back(S);
+            int soft = 0;
+            while (library::kBrushes[soft].category != library::PENCIL) ++soft;
+            U.restoreBrushes(S, library::kBrushes[soft].preset.id, 30.f, 1.f, "-", 24.f, 1.f);
+            go(ui::Btn::Brush); go(ui::Btn::Brush, -1, -1, 100); go(ui::Btn::Advanced); for (const int k : {1, 2, 3, 4, 5}) { go(ui::Btn::TuneTab, -1, k); inside(("toques" + std::to_string(k)).c_str()); } U.back(S);
             go(ui::Btn::Swatch); inside("cores"); U.back(S);
             go(ui::Btn::Menu); inside("menu"); U.back(S);
             go(ui::Btn::Layer, S.layer()); inside("camada"); U.back(S);

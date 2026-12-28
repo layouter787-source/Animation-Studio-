@@ -93,6 +93,7 @@ inline bool inkItem(const pdoc::Stroke& s, bool taperEnds, Item* out, bool live 
     info.colorArgb = s.color; info.width = s.width; info.taper = s.taper; info.hardness = s.hardness;
     info.erase = s.erase; info.mode = s.mode; info.brush = s.brush.c_str();
     info.hasSeed = s.hasSeed; info.seed = s.seed;
+    info.tune = s.tune;
     stroke::Spec S;
     if (!brushspec::make(info, pts, taperEnds, live, &S)) return false;
     out->place = s.place;

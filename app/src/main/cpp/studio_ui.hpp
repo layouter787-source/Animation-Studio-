@@ -28,6 +28,7 @@
 #include "studio_reference.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_signs.hpp"
+#include "studio_tuning.hpp"
 #include "studio_tones.hpp"
 #include "studio_thumbs.hpp"
 #include "studio_tracks.hpp"
@@ -41,13 +42,13 @@ enum class Btn : int {
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
     Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop,
-    Time, Frames, SizeStep
+    Time, Frames, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
 enum class ColorTab : int { Wheel, Harmony, Hsb, Rgb, Palettes };
-enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Sound, Sounds, Hearing };
+enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Sound, Sounds, Hearing, Tune };
 
 struct Hit {
     Btn b = Btn::None;
@@ -328,7 +329,7 @@ public:
             dx0_ = lx_ = x; dy0_ = ly_ = y; acc_ = 0.f;
             if (h.b == Btn::Layer || h.b == Btn::LayerGrip) { settling_ = false; vspeed_ = 0.f; moveT_ = tMs; }  // o dedo pára a lista
             pickFrom_ = S.color;
-            if (h.b == Btn::Slider) slide(S, L, h, x);
+            if (h.b == Btn::Slider || h.b == Btn::Tune) slide(S, L, h, x);
             if (h.b == Btn::Wheel) {
                 onRing_ = ringAt(L, x, y);
                 if (colorTab_ == ColorTab::Harmony) holdDisc(S, L, x, y);
@@ -682,6 +683,8 @@ private:
             }
             else if (popup_ == Popup::Exporting) add(stopBox(M), Btn::ExportStop);
             else if (popup_ == Popup::Hearing) add(stopImportBox(M), Btn::SongStop);
+            else if (popup_ == Popup::Tune)
+                tuneZones(S, M, add);
             else if (popup_ == Popup::Sound) {
                 const SoundMenu m = soundMenu(M);
                 for (int i = 0; i < 3; ++i) add(m.slider[i], Btn::Slider, 6 + i);
@@ -701,6 +704,9 @@ private:
                 add(Box{right, M.y + dp(8), dp(40), dp(34)}, Btn::SizeStep, -1, 0);
                 add(Box{right + half - dp(40), M.y + dp(8), dp(40), dp(34)}, Btn::SizeStep, -1, 1);
                 for (int i = 0; i < 4; ++i) add(Box{i < 2 ? M.x + dp(8) : right, M.y + dp(i % 2 ? 114 : 64), half, dp(30)}, Btn::Slider, kPenSliders[i]);
+                const bool er = S.tool == app::Tool::Eraser;
+                if (!er) for (int i = 0; i < 3; ++i) add(Box{M.x + dp(8) + static_cast<float>(i) * half / 3.f, M.y + dp(150), half / 3.f, dp(32)}, Btn::DrawMode, -1, i);
+                add(Box{er ? M.x + dp(8) : right, M.y + dp(150), er ? M.w - dp(16) : half, dp(32)}, Btn::Advanced);
             }
         }
         return L;
@@ -782,7 +788,7 @@ private:
             w = dp(240); h = dp(200);
             return Box{(w_ - w) * 0.5f, std::max(dp(4), (h_ - h) * 0.5f), w, h};
         }
-        if (popup_ == Popup::Size) { w = std::min(w_ - dp(8), dp(330)); h = dp(150); }
+        if (popup_ == Popup::Size) { w = std::min(w_ - dp(8), dp(330)); h = dp(190); }
         if (popup_ == Popup::Sound) { w = dp(222); h = dp(218); }
         if (popup_ == Popup::Sounds || popup_ == Popup::Hearing) {  // pequeno, ao centro
             const float tall = h_ - insetTop_ - insetBottom_;
@@ -808,6 +814,7 @@ private:
             w = dp(190); h = dp(98);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
         }
+        if (popup_ == Popup::Tune) return tuneBox(S);
         if (popup_ == Popup::Library) {
             const float tall = h_ - insetTop_ - insetBottom_;  // ao centro do ecrã, compacto
             w = std::min(w_ - dp(12), dp(356)); h = std::min(tall - dp(12), dp(296));
@@ -880,7 +887,7 @@ private:
                 while (acc_ <= -cellW() * 0.6f) { S.holdStep(-1); acc_ += cellW(); }
                 showEnd(S);
                 break;
-            case Btn::Slider: slide(S, arrange(S), down_, x); break;
+            case Btn::Slider: case Btn::Tune: slide(S, arrange(S), down_, x); break;
             case Btn::Wheel: pick(S, arrange(S), x, y); break;
             case Btn::Category: case Btn::BrushItem: case Btn::MyBrush: case Btn::KeepBrush: case Btn::ForgetBrush: case Btn::Blank: case Btn::Photo: case Btn::Song:
                 if (popup_ == Popup::Sounds) { const Box M = popupBox(S, arrange(S)); songAt_ = songScroll(M, songScroll(M, songAt_) + ly_ - y); }
@@ -925,7 +932,157 @@ private:
         }
     }
 
+    // ---------- definições avançadas do pincel (studio_tuning.hpp) ----------
+    static bool rubberOf(const app::Session& S) { return S.tool == app::Tool::Eraser; }
+    /** O que se pode afinar no pincel escolhido. */
+    brushspec::Knobs knobs(const app::Session& S) const {
+        const bool er = rubberOf(S);
+        const std::string& id = er ? S.eraserBrush : S.brush;
+        return brushspec::knobsOf(!er && id.empty() ? brushspec::kPen : id.c_str(), er ? S.eraserTaper : S.taper, er ? S.eraserHardness : S.hardness);
+    }
+    static const tune::Ref& tuneOf(const app::Session& S) { return rubberOf(S) ? S.eraserTune : S.penTune; }
+    static tune::Tune tuneNow(const app::Session& S, const brushspec::Knobs& k) { return tuneOf(S) ? *tuneOf(S) : k.natural; }
+    /** Fica com o pincel até se repor; igual ao de origem é o mesmo que não ter nenhuma. */
+    void setTune(app::Session& S, const tune::Tune& T, const brushspec::Knobs& k) {
+        const tune::Ref t = T == k.natural ? nullptr : std::make_shared<const tune::Tune>(T);
+        (rubberOf(S) ? S.eraserTune : S.penTune) = t;
+        auto& kept = lists(S).tunes;
+        if (t) kept[rubberOf(S) ? S.eraserBrush : S.brush] = t; else kept.erase(rubberOf(S) ? S.eraserBrush : S.brush);
+        example_.stale = true;
+    }
+    float valueOf(const app::Session& S, int code, const tune::Tune& T) const {
+        const bool er = rubberOf(S);
+        if (code < tune::kCount) return T[static_cast<tune::Field>(code)];
+        return code == tuning::Size ? (er ? S.eraserWidth : S.width) : code == tuning::Opacity ? (er ? S.eraserOpacity : S.opacity) : code == tuning::Even ? S.smoothing : code == tuning::Rope ? S.stabilizer : static_cast<float>(S.drawMode);
+    }
+    static float placeOf(int code, float v) {
+        if (code < tune::kCount) return tune::placeOf(tune::kFields[code], v);
+        return std::max(0.f, std::min(1.f, code == tuning::Size ? std::log(v / kMinSize) / std::log(kMaxSize / kMinSize) : v));
+    }
+    void setValue(app::Session& S, int code, float v) {
+        const bool er = rubberOf(S);
+        if (code < tune::kCount) {
+            const brushspec::Knobs k = knobs(S);
+            tune::Tune T = tuneNow(S, k);
+            T.set(code, v);
+            setTune(S, T, k);
+        } else if (code == tuning::Size) (er ? S.eraserWidth : S.width) = std::max(kMinSize, std::min(kMaxSize, std::round(v * 10.f) / 10.f));
+        else if (code == tuning::Opacity) (er ? S.eraserOpacity : S.opacity) = std::max(0.05f, std::min(1.f, std::round(v * 100.f) / 100.f));
+        else (code == tuning::Even ? S.smoothing : S.stabilizer) = std::max(0.f, std::min(1.f, std::round(v * 100.f) / 100.f));
+        example_.stale = true;
+    }
+    static float stepped(float v, bool up) {  // o tamanho: passos finos nos traços finos
+        const float step = v < 10.f || (v < 10.05f && !up) ? 0.1f : v < 100.f || (v < 100.5f && !up) ? 1.f : 10.f;
+        return v + (up ? step : -step);
+    }
+    void stepValue(app::Session& S, int code, bool up) {
+        const float v = valueOf(S, code, tuneNow(S, knobs(S)));
+        if (code == tuning::Size) { setValue(S, code, stepped(v, up)); return; }
+        const float step = code == tuning::Rope ? 1.f / 40.f : code < tune::kCount && tune::kFields[code].unit != tune::Unit::Percent ? 1.f : 0.01f;
+        setValue(S, code, v + (up ? step : -step));
+    }
+    /** O separador aberto: noutro pincel pode não existir, e então é o primeiro. */
+    int tuneTab(const std::vector<int>& tabs) const { return std::find(tabs.begin(), tabs.end(), tuneTab_) == tabs.end() ? tabs.front() : tuneTab_; }
+    Box tuneBox(const app::Session& S) const {
+        const brushspec::Knobs k = knobs(S);
+        size_t most = 1;
+        for (int t = 0; t < tune::kTabs; ++t) most = std::max(most, (tuning::rows(t, k.can, k.natural, rubberOf(S), true).size() + 1) / 2);
+        const float tall = h_ - insetTop_ - insetBottom_, w = std::min(w_ - dp(12), dp(430)), h = std::min(tall - dp(4), dp(tuning::Frame::tall(static_cast<int>(most))));
+        return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
+    }
+    template <class Add>
+    void tuneZones(const app::Session& S, const Box& M, Add&& add) const {
+        const tuning::Frame F{M, density};
+        const brushspec::Knobs k = knobs(S);
+        const tune::Tune T = tuneNow(S, k);
+        const std::vector<int> tabs = tuning::tabs(k.can, T, rubberOf(S)), rows = tuning::rows(tuneTab(tabs), k.can, T, rubberOf(S));
+        for (size_t i = 0; i < tabs.size(); ++i) add(F.tab(static_cast<int>(i), static_cast<int>(tabs.size())), Btn::TuneTab, -1, tabs[i]);
+        if (tuneOf(S)) add(F.reset(), Btn::TuneReset);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const Box c = F.cell(static_cast<int>(i));
+            if (rows[i] == tuning::kGapCell) continue;
+            if (tuning::isSwitch(rows[i])) add(c, Btn::TuneStep, rows[i], 0);
+            else if (rows[i] == tuning::Mode) for (int m = 0; m < 3; ++m) add(F.mode(c, m, density), Btn::DrawMode, -1, m);
+            else { add(F.minus(c, density), Btn::TuneStep, rows[i], -1); add(F.plus(c, density), Btn::TuneStep, rows[i], 1); add(F.rail(c, density), Btn::Tune, rows[i]); }
+        }
+    }
+    /** Um traço do pincel como está afinado: a mão carrega mais no meio e acelera para o fim, para se ver a pressão e a velocidade. */
+    const raster::Mask& example(const app::Session& S, const Box& at) {
+        const bool er = rubberOf(S);
+        const std::string& id = er ? S.eraserBrush : S.brush;
+        const float width = er ? S.eraserWidth : S.width;
+        const int w = static_cast<int>(at.w), h = static_cast<int>(at.h);
+        if (!example_.stale && example_.id == id && example_.width == width && example_.w == w && example_.eraser == er) return example_.mask;
+        example_ = Example{id, width, w, er, false, {}};
+        brushspec::StrokeInfo info;
+        info.brush = !er && id.empty() ? brushspec::kPen : id.c_str();
+        info.width = width;
+        info.taper = brushspec::taperOf(tuneOf(S), er ? S.eraserTaper : S.taper);
+        info.hardness = er ? S.eraserHardness : S.hardness;
+        info.tune = tuneOf(S);
+        const float W = at.w, H = at.h, wide = std::max(dp(1.2f), std::min(width * density * 0.6f, H * 0.5f)), pad = wide * 0.5f + dp(8);
+        Xform X;
+        X.scale = wide / width;
+        std::vector<stroke::Pt> pts;
+        float ms = 0.f;
+        for (int i = 0; i <= 64; ++i) {
+            const float u = static_cast<float>(i) / 64.f, length = (W - 2 * pad) / X.scale;
+            pts.push_back({(pad + (W - 2 * pad) * u) / X.scale, (H * 0.5f - std::sin(u * 6.2831853f) * std::max(0.f, H * 0.42f - wide * 0.5f)) / X.scale, 0.25f + 0.75f * std::sin(u * 3.1415927f), ms});
+            ms += length / 64.f / (0.3f + 2.f * u);  // de devagar a depressa
+        }
+        stroke::Spec spec;
+        if (brushspec::make(info, pts, true, false, &spec)) example_.mask = stroke::prepare(spec, pts, w, h, &X);
+        return example_.mask;
+    }
+    /** Uma amostra de pincel no ecrã; as de cores próprias (nuvens, fogo, folhas) levam as suas. */
+    void drawSample(Painter& g, const raster::Mask& m, int index, int x, int y) {
+        raster::Mask at = m;
+        at.x0 += x; at.y0 += y;
+        if (at.tone.empty()) { g.mask(at, theme::kInk); return; }
+        const uint8_t plain[3] = {static_cast<uint8_t>(theme::kInk >> 16), static_cast<uint8_t>(theme::kInk >> 8), static_cast<uint8_t>(theme::kInk)}, green[3] = {128, 196, 96};
+        const library::Brush& brush = library::kBrushes[index];
+        g.mask(at, tone::Palette(brush.preset.tip.dye, brush.category == library::NATURE ? green : plain));
+    }
+    void drawTuning(Painter& g, const app::Session& S, const Box& M) {
+        const tuning::Frame F{M, density};
+        const brushspec::Knobs k = knobs(S);
+        const tune::Tune T = tuneNow(S, k);
+        const bool er = rubberOf(S);
+        const auto middle = [&](const char* text, const Box& b, float size, uint32_t color) { g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color); };
+        const Box s = F.sample(), r = F.reset(), bar = F.bar();
+        g.rrect(s, dp(theme::kKey), theme::kTint);
+        g.clip(s);
+        drawSample(g, example(S, s), indexOf(er ? S.eraserBrush : S.brush), static_cast<int>(s.x), static_cast<int>(s.y));
+        g.unclip();
+        const Box n = F.name();
+        g.text(font_, ellipsize(brushName(S), dp(theme::kText), n.w), n.x, n.y + n.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), theme::kStrong);
+        cellBg(g, r, Btn::TuneReset);
+        middle("Repor", r, dp(theme::kText), tuneOf(S) ? theme::kInk : theme::kDim);
+        const std::vector<int> tabs = tuning::tabs(k.can, T, er);
+        const int open = tuneTab(tabs);
+        g.rrect(bar, dp(theme::kKey), theme::kTint);
+        for (size_t i = 0; i < tabs.size(); ++i) {
+            const Box b = F.tab(static_cast<int>(i), static_cast<int>(tabs.size()));
+            if (tabs[i] == open) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
+            middle(tune::kTabNames[tabs[i]], b, dp(theme::kText), tabs[i] == open ? theme::kDark : theme::kInk);
+        }
+        const std::vector<int> rows = tuning::rows(open, k.can, T, er);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i] == tuning::kGapCell) continue;
+            const float v = valueOf(S, rows[i], T);
+            tuning::drawCell(g, font_, F.cell(static_cast<int>(i)), rows[i], v, placeOf(rows[i], v), down_.b == Btn::TuneStep && down_.layer == rows[i] ? down_.frame : 0, density);
+        }
+    }
+
     void slide(app::Session& S, const Layout& L, const Hit& h, float x) {
+        if (h.b == Btn::Tune) {
+            for (const Zone& z : L.zones) {
+                if (!(z.hit == h)) continue;
+                const float x0 = tuning::Frame::railFrom(z.box, density), x1 = tuning::Frame::railTo(z.box, density), u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
+                setValue(S, h.layer, h.layer < tune::kCount ? tune::valueAt(tune::kFields[h.layer], u) : h.layer == tuning::Size ? kMinSize * std::pow(kMaxSize / kMinSize, u) : u);
+            }
+            return;
+        }
         if (popup_ == Popup::Onion) {  // h.layer: 0 = anteriores, 1 = seguintes; h.frame não se usa
             const float x0 = L.popup.x + dp(24), x1 = L.popup.x + L.popup.w - dp(24);
             const float u = std::max(0.f, std::min(1.f, (x - x0) / std::max(1.f, x1 - x0)));
@@ -1023,11 +1180,17 @@ private:
                 break;
             }
             case Btn::SizeStep: {
-                float& v = S.tool == app::Tool::Eraser ? S.eraserWidth : S.width;
-                const float step = v < 10.f || (v < 10.05f && !h.frame) ? 0.1f : v < 100.f || (v < 100.5f && !h.frame) ? 1.f : 10.f;
-                v = std::max(kMinSize, std::min(kMaxSize, std::round((v + (h.frame ? step : -step)) * 10.f) / 10.f));
+                setValue(S, tuning::Size, stepped(S.tool == app::Tool::Eraser ? S.eraserWidth : S.width, h.frame > 0));
                 break;
             }
+            case Btn::Advanced: popup_ = Popup::Tune; break;
+            case Btn::TuneTab: tuneTab_ = h.frame; break;
+            case Btn::TuneReset: { const brushspec::Knobs k = knobs(S); setTune(S, k.natural, k); say("Pincel reposto", t); break; }
+            case Btn::TuneStep:
+                if (tuning::isSwitch(h.layer)) setValue(S, h.layer, valueOf(S, h.layer, tuneNow(S, knobs(S))) > 0.5f ? 0.f : 1.f);
+                else stepValue(S, h.layer, h.frame > 0);
+                break;
+            case Btn::DrawMode: S.drawMode = h.frame; break;
             case Btn::OpenLibrary: openLibrary(S); break;
             case Btn::Category: category_ = h.frame; listScroll_ = 0.f; break;
             case Btn::BrushItem:
@@ -1688,6 +1851,8 @@ private:
         width = known != sizes_.end() ? known->second : p ? std::min(kMaxSize, p->size) : er ? 24.f : 6.f;
         (er ? S.eraserTaper : S.taper) = p ? p->taper : 0.6f;
         (er ? S.eraserHardness : S.hardness) = p ? p->hardness : 1.f;
+        (er ? S.eraserTune : S.penTune) = lists(S).tuneOf(id);
+        example_.stale = true;
         (er ? S.eraserOpacity : S.opacity) = p ? p->opacity : 1.f;
     }
     /** Amostra do pincel feita pelo próprio motor, com w x h píxeis. nullptr se fica para a próxima imagem. */
@@ -1772,15 +1937,7 @@ private:
             if (on) g.border(b, dp(theme::kKey), dp(2), theme::kAccent);
             const int w = static_cast<int>(b.w - dp(8)), h = static_cast<int>(b.h - dp(20));
             if (raster::Mask* m = sample(index, w, h)) {
-                const int x = static_cast<int>(b.x + dp(4)), y = static_cast<int>(b.y + dp(18)), x0 = m->x0, y0 = m->y0;
-                m->x0 += x; m->y0 += y;
-                if (m->tone.empty()) g.mask(*m, theme::kInk);
-                else {
-                    const uint8_t white[3] = {static_cast<uint8_t>(theme::kInk >> 16), static_cast<uint8_t>(theme::kInk >> 8), static_cast<uint8_t>(theme::kInk)}; static constexpr uint8_t green[3] = {128, 196, 96};
-                    const library::Brush& brush = library::kBrushes[index];
-                    g.mask(*m, tone::Palette(brush.preset.tip.dye, brush.category == library::NATURE ? green : white));
-                }
-                m->x0 = x0; m->y0 = y0;
+                drawSample(g, *m, index, static_cast<int>(b.x + dp(4)), static_cast<int>(b.y + dp(18)));
             }
             g.text(font_, ellipsize(titleOf(S, index), dp(11), b.w - dp(mine ? 34 : 14)), b.x + dp(8), b.y + dp(14), dp(11), theme::kStrong);
             if (mine) {
@@ -2385,6 +2542,7 @@ private:
         if (popup_ == Popup::FrameMenu) { drawFrameActs(g, S, L); return; }
         card(g, M, dp(theme::kPanel));
         if (popup_ == Popup::Library) { drawLibrary(g, S, M); return; }
+        if (popup_ == Popup::Tune) { drawTuning(g, S, M); return; }
         if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
         if (popup_ == Popup::Zip) { album_.drawHelp(g, M); return; }
         if (popup_ == Popup::Film) { drawFilm(g, M); return; }
@@ -2440,6 +2598,16 @@ private:
                 const float v = S.tool == app::Tool::Eraser ? S.eraserWidth : S.width;
                 std::snprintf(n, sizeof n, v < 100.f ? "%.1f" : "%.0f", static_cast<double>(v));
                 g.text(font_, n, (z.box.x + z.box.w + M.x + M.w - dp(48) - font_.width(n, dp(14))) * 0.5f, cy + dp(5), dp(14), theme::kStrong);
+            } else if (z.hit.b == Btn::DrawMode) {
+                if (!z.hit.frame) g.rrect(Box{z.box.x, z.box.y, z.box.w * 3.f, z.box.h}, dp(theme::kKey), theme::kTint);
+                const bool on = S.drawMode == z.hit.frame;
+                const char* const name = tuning::kModes[z.hit.frame];
+                const float note = dp(theme::kNote);
+                if (on) g.rrect(z.box.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
+                g.text(font_, name, z.box.x + (z.box.w - font_.width(name, note)) * 0.5f, z.box.y + z.box.h * 0.5f + note * 0.36f, note, on ? theme::kDark : theme::kInk);
+            } else if (z.hit.b == Btn::Advanced) {
+                cellBg(g, z.box, Btn::Advanced);
+                g.text(font_, "Avançadas", z.box.x + (z.box.w - font_.width("Avançadas", ts)) * 0.5f, z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
             } else if (z.hit.b == Btn::OpenLibrary) {  // o pincel escolhido: tocar abre a biblioteca
                 cellBg(g, z.box, Btn::OpenLibrary);
                 const float cx = z.box.x + z.box.w - dp(14), cy = z.box.y + z.box.h * 0.5f;
@@ -2521,6 +2689,9 @@ private:
     float catScroll_ = 0.f, listScroll_ = 0.f, budget_ = 0.f;
     std::map<std::string, float> sizes_;  // última espessura de cada pincel
     std::map<int, raster::Mask> samples_;
+    struct Example { std::string id; float width = 0.f; int w = 0; bool eraser = false, stale = true; raster::Mask mask; };
+    Example example_;     // a amostra das definições avançadas
+    int tuneTab_ = tune::Ends;
     int sampleW_ = 0, sampleH_ = 0;
     bool pending_ = false;
 };

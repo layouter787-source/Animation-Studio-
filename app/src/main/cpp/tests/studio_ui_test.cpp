@@ -369,6 +369,49 @@ int main(int argc, char** argv) {
     }
     S.color = 0xFF111111u;
 
+    {   // definições avançadas: cada pincel guarda as suas, o traço leva-as e Repor volta ao de origem
+        const auto dabs = [&](Btn b, int l, int f) { return tap(U, S, b, l, f); };
+        const auto open = [&](Btn tool) {
+            const ui::Box b = U.boxOf(S, tool);
+            t += 500;
+            for (int i = 0; i < 2; ++i) { U.touch(S, app::Down, 1, b.x + 9, b.y + 9, t += 90); U.touch(S, app::Up, 1, b.x + 9, b.y + 9, t += 30); }
+            return tap(U, S, Btn::Advanced) && U.popup() == ui::Popup::Tune;
+        };
+        const std::string was = S.brush;
+        CHECK(open(Btn::Brush) && !S.penTune && !tap(U, S, Btn::TuneReset));
+        CHECK(dabs(Btn::TuneTab, -1, tune::Ends) && dabs(Btn::TuneStep, tune::Tapered, 0) && S.penTune && !S.penTune->on(tune::Tapered));
+        CHECK(U.boxOf(S, Btn::Tune, tune::In).w == 0);  // sem pontas não há medidas de pontas
+        CHECK(dabs(Btn::TuneStep, tune::Tapered, 0) && !S.penTune);  // igual ao de origem = sem afinação
+        CHECK(dabs(Btn::TuneTab, -1, tune::Motion) && dabs(Btn::Tune, tune::PressWide, -1) && S.penTune && std::fabs((*S.penTune)[tune::PressWide] - 0.5f) < 0.03f);
+        CHECK(dabs(Btn::TuneStep, tune::PressWide, 1) && dabs(Btn::TuneStep, tune::PressWide, -1));
+        CHECK(U.boxOf(S, Btn::Tune, tune::PressDark).w == 0);  // só o que mexe na tinta de contorno
+        const tune::Ref mine = S.penTune;
+        CHECK(U.back(S));
+        line(S, 300, 300, 1300, 420);
+        bool carried = false;
+        for (const auto& d : S.project()->doc.drawings) carried = carried || (!d.second.strokes.empty() && d.second.strokes.back().tune == mine);
+        CHECK(carried);
+        CHECK(tap(U, S, Btn::Undo));
+        // outro pincel tem as suas; ao voltar, este traz as que lhe demos
+        U.restoreBrushes(S, library::kBrushes[20].preset.id, library::kBrushes[20].preset.size, 1.f, "-", 20.f, 1.f);
+        CHECK(!S.penTune);
+        U.restoreBrushes(S, was.empty() ? "-" : was.c_str(), 6.f, 1.f, "-", 20.f, 1.f);
+        CHECK(S.penTune == mine);
+        CHECK(open(Btn::Brush) && dabs(Btn::TuneTab, -1, tune::Stroke) && dabs(Btn::DrawMode, -1, 2) && S.drawMode == 2 && dabs(Btn::DrawMode, -1, 0));
+        CHECK(tap(U, S, Btn::TuneReset) && !S.penTune && U.penLists.tunes.empty() && U.back(S));
+        // em todos os pincéis cabe tudo dentro do painel
+        for (int i = 0; i < library::kCount; i += 7) {
+            U.restoreBrushes(S, library::kBrushes[i].preset.id, library::kBrushes[i].preset.size, 1.f, "-", 24.f, 1.f);
+            CHECK(open(Btn::Brush));
+            for (int k = 0; k < tune::kTabs; ++k) {
+                if (!dabs(Btn::TuneTab, -1, k)) continue;
+                for (int f = 0; f <= ui::tuning::Mode; ++f) { const ui::Box b = U.boxOf(S, Btn::Tune, f); CHECK(b.w == 0 || (b.y + b.h <= H && b.x >= 0 && b.x + b.w <= W)); }
+            }
+            CHECK(U.back(S));
+        }
+        U.restoreBrushes(S, was.empty() ? "-" : was.c_str(), 6.f, 1.f, "-", 24.f, 1.f);
+    }
+
     // dois toques no pincel: as configurações
     const auto twice = [&] {
         const ui::Box b = U.boxOf(S, Btn::Brush);

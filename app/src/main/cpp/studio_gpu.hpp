@@ -433,10 +433,9 @@ private:
         if (!meshed(it) || it.el.pts.empty()) return out;
         const stroke::Spec& S = it.el.spec;
         if (S.kind == stroke::SHAPES) { out.polys = stroke::shapePolys(S, it.el.pts, &out.tones); return out; }
-        const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
         auto add = [&](float width, float strength) {
             std::vector<studio::ink::Sample> in;
-            const studio::ink::Params P = stroke::detail::inkParams(it.el.pts, width, S.taper, endT, kMeshScale * out.detail, S.pen, in, S.speedWidth);
+            const studio::ink::Params P = stroke::detail::inkParams(S, it.el.pts, width, kMeshScale * out.detail, in);
             out.spine[out.parts] = studio::ink::spine(in, P);
             out.strength[out.parts++] = strength;
         };

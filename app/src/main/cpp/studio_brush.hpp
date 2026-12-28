@@ -38,6 +38,25 @@ inline float smooth(float t) {
     return x * x * (3.f - 2.f * x);
 }
 
+/** As amostras da curva suave no troço [i] (de comprimento [seg]) de [pts], sem o ponto de partida. */
+inline std::vector<P2> span(const std::vector<P2>& pts, size_t i, float seg, float step) {
+    const size_t last = pts.size() - 1;
+    const P2 p0 = pts[i > 0 ? i - 1 : 0], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2 <= last ? i + 2 : last];
+    const float d0x = p2.x - p0.x, d0y = p2.y - p0.y, l0 = std::hypot(d0x, d0y);
+    const float d3x = p3.x - p1.x, d3y = p3.y - p1.y, l3 = std::hypot(d3x, d3y);
+    const float c1x = l0 > 0.f ? p1.x + d0x / l0 * seg / 3.f : p1.x, c1y = l0 > 0.f ? p1.y + d0y / l0 * seg / 3.f : p1.y;
+    const float c2x = l3 > 0.f ? p2.x - d3x / l3 * seg / 3.f : p2.x, c2y = l3 > 0.f ? p2.y - d3y / l3 * seg / 3.f : p2.y;
+    const int n = std::min(64, std::max(1, static_cast<int>(std::ceil(seg / step))));
+    std::vector<P2> out;
+    out.reserve(static_cast<size_t>(n));
+    for (int k = 1; k <= n; ++k) {
+        const float t = static_cast<float>(k) / static_cast<float>(n), u = 1.f - t;
+        const float b0 = u * u * u, b1 = 3.f * u * u * t, b2 = 3.f * u * t * t, b3 = t * t * t;
+        out.push_back({b0 * p1.x + b1 * c1x + b2 * c2x + b3 * p2.x, b0 * p1.y + b1 * c1y + b2 * c2y + b3 * p2.y});
+    }
+    return out;
+}
+
 /** Amostras a cada ~[step] da curva suave por [pts] (Béziers cúbicas com alças limitadas a 1/3 do segmento). */
 inline std::vector<P2> sample(const std::vector<P2>& pts, float step) {
     std::vector<P2> out;
@@ -46,19 +65,10 @@ inline std::vector<P2> sample(const std::vector<P2>& pts, float step) {
     out.push_back(pts[0]);
     const size_t last = pts.size() - 1;
     for (size_t i = 0; i < last; ++i) {
-        const P2 p0 = pts[i > 0 ? i - 1 : 0], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2 <= last ? i + 2 : last];
-        const float seg = std::hypot(p2.x - p1.x, p2.y - p1.y);
+        const float seg = std::hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
         if (seg == 0.f) continue;
-        const float d0x = p2.x - p0.x, d0y = p2.y - p0.y, l0 = std::hypot(d0x, d0y);
-        const float d3x = p3.x - p1.x, d3y = p3.y - p1.y, l3 = std::hypot(d3x, d3y);
-        const float c1x = l0 > 0.f ? p1.x + d0x / l0 * seg / 3.f : p1.x, c1y = l0 > 0.f ? p1.y + d0y / l0 * seg / 3.f : p1.y;
-        const float c2x = l3 > 0.f ? p2.x - d3x / l3 * seg / 3.f : p2.x, c2y = l3 > 0.f ? p2.y - d3y / l3 * seg / 3.f : p2.y;
-        const int n = std::min(64, std::max(1, static_cast<int>(std::ceil(seg / step))));
-        for (int k = 1; k <= n; ++k) {
-            const float t = static_cast<float>(k) / static_cast<float>(n), u = 1.f - t;
-            const float b0 = u * u * u, b1 = 3.f * u * u * t, b2 = 3.f * u * t * t, b3 = t * t * t;
-            out.push_back({b0 * p1.x + b1 * c1x + b2 * c2x + b3 * p2.x, b0 * p1.y + b1 * c1y + b2 * c2y + b3 * p2.y});
-        }
+        const std::vector<P2> piece = span(pts, i, seg, step);
+        out.insert(out.end(), piece.begin(), piece.end());
     }
     return out;
 }

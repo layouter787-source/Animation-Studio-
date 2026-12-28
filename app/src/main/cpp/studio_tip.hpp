@@ -52,6 +52,8 @@ struct Tip {
     float relief = 0.f;        // DABS com sombra: quanto cada toque é redondo à luz
     float fleece = 0.f;        // BILLOW: quanto o ruído come a beira (0 = aerógrafo, 1 = farrapos)
     float edge = 0.4f;         // BILLOW: largura da passagem de vazio a cheio (menor = beira mais seca)
+    // cada ponta por si: quanto sobra da espessura e da opacidade na extremidade, e o comprimento em vezes o de [taper] e [fade]
+    float thinIn = 0.12f, thinOut = 0.12f, paleIn = 0.12f, paleOut = 0.12f, longIn = 1.f, longOut = 1.f;
     int path = 0;              // DABS: os toques seguem outros caminhos em vez da linha (Path)
 };
 
@@ -346,13 +348,17 @@ inline std::vector<float> dabs(const std::vector<brush::P2>& points, float width
         const float dir = std::atan2(ty, tx), rot = T.follow ? dir + T.angle * brush::kPi / 180.f : fixed;
         float body = 1.f, thin = 1.f;
         if (T.fade > 0.f && total > 0.f) {
-            const float len = std::min(total / 2.2f, width * T.fade);
-            body *= 0.12f + 0.88f * brush::smooth(std::min(s, total - s) / std::max(1e-3f, len));
+            const auto end = [&](float from, float least, float times) {
+                return least + (1.f - least) * brush::smooth(from / std::max(1e-3f, std::min(total / 2.2f, width * T.fade * times)));
+            };
+            body *= std::min(end(s, T.paleIn, T.longIn), end(total - s, T.paleOut, T.longOut));
         }
         if (T.taper > 0.f && total > 0.f) {
-            const float len = std::min(total / 2.2f, width * T.taper);
-            const float u = 1.f - std::min(1.f, std::max(0.f, std::min(s, total - s) / std::max(1e-3f, len)));
-            thin = 0.12f + 0.88f * std::sqrt(std::max(0.f, 1.f - u * u));
+            const auto end = [&](float from, float least, float times) {
+                const float u = 1.f - std::min(1.f, std::max(0.f, from / std::max(1e-3f, std::min(total / 2.2f, width * T.taper * times))));
+                return least + (1.f - least) * std::sqrt(std::max(0.f, 1.f - u * u));
+            };
+            thin = std::min(end(s, T.thinIn, T.longIn), end(total - s, T.thinOut, T.longOut));
         }
         if (T.dry > 0.f) {
             const float run = brush::smooth(s / (width * 16.f));

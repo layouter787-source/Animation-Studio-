@@ -40,6 +40,7 @@ inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int 
         if (s.mode != dpaint::kGapCloser || s.pts.size() < 1) continue;
         pdoc::Stroke c = s;
         c.mode = 0; c.erase = false; c.brush.clear(); c.color = 0xFF000000u; c.hardness = 1.f; c.taper = 0.f;
+        c.tune.reset();
         c.fillBlob = c.imageBlob = -1;
         dpaint::Item it;
         if (dpaint::inkItem(c, false, &it)) dpaint::paintItem(L, it);

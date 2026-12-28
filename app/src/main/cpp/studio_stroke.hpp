@@ -29,6 +29,7 @@
 #include "studio_face.hpp"
 #include "studio_stamps_raster.hpp"
 #include "studio_tip.hpp"
+#include "studio_tune.hpp"
 #include "studio_xform.hpp"
 
 namespace studio::stroke {
@@ -72,6 +73,7 @@ struct Spec {
     bool stampFollow = false;
     float speedWidth = 0.2f; // [pen]: quanto a velocidade afina o traço
     tip::Tip tip;            // DABS_TIP e SHAPES
+    tune::Ref tune;          // como a pessoa o afinou; vazio = o pincel tal como é
     float eraserBleed = 1.f; // a borracha contínua é mais larga para não deixar fio de cor
 };
 
@@ -122,27 +124,34 @@ inline void over(Cov& acc, const Cov& add, float k) {
 inline Cov fromPolys(const std::vector<float>& polys, int W, int H) { return fromMask(raster::fillNonZero(polys, W, H)); }
 
 /** As amostras e os parâmetros de tinta de um traço (os mesmos para o contorno e para a malha). */
-inline ink::Params inkParams(const std::vector<Pt>& pts, float width, float taper, float endTaper, float scale, bool pen,
-                             std::vector<ink::Sample>& s, float speed = 0.2f) {
+inline ink::Params inkParams(const Spec& S, const std::vector<Pt>& pts, float width, float scale, std::vector<ink::Sample>& s) {
     s.resize(pts.size());
     for (size_t i = 0; i < pts.size(); ++i) s[i] = {pts[i].x, pts[i].y, pts[i].p, pts[i].t};
     ink::Params P;
     P.width = width; P.minWidthFraction = 0.01f; P.pressureWidth = 0.f; P.speedWidth = 0.f;
-    P.startTaper = std::min(1.5f, std::max(0.f, taper));
-    P.endTaper = std::min(1.5f, std::max(0.f, endTaper));
+    P.startTaper = std::min(4.f, std::max(0.f, S.taper));
+    P.endTaper = std::min(4.f, std::max(0.f, S.endTaper < 0.f ? S.taper : S.endTaper));
     P.taperSize = 1.f; P.taperMs = 100.f; P.smooth = 0.5f; P.scale = scale;
-    if (pen) { P.speedWidth = speed; P.taperSize = 0.9f; P.smooth = 0.3f; P.roundSlow = true; }
+    if (S.pen) { P.speedWidth = S.speedWidth; P.taperSize = 0.9f; P.smooth = 0.3f; P.roundSlow = true; }
+    if (S.tune) {
+        const tune::Tune& T = *S.tune;
+        P.speedWidth = T[tune::FastThin]; P.pressureWidth = T[tune::PressWide];
+        P.startThin = 1.f - T[tune::In]; P.endThin = 1.f - T[tune::Out];
+        P.startStretch = std::max(1.f, T[tune::InLength]); P.endStretch = std::max(1.f, T[tune::OutLength]);
+        if (T.on(tune::Sharp)) { P.roundSlow = false; P.taperSize = 1.f; }
+        P.shake = T[tune::Shake]; P.uneven = T[tune::SizeVary];
+        P.seed = static_cast<uint32_t>(S.seed);
+    }
     return P;
 }
 
 /** Polígonos do contorno de tinta; vazio se não há amostras. Um só ponto dá um círculo. */
-inline std::vector<float> inkPolys(const std::vector<Pt>& pts, float width, float taper, float endTaper, float scale = 1.f,
-                                   bool pen = false, float speed = 0.2f) {
+inline std::vector<float> inkPolys(const Spec& S, const std::vector<Pt>& pts, float width, float scale = 1.f) {
     std::vector<float> out;
     if (pts.empty()) return out;
     if (pts.size() == 1) { ink::detail::circle(out, pts[0].x, pts[0].y, width * 0.5f, scale); return out; }
     std::vector<ink::Sample> s;
-    const ink::Params P = inkParams(pts, width, taper, endTaper, scale, pen, s, speed);
+    const ink::Params P = inkParams(S, pts, width, scale, s);
     return ink::outline(s, P);
 }
 
@@ -234,7 +243,8 @@ struct DabRecipe {
     int variant = 0;
     dabs::detail::TipShape tip;
 };
-inline DabRecipe dabRecipe(const Spec& S, const std::vector<brush::P2>& xy, float width) {
+/** [xy]: os pontos de [pts] já no sítio onde se pinta, com a espessura [width] desse sítio. */
+inline DabRecipe dabRecipe(const Spec& S, const std::vector<brush::P2>& xy, float width, const std::vector<Pt>& pts) {
     DabRecipe r;
     if (S.kind == DABS_SOFT) {
         r.dabs = brush::dabs(xy, width, S.dabTaper, S.spacing);
@@ -252,6 +262,14 @@ inline DabRecipe dabRecipe(const Spec& S, const std::vector<brush::P2>& xy, floa
         if (S.tip.bristle > 0.f) { r.kind = 2; r.bristle = S.tip.bristle; r.variant = S.variant; r.flow = tip::bristleFlow(S.tip); }
         if (S.tip.path == tip::MOON) { r.kind = 3; r.hardness = 1.f; }
         if (S.tip.path == tip::SILK) r.kind = 4;
+    }
+    if (S.tune && S.kind == DABS_TIP && S.tip.path == tip::LINE) {
+        const float step = std::max(0.35f, width * std::max(0.01f, S.tip.spacing));  // a mesma conta de tip::dabs
+        const bool spray = S.tip.count > 1 || S.tip.dot < 0.5f;
+        std::vector<float> force(pts.size()), ms(pts.size());
+        for (size_t i = 0; i < pts.size(); ++i) { force[i] = pts[i].p; ms[i] = pts[i].t; }
+        tune::Track along(xy, force, ms, std::max(0.4f, step * 0.5f), width / std::max(1e-3f, S.width));
+        tune::apply(*S.tune, step, std::max(1, S.tip.count), !spray && S.tip.bristle <= 0.f, S.seed, along, &r.dabs);
     }
     return r;
 }
@@ -285,8 +303,9 @@ inline std::vector<shapes::Cast> shapeCasts(const Spec& S, const std::vector<Pt>
 /** Quanto um traço se pode afastar da sua linha, em espessuras. */
 inline float reachOf(const Spec& S) {
     if (S.kind == STAMPS) return 4.f;
-    if (S.kind == SHAPES || S.kind == DABS_TIP) return 2.f + S.tip.scatter * 1.5f;
-    return 1.5f;
+    const float loose = S.tune ? (*S.tune)[tune::Shake] : 0.f;
+    if (S.kind == SHAPES || S.kind == DABS_TIP) return loose + 2.f + S.tip.scatter * 1.5f;
+    return 1.5f + loose;
 }
 
 /** Cobertura final do traço (já com grão e antes da opacidade de grupo), recortada a W x H.
@@ -296,12 +315,11 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
     Cov cov;
     if (pts.empty()) return cov;
     const float* tex = S.grain > 0.f ? grain::texture(S.grainKind).data() : nullptr;
-    const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
     std::vector<brush::P2> xy(pts.size());
     for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
     const float k = X ? X->scale : 1.f;
     auto outlineAt = [&](float w) {
-        std::vector<float> p = inkPolys(pts, w, S.taper, endT, k, S.pen, S.speedWidth);
+        std::vector<float> p = inkPolys(S, pts, w, k);
         if (X) X->applyPolys(p);
         return fromPolys(p, W, H);
     };
@@ -328,14 +346,14 @@ inline Cov coverage(const Spec& S, const std::vector<Pt>& pts, int W, int H, con
             DabRecipe r;
             if (X && ((S.kind == DABS_TIP && tip::physical(S.tip)) || X->angle != 0.f || X->flip)) {  // rodado ou espelhado, a pintura vai junto
                 for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
-                r = dabRecipe(S, xy, S.width);
+                r = dabRecipe(S, xy, S.width, pts);
                 for (size_t i = 0; i + dabs::kStride <= r.dabs.size(); i += dabs::kStride) {
                     float* d = &r.dabs[i];
                     X->apply(d[0], d[1], &d[0], &d[1]);
                     d[2] *= X->scale;
                     if (dyeKind(S) != tone::VOLUME) d[3] = X->angle + (X->flip ? -d[3] : d[3]);
                 }
-            } else r = dabRecipe(S, xy, width);
+            } else r = dabRecipe(S, xy, width, pts);
             dabs::detail::Finish finish;
             if (X) { X->inverseLinear(finish.inv); finish.inv[4] = X->ox; finish.inv[5] = X->oy; }
             if (S.kind == DABS_TIP) {
@@ -455,8 +473,7 @@ inline bool offScreen(const Spec& S, const std::vector<Pt>& pts, int W, int H, c
 inline raster::Shape flatShape(const Spec& S, const std::vector<Pt>& pts, int W, int H, const Xform* X, bool* twice) {
     *twice = S.erase && S.alpha >= 0.999f;
     if (pts.empty() || (X && offScreen(S, pts, W, H, *X))) return raster::Shape{};
-    const float endT = S.endTaper < 0.f ? S.taper : S.endTaper;
-    std::vector<float> polys = detail::inkPolys(pts, S.erase ? S.width + S.eraserBleed : S.width, S.taper, endT, X ? X->scale : 1.f, S.pen, S.speedWidth);
+    std::vector<float> polys = detail::inkPolys(S, pts, S.erase ? S.width + S.eraserBleed : S.width, X ? X->scale : 1.f);
     if (X) X->applyPolys(polys);
     return raster::shape(polys.data(), polys.size(), W, H);
 }

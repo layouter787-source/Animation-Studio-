@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "studio_tune.hpp"
+
 namespace studio {
 namespace ink {
 
@@ -42,6 +44,11 @@ struct Params {
     // Ponta curta (mão devagar) fica redonda; ponta comprida (mão rápida) fica afiada. Sem isto uma ponta curtíssima
     // saía em bico, como uma seta.
     bool roundSlow = false;
+    // afinação (studio_tune.hpp); os valores de base não mudam nada
+    float startThin = 1.f, endThin = 1.f;        // quanto cada ponta afina (0 = fica cheia)
+    float startStretch = 1.f, endStretch = 1.f;  // comprimento máximo de cada ponta, em vezes o normal
+    float shake = 0.f, uneven = 0.f;             // tremor da linha e espessura irregular, 0..1
+    uint32_t seed = 0;
 };
 
 namespace detail {
@@ -272,8 +279,8 @@ inline Spine spine(const std::vector<Sample>& input, const Params& P) {
     // O limite só depende da espessura (não do comprimento total): assim a ponta inicial de um traço em curso
     // (live, sem ponta final) é igual à do traço acabado. Só quando as duas pontas não cabem no traço
     // (startLen + endLen > 80%) é que se reduzem em proporção.
-    startLen = std::min(startLen, lenCap);
-    endLen = std::min(endLen, lenCap);
+    startLen = std::min(startLen, lenCap * P.startStretch);
+    endLen = std::min(endLen, lenCap * P.endStretch);
     if (startLen + endLen > total * 0.8f && startLen + endLen > 0.f) {
         const float k = total * 0.8f / (startLen + endLen);
         startLen *= k;
@@ -285,18 +292,20 @@ inline Spine spine(const std::vector<Sample>& input, const Params& P) {
     const float size = std::min(1.f, std::max(0.f, P.taperSize));
     std::vector<float> r(N);
     auto sharpness = [&](float length) { return P.roundSlow ? size * smoothstep((length / R - 1.5f) / 3.f) : size; };
-    const float startSize = sharpness(startLen), endSize = sharpness(endLen);
+    const float startSize = sharpness(startLen) * P.startThin, endSize = sharpness(endLen) * P.endThin;
     for (size_t i = 0; i < N; ++i) {
         float f = 1.f;
         if (P.pressureWidth > 0.f) {
             const float pr = std::min(1.f, std::max(0.f, press[i]));
             f *= 1.f - P.pressureWidth * (1.f - (minR / R + (1.f - minR / R) * pr));
         }
-        if (P.speedWidth > 0.f) {
+        if (P.speedWidth != 0.f) {
             // 0 até ~0,4 px/ms (lento), 1 a partir de ~2 px/ms (rápido); raiz quadrada, como o desenho a tinta.
             const float v = std::min(1.f, std::max(0.f, (speed[i] - 0.4f) / 1.6f));
-            f *= 1.f - P.speedWidth * std::sqrt(v) * (1.f - minR / R);
+            const float fast = std::sqrt(v);
+            f *= 1.f - std::fabs(P.speedWidth) * (P.speedWidth > 0.f ? fast : 1.f - fast) * (1.f - minR / R);
         }
+        if (P.uneven > 0.f) f *= 1.f - 0.8f * P.uneven * (0.5f + 0.5f * tune::wave(P.seed, arc[i] / std::max(1.f, P.width * 0.7f)));
         float tipK = 1.f;
         if (startLen > 0.f && arc[i] < startLen) tipK = std::min(tipK, 1.f - startSize * (1.f - tipProfile(arc[i] / startLen)));
         const float dEnd = total - arc[i];
@@ -311,6 +320,15 @@ inline Spine spine(const std::vector<Sample>& input, const Params& P) {
         q[0] = r[0];
         q[N - 1] = r[N - 1];
         r.swap(q);
+    }
+
+    // Tremor: a linha foge para os lados, sempre da mesma maneira em cada distância ao início.
+    if (P.shake > 0.f) {
+        const float every = std::max(2.f, P.width * 0.8f), far = P.shake * std::max(1.f, P.width * 0.5f);
+        for (size_t i = 0; i < N; ++i) {
+            c[i].x += far * tune::wave(P.seed + 11u, arc[i] / every);
+            c[i].y += far * tune::wave(P.seed + 23u, arc[i] / every);
+        }
     }
 
     // 8. Tangentes e normais.

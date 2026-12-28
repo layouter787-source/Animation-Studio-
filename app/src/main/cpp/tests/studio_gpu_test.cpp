@@ -74,6 +74,17 @@ static void swipe(app::Session& s, float x0, float y0, float x1, float y1, int64
     if (lift) { t += 8; s.pointer(app::Up, 1, x1, y1 + 14.f * std::sin(12.f), 0.7f, t); }
 }
 
+/** Uma afinação que mexe em tudo o que o pincel deixa mexer. */
+static tune::Ref strong(const library::Brush& b) {
+    const brushspec::Knobs k = brushspec::knobsOf(b.preset.id, b.preset.taper, b.preset.hardness);
+    if (!k.can) return nullptr;
+    tune::Tune t = k.natural;
+    t.set(tune::Tapered, 1); t.set(tune::In, 0.1f); t.set(tune::Out, 0.3f); t.set(tune::InLength, 2); t.set(tune::OutAlpha, 0.4f);
+    t.set(tune::FastThin, 0.5f); t.set(tune::PressWide, 0.6f); t.set(tune::PressDark, 0.5f); t.set(tune::Shake, 0.3f); t.set(tune::SizeVary, 0.3f);
+    t.set(tune::Edge, 0.6f); t.set(tune::Paper, 0.3f); t.set(tune::Round, 0.4f); t.set(tune::Angle, 30); t.set(tune::AngleVary, 0.2f);
+    return std::make_shared<tune::Tune>(t);
+}
+
 int main(int argc, char** argv) {
     EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     EGLint n = 0;
@@ -182,6 +193,7 @@ int main(int argc, char** argv) {
             s.brush = "caneta-b"; s.width = 9.f;
             if (under) swipe(s, 40, 60, 420, 250, t);
             s.brush = b.preset.id; s.width = std::min(40.f, b.preset.size); s.taper = b.preset.taper; s.hardness = b.preset.hardness;
+            if (most % 3 == 0) s.penTune = strong(b);
             s.pointer(app::Down, 1, 70, 90, 0.7f, t += 8);
             Image bit;
             for (int i = 1; i <= 36; ++i) {  // uma volta que se cruza
@@ -197,6 +209,29 @@ int main(int argc, char** argv) {
             CHECK(d.worst == 0);
         }
         whole.release();
+    }
+    {  // com o pincel afinado, a placa pinta o mesmo que o processador, e ao vivo o mesmo que depois de largar
+        int at = 0;
+        for (const library::Brush& b : library::kBrushes) {
+            const tune::Ref tuned = strong(b);
+            if (!tuned || at++ % 6) continue;
+            Diff d[2];
+            for (const bool fine : {false, true}) {  // sem e com a afinação: ela não pode afastar os dois
+                app::Session g, c;
+                for (app::Session* s : {&g, &c}) {
+                    open(*s, s == &g);
+                    int64_t t = 1000;
+                    s->brush = b.preset.id; s->width = 30.f; s->taper = b.preset.taper; s->hardness = b.preset.hardness;
+                    if (fine) s->penTune = tuned;
+                    swipe(*s, 60, 80, 420, 230, t);
+                    s->render();
+                }
+                d[fine] = compare(out.shot(R, g), c.screen());
+            }
+            const bool near = d[1].mean < std::max(8.0, d[0].mean * 1.3 + 1) && d[1].far < std::max(0.08, d[0].far * 1.3 + 0.02);
+            if (!near || std::getenv("VER")) std::printf("afinado %-20s sem: %.2f %.2f%%  com: %.2f %.2f%%\n", b.preset.id, d[0].mean, d[0].far * 100, d[1].mean, d[1].far * 100);
+            CHECK(near);
+        }
     }
     {  // vinte traços uns por cima dos outros (mais do que os canais), com opacidade, tinta lisa e borracha pelo meio
         app::Session g, c;

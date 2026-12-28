@@ -26,6 +26,10 @@ int main() {
     for (const library::Brush& b : library::kBrushes) if (b.category == library::ERASER) e = &b;
     CHECK(e);
     rubber.used(e->preset.id);
+    tune::Tune fine;
+    fine.set(tune::Angle, 41.f); fine.set(tune::PressWide, 0.37f); fine.set(tune::Tapered, 0.f);
+    pen.tunes[library::kBrushes[5].preset.id] = std::make_shared<tune::Tune>(fine);
+    pen.tunes[""] = std::make_shared<tune::Tune>(fine);
 
     const std::string path = "/tmp/studio_brushlist_" + std::to_string(::getpid()) + ".txt";
     CHECK(brushlist::save(path, pen, rubber));
@@ -33,6 +37,7 @@ int main() {
     brushlist::Lists p2, r2;
     brushlist::load(path, &p2, &r2);
     CHECK(p2.recent == pen.recent && p2.mine == pen.mine && r2.recent == rubber.recent && r2.mine.empty());
+    CHECK(p2.tunes.size() == 2 && r2.tunes.empty() && p2.tuneOf(library::kBrushes[5].preset.id) && *p2.tuneOf(library::kBrushes[5].preset.id) == fine && p2.tuneOf("") && !p2.tuneOf(library::kBrushes[6].preset.id));
     p2.remove(0); p2.remove(9);
     CHECK(p2.mine.size() == 1 && p2.mine[0].width == 12.5f);
     ::unlink(path.c_str());

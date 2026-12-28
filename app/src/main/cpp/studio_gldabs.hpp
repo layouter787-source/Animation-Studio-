@@ -45,7 +45,7 @@ inline stroke::DabRecipe sheetDabs(const stroke::Spec& S, const std::vector<stro
     if (!stroke::isDabs(S)) return {};
     std::vector<brush::P2> xy(pts.size());
     for (size_t i = 0; i < pts.size(); ++i) xy[i] = {pts[i].x, pts[i].y};
-    return stroke::dabRecipe(S, xy, S.width);
+    return stroke::dabRecipe(S, xy, S.width, pts);
 }
 
 /** Junta os toques à lista [all] (dabs::kStride valores por toque). */

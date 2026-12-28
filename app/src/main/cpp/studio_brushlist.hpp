@@ -5,10 +5,13 @@
  */
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "studio_library.hpp"
+#include "studio_tune.hpp"
 
 namespace studio::brushlist {
 
@@ -49,6 +52,9 @@ struct Mine {
 struct Lists {
     std::vector<std::string> recent;
     std::vector<Mine> mine;
+    std::map<std::string, tune::Ref> tunes;  // os pincéis afinados pela pessoa
+
+    tune::Ref tuneOf(const std::string& id) const { const auto it = tunes.find(id); return it == tunes.end() ? nullptr : it->second; }
 
     void used(const std::string& id) {
         recent.erase(std::remove(recent.begin(), recent.end(), id), recent.end());
@@ -75,6 +81,11 @@ inline bool save(const std::string& path, const Lists& pen, const Lists& rubber)
         const int e = l == &rubber ? 1 : 0;
         for (const std::string& id : l->recent) std::fprintf(f, "u %d %s 0 0\n", e, name(id));
         for (const Mine& m : l->mine) std::fprintf(f, "m %d %s %.1f %.2f\n", e, name(m.id), static_cast<double>(m.width), static_cast<double>(m.opacity));
+        for (const auto& t : l->tunes) {
+            std::fprintf(f, "t %d %s 0 0", e, name(t.first));
+            for (const float v : t.second->v) std::fprintf(f, " %.4g", static_cast<double>(v));
+            std::fprintf(f, "\n");
+        }
     }
     const bool ok = std::fflush(f) == 0 && !std::ferror(f);
     std::fclose(f);
@@ -86,17 +97,30 @@ inline void load(const std::string& path, Lists* pen, Lists* rubber) {
     *pen = Lists{}; *rubber = Lists{};
     std::FILE* f = std::fopen(path.c_str(), "r");
     if (!f) return;
-    char line[160];
+    char line[512];
     while (std::fgets(line, sizeof line, f)) {
         char kind = 0, id[64] = "";
         int e = 0;
         float w = 0, o = 0;
-        if (std::sscanf(line, "%c %d %63s %f %f", &kind, &e, id, &w, &o) != 5) continue;
+        int read = 0;
+        if (std::sscanf(line, "%c %d %63s %f %f%n", &kind, &e, id, &w, &o, &read) != 5) continue;
         const std::string real = std::string(id) == "-" ? std::string() : id;
         const library::Brush* b = library::find(real.c_str());
         if (!real.empty() && (!b || (b->category == library::ERASER) != (e == 1))) continue;
         Lists& l = e == 1 ? *rubber : *pen;
         if (kind == 'u' && l.recent.size() < kRecents && std::find(l.recent.begin(), l.recent.end(), real) == l.recent.end()) l.recent.push_back(real);
+        if (kind == 't') {
+            auto t = std::make_shared<tune::Tune>();
+            const char* at = line + read;
+            for (int i = 0; i < tune::kCount; ++i) {
+                char* end = nullptr;
+                const float v = std::strtof(at, &end);
+                if (end == at) break;
+                t->set(i, v);
+                at = end;
+            }
+            l.tunes[real] = std::move(t);
+        }
         if (kind == 'm' && l.mine.size() < kMine && w > 0.f && w <= 1000.f && o > 0.f && o <= 1.f) l.mine.push_back({real, w, o});
     }
     std::fclose(f);

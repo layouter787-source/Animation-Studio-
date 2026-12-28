@@ -61,6 +61,8 @@ public:
     float opacity = 1.f;
     std::string eraserBrush;  // a borracha tem o seu próprio pincel; vazio = traço contínuo
     float eraserOpacity = 1.f, eraserTaper = 0.6f, eraserHardness = 1.f;
+    tune::Ref penTune, eraserTune;  // a afinação do pincel e da borracha (studio_tune.hpp); vazia = tal como são
+    int drawMode = 0;               // 0 normal, 1 só dentro do que já está pintado, 2 por trás
     float stabilizer = 0.25f; // corda: a ponta segue o dedo puxada por 40 px * valor (tira o tremor)
     bool snapShapes = true;   // segurar no fim do traço vira a forma que parece ser (studio_snap.hpp)
     float smoothing = 0.4f;   // alisamento dos pontos, igual durante o desenho e no fim
@@ -1284,10 +1286,12 @@ private:
             const float strength = std::min(1.f, std::max(0.f, rubber ? eraserOpacity : opacity)) * static_cast<float>(color >> 24);
             cur_.color = (color & 0xFFFFFFu) | (static_cast<uint32_t>(std::lround(strength)) << 24);
             cur_.width = rubber ? eraserWidth : width;
-            cur_.taper = rubber ? eraserTaper : taper;
+            cur_.taper = brushspec::taperOf(rubber ? eraserTune : penTune, rubber ? eraserTaper : taper);
             cur_.hardness = rubber ? eraserHardness : hardness;
             cur_.brush = rubber ? eraserBrush : brush.empty() ? std::string(brushspec::kPen) : brush;
             cur_.erase = rubber;
+            cur_.mode = rubber ? 0 : drawMode;
+            cur_.tune = rubber ? eraserTune : penTune;
             t0_ = t;
             base_ = P_->doc.drawings[drawing_].strokes.size();
             livePatched_ = false;

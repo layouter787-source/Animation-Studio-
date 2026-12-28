@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "studio_pfile.hpp"
+#include "studio_tune.hpp"
 #include "studio_xform.hpp"
 
 namespace studio::pdoc {
@@ -67,6 +68,7 @@ struct Stroke {
     uint32_t set = 0;
     // Os recortes que o laço lhe fez: o traço continua inteiro e vê-se só onde todos deixam. Nunca se muda um recorte já feito.
     std::vector<std::shared_ptr<const Cut>> cuts;
+    tune::Ref tune;  // como o pincel estava afinado (studio_tune.hpp); vazio = tal como é. Noutro bloco opcional
     uint64_t uid = 0;  // só em memória: o mesmo número é o mesmo traço (pontos, cor, pincel e recortes), esteja onde estiver
 };
 inline uint64_t freshUid() {
@@ -372,6 +374,7 @@ constexpr uint32_t kSeedMagic = 0x53454544u;   // "SEED"
 constexpr uint32_t kPlaceMagic = 0x504C4143u;  // "PLAC"
 constexpr uint32_t kSetMagic = 0x53455453u;    // "SETS"
 constexpr uint32_t kCutMagic = 0x43555453u;    // "CUTS"
+constexpr uint32_t kTuneMagic = 0x54554E45u;   // "TUNE"
 constexpr uint32_t kBendMagic = 0x42454E44u;   // "BEND"
 
 inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
@@ -423,6 +426,20 @@ inline std::vector<uint8_t> encodeDrawing(const Drawing& d) {
             o.u32(static_cast<uint32_t>(i));
             for (const float v : d.strokes[i].place.bend.m) o.f32(v);
         }
+    }
+    // A afinação do pincel: cada uma escrita uma vez, e depois quem a usa.
+    std::map<const tune::Tune*, uint32_t> tuned;
+    std::vector<const tune::Tune*> tunes;
+    uint32_t users = 0;
+    for (const Stroke& s : d.strokes)
+        if (s.tune) { ++users; if (tuned.emplace(s.tune.get(), static_cast<uint32_t>(tunes.size())).second) tunes.push_back(s.tune.get()); }
+    if (users > 0) {
+        o.u32(kTuneMagic);
+        o.u32(static_cast<uint32_t>(tunes.size()));
+        for (const tune::Tune* t : tunes) { o.u32(tune::kCount); for (const float v : t->v) o.f32(v); }
+        o.u32(users);
+        for (size_t i = 0; i < d.strokes.size(); ++i)
+            if (d.strokes[i].tune) { o.u32(static_cast<uint32_t>(i)); o.u32(tuned[d.strokes[i].tune.get()]); }
     }
     // E os conjuntos.
     uint32_t grouped = 0;
@@ -510,6 +527,20 @@ inline bool decodeDrawing(const std::vector<uint8_t>& v, Drawing* d) {
                 bool sane = true;
                 for (float& v : b.m) { v = in.f32(); sane = sane && std::isfinite(v); }
                 if (in.ok() && sane && idx < d->strokes.size()) { d->strokes[idx].place.bend = b; d->strokes[idx].place.bent = true; }
+            }
+        } else if (block == kTuneMagic) {
+            std::vector<tune::Ref> tunes;
+            const uint32_t n = in.count(4);
+            for (uint32_t i = 0; i < n && in.ok(); ++i) {
+                auto t = std::make_shared<tune::Tune>();
+                const uint32_t fields = in.count(4);  // uma versão mais nova pode ter mais: os que não se conhecem saltam-se
+                for (uint32_t k = 0; k < fields && in.ok(); ++k) t->set(static_cast<int>(k), in.f32());
+                tunes.push_back(std::move(t));
+            }
+            const uint32_t users = in.count(8);
+            for (uint32_t i = 0; i < users && in.ok(); ++i) {
+                const uint32_t idx = in.u32(), which = in.u32();
+                if (in.ok() && idx < d->strokes.size() && which < tunes.size()) d->strokes[idx].tune = tunes[which];
             }
         } else if (block == kSetMagic) {
             const uint32_t grouped = in.count(8);
