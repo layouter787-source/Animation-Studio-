@@ -89,10 +89,12 @@ public:
 
     void close() { stop(); mix_.reset(); bank_.clear(); }
     /** As faixas mudaram (ou abriu-se o projeto): abre os sons que faltam e refaz a mistura. */
-    void changed(const pstore::Project& P) {
+    void changed(const pstore::Project& P) { changed(P, P.doc.tracks); }
+    /** O mesmo com outras faixas: as do filme, no modo Studio. */
+    void changed(const pstore::Project& P, const Tracks& tracks) {
         const auto open = [&](int64_t blob) { return bank_.get(blob, [&] { return raw(P, blob); }); };
-        for (const Track& t : P.doc.tracks) for (const Clip& c : t.clips) open(c.blob);  // também os calados: a onda desenha-se
-        mix_ = std::make_shared<const Mix>(P.doc.tracks, open);
+        for (const Track& t : tracks) for (const Clip& c : t.clips) open(c.blob);  // também os calados: a onda desenha-se
+        mix_ = std::make_shared<const Mix>(tracks, open);
         if (on_ && player_) player_->change(mix_);
     }
     void put(int64_t blob, std::shared_ptr<Pcm> p) { bank_.put(blob, std::move(p)); }

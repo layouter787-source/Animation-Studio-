@@ -94,8 +94,8 @@ inline bool plausible(const View& v, size_t pos, Rec* r) {
     r->len = pfile::rd32(h + 12);
     r->at = pos + pfile::kRecHeader;
     if (!((r->type >= pfile::Meta && r->type <= pfile::Extra) || r->type == pfile::Commit)) return false;
-    if ((r->type == pfile::Meta || r->type == pfile::Frames) && r->key != 0) return false;
-    if ((r->type == pfile::LayerRec || r->type == pfile::DrawingRec) && r->key >> 48) return false;
+    if (r->type == pfile::Meta && r->key != 0) return false;
+    if ((r->type == pfile::Frames || r->type == pfile::LayerRec || r->type == pfile::DrawingRec) && r->key >> 48) return false;
     if (r->type == pfile::Commit && (r->tomb || r->len != pfile::kCommitPayload)) return false;
     if (r->tomb && r->len != 0) return false;
     if (r->len > v.size() - r->at) return false;
@@ -168,26 +168,21 @@ inline std::vector<uint8_t> bytes(const Piece& p) { return {p.p, p.p + p.n}; }
 /** Os desenhos de que as camadas precisam e que não estão lá. */
 inline std::set<int64_t> missing(const pdoc::Doc& d) {
     std::set<int64_t> out;
-    for (const pdoc::Layer& l : d.layers) {
-        for (int64_t id : l.drawingIds) if (!d.drawings.count(id)) out.insert(id);
-        for (int64_t id : l.frames) if (id >= 0 && !d.drawings.count(id)) out.insert(id);
-    }
+    d.every([&](const pdoc::Animation& a) {
+        for (const pdoc::Layer& l : a.layers) {
+            for (int64_t id : l.drawingIds) if (!d.drawings.count(id)) out.insert(id);
+            for (int64_t id : l.frames) if (id >= 0 && !d.drawings.count(id)) out.insert(id);
+        }
+    });
     return out;
 }
 
 /** Monta o documento. Devolve quantas camadas ou desenhos não se conseguiram ler. */
 inline int assemble(const State& s, pdoc::Doc* d, bool* scene) {
     int bad = 0;
-    std::vector<int64_t> order;
     *d = pdoc::Doc{};
-    const auto f = s.find({pfile::Frames, 0});
-    *scene = f != s.end() && pdoc::decodeFrames(bytes(f->second), d, &order);
     const auto m = s.find({pfile::Meta, 0});
     if (m != s.end() && !pdoc::decodeMeta(bytes(m->second), d)) d->meta.clear();
-    const auto snd = s.find({pfile::Extra, pdoc::kSoundKey});
-    if (snd != s.end() && !pdoc::decodeSound(bytes(snd->second), d)) ++bad;
-    const auto cam = s.find({pfile::Extra, pdoc::kCameraKey});
-    if (cam != s.end() && !pdoc::decodeCamera(bytes(cam->second), d)) ++bad;
     std::map<int64_t, pdoc::Layer> layers;
     for (auto it = s.lower_bound({pfile::LayerRec, 0}); it != s.end() && it->first.first == pfile::LayerRec; ++it) {
         pdoc::Layer l;
@@ -197,14 +192,21 @@ inline int assemble(const State& s, pdoc::Doc* d, bool* scene) {
         pdoc::Drawing dr;
         if (pdoc::decodeDrawing(bytes(it->second), &dr)) d->drawings[dr.id] = std::move(dr); else ++bad;
     }
-    if (*scene) {
-        for (int64_t id : order) {
-            const auto l = layers.find(id);
-            if (l == layers.end()) ++bad; else d->layers.push_back(l->second);
-        }
-    } else {  // sem a cena: as camadas pela ordem em que nasceram, os cenários por baixo
-        for (const int kind : {1, 0}) for (const auto& kv : layers) if ((kv.second.kind == 1) == (kind == 1)) d->layers.push_back(kv.second);
-    }
+    std::vector<uint64_t> numbers;
+    for (auto it = s.lower_bound({pfile::Frames, 0}); it != s.end() && it->first.first == pfile::Frames; ++it) numbers.push_back(it->first.second);
+    std::set<int64_t> placed;
+    const auto get = [&](uint32_t type, uint64_t key, std::vector<uint8_t>* v) {
+        const auto it = s.find({type, key});
+        return it != s.end() && (*v = bytes(it->second), true);
+    };
+    const auto layer = [&](int64_t id, pdoc::Layer* l) {
+        const auto it = layers.find(id);
+        return it != layers.end() && (*l = it->second, placed.insert(id), true);
+    };
+    *scene = pdoc::readAnimation(get, layer, 0, d, &d->nextId, &bad);
+    pdoc::readOthers(get, layer, numbers, d, &bad);
+    if (!*scene)  // sem a cena: as camadas pela ordem em que nasceram, os cenários por baixo
+        for (const int kind : {1, 0}) for (const auto& kv : layers) if (!placed.count(kv.first) && (kv.second.kind == 1) == (kind == 1)) (d->number == 0 ? static_cast<pdoc::Animation*>(d) : &*std::find_if(d->parked.begin(), d->parked.end(), [](const pdoc::Animation& a) { return a.number == 0; }))->layers.push_back(kv.second);
     return bad;
 }
 
@@ -277,16 +279,22 @@ inline Report recover(const std::string& path, const std::map<std::string, std::
         return {};
     };
     bool patched = false;
-    for (const pfile::Key& k : {pfile::Key{pfile::Meta, 0}, pfile::Key{pfile::Frames, 0}, pfile::Key{pfile::Extra, pdoc::kSoundKey}, pfile::Key{pfile::Extra, pdoc::kCameraKey}})
-        if (!state.count(k)) if (const Piece p = elsewhere(k); p.p) { state[k] = p; patched = true; ++rep.older; }
-    if (const auto f = state.find({pfile::Frames, 0}); f != state.end()) {
+    const auto patch = [&](const pfile::Key& k) { if (!state.count(k)) if (const Piece p = elsewhere(k); p.p) { state[k] = p; patched = true; ++rep.older; } };
+    for (const pfile::Key& k : {pfile::Key{pfile::Meta, 0}, pfile::Key{pfile::Extra, pdoc::kFilmKey}}) patch(k);
+    std::set<int64_t> numbers{0};
+    if (const auto r = state.find({pfile::Extra, pdoc::kFilmKey}); r != state.end()) {
         pdoc::Doc t;
+        pdoc::Titles names;
+        if (pdoc::decodeFilm(bytes(r->second), &t, &names)) for (const auto& kv : names.of) numbers.insert(kv.first);
+    }
+    for (const int64_t n : numbers) {
+        const pfile::Key frames{pfile::Frames, static_cast<uint64_t>(n)};
+        for (const pfile::Key& k : {frames, pfile::Key{pfile::Extra, pdoc::extraKey(n, pdoc::kSoundKey)}, pfile::Key{pfile::Extra, pdoc::extraKey(n, pdoc::kCameraKey)}}) patch(k);
+        const auto f = state.find(frames);
+        pdoc::Animation t;
+        int64_t next = 0;
         std::vector<int64_t> order;
-        if (pdoc::decodeFrames(bytes(f->second), &t, &order))
-            for (int64_t id : order) {
-                const pfile::Key k{pfile::LayerRec, static_cast<uint64_t>(id)};
-                if (!state.count(k)) if (const Piece p = elsewhere(k); p.p) { state[k] = p; patched = true; ++rep.older; }
-            }
+        if (f != state.end() && pdoc::decodeFrames(bytes(f->second), &t, &next, &order)) for (const int64_t id : order) patch({pfile::LayerRec, static_cast<uint64_t>(id)});
     }
     if (patched) bad = assemble(state, &doc, &scene);
     for (int64_t id : missing(doc)) {
@@ -303,11 +311,14 @@ inline Report recover(const std::string& path, const std::map<std::string, std::
 
     // desenhos que nenhuma camada tem (a camada perdeu-se): numa camada própria, um por frame
     std::set<int64_t> used;
-    for (const pdoc::Layer& l : doc.layers) { used.insert(l.drawingIds.begin(), l.drawingIds.end()); used.insert(l.frames.begin(), l.frames.end()); }
+    doc.every([&](const pdoc::Animation& a) { for (const pdoc::Layer& l : a.layers) { used.insert(l.drawingIds.begin(), l.drawingIds.end()); used.insert(l.frames.begin(), l.frames.end()); } });
     pdoc::Layer extra;
     int64_t top = 0;
-    for (const pdoc::Layer& l : doc.layers) top = std::max(top, l.id);
-    for (const pdoc::Track& t : doc.tracks) { top = std::max(top, t.id); for (const pdoc::Clip& c : t.clips) top = std::max(top, c.id); }
+    doc.every([&](const pdoc::Animation& a) {
+        top = std::max(top, a.number);
+        for (const pdoc::Layer& l : a.layers) top = std::max(top, l.id);
+        for (const pdoc::Track& t : a.tracks) { top = std::max(top, t.id); for (const pdoc::Clip& c : t.clips) top = std::max(top, c.id); }
+    });
     for (const auto& kv : doc.drawings) {
         top = std::max(top, kv.first);
         if (!used.count(kv.first) && !kv.second.strokes.empty()) { extra.frames.push_back(kv.first); extra.drawingIds.push_back(kv.first); }

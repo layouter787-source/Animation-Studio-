@@ -17,6 +17,7 @@
 #include "studio_app.hpp"
 #include "studio_dpaint.hpp"
 #include "studio_pool.hpp"
+#include "studio_scene.hpp"
 
 namespace studio::cover {
 
@@ -126,6 +127,53 @@ inline Picture paint(const Scene& c) {
             }
     }
     return p;
+}
+
+/** O filme pintado na CPU, por cima de [out] ([w] x [h], RGBA opaco): só mexe no que está dentro do quadro dele. */
+inline void paintFilm(app::Session& S, const film::Scene& c, uint8_t* out, int stride, int w, int h) {
+    const auto inside = [&](const Xform& X, float x, float y) {
+        float u, v;
+        X.invert(x, y, &u, &v);
+        const auto in = [](float d) { return std::max(0.f, std::min(1.f, d + 0.5f)); };
+        return in(std::min(u, c.w - u) * X.scale) * in(std::min(v, c.h - v) * X.scale);
+    };
+    float ax, ay, bx, by;
+    c.view.apply(0.f, 0.f, &ax, &ay); c.view.apply(c.w, c.h, &bx, &by);
+    const int x0 = std::max(0, static_cast<int>(ax)), y0 = std::max(0, static_cast<int>(ay)), x1 = std::min(w, static_cast<int>(bx) + 1), y1 = std::min(h, static_cast<int>(by) + 1);
+    if (x1 <= x0 || y1 <= y0) return;
+    const size_t n = static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0);
+    std::vector<float> sum(n * 3, 255.f);
+    for (const film::Part& p : c.parts) {
+        std::vector<float> part(n * 4, 0.f);
+        for (const film::Sheet& s : p.sheets) {
+            std::vector<dpaint::Item> items;
+            dpaint::loadDrawing(*S.project(), s.drawing, &items);
+            const Xform view = Xform::shift(static_cast<float>(-x0), static_cast<float>(-y0)).after(s.view);
+            canvas::Layer L(x1 - x0, y1 - y0);
+            dpaint::paintLoaded(L, items, &view);
+            for (int y = 0; y < y1 - y0; ++y) for (int x = 0; x < x1 - x0; ++x) {
+                const canvas::Tile* t = L.tile(x / canvas::kTile, y / canvas::kTile);
+                if (!t) continue;
+                const uint8_t* q = t->data() + ((y % canvas::kTile) * canvas::kTile + x % canvas::kTile) * 4;
+                if (!q[3]) continue;
+                float* d = &part[(static_cast<size_t>(y) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x)) * 4];
+                const float k = static_cast<float>(s.opacity) / 100.f, a = static_cast<float>(q[3]) * k / 255.f;
+                for (int i = 0; i < 4; ++i) d[i] = static_cast<float>(q[i]) * k + d[i] * (1.f - a);
+            }
+        }
+        for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+            const size_t i = static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x - x0);
+            if (part[i * 4 + 3] <= 0.f) continue;
+            const float k = p.opacity * (p.whole ? 1.f : inside(p.frame, static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f)), a = part[i * 4 + 3] * k / 255.f;
+            for (size_t j = 0; j < 3; ++j) sum[i * 3 + j] = part[i * 4 + j] * k + sum[i * 3 + j] * (1.f - a);
+        }
+    }
+    for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+        const size_t i = static_cast<size_t>(y - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(x - x0);
+        const float k = inside(c.view, static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f);
+        uint8_t* d = out + static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x) * 4;
+        for (size_t j = 0; j < 3; ++j) d[j] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, sum[i * 3 + j] * k + static_cast<float>(d[j]) * (1.f - k) + 0.5f)));
+    }
 }
 
 /** O fio que as pinta. */

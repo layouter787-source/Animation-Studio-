@@ -166,15 +166,15 @@ struct Track {
     std::vector<Clip> clips;               // por ordem de início, nunca uns por cima dos outros
 };
 
-struct Doc {
-    std::map<std::string, std::string> meta;
+/** Uma animação do projeto: o que se desenha no modo Desenho. */
+struct Animation {
+    int64_t number = 0;                    // a primeira do projeto é a 0; as outras têm um número só delas
+    std::string title;
     std::vector<Layer> layers;             // de baixo para cima
-    std::map<int64_t, Drawing> drawings;   // por id (ids únicos no projeto)
     std::vector<Track> tracks;             // de cima para baixo
     int32_t currentFrame = 0;
     int32_t sceneLength = 0;               // 0 = automático (a camada mais longa)
     motion::Motion camera;                 // onde está o quadro do vídeo sobre a folha
-    int64_t nextId = 1;
 
     // ---------- o tempo de cada camada: é daqui que o ecrã, a reprodução, as miniaturas e a exportação sabem o que se vê ----------
 
@@ -206,6 +206,32 @@ struct Doc {
         for (const Layer& l : layers) n = std::max({n, motion::length(l.move), loops(l) ? std::max(1, l.repeats) * static_cast<int64_t>(l.frames.size()) : startOf(l) + static_cast<int64_t>(l.frames.size())});
         return static_cast<int32_t>(std::max<int64_t>(n, 1));
     }
+};
+
+/**
+ * O projeto: a animação que está aberta (é ela própria), as outras à espera, e o filme que as junta. A folha, os frames por segundo e os
+ * desenhos são de todos: um desenho encontra-se pelo id sem se saber de que animação é.
+ */
+struct Doc : Animation {
+    std::map<std::string, std::string> meta;
+    std::map<int64_t, Drawing> drawings;   // por id (ids únicos no projeto)
+    int64_t nextId = 1;
+    std::vector<Animation> parked;
+    std::vector<uint8_t> film;             // o filme do modo Studio, tal como se grava (studio_film.hpp); vazio = ainda não há
+    std::vector<int64_t> filmBlobs;        // os ficheiros guardados de que ele precisa
+
+    const Animation* animation(int64_t n) const {
+        if (n == number) return this;
+        for (const Animation& a : parked) if (a.number == n) return &a;
+        return nullptr;
+    }
+    /** Passa a estar aberta a animação [n]; a que estava fica à espera, tal como está. */
+    bool swapTo(int64_t n) {
+        if (n == number) return true;
+        for (Animation& a : parked) if (a.number == n) { std::swap(static_cast<Animation&>(*this), a); return true; }
+        return false;
+    }
+    template <class Each> void every(Each&& each) const { each(static_cast<const Animation&>(*this)); for (const Animation& a : parked) each(a); }
 };
 
 // ---------- codificação de bytes ----------
@@ -272,19 +298,19 @@ inline bool decodeMeta(const std::vector<uint8_t>& v, Doc* d) {
     return in.ok();
 }
 
-inline std::vector<uint8_t> encodeFrames(const Doc& d) {
+inline std::vector<uint8_t> encodeFrames(const Animation& d, int64_t nextId) {
     Out o;
     o.i32(d.currentFrame);
-    o.i64(d.nextId);
+    o.i64(nextId);
     o.i32(d.sceneLength);
     o.u32(static_cast<uint32_t>(d.layers.size()));  // ordem da pilha de camadas, de baixo para cima
     for (const Layer& l : d.layers) o.i64(l.id);
     return o.b;
 }
-inline bool decodeFrames(const std::vector<uint8_t>& v, Doc* d, std::vector<int64_t>* layerOrder) {
+inline bool decodeFrames(const std::vector<uint8_t>& v, Animation* d, int64_t* nextId, std::vector<int64_t>* layerOrder) {
     In in(v.data(), v.size());
     d->currentFrame = in.i32();
-    d->nextId = in.i64();
+    *nextId = in.i64();
     d->sceneLength = in.i32();
     const uint32_t nl = in.count(8);
     layerOrder->clear();
@@ -292,7 +318,7 @@ inline bool decodeFrames(const std::vector<uint8_t>& v, Doc* d, std::vector<int6
     return in.ok();
 }
 
-inline std::vector<uint8_t> encodeSound(const Doc& d) {
+inline std::vector<uint8_t> encodeSound(const Animation& d) {
     Out o;
     o.u32(1);  // versão
     o.u32(static_cast<uint32_t>(d.tracks.size()));
@@ -307,7 +333,7 @@ inline std::vector<uint8_t> encodeSound(const Doc& d) {
     }
     return o.b;
 }
-inline bool decodeSound(const std::vector<uint8_t>& v, Doc* d) {
+inline bool decodeSound(const std::vector<uint8_t>& v, Animation* d) {
     In in(v.data(), v.size());
     if (in.u32() != 1) return false;
     std::vector<Track> all(in.count(21));
@@ -335,7 +361,8 @@ inline void blobsOf(const Doc& d, std::set<uint64_t>* used) {
     for (const auto& kv : d.drawings)
         for (const Stroke& s : kv.second.strokes)
             for (const int64_t b : {s.fillBlob, s.imageBlob}) if (b >= 0) used->insert(static_cast<uint64_t>(b));
-    blobsOf(d.tracks, used);
+    d.every([&](const Animation& a) { blobsOf(a.tracks, used); });
+    for (const int64_t b : d.filmBlobs) if (b >= 0) used->insert(static_cast<uint64_t>(b));
 }
 
 constexpr uint32_t kTimeMagic = 0x454D4954u;   // "TIME"
@@ -361,13 +388,13 @@ inline motion::Motion readMotion(In& in) {
     return m;
 }
 constexpr uint64_t kCameraKey = 2;         // o registo Extra da câmara
-inline std::vector<uint8_t> encodeCamera(const Doc& d) {
+inline std::vector<uint8_t> encodeCamera(const Animation& d) {
     Out o;
     o.u32(1);  // versão
     writeMotion(o, d.camera);
     return o.b;
 }
-inline bool decodeCamera(const std::vector<uint8_t>& v, Doc* d) {
+inline bool decodeCamera(const std::vector<uint8_t>& v, Animation* d) {
     In in(v.data(), v.size());
     if (in.u32() != 1) return false;
     motion::Motion m = readMotion(in);
@@ -630,14 +657,87 @@ inline bool decodeDrawing(const std::vector<uint8_t>& v, Drawing* d) {
     return in.ok();
 }
 
+constexpr uint64_t kFilmKey = 3;           // o registo Extra com a lista das animações e o filme
+/** A chave do som ou da câmara da animação [number] (os números das outras animações são sempre 1 ou mais). */
+inline uint64_t extraKey(int64_t number, uint64_t kind) { return static_cast<uint64_t>(number) << 4 | kind; }
+
+inline std::vector<uint8_t> encodeFilm(const Doc& d) {
+    Out o;
+    o.u32(1);  // versão
+    o.i64(d.number);  // a que está aberta
+    std::vector<const Animation*> all;
+    d.every([&](const Animation& a) { all.push_back(&a); });
+    std::sort(all.begin(), all.end(), [](const Animation* a, const Animation* b) { return a->number < b->number; });
+    o.u32(static_cast<uint32_t>(all.size()));
+    for (const Animation* a : all) { o.i64(a->number); o.str(a->title); }
+    o.str(std::string(d.film.begin(), d.film.end()));
+    o.u32(static_cast<uint32_t>(d.filmBlobs.size()));
+    for (const int64_t b : d.filmBlobs) o.i64(b);
+    return o.b;
+}
+struct Titles { int64_t open = 0; std::map<int64_t, std::string> of; };
+inline bool decodeFilm(const std::vector<uint8_t>& v, Doc* d, Titles* t) {
+    In in(v.data(), v.size());
+    if (in.u32() != 1) return false;
+    Titles r;
+    r.open = in.i64();
+    const uint32_t n = in.count(12);
+    for (uint32_t i = 0; i < n && in.ok(); ++i) { const int64_t id = in.i64(); r.of[id] = in.str(); }
+    const std::string film = in.str();
+    std::vector<int64_t> blobs(in.count(8));
+    for (int64_t& b : blobs) b = in.i64();
+    if (!in.ok()) return false;
+    *t = std::move(r);
+    d->film.assign(film.begin(), film.end());
+    d->filmBlobs = std::move(blobs);
+    return true;
+}
+
+/** Lê uma animação. [get] traz um registo (false = não há), [layer] uma camada; o que falhar soma-se em [bad]. false = não tem a cena. */
+template <class Get, class GetLayer> bool readAnimation(const Get& get, const GetLayer& layer, int64_t number, Animation* a, int64_t* nextId, int* bad) {
+    std::vector<uint8_t> v;
+    std::vector<int64_t> order;
+    a->number = number;
+    if (get(pfile::Extra, extraKey(number, kSoundKey), &v) && !decodeSound(v, a)) ++*bad;
+    if (get(pfile::Extra, extraKey(number, kCameraKey), &v) && !decodeCamera(v, a)) ++*bad;
+    if (!get(pfile::Frames, static_cast<uint64_t>(number), &v) || !decodeFrames(v, a, nextId, &order)) return false;
+    for (const int64_t id : order) { Layer l; if (layer(id, &l)) a->layers.push_back(std::move(l)); else ++*bad; }
+    return true;
+}
+/** Lê as outras animações ([numbers]: as que o ficheiro tem) e o filme, e abre a que estava aberta. A primeira já está em [d]. */
+template <class Get, class GetLayer> void readOthers(const Get& get, const GetLayer& layer, const std::vector<uint64_t>& numbers, Doc* d, int* bad) {
+    std::vector<uint8_t> v;
+    Titles names;
+    if (get(pfile::Extra, kFilmKey, &v) && !decodeFilm(v, d, &names)) ++*bad;
+    for (const uint64_t k : numbers) {
+        if (k == 0) continue;
+        Animation a;
+        int64_t next = 0;
+        if (!readAnimation(get, layer, static_cast<int64_t>(k), &a, &next, bad)) { ++*bad; continue; }
+        d->nextId = std::max(d->nextId, next);
+        const auto t = names.of.find(a.number);
+        a.title = t != names.of.end() ? t->second : "Animação";
+        d->parked.push_back(std::move(a));
+    }
+    for (const auto& kv : names.of) if (kv.first != 0 && !d->animation(kv.first)) ++*bad;
+    if (const auto t = names.of.find(0); t != names.of.end()) d->title = t->second;
+    d->swapTo(names.open);
+}
+
 /** Todos os registos do documento, numa só sequência de bytes (para comparar documentos). */
 inline std::vector<uint8_t> canonical(const Doc& d) {
     std::vector<uint8_t> all = encodeMeta(d);
     auto add = [&](const std::vector<uint8_t>& v) { all.insert(all.end(), v.begin(), v.end()); };
-    add(encodeFrames(d));
-    if (!d.tracks.empty()) add(encodeSound(d));
-    if (!d.camera.empty()) add(encodeCamera(d));
-    for (const Layer& l : d.layers) add(encodeLayer(l));
+    std::vector<const Animation*> anims;
+    d.every([&](const Animation& a) { anims.push_back(&a); });
+    std::sort(anims.begin(), anims.end(), [](const Animation* a, const Animation* b) { return a->number < b->number; });
+    for (const Animation* a : anims) {
+        add(encodeFrames(*a, d.nextId));
+        if (!a->tracks.empty()) add(encodeSound(*a));
+        if (!a->camera.empty()) add(encodeCamera(*a));
+        for (const Layer& l : a->layers) add(encodeLayer(l));
+    }
+    if (d.parked.size() + d.film.size() > 0) add(encodeFilm(d));
     for (const auto& kv : d.drawings) add(encodeDrawing(kv.second));
     return all;
 }
@@ -673,11 +773,15 @@ public:
             r.bytes += bytes.size();
         };
         stage(pfile::Meta, 0, encodeMeta(d));
-        stage(pfile::Frames, 0, encodeFrames(d));
-        if (!d.tracks.empty() || j.has(pfile::Extra, kSoundKey)) stage(pfile::Extra, kSoundKey, encodeSound(d));
-        if (!d.camera.empty() || j.has(pfile::Extra, kCameraKey)) stage(pfile::Extra, kCameraKey, encodeCamera(d));
         std::set<uint64_t> layerIds, drawingIds;
-        for (const Layer& l : d.layers) { layerIds.insert(static_cast<uint64_t>(l.id)); stage(pfile::LayerRec, static_cast<uint64_t>(l.id), encodeLayer(l)); }
+        d.every([&](const Animation& a) {
+            stage(pfile::Frames, static_cast<uint64_t>(a.number), encodeFrames(a, d.nextId));
+            const uint64_t sound = extraKey(a.number, kSoundKey), camera = extraKey(a.number, kCameraKey);
+            if (!a.tracks.empty() || j.has(pfile::Extra, sound)) stage(pfile::Extra, sound, encodeSound(a));
+            if (!a.camera.empty() || j.has(pfile::Extra, camera)) stage(pfile::Extra, camera, encodeCamera(a));
+            for (const Layer& l : a.layers) { layerIds.insert(static_cast<uint64_t>(l.id)); stage(pfile::LayerRec, static_cast<uint64_t>(l.id), encodeLayer(l)); }
+        });
+        if (d.parked.size() + d.film.size() > 0 || j.has(pfile::Extra, kFilmKey)) stage(pfile::Extra, kFilmKey, encodeFilm(d));
         for (const auto& kv : d.drawings) {
             const uint64_t id = static_cast<uint64_t>(kv.first);
             drawingIds.insert(id);
@@ -729,23 +833,21 @@ inline LoadReport load(const pfile::Journal& j, Doc* d, Saver* saver = nullptr) 
     LoadReport r;
     *d = Doc{};
     std::vector<uint8_t> v;
-    std::vector<int64_t> order;
-    if (!j.read(pfile::Frames, 0, &v) || !decodeFrames(v, d, &order)) { r.err = "o ficheiro não tem a cena"; return r; }
+    const auto get = [&](uint32_t type, uint64_t key, std::vector<uint8_t>* out) { return j.read(type, key, out); };
+    const auto layer = [&](int64_t id, Layer* l) { return j.read(pfile::LayerRec, static_cast<uint64_t>(id), &v) && decodeLayer(v, l); };
+    if (!readAnimation(get, layer, 0, d, &d->nextId, &r.badRecords)) { r.err = "o ficheiro não tem a cena"; return r; }
     if (j.read(pfile::Meta, 0, &v) && !decodeMeta(v, d)) ++r.badRecords;
-    if (j.read(pfile::Extra, kSoundKey, &v) && !decodeSound(v, d)) ++r.badRecords;
-    if (j.read(pfile::Extra, kCameraKey, &v) && !decodeCamera(v, d)) ++r.badRecords;
-    for (int64_t id : order) {
-        Layer l;
-        if (j.read(pfile::LayerRec, static_cast<uint64_t>(id), &v) && decodeLayer(v, &l)) d->layers.push_back(std::move(l)); else ++r.badRecords;
-    }
+    readOthers(get, layer, j.keys(pfile::Frames), d, &r.badRecords);
     for (uint64_t id : j.keys(pfile::DrawingRec)) {
         Drawing dr;
         if (j.read(pfile::DrawingRec, id, &v) && decodeDrawing(v, &dr)) d->drawings[dr.id] = std::move(dr); else ++r.badRecords;
     }
-    for (const Layer& l : d->layers) {
-        for (int64_t id : l.drawingIds) if (!d->drawings.count(id)) ++r.missingDrawings;
-        for (int64_t id : l.frames) if (id >= 0 && !d->drawings.count(id)) ++r.missingDrawings;
-    }
+    d->every([&](const Animation& a) {
+        for (const Layer& l : a.layers) {
+            for (int64_t id : l.drawingIds) if (!d->drawings.count(id)) ++r.missingDrawings;
+            for (int64_t id : l.frames) if (id >= 0 && !d->drawings.count(id)) ++r.missingDrawings;
+        }
+    });
     if (saver) saver->adopt(j);
     r.ok = true;
     return r;

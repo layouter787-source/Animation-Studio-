@@ -8,6 +8,7 @@
 #include <dirent.h>
 
 #include "studio_app.hpp"
+#include "studio_reel.hpp"
 using namespace studio;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
@@ -197,6 +198,71 @@ int main() {
         CHECK(pfile::rd32(load(path).data() + 12) != pfile::rd32(whole.data() + 12));
         CHECK(!safety::keeper().failing(path));
     }
+    {   // um projeto de antes, de uma só animação, continua a ser isso mesmo
+        reset(whole, {});
+        app::Session s;
+        CHECK(s.open(path) && s.document().parked.empty() && s.document().film.empty() && s.document().number == 0);
+    }
+
+    // ---- várias animações e um filme: sem cópia, os desenhos de todas voltam ----
+    Bytes many, manyDoc;
+    {
+        reset({}, {});
+        app::Session s;
+        CHECK(s.create(path, 320, 200, 12, {{"name", "Filme"}}));
+        s.setViewport(320, 200);
+        s.setView(Xform{});
+        int64_t t = 1000;
+        film::Reel reel;
+        reel.open(s);
+        for (int k = 0; k < 4; ++k) {
+            if (k) { const int64_t n = s.newAnimation(); CHECK(n > 0 && s.openAnimation(n)); }
+            for (int i = 0; i < 3; ++i) { if (i) s.addFrame(); s.color = 0xFF000000u | static_cast<uint32_t>(k * 40 + i); swipe(s, 20.f + i * 30, 20, 60.f + i * 30, 180, t); }
+            if (k) CHECK(reel.add(s, s.document().number));
+            CHECK(s.save(false));
+        }
+        sound::Heard h;
+        h.name = "Som"; h.file.assign(4000, 9);
+        const std::vector<int16_t> wave(96000, 500);
+        CHECK(h.pcm->begin(dir) && h.pcm->add(wave.data(), 48000));
+        h.pcm->end(true);
+        CHECK(reel.add(s, h));
+        // compactar guarda o som do filme e os desenhos das animações que não estão abertas
+        s.project()->compactMinBytes = 1; s.project()->compactFactor = 0;
+        CHECK(s.save(false));
+        manyDoc = canon(s);
+        CHECK(s.document().parked.size() == 3);
+        s.close();
+        safety::keeper().settle(path);
+        many = load(path);
+    }
+    {
+        reset(many, {});
+        app::Session s;
+        CHECK(s.open(path) && !s.rescued().ok && canon(s) == manyDoc);
+        std::vector<uint8_t> blob;
+        CHECK(!s.document().filmBlobs.empty() && [&] { pfile::Journal j; return j.open(path, false) && j.read(pfile::Blob, static_cast<uint64_t>(s.document().filmBlobs[0]), &blob); }() && blob == std::vector<uint8_t>(4000, 9));
+    }
+    int fine = 0;
+    for (int k = 0; k < 60; ++k) {
+        reset(spoil(many, 16 + rnd() % (many.size() - 16), 24), {});
+        app::Session s;
+        CHECK(s.open(path));
+        if (!s.isOpen()) continue;
+        fine += canon(s) == manyDoc;
+        size_t strokes = 0;
+        for (const auto& d : s.document().drawings) strokes += d.second.strokes.size();
+        // no pior caso o estrago apanha o fim de um desenho e o princípio do seguinte
+        if (strokes < 10 || s.project()->missingDrawings()) { std::printf("estrago %d: ficaram %zu traços de 12\n", k, strokes); ++fails; }
+        film::Reel reel;
+        reel.open(s);
+        CHECK(!reel.film().lanes.empty());
+        if (s.document().parked.size() < 2) { std::printf("estrago %d: %zu animações\n", k, s.document().parked.size() + 1); ++fails; }
+        s.close();
+        app::Session again;
+        CHECK(again.open(path) && !again.rescued().ok);
+    }
+    std::printf("várias animações, sem cópia: %d de 60 ficaram exatamente iguais\n", fine);
     wipe(dir);
     ::rmdir(dir.c_str());
     std::printf(fails ? "%d falhas\n" : "studio_rescue_test OK\n", fails);

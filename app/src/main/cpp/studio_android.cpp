@@ -247,7 +247,8 @@ void presentGpu(android_app* a, State& s, int w, int h) {
         s.uiRevision = s.session.revision();
         s.uiStale = false;
     }
-    s.gpu->draw(s.session, 0, true);
+    if (const ui::suite::Suite& studio = s.ui.studio(); studio.on()) s.gpu->draw(s.session, studio.scene(s.session), studio.soon(s.session), 0, true);
+    else s.gpu->draw(s.session, 0, true);
     // para o medidor: de vez em quando, durante o zoom, espera-se pela GPU para saber quanto ela demora
     const bool zooming = s.session.navigating();
     const double drawn = preciseMs();
@@ -540,7 +541,7 @@ void android_main(android_app* a) {
 
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)
-        const bool busy = s.fingers > 0 || s.session.playing();
+        const bool busy = s.fingers > 0 || s.session.playing() || s.ui.studio().moving();
         const bool drawing = s.session.isOpen();
         const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working());
         int timeout = s.redraw ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
@@ -557,7 +558,7 @@ void android_main(android_app* a) {
         s.session.tick(nowMs());
         if (s.session.isOpen() && s.ui.tick(s.session, nowMs())) s.redraw = true;
         if (s.desk->tick(nowMs())) s.redraw = true;
-        if (const bool awake = s.desk->exporting() || (s.session.isOpen() && s.ui.waitingImport()); awake != s.awake) {
+        if (const bool awake = s.desk->exporting() || (s.session.isOpen() && (s.ui.waitingImport() || s.ui.studio().moving())); awake != s.awake) {
             s.awake = awake;
             ANativeActivity_setWindowFlags(a->activity, awake ? AWINDOW_FLAG_KEEP_SCREEN_ON : 0, awake ? 0 : AWINDOW_FLAG_KEEP_SCREEN_ON);
         }

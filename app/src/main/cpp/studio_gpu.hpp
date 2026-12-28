@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "studio_app.hpp"
+#include "studio_scene.hpp"
 #include "studio_blocks.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_gldabs.hpp"
@@ -62,15 +63,16 @@ public:
             "uniform sampler2D tex; uniform int mode; uniform ivec2 origin; uniform float flipH, opacity; uniform vec4 color;\n"
             "uniform vec4 view; uniform vec2 sheet, rot;\n"
             "out vec4 c;\n"
+            "float inside(vec2 f){\n"  // quanto deste píxel está dentro do retângulo [sheet] visto por [view]
+            "  vec2 d = (f - view.xy) / view.z;\n"
+            "  vec2 s = vec2(rot.x*d.x + rot.y*d.y, -rot.y*d.x + rot.x*d.y);\n"
+            "  return clamp(min(s.x, sheet.x - s.x)*view.z + 0.5, 0.0, 1.0) * clamp(min(s.y, sheet.y - s.y)*view.z + 0.5, 0.0, 1.0); }\n"
             "void main(){\n"
             "  vec2 f = gl_FragCoord.xy; if (flipH > 0.0) f.y = flipH - f.y;\n"
-            "  if (mode == 2) {\n"  // fora da folha
-            "    vec2 d = (f - view.xy) / view.z;\n"
-            "    vec2 s = vec2(rot.x*d.x + rot.y*d.y, -rot.y*d.x + rot.x*d.y);\n"
-            "    float a = clamp(min(s.x, sheet.x - s.x)*view.z + 0.5, 0.0, 1.0) * clamp(min(s.y, sheet.y - s.y)*view.z + 0.5, 0.0, 1.0);\n"
-            "    c = vec4(color.rgb, 1.0 - a); return; }\n"
+            "  if (mode == 2) { c = vec4(color.rgb, 1.0 - inside(f)); return; }\n"  // fora da folha
             "  vec4 t = texelFetch(tex, ivec2(f) - origin, 0);\n"
-            "  if (mode == 3) { if (f.x < color.x || f.y < color.y || f.x > color.z || f.y > color.w) discard; c = t * opacity; }\n"  // só na caixa
+            "  if (mode == 4) c = t * (opacity * inside(f));\n"  // um pedaço do filme, só dentro do quadro dele
+            "  else if (mode == 3) { if (f.x < color.x || f.y < color.y || f.x > color.z || f.y > color.w) discard; c = t * opacity; }\n"  // só na caixa
             "  else if (mode == 1) c = color * t.r;\n"                                  // máscara de cobertura com cor uniforme
             "  else if (color.a > 0.0) { float a = t.a * opacity; c = vec4(color.rgb * a, a); }\n"  // onion: uma só cor
             "  else c = t * opacity; }";
@@ -167,8 +169,16 @@ public:
     /** Desenha o ecrã no framebuffer [out]. [flip]: a primeira linha do alvo é a de baixo (janela). */
     void draw(app::Session& S, GLuint out, bool flip) {
         if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
+        for (GLuint& t : parts_) glDeleteTextures(1, &t);  // eram do modo Studio
+        parts_.clear();
         at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper()};
         compose(S, out, flip);
+    }
+    /** O mesmo no modo Studio: o filme, tal como está em [now]. [soon]: o que vem a seguir, para se ir preparando. */
+    void draw(app::Session& S, const film::Scene& now, const std::vector<film::Scene>& soon, GLuint out, bool flip) {
+        if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
+        at_ = Look{0, now.view, S.viewportW(), S.viewportH(), false, {now.view, now.w, now.h}};
+        compose(S, now, soon, out, flip);
     }
     /**
      * Para exportar: o frame [frame] visto por [view] numa imagem de [w] x [h], só com o que é desenho (nem fantasmas, nem interface).
@@ -237,9 +247,8 @@ private:
     /** O que se está a pintar: o ecrã, ou uma imagem para exportar. */
     struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; };
 
-    void compose(app::Session& S, GLuint out, bool flip) {
-        const int w = at_.w, h = at_.h;
-        resize(w, h);
+    void begin(app::Session& S) {
+        resize(at_.w, at_.h);
         stats = Stats{};
         project_ = S.project();
         if (projectSerial_ != S.projectSerial()) {  // outro projeto: nada do que está guardado serve
@@ -250,7 +259,95 @@ private:
         ++tick_;
         arrivals_ = photo::opener().arrivals();
         waiting_ = more_ = false;
+    }
+    /** O alvo pronto a juntar: branco (o papel) ou, para um pedaço à parte, transparente. */
+    void clear(GLuint fbo, float paper) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glViewport(0, 0, at_.w, at_.h);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_BLEND);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(paper, paper, paper, paper);
+        glClear(GL_COLOR_BUFFER_BIT);
+        gl::blendFor(canvas::Layer::OVER);
+    }
+    /** O retângulo [w] x [h] visto por [X], para o que se pinta só dentro ou só fora dele. */
+    void window(const Xform& X, float w, float h) {
+        float ox = X.ox, oy = X.oy;
+        if (X.flip) X.apply(w, 0.f, &ox, &oy);  // ao espelho é o mesmo retângulo, a começar no outro canto
+        glUseProgram(quad_);
+        glUniform4f(uView_, ox, oy, X.scale, 0.f);
+        glUniform2f(uSheet_, w, h);
+        glUniform2f(uRot_, std::cos(X.angle), std::sin(X.angle));
+    }
+    void surroundings(app::Session& S, float fh) {
+        if (sheetCovers()) return;
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        window(at_.paper.view, at_.paper.w, at_.paper.h);
+        const float outside[4] = {S.outside[0] / 255.f, S.outside[1] / 255.f, S.outside[2] / 255.f, 1.f};
+        quad(0, 2, 0, 0, fh, 1.f, outside);
+    }
+    void overlay(float fh) {
+        if (!ui_ || uiW_ != at_.w || uiH_ != at_.h || !uiAt_.count) return;
+        gl::blendFor(canvas::Layer::OVER);
+        const float none[4] = {0, 0, 0, 0};
+        quad(ui_, 0, 0, 0, fh, 1.f, none, &uiAt_);
+    }
 
+    /**
+     * O filme. Um pedaço com várias camadas que está recortado, transparente ou noutro sítio junta-se primeiro à parte, para a transparência
+     * ser do conjunto. Cada desenho tem uma só textura: se dois pedaços mostram o mesmo em sítios diferentes, o segundo também vai à parte.
+     */
+    void compose(app::Session& S, const film::Scene& now, const std::vector<film::Scene>& soon, GLuint out, bool flip) {
+        begin(S);
+        const float none[4] = {0, 0, 0, 0};
+        const auto painted = [&](const film::Sheet& s) { at_.view = s.view; return cel(S, s.drawing).tex; };
+        const size_t n = now.parts.size();
+        std::vector<GLuint> apart(n, 0);
+        std::map<int64_t, Xform> at;
+        size_t used = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const film::Part& p = now.parts[i];
+            bool alone = !p.whole && p.sheets.size() > 1;
+            for (const film::Sheet& s : p.sheets) { const auto had = at.emplace(s.drawing, s.view); alone = alone || (!had.second && had.first->second != s.view); }
+            if (!alone) continue;
+            std::vector<std::pair<GLuint, float>> list;
+            if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            const GLuint t = parts_[used++];
+            for (const film::Sheet& s : p.sheets) list.push_back({painted(s), static_cast<float>(s.opacity) / 100.f});
+            glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+            clear(plainFbo_, 0.f);
+            for (const auto& s : list) if (s.first) quad(s.first, 0, 0, 0, 0.f, s.second, none);
+            apart[i] = t;
+        }
+        std::vector<std::vector<GLuint>> direct(n);
+        for (size_t i = 0; i < n; ++i) if (!apart[i]) for (const film::Sheet& s : now.parts[i].sheets) direct[i].push_back(painted(s));
+        at_.view = now.view;
+        missing_ = waiting_;
+        std::vector<int64_t> next;
+        for (const film::Scene& c : soon) for (const film::Part& p : c.parts) for (const film::Sheet& s : p.sheets) next.push_back(s.drawing);
+        ahead(S, next);
+
+        clear(out, 1.f);
+        const float fh = flip ? static_cast<float>(at_.h) : 0.f;
+        for (size_t i = 0; i < n; ++i) {
+            const film::Part& p = now.parts[i];
+            if (!p.whole) window(p.frame, now.w, now.h);
+            if (apart[i]) { quad(apart[i], p.whole ? 0 : 4, 0, 0, fh, p.opacity, none); continue; }
+            for (size_t k = 0; k < p.sheets.size(); ++k)
+                if (direct[i][k]) quad(direct[i][k], p.whole ? 0 : 4, 0, 0, fh, p.opacity * static_cast<float>(p.sheets[k].opacity) / 100.f, none);
+        }
+        surroundings(S, fh);
+        overlay(fh);
+        trim();
+    }
+
+    void compose(app::Session& S, GLuint out, bool flip) {
+        begin(S);
+        const int w = at_.w, h = at_.h;
         // 1. o que se vê, de baixo para cima (como na composição da CPU)
         const pdoc::Doc& doc = project_->doc;
         const int64_t frame = at_.frame;
@@ -290,16 +387,8 @@ private:
         if (!live && !S.lifted() && !S.navigating()) ahead(S);
 
         // 3. juntar no ecrã
-        glBindFramebuffer(GL_FRAMEBUFFER, out);
-        glViewport(0, 0, w, h);
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_STENCIL_TEST);
-        glDisable(GL_BLEND);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glClearColor(1.f, 1.f, 1.f, 1.f);
-        glClear(GL_COLOR_BUFFER_BIT);
+        clear(out, 1.f);
         const float fh = flip ? static_cast<float>(h) : 0.f;
-        gl::blendFor(canvas::Layer::OVER);
         for (const Shown& s : list) {
             if (!s.tex) continue;
             float tint[4] = {0, 0, 0, 0};
@@ -312,24 +401,9 @@ private:
             quad(s.tex, 0, 0, 0, fh, static_cast<float>(s.opacity) / 100.f, tint);
         }
         if (at_.film) { trim(); return; }
-        // fora da folha
-        const Xform& X = at_.paper.view;
-        if (!sheetCovers()) {
-            glEnable(GL_BLEND);
-            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
-            glUseProgram(quad_);
-            glUniform4f(uView_, X.ox, X.oy, X.scale, 0.f);
-            glUniform2f(uSheet_, at_.paper.w, at_.paper.h);
-            glUniform2f(uRot_, std::cos(X.angle), std::sin(X.angle));
-            const float outside[4] = {S.outside[0] / 255.f, S.outside[1] / 255.f, S.outside[2] / 255.f, 1.f};
-            quad(0, 2, 0, 0, fh, 1.f, outside);
-        }
+        surroundings(S, fh);
         marks_.draw(S.marks(), w, h, flip);
-        if (ui_ && uiW_ == w && uiH_ == h && uiAt_.count) {
-            gl::blendFor(canvas::Layer::OVER);
-            const float none[4] = {0, 0, 0, 0};
-            quad(ui_, 0, 0, 0, fh, 1.f, none, &uiAt_);
-        }
+        overlay(fh);
         trim();
     }
 
@@ -509,24 +583,29 @@ private:
     /** Prepara os desenhos com imagens dos frames à volta (um de cada vez), para já estarem prontos quando lá se chegar. */
     void ahead(app::Session& S) {
         const pdoc::Doc& doc = project_->doc;
+        std::vector<int64_t> next;
         for (const int step : {1, 2, -1}) {
             int64_t f = at_.frame + step;
             if (S.playing() && f >= S.length()) f -= S.length();
             if (f < 0 || f >= S.length()) continue;
-            for (const pdoc::Layer& l : doc.layers) {
-                const int64_t id = pdoc::Doc::opacityAt(l, f) > 0 ? doc.drawingAt(l, f) : -1;
-                const auto d = doc.drawings.find(id);
-                if (id < 0 || d == doc.drawings.end() || std::none_of(d->second.strokes.begin(), d->second.strokes.end(), [](const pdoc::Stroke& s) { return s.imageBlob >= 0; })) continue;
-                const auto had = cels_.find(id);
-                if (had != cels_.end() && had->second->loaded && !had->second->waiting) { had->second->used = tick_; continue; }
-                if (had != cels_.end() && had->second->loaded && photo::opener().arrivals() == ahead_) { waiting_ = true; continue; }
-                if (bytes_ > kBudget / 2) return;  // só com espaço: senão tirava o que está à vista
-                ahead_ = photo::opener().arrivals();
-                Cel& c = cel(S, id, true);
-                if (c.waiting) waiting_ = true;
-                more_ = true;
-                return;
-            }
+            for (const pdoc::Layer& l : doc.layers) if (pdoc::Doc::opacityAt(l, f) > 0) next.push_back(doc.drawingAt(l, f));
+        }
+        ahead(S, next);
+    }
+    void ahead(app::Session& S, const std::vector<int64_t>& next) {
+        const pdoc::Doc& doc = project_->doc;
+        for (const int64_t id : next) {
+            const auto d = doc.drawings.find(id);
+            if (id < 0 || d == doc.drawings.end() || std::none_of(d->second.strokes.begin(), d->second.strokes.end(), [](const pdoc::Stroke& s) { return s.imageBlob >= 0; })) continue;
+            const auto had = cels_.find(id);
+            if (had != cels_.end() && had->second->loaded && !had->second->waiting) { had->second->used = tick_; continue; }
+            if (had != cels_.end() && had->second->loaded && photo::opener().arrivals() == ahead_) { waiting_ = true; continue; }
+            if (bytes_ > kBudget / 2) return;  // só com espaço: senão tirava o que está à vista
+            ahead_ = photo::opener().arrivals();
+            Cel& c = cel(S, id, true);
+            if (c.waiting) waiting_ = true;
+            more_ = true;
+            return;
         }
     }
 
@@ -1270,6 +1349,8 @@ private:
         dropHold();
         for (GLuint& t : sets_) glDeleteTextures(1, &t);
         sets_.clear();
+        for (GLuint& t : parts_) glDeleteTextures(1, &t);
+        parts_.clear();
         tip_.stroke = 0;
         if (stencil_) glDeleteRenderbuffers(1, &stencil_);
         if (color_) glDeleteRenderbuffers(1, &color_);
@@ -1416,6 +1497,7 @@ private:
     gl::Images images_;
     Hold hold_;
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
+    std::vector<GLuint> parts_;  // os pedaços do filme que se juntam à parte
     std::map<int64_t, std::unique_ptr<Cel>> cels_;
     Cel liveCel_;
     /** O que ficou da última imagem do traço em curso ([liveDabs], [liveShapes]). */

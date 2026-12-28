@@ -11,8 +11,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -148,6 +150,8 @@ public:
         rend_.reset();
         vrend_.reset();
         ed_.reset();
+        kept_.clear();
+        keepMore = nullptr;
         film_.clear();
         stage_.close();
         soundFrom_.reset();
@@ -210,6 +214,65 @@ public:
     void screenToSheet(float x, float y, float* cx, float* cy) const { screenToSheet(view_, x, y, cx, cy); }
     static void screenToSheet(const ViewState& v, float x, float y, float* cx, float* cy) { v.invert(x, y, cx, cy); }
     void sheetToScreen(float cx, float cy, float* x, float* y) const { view_.apply(cx, cy, x, y); }
+
+    // ---------- as animações do projeto ----------
+    /** Abre a animação [n]; a que estava aberta fica à espera, com o seu histórico. */
+    bool openAnimation(int64_t n) {
+        if (!P_ || strokeActive_ || !P_->doc.animation(n)) return false;
+        if (n == P_->doc.number) return true;
+        if (playing_) play(false, 0);
+        endOpacity(true);
+        endTracks(true);
+        endMoving();
+        unpick();
+        P_->doc.currentFrame = frame_;
+        kept_[P_->doc.number] = Kept{std::move(ed_), std::move(picks_), std::move(origin_), layer_, ++keptAt_};
+        P_->doc.swapTo(n);
+        picks_.clear();
+        origin_.clear();
+        layer_ = -1;
+        if (const auto k = kept_.find(n); k != kept_.end()) {
+            ed_ = std::move(k->second.editor);
+            picks_ = std::move(k->second.picks);
+            origin_ = std::move(k->second.origin);
+            layer_ = k->second.layer;
+            kept_.erase(k);
+        } else {
+            ed_ = std::make_unique<dedit::Editor>(P_.get());
+        }
+        while (kept_.size() > kKept) kept_.erase(std::min_element(kept_.begin(), kept_.end(), [](const auto& a, const auto& b) { return a.second.at < b.second.at; }));
+        wire();
+        if (P_->doc.layers.empty()) { ed_->addLayer(0, "Camada 1", 0); ed_->clearHistory(); }
+        if (layer_ < 0 || layer_ >= layerCount()) layer_ = topDrawingLayer();
+        frame_ = std::max(0, std::min(P_->doc.currentFrame, length() - 1));
+        boxOf_ = -1;
+        refused_ = refusing_ = false;
+        rend_ = std::make_unique<dpaint::DocRenderer>(P_.get(), W_, H_);
+        makeViewRenderer();
+        stage_.changed(*P_);
+        screenInvalid_ = true;
+        touched();
+        return true;
+    }
+    /** Uma animação nova, em branco, à espera de se abrir. */
+    int64_t newAnimation() { return idle() ? park({}) : -1; }
+    /** As imagens que se importaram ([addImage]) passam a ser uma animação cada uma, com uma camada livre por cima para se desenhar. */
+    std::vector<int64_t> endPictures() {
+        std::vector<dedit::Editor::Film> film = std::move(film_);
+        film_.clear();
+        std::vector<int64_t> made;
+        if (idle()) for (dedit::Editor::Film& f : film) made.push_back(park(std::move(f.strokes)));
+        return made;
+    }
+    /** O filme mudou ([bytes]: studio_film.hpp; [blobs]: os ficheiros de que precisa). */
+    void keepFilm(std::vector<uint8_t> bytes, std::vector<int64_t> blobs) {
+        if (!P_ || (bytes == P_->doc.film && blobs == P_->doc.filmBlobs)) return;
+        P_->doc.film = std::move(bytes);
+        P_->doc.filmBlobs = std::move(blobs);
+        touched();
+    }
+    /** Mais ficheiros guardados que ainda fazem falta (o histórico do filme). */
+    std::function<void(std::set<uint64_t>&)> keepMore;
 
     // ---------- quadros e camadas ----------
     int frame() const { return frame_; }
@@ -1377,6 +1440,8 @@ private:
         };
         P_->keepBlobs = [this](std::set<uint64_t>& used) {
             if (ed_) ed_->blobs(used);
+            for (const auto& k : kept_) k.second.editor->blobs(used);
+            if (keepMore) keepMore(used);
             if (soundFrom_) pdoc::blobsOf(*soundFrom_, &used);
             for (const auto& f : film_) used.insert(static_cast<uint64_t>(f.strokes[0].imageBlob));
             const auto keep = [&](const pdoc::Stroke& s) {
@@ -1386,6 +1451,33 @@ private:
             for (const pdoc::Stroke& s : clip_.strokes) keep(s);
             for (const auto& f : cels_) for (const pdoc::Stroke& s : f.strokes) keep(s);
         };
+    }
+
+    int64_t park(std::vector<pdoc::Stroke> picture) {
+        pdoc::Doc& doc = P_->doc;
+        pdoc::Animation a;
+        a.number = doc.nextId++;
+        a.title = "Animação " + std::to_string(doc.parked.size() + 2);
+        const auto layer = [&](const char* name, int32_t kind, std::vector<pdoc::Stroke> strokes) {
+            pdoc::Layer l;
+            l.id = doc.nextId++;
+            l.name = name;
+            l.kind = kind;
+            l.tail = pdoc::TailHold;
+            pdoc::Drawing d;
+            d.id = doc.nextId++;
+            d.strokes = std::move(strokes);
+            l.frames = {d.id};
+            l.drawingIds = {d.id};
+            P_->touchDrawing(d.id);
+            doc.drawings[d.id] = std::move(d);
+            a.layers.push_back(std::move(l));
+        };
+        if (picture.empty()) layer("Cenário 1", 1, {}); else layer("Imagem", 0, std::move(picture));
+        layer("Camada 1", 0, {});
+        doc.parked.push_back(std::move(a));
+        touched();
+        return doc.parked.back().number;
     }
 
     bool editable(int l) const { return P_ && !strokeActive_ && l >= 0 && l < layerCount(); }
@@ -1850,6 +1942,10 @@ private:
 
     std::unique_ptr<pstore::Project> P_;
     std::unique_ptr<dedit::Editor> ed_;
+    struct Kept { std::unique_ptr<dedit::Editor> editor; std::map<uint64_t, Pick> picks; std::map<int64_t, int64_t> origin; int layer = 0; uint64_t at = 0; };
+    static constexpr size_t kKept = 8;  // de quantas animações, além da aberta, se guarda o histórico
+    std::map<int64_t, Kept> kept_;
+    uint64_t keptAt_ = 0;
     std::unique_ptr<dpaint::DocRenderer> rend_;
     std::string err_;
     int W_ = 0, H_ = 0, fps_ = 12;

@@ -13,6 +13,7 @@
 
 #include "studio_cover.hpp"
 #include "studio_gpu.hpp"
+#include "studio_reel.hpp"
 using namespace studio;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
@@ -764,6 +765,53 @@ int main(int argc, char** argv) {
             std::printf("movimento, a exportar: diferença média %.2f\n", d.mean);
             CHECK(d.mean < 6);
             F.release();
+        }
+    }
+
+    // ---- o filme do modo Studio: duas animações, uma por cima, rodada, mais pequena, meio transparente e a sair do quadro ----
+    {
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        s.brush = "caneta-b"; s.width = 40; s.color = 0xFF2040C0u;
+        swipe(s, 60, 80, 420, 100, t);
+        CHECK(s.addLayer());
+        swipe(s, 60, 200, 420, 220, t);
+        const int64_t second = s.newAnimation();
+        CHECK(second > 0 && s.openAnimation(second));
+        s.color = 0xFF20A040u;
+        swipe(s, 40, 160, 440, 160, t);
+        s.color = 0xFF000000u;
+        swipe(s, 240, 40, 240, 280, t);
+        film::Reel reel;
+        reel.open(s);
+        CHECK(reel.add(s, second));
+        if (reel.onMain()) reel.lift(s);
+        reel.edit(s, [&](film::Film& f) {
+            film::Piece* p = film::pieceOf(f, reel.chosen);
+            if (!p) return false;
+            p->start = 0; p->opacity = 60;
+            p->base.dx = 150; p->base.dy = 40; p->base.scale = 0.7f; p->base.angle = 0.6f;
+            return true;
+        });
+        Xform view; view.scale = 0.8f; view.ox = 40; view.oy = 30;
+        const film::Scene now = reel.scene(s, 0, view);
+        CHECK(now.parts.size() == 2);
+        s.render();
+        R.draw(s, now, {}, out.fbo, false);
+        Image g(static_cast<size_t>(W) * H * 4), c(g.size(), 255);
+        glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
+        glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, g.data());
+        for (size_t i = 0; i < c.size(); i += 4) for (size_t k = 0; k < 3; ++k) c[i + k] = s.outside[k];
+        cover::paintFilm(s, now, c.data(), W * 4, W, H);
+        double sum = 0; int far = 0;
+        for (size_t i = 0; i < c.size(); i += 4) { int m = 0; for (size_t k = 0; k < 3; ++k) m = std::max(m, std::abs(g[i + k] - c[i + k])); sum += m; far += m > 40; }
+        std::printf("filme: diferença média %.2f, longe %d\n", sum / (W * H), far);
+        CHECK(sum / (W * H) < 1.5 && far < W * H / 200);
+        if (argc > 1) for (const auto& [name, px] : {std::pair<const char*, const Image&>{"gpu", g}, {"cpu", c}}) {
+            std::ofstream f(std::string(argv[1]) + name + ".ppm", std::ios::binary);
+            f << "P6 " << W << " " << H << " 255\n";
+            for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
         }
     }
 

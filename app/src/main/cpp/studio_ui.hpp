@@ -29,6 +29,7 @@
 #include "studio_reference.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_signs.hpp"
+#include "studio_suite.hpp"
 #include "studio_tuning.hpp"
 #include "studio_tones.hpp"
 #include "studio_thumbs.hpp"
@@ -85,8 +86,13 @@ public:
 
     Popup popup() const { return popup_; }
     bool popoverOpen() const { return popup_ != Popup::None; }
-    bool holding() const { return ptr_ >= 0 || ref_.holding() || moves_.holding(); }
+    bool holding() const { return ptr_ >= 0 || suite_.holding() || ref_.holding() || moves_.holding(); }
     const moves::Bar& moves() const { return moves_; }
+    /** O modo Studio. Enquanto está ligado, o ecrã é dele. */
+    suite::Suite& studio() { return suite_; }
+    const suite::Suite& studio() const { return suite_; }
+    /** A app vai para trás. */
+    void rest(app::Session& S, int64_t t) { suite_.rest(S, t); }
     /** Há algo que muda com o tempo (um aviso para apagar). */
     bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || opening_; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
@@ -97,6 +103,7 @@ public:
     /** Abriu-se outro projeto: nada do que estava a meio passa para ele. */
     void enter(app::Session& S) {
         release();
+        suite_.drop();
         loader_.stop();
         listener_.drop();
         rows_.leave();
@@ -123,6 +130,7 @@ public:
         if (loader_.active()) { cancelImport(S); return true; }
         if (popup_ == Popup::Hearing) { listener_.drop(); popup_ = Popup::None; return true; }
         if (popup_ != Popup::None) { release(); popup_ = Popup::None; return true; }
+        if (suite_.on()) { suite_.back(S); serveStudio(S, tickT_); return true; }
         if (S.moving() != app::Session::Moving::Off) {
             if (moves_.open() != moves::Bar::Open::None) moves_.shut();
             else { if (S.playing()) S.play(false, tickT_); S.endMoving(); unframe(S); }
@@ -153,7 +161,7 @@ public:
     media::Finder::Open takeSeek() { media::Finder::Open s = std::move(seek_); seek_ = nullptr; return s; }
     bool seeking() const { return static_cast<bool>(seek_); }
     /** Está-se a abrir um vídeo ou um ZIP: mostra-se isso, até ao [offer]. */
-    void reading(app::Session& S) { release(); S.unpick(); film_.reset(); reading_ = true; popup_ = Popup::Film; }
+    void reading(app::Session& S) { closeStudio(S); release(); S.unpick(); film_.reset(); reading_ = true; popup_ = Popup::Film; }
     /** Já se abriu: pergunta para onde vai. Nulo = não se conseguiu. */
     void offer(app::Session& S, std::shared_ptr<media::Reel> reel, int64_t t) {
         if (!reading_) return;  // entretanto desistiu-se
@@ -233,6 +241,17 @@ public:
         S.dp = density;
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, tMs - tickT_)));
         tickT_ = tMs;
+        if (suite_.on()) {
+            std::string name;
+            suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
+            redraw = suite_.tick(S, tMs, dt, &name);
+            if (!name.empty()) announce(name, tMs, kToastMs);
+            if (popup_ == Popup::Photos || album_.waiting()) redraw = tickPhotos(S, tMs) || redraw;
+            redraw = tickSound(S, tMs) || redraw;
+            if (!suite_.holding() && thumbs_.ready()) redraw = true;
+            if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
+            return redraw;
+        }
         if (S.moving() != app::Session::Moving::Off) {
             std::string name;
             place();
@@ -313,6 +332,12 @@ public:
 
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
+        if (suite_.on() && (suite_.holding() || (popup_ == Popup::None && ptr_ < 0 && !loader_.active()))) {
+            suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
+            suite_.touch(S, action, id, x, y, tMs);
+            serveStudio(S, tMs);
+            return true;
+        }
         if (S.moving() != app::Session::Moving::Off) { place(); const bool mine = moves_.touch(S, action, id, x, y, tMs); unframe(S); return mine; }
         if ((ref_.holding() || (action == app::Down && popup_ == Popup::None && !loader_.active())) && ref_.touch(action, id, x, y, tMs)) return true;
         if (action == app::Down) {
@@ -336,7 +361,7 @@ public:
                 if (popup_ == Popup::Rename) applyName(S);
                 popup_ = Popup::None;
                 endPick(S);
-                if (h.b == Btn::None) { ptr_ = id; down_ = Hit{Btn::Blank}; downT_ = tMs; dragging_ = false; return true; }
+                if (h.b == Btn::None || suite_.on()) { ptr_ = id; down_ = Hit{Btn::Blank}; downT_ = tMs; dragging_ = false; return true; }
             }
             if (frames_.on(S) && h.b != Btn::Frames && h.b != Btn::Frame && !(popup_ == Popup::FrameMenu && L.popup.has(x, y))) {  // tocar fora larga os frames escolhidos, sem desenhar
                 frames_.clear();
@@ -392,7 +417,7 @@ public:
      * Larga o botão (não o aciona) e devolve onde está esse dedo, para quem chama começar o zoom com os dois.
      */
     bool yieldToCanvas(app::Session& S, float x, float y, int64_t tMs, int* id, float* px, float* py) {
-        if (ptr_ < 0 || ptr2_ >= 0 || dragging_ || longDone_ || down_.b == Btn::Swallow || tMs - downT_ > kPinchJoinMs) return false;
+        if (suite_.on() || ptr_ < 0 || ptr2_ >= 0 || dragging_ || longDone_ || down_.b == Btn::Swallow || tMs - downT_ > kPinchJoinMs) return false;
         const Layout L = arrange(S);
         if (hitAt(L, x, y).b != Btn::None || (popup_ != Popup::None && L.popup.has(x, y))) return false;
         *id = ptr_; *px = lx_; *py = ly_;
@@ -404,6 +429,15 @@ public:
     /** Desenha a interface por cima de dst (RGBA). */
     void draw(uint8_t* dst, int stride, app::Session& S) {
         if (w_ < 1 || !S.isOpen()) return;
+        if (suite_.on()) {
+            thumbs_.begin();
+            Painter g(dst, stride, w_, h_, &masks_);
+            suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
+            suite_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); }, [this](app::Session& s, int64_t id) -> const thumbs::Thumb& { return thumb(s, id); }, dst, stride);
+            if (popup_ != Popup::None || loader_.active()) drawPopup(g, S, arrange(S));
+            drawToast(g);
+            return;
+        }
         follow(S);
         thumbs_.begin();
         if (!S.gpu()) marks::paint(dst, stride, w_, h_, S.marks());  // com a GPU é ela que as pinta
@@ -458,6 +492,7 @@ private:
     /** Acabou-se com a câmara: a folha volta a ver-se como estava. */
     void unframe(app::Session& S) { if (framed_ && S.moving() == app::Session::Moving::Off) { framed_ = false; S.setView(viewFrom_); } }
     moves::Bar moves_{density, font_};    // o movimento por keyframes
+    suite::Suite suite_{density, font_};  // o modo Studio
     Xform viewFrom_;
     bool framed_ = false;
     media::Loader loader_;
@@ -1160,7 +1195,7 @@ private:
         switch (h.b) {
             case Btn::Menu: popup_ = Popup::Main; break;
             case Btn::Camera: startMoving(S, app::Session::Moving::Camera, t); break;
-            case Btn::Studio: say("Modo Studio: ainda por fazer", t); break;
+            case Btn::Studio: openStudio(S, t); break;
             case Btn::Reference:  // mostra e esconde; sem nenhuma, escolhe-se
                 if (ref_.loading()) break;
                 if (ref_.has()) ref_.show(!ref_.shown());
@@ -1474,6 +1509,13 @@ private:
         }
         if (popup_ != Popup::Hearing) return redraw;
         if (listener_.working()) return true;
+        if (suite_.on()) {
+            const bool ok = listener_.good() && suite_.sound(S, *listener_.heard());
+            listener_.drop();
+            popup_ = Popup::None;
+            if (!ok) announce("Não se conseguiu ler este som", t, 4000);
+            return true;
+        }
         const bool only = S.length() == 1 && S.tracks().empty();  // um projeto por começar: passa a durar o que dura o som
         const int before = tracks::Rows::shown(S, false);
         const int64_t id = listener_.good() ? S.addSound(*listener_.heard(), sound::atFrame(S.frame(), S.fps())) : -1;
@@ -1692,9 +1734,55 @@ private:
         layerName_.clear();
         if (album_.open(photos, ref) == album::Step::Show) popup_ = Popup::Photos;
     }
+    // ---------- modo Studio ----------
+    void openStudio(app::Session& S, int64_t t) {
+        if (S.playing()) S.play(false, t);
+        S.unpick();
+        popup_ = Popup::None;
+        frames_.clear();
+        suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
+        suite_.enter(S);
+    }
+    /** Volta ao Desenho, na animação que está aberta. */
+    void closeStudio(app::Session& S) {
+        if (!suite_.on()) return;
+        suite_.leave(S);
+        seenFrame_ = seenLength_ = seenLayer_ = seenLayers_ = -1;
+        fit(S);
+    }
+    /** O que o ecrã do Studio pediu. */
+    void serveStudio(app::Session& S, int64_t t) {
+        switch (suite_.take()) {
+            case suite::Ask::Leave: closeStudio(S); break;
+            case suite::Ask::Draw: {
+                const film::Piece* const p = suite_.reel().picked();
+                const pdoc::Animation* const a = p ? S.document().animation(p->source) : nullptr;
+                if (!a) break;
+                const int64_t n = a->number, frame = film::frameOf(*p, *a, S.fps(), std::max(p->start, std::min(p->end() - 1, suite_.reel().needle())));
+                suite_.leave(S);
+                S.openAnimation(n);
+                S.setFrame(static_cast<int>(frame));
+                scroll_ = 0;
+                vpos_ = vgoal_ = vspeed_ = 0;
+                seenFrame_ = seenLength_ = seenLayer_ = seenLayers_ = -1;
+                fit(S);
+                break;
+            }
+            case suite::Ask::Picture: openPhotos(S, t, true); forRef_ = false; break;
+            case suite::Ask::Sound: openSongs(S, t); break;
+            default: break;
+        }
+    }
+
     /** Já se escolheu. */
     void taken(app::Session& S, int64_t t) {
         popup_ = Popup::None;
+        if (suite_.on()) {
+            S.beginImages();
+            loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, album_.chosen);
+            popup_ = Popup::Photos;
+            return;
+        }
         if (forRef_) {
             ref_.load([from = photos, id = album_.chosen[0].id](std::vector<uint8_t>* f) { return from->read(id, f); }, reference::beside(S.project()->path()));
         } else if (album_.filmed) {
@@ -1735,6 +1823,13 @@ private:
             const int before = tracks::Rows::shown(S, false);
             const size_t got = S.images();
             loader_.stop();
+            if (suite_.on()) {
+                const std::vector<int64_t> made = S.endPictures();
+                suite_.pictures(S, made);
+                if (made.empty()) say("Não se conseguiu abrir a imagem", t);
+                cancelImport(S);
+                return true;
+            }
             const bool ok = got > 0 && (layerName_.empty() ? S.endImages() : S.endFilm(layerName_, heard));
             if (!ok && got > 0 && layerName_.empty() && !S.drawable()) announce(S.refusal(), t, kToastMs);
             else if (!ok) say("Não se conseguiu importar", t);

@@ -1,0 +1,234 @@
+// O filme do projeto aberto: onde se está, o que está escolhido, reproduzir, e mudar os pedaços com desfazer. Sem ecrã: quem o mostra é
+// studio_suite.hpp. O filme grava-se dentro do projeto a cada mudança.
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "studio_app.hpp"
+#include "studio_film.hpp"
+#include "studio_scene.hpp"
+
+namespace studio::film {
+
+class Reel {
+public:
+    static constexpr int64_t kStill = kRate * 3;  // quanto dura uma imagem quando entra
+
+    const Film& film() const { return film_; }
+    int64_t length() const { return film_.length(); }
+    int64_t needle() const { return needle_; }
+    /** O instante que se vê: com a agulha no fim, o último. */
+    int64_t shown() const { return std::max<int64_t>(0, std::min(needle_, length() - 1)); }
+    void seek(int64_t t) { needle_ = std::max<int64_t>(0, std::min(t, length())); }
+    /** A agulha noutro sítio enquanto se apara a primeira ponta: pode sair do filme. */
+    void place(int64_t t) { needle_ = t; }
+    bool playing() const { return playing_; }
+    const Piece* piece(int64_t id) const { return pieceOf(const_cast<Film&>(film_), id); }
+    const Piece* picked() const { return piece(chosen); }
+    int64_t chosen = 0;
+    /** Sobe sempre que o filme muda. */
+    uint64_t revision() const { return revision_; }
+
+    /** Entra-se no filme: lê-se do projeto, ou faz-se o primeiro, só com a animação que está aberta. As animações podem ter mudado entretanto. */
+    void open(app::Session& S) {
+        pdoc::Doc& doc = S.project()->doc;
+        const bool other = serial_ != S.projectSerial();
+        if (other) { undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; serial_ = S.projectSerial(); }
+        held_ = playing_ = false;
+        if (other && (doc.film.empty() || !decode(doc.film, &film_))) {
+            film_ = {};
+            film_.lanes.resize(1);
+            film::insert(film_, 0, pieceFor(S, doc.number, 0));
+        }
+        S.keepMore = [this](std::set<uint64_t>& used) {
+            blobs(film_, &used);
+            for (const auto* steps : {&undo_, &redo_}) for (const Film& f : *steps) blobs(f, &used);
+        };
+        settled(S);
+        if (chosen && !picked()) chosen = 0;
+    }
+    /** Sai-se: volta a ouvir-se a animação. */
+    void close(app::Session& S) {
+        play(S, false, 0);
+        end(S, true);
+        if (S.isOpen()) S.sound().changed(*S.project());
+    }
+    /** O projeto fechou. */
+    void drop() { film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; serial_ = 0; held_ = playing_ = false; }
+
+    // ---------- mudar ----------
+    /** Uma mudança, num passo de desfazer. [how] devolve false se não deu. */
+    bool edit(app::Session& S, const std::function<bool(Film&)>& how) {
+        end(S, true);
+        Film now = film_;
+        if (!how(now)) return false;
+        commit(S, std::move(now));
+        return true;
+    }
+    /** Enquanto o dedo arrasta: vê-se logo, sempre a partir de como estava, e só conta em [end]. */
+    bool preview(const std::function<bool(Film&)>& how) {
+        if (!held_) { before_ = film_; held_ = true; }
+        Film now = before_;
+        if (!how(now)) return false;
+        film_ = std::move(now);
+        ++revision_;
+        return true;
+    }
+    bool held() const { return held_; }
+    const Film& before() const { return held_ ? before_ : film_; }
+    void end(app::Session& S, bool keep) {
+        if (!held_) return;
+        held_ = false;
+        Film now = std::move(film_);
+        film_ = std::move(before_);
+        ++revision_;
+        if (keep && encode(now) != encode(film_)) commit(S, std::move(now));
+    }
+    bool canUndo() const { return !undo_.empty(); }
+    bool canRedo() const { return !redo_.empty(); }
+    bool undo(app::Session& S) { return step(S, undo_, redo_); }
+    bool redo(app::Session& S) { return step(S, redo_, undo_); }
+
+    /** Um pedaço com a animação [n], a entrar em [at]. */
+    static Piece pieceFor(app::Session& S, int64_t n, int64_t at) {
+        Piece p;
+        p.id = S.freshId();
+        p.source = n;
+        p.start = at;
+        p.total = totalOf(S, n);
+        p.kind = p.total > 0 ? Animation : Picture;
+        p.length = p.total > 0 ? p.total : kStill;
+        return p;
+    }
+    /** Entra na faixa principal, junto à agulha, e fica escolhida. */
+    bool add(app::Session& S, int64_t animation) {
+        const Piece p = pieceFor(S, animation, needle_);
+        if (!edit(S, [&](Film& f) { return film::insert(f, 0, p); })) return false;
+        chosen = p.id;
+        if (const Piece* q = picked()) seek(q->start);
+        return true;
+    }
+    /** Um som, a começar na agulha. */
+    bool add(app::Session& S, sound::Heard& h) {
+        if (h.file.empty() || h.pcm->ready() < sound::kShortest) return false;
+        Piece p;
+        p.id = S.freshId();
+        p.kind = Sound;
+        p.name = h.name;
+        p.start = needle_;
+        p.length = p.total = h.pcm->ready();
+        p.source = S.project()->keepFile(std::move(h.file));
+        S.sound().put(p.source, h.pcm);
+        if (!edit(S, [&](Film& f) { return film::insert(f, laneFor(f, Sound, p.start, p.length), p); })) return false;
+        chosen = p.id;
+        return true;
+    }
+    bool cut(app::Session& S) {
+        const int64_t fresh = S.freshId();
+        if (!edit(S, [&](Film& f) { return split(f, chosen, needle_, fresh); })) return false;
+        chosen = fresh;
+        return true;
+    }
+    bool canCut() const { const Piece* p = picked(); return p && needle_ - p->start >= kLeast && p->end() - needle_ >= kLeast; }
+    bool twice(app::Session& S) {
+        const int64_t fresh = S.freshId();
+        if (!edit(S, [&](Film& f) { return duplicate(f, chosen, fresh); })) return false;
+        chosen = fresh;
+        return true;
+    }
+    /** Da faixa principal para cima dela, no mesmo instante, ou o contrário. */
+    bool lift(app::Session& S) {
+        return edit(S, [&](Film& f) {
+            Where w;
+            if (!find(f, chosen, &w) || f.lanes[w.lane].sound) return false;
+            const Piece p = f.lanes[w.lane].pieces[w.at];
+            return move(f, p.id, w.lane == 0 ? laneFor(f, p.kind, p.start, p.length) : 0, p.start);
+        });
+    }
+    bool onMain() const { Where w; return find(film_, chosen, &w) && w.lane == 0; }
+    bool erase(app::Session& S) {
+        if (!edit(S, [&](Film& f) { return film::remove(f, chosen); })) return false;
+        chosen = 0;
+        return true;
+    }
+
+    // ---------- reproduzir ----------
+    void play(app::Session& S, bool on, int64_t tMs) {
+        if (on == playing_) return;
+        if (on) {
+            end(S, true);
+            if (length() < 1) return;
+            if (needle_ >= length()) needle_ = 0;
+            from_ = needle_; since_ = tMs;
+            ear_ = S.sound().play(needle_, length() + kRate, tMs);  // com um segundo de silêncio: pára-se antes de dar a volta
+        } else {
+            S.sound().stop();
+        }
+        playing_ = on;
+    }
+    /** true = vê-se outro frame. */
+    bool tick(app::Session& S, int64_t tMs) {
+        if (!playing_) return false;
+        const int64_t was = needle_;
+        const int64_t heard = ear_ ? S.sound().heard(tMs) : -1;
+        if (heard < 0 && ear_) { ear_ = false; from_ = needle_; since_ = tMs; }
+        needle_ = from_ + (heard >= 0 ? heard : (tMs - since_) * kRate / 1000);
+        if (needle_ >= length()) { needle_ = length(); play(S, false, tMs); return true; }
+        return sound::frameAt(was, S.fps()) != sound::frameAt(needle_, S.fps());
+    }
+
+    Scene scene(app::Session& S, int64_t t, const Xform& view) const { return sceneAt(film_, S.project()->doc, S.field(), S.fps(), t, view); }
+    static int64_t totalOf(app::Session& S, int64_t n) {
+        const pdoc::Animation* a = S.project()->doc.animation(n);
+        const int64_t frames = a ? a->length() : 1;
+        return frames > 1 ? sound::atFrame(frames, S.fps()) : 0;
+    }
+
+private:
+    static constexpr size_t kSteps = 200;
+    static void blobs(const Film& f, std::set<uint64_t>* used) {
+        for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.kind == Sound && p.source >= 0) used->insert(static_cast<uint64_t>(p.source));
+    }
+    void commit(app::Session& S, Film now) {
+        undo_.push_back(film_);
+        if (undo_.size() > kSteps) undo_.erase(undo_.begin());
+        redo_.clear();
+        film_ = std::move(now);
+        settled(S);
+    }
+    bool step(app::Session& S, std::vector<Film>& from, std::vector<Film>& to) {
+        end(S, true);
+        if (from.empty()) return false;
+        to.push_back(std::move(film_));
+        film_ = std::move(from.back());
+        from.pop_back();
+        if (!picked()) chosen = 0;
+        settled(S);
+        return true;
+    }
+    /** O filme ficou como deve ser: acerta-se com as animações, arrumam-se as faixas, grava-se e refaz-se o som. */
+    void settled(app::Session& S) {
+        const pdoc::Doc& doc = S.project()->doc;
+        doc.every([&](const pdoc::Animation& a) { follow(film_, a.number, totalOf(S, a.number)); });
+        lanes(film_);
+        needle_ = std::max<int64_t>(0, std::min(needle_, length()));
+        std::set<uint64_t> used;
+        blobs(film_, &used);
+        S.keepFilm(encode(film_), std::vector<int64_t>(used.begin(), used.end()));
+        S.sound().changed(*S.project(), tracksOf(film_, doc));
+        ++revision_;
+    }
+
+    Film film_, before_;
+    std::vector<Film> undo_, redo_;
+    int64_t needle_ = 0, from_ = 0, since_ = 0;
+    uint64_t serial_ = 0, revision_ = 0;
+    bool held_ = false, playing_ = false, ear_ = false;
+};
+
+}  // namespace studio::film

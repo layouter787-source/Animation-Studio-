@@ -2,7 +2,7 @@
 
 Pedido do dono em 27 e 28/12/2026: faixas como no CapCut, "uma suíte completa", tudo sem sair da app. Se um projeto tem uma ou várias animações,
 o dono deixou à escolha de quem constrói ("depende do que for melhor"): **várias**. Fontes do dono: `docs/STUDIO_MODE_TIMELINE.md` (timeline, palco, pedaços, keyframes, efeitos) e `docs/MODO_STUDIO_E_MOTOR_HIBRIDO.md` (ossos, câmara 3D,
-céu, deteção). Ele próprio diz que a ideia não está bem estruturada. O que se segue arruma as duas; **falta o sim dele** ao que está em "Onde se afasta".
+céu, deteção). Ele próprio diz que a ideia não está bem estruturada. O que se segue arruma as duas; ele **concordou** em 28/12/2026, incluindo com o que está em "Onde se afasta".
 
 ## A regra que arruma tudo
 **No Desenho desenha-se; no Studio dá-se vida ao que já está desenhado, sem redesenhar.** O Studio tem três partes, na mesma timeline:
@@ -24,8 +24,9 @@ Perform = gravar o gesto.
 | Keyframes, ritmo, primeiro ponto automático, caminho à vista | feito para camadas e câmara; o motor serve o Studio |
 | Som: forma de onda, cortar, aparar, volume, acertar a imagem por ele | feito (Desenho) |
 | Gravação automática, recuperação, desfazer | feito; falta estender ao filme |
-| Aparar, cortar, duplicar, mover, velocidade | motor feito, sem ecrã |
-| Várias animações no projeto, ecrã do Studio, exportar o filme | por fazer |
+| Várias animações no projeto, ecrã do Studio com animações, imagens e som: aparar, cortar, duplicar, mover, transparência, volume | feito, por ver no telemóvel |
+| Velocidade de um pedaço | motor feito, sem botão |
+| Movimento nos pedaços, exportar o filme | por fazer |
 | Grupos, escolher vários, texto, vídeo na timeline, gravar o gesto | por fazer |
 | Modos de mistura, máscaras, filtros (desfoque, nitidez, ruído, cor) | por fazer |
 | Ossos, dobrar membros, malha | contas feitas e com testes (`studio_rig`, `studio_skin`, `studio_mesh`), por ligar |
@@ -48,10 +49,10 @@ Montar o filme inteiro (cenas desenhadas, vídeo, imagens, som, texto) e corrigi
 - Um projeto, duas vistas. O botão da claquete troca entre **Desenho** (o que há hoje) e **Studio**.
 - Em cima o filme; em baixo a timeline: agulha parada ao centro, a fita corre por baixo dela, dois dedos esticam o tempo.
 - Botões de baixo conforme o pedaço escolhido: cortar, duplicar, velocidade, movimento, volume, apagar.
-- Tocar duas vezes numa animação abre-a no Desenho; ao voltar, o Studio já mostra a mudança.
+- Com uma animação escolhida, o pincel abre-a no Desenho; ao voltar, o Studio já mostra a mudança.
 
 ## As peças
-- **Animação**: camadas, desenhos, som, câmara e fps próprios. É o `pdoc::Doc` de hoje.
+- **Animação**: camadas, som e câmara próprios (`pdoc::Animation`). A folha e os fps são do projeto.
 - **Pedaço** (`film::Piece`): um bocado de uma animação, vídeo, imagem, som ou texto. Guarda de onde vem, que parte mostra, a velocidade, o volume, a
   opacidade e o movimento. A mesma animação pode estar em vários pedaços: corrige-se uma vez e muda em todos.
 - **Faixa** (`film::Lane`): a principal (pedaços colados, sem buracos), as de cima (ficam onde se põem, com fundo transparente) e as de som.
@@ -65,7 +66,7 @@ Montar o filme inteiro (cenas desenhadas, vídeo, imagens, som, texto) e corrigi
 - Uma animação não pode conter o filme onde está.
 
 ## No ficheiro
-Os ids de camadas e desenhos já são únicos no projeto. Cada animação passa a ter os seus registos `Meta`, `Frames` e `Extra` com chave própria; a primeira fica na
+Os ids de camadas e desenhos já são únicos no projeto. Cada animação tem os seus registos `Frames` e `Extra` com chave própria; a primeira fica na
 chave de sempre. Um projeto antigo é um projeto com uma animação, e grava-se igual enquanto não se usar o Studio. O filme é um registo `Extra`.
 
 ## Velocidade (Redmi A5)
@@ -77,8 +78,8 @@ chave de sempre. Um projeto antigo é um projeto com uma animação, e grava-se 
 ## Ordem
 Cada passo compila, tem testes e deixa o Desenho a funcionar como estava. Os testes `TL-xxx` são os do documento da timeline.
 1. Motor da timeline (`studio_film.hpp`). **Feito.** TL-002 a TL-006, no motor.
-2. Várias animações no mesmo ficheiro e o filme gravado. TL-001, TL-016, TL-018.
-3. O ecrã: ver, correr a fita, escolher, cortar, aparar, mover, desfazer; animações, imagens e som. TL-015, TL-017.
+2. Várias animações no mesmo ficheiro e o filme gravado. **Feito.** TL-001, TL-016, TL-018.
+3. O ecrã: ver, correr a fita, escolher, cortar, aparar, mover, desfazer; animações, imagens e som. **Feito**, por ver no telemóvel. TL-015, TL-017.
 4. Movimento nos pedaços, e exportar o filme. TL-007 a TL-009.
 5. Vídeo na timeline, com o som dele à parte. TL-013.
 6. Texto, transições, grupos, escolher vários. TL-011.

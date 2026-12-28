@@ -87,6 +87,7 @@ public:
     /** Guarda e volta à lista. Se não houver espaço para guardar, fica-se onde se está: nada se perde. */
     bool leave(int64_t t) {
         if (atHome()) return true;
+        ui_.rest(session_, t);
         if (session_.playing()) session_.play(false, t);
         session_.pointer(app::Cancel, 0, 0, 0, 0, t);
         if (!session_.save(false)) {
@@ -102,6 +103,7 @@ public:
     /** A app vai para trás: fica tudo no disco. */
     void pause(int64_t t) {
         if (atHome()) return;
+        ui_.rest(session_, t);
         session_.pointer(app::Cancel, 0, 0, 0, 0, t);
         if (session_.playing()) session_.play(false, t);
         const bool changed = session_.revision() != shot_;

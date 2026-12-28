@@ -233,6 +233,56 @@ inline void refit(Film& f, int32_t kind, int64_t source, int64_t total) {
         settle(f, l);
     }
 }
+/**
+ * A animação [source] mudou enquanto se desenhava: passou a durar [total] (0 = tem um só frame, é uma imagem parada). Um pedaço que a mostrava
+ * toda continua a mostrá-la toda, até ao vizinho; uma imagem que ganhou frames passa a durar o que eles duram.
+ */
+inline void follow(Film& f, int64_t source, int64_t total) {
+    for (size_t l = 0; l < f.lanes.size(); ++l) {
+        std::vector<Piece>& v = f.lanes[l].pieces;
+        for (size_t i = 0; i < v.size(); ++i) {
+            Piece& p = v[i];
+            if ((p.kind != Animation && p.kind != Picture) || p.source != source || p.total == total) continue;
+            if (total <= 0) { p.kind = Picture; p.total = p.from = 0; continue; }
+            const bool whole = p.total <= 0 || (p.from == 0 && toSource(p.length + 1, p.speed) >= p.total);
+            p.kind = Animation;
+            p.total = total;
+            p.from = whole ? 0 : std::min(p.from, total - 1);
+            p.length = std::max<int64_t>(1, whole ? std::min(kLongest, room(p)) : std::min(p.length, room(p)));
+            if (l > 0 && i + 1 < v.size()) p.length = std::max<int64_t>(1, std::min(p.length, v[i + 1].start - p.start));
+            p.fadeIn = std::min(p.fadeIn, p.length);
+            p.fadeOut = std::min(p.fadeOut, p.length - p.fadeIn);
+        }
+        settle(f, l);
+    }
+}
+/** A faixa onde cabe um pedaço de [length] em [start], sem empurrar ninguém: a primeira de cima (ou de som) que lá tenha lugar; se não houver, uma nova. */
+inline size_t laneFor(Film& f, int32_t kind, int64_t start, int64_t length) {
+    size_t at = 1;
+    for (; at < f.lanes.size(); ++at) {
+        if (!fits(f.lanes[at], kind)) { if (kind == Sound) continue; break; }  // as de som ficam no fim
+        if (freeSpot(f.lanes[at], length, start) == start) return at;
+    }
+    Lane l;
+    l.sound = kind == Sound;
+    at = std::min(at, f.lanes.size());
+    f.lanes.insert(f.lanes.begin() + static_cast<std::ptrdiff_t>(at), l);
+    return at;
+}
+/** As faixas à vista: a principal, as de cima com uma vazia por cima delas, e as de som (pelo menos uma). */
+inline void lanes(Film& f) {
+    std::vector<Lane> over, sound;
+    Lane main;
+    for (size_t i = 0; i < f.lanes.size(); ++i) {
+        if (i == 0) main = std::move(f.lanes[0]);
+        else if (!f.lanes[i].pieces.empty()) (f.lanes[i].sound ? sound : over).push_back(std::move(f.lanes[i]));
+    }
+    over.push_back({});
+    if (sound.empty()) { sound.push_back({}); sound[0].sound = true; }
+    f.lanes.clear();
+    f.lanes.push_back(std::move(main));
+    for (auto* v : {&over, &sound}) for (Lane& l : *v) f.lanes.push_back(std::move(l));
+}
 /** O ponto a que [t] se agarra (pontas dos pedaços, o zero e [needle]), se estiver a menos de [near]; [but]: o pedaço que se leva. */
 inline int64_t snap(const Film& f, int64_t t, int64_t near, int64_t needle, int64_t but = 0) {
     int64_t best = t, gap = near + 1;
