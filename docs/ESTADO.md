@@ -6,11 +6,11 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 - **Efeito de Brilho travava a app** (o dono, com a versão instalada). Refazia-se em cada imagem, no ecrã inteiro. Agora guarda-se e só
   se refaz quando algo muda: no computador, parado, de 65 para 6 ms por imagem. **Falta ele confirmar no telemóvel.**
-- **Vídeos para o YouTube**, com um apresentador que fala: ver em baixo.
+- **Vídeos para o YouTube**, narrados pelo Kai (`ferramentas/video/`): anúncio (deitado e ao alto), primeira animação, três ferramentas.
 
 ## Pedido e ainda por fazer, por ordem
 
-1. Vídeos: o de anúncio, com narração, e um por ferramenta, sempre com o mesmo apresentador.
+1. Vídeos: os das outras ferramentas (pincéis, camadas e efeitos, keyframes, Studio, exportar), sempre com o Kai.
 2. Studio: texto, transições, grupos, escolher vários pedaços.
 3. Ossos (keyframes no motor que já existe).
 4. Câmara com profundidade; céu. Máscaras e filtros.
@@ -47,7 +47,8 @@ loop por dentro · definições avançadas dos pincéis · tema claro e cores da
 - Não fazer pull request sem ele pedir.
 
 **Vídeos**
-- Narração em português do Brasil, meio formal e meio informal. Um personagem apresentador fixo, que mostra a app, as ferramentas e como se usam.
+- Narração em português do Brasil, meio formal e meio informal. O apresentador é sempre o Kai, um homem ("Personagem
+  homem, fique na memória tá!"), que mostra a app, as ferramentas e como se usam.
 - Só o ecrã verdadeiro da app. Não prometer o que ela não faz, nem dizer que está numa loja.
 
 ## Medido no telemóvel dele
