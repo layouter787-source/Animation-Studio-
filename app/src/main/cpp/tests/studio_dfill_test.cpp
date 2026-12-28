@@ -102,8 +102,7 @@ int main() {
     const int64_t dq = Q.doc.layers[0].frames[0];
     eq.addStroke(dq, line({{10, 10}, {90, 10}, {90, 110}, {10, 110}, {10, 70}}));  // aberta em x=10, entre y=70 e y=10 (60 de fresta)
     {
-        const std::vector<uint32_t> img = dfill::flatten(Q, dq, W, H);
-        const std::vector<uint8_t> m = dfill::region(img, W, H, 50, 60, FillParams{});
+        const std::vector<uint8_t> m = dfill::region(dfill::read(Q, dq, W, H), 50, 60);
         CHECK(!m.empty());
         CHECK(m[static_cast<size_t>(60) * W + 5] != 0);  // vazou para fora pela fresta
     }
@@ -112,8 +111,7 @@ int main() {
         canvas::Layer L(W, H);
         dpaint::paintDrawing(Q, dq, L);
         CHECK(empty(L, 10, 40));  // a linha de fecho é invisível
-        const std::vector<uint32_t> img = dfill::flatten(Q, dq, W, H);
-        const std::vector<uint8_t> m = dfill::region(img, W, H, 50, 60, FillParams{});
+        const std::vector<uint8_t> m = dfill::region(dfill::read(Q, dq, W, H), 50, 60);
         CHECK(!m.empty());
         CHECK(m[static_cast<size_t>(60) * W + 5] == 0);   // já não vaza
         CHECK(m[static_cast<size_t>(60) * W + 50] != 0);

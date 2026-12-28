@@ -243,6 +243,12 @@ int main() {
         std::vector<uint8_t> blob;
         CHECK(!s.document().filmBlobs.empty() && [&] { pfile::Journal j; return j.open(path, false) && j.read(pfile::Blob, static_cast<uint64_t>(s.document().filmBlobs[0]), &blob); }() && blob == std::vector<uint8_t>(4000, 9));
     }
+    // acabado de compactar há uma só confirmação: estragada em qualquer sítio, não se perde nada
+    for (size_t at = many.size() - pfile::kRecHeader - pfile::kCommitPayload; at < many.size(); ++at) {
+        reset(spoil(many, at, 24), {});
+        app::Session s;
+        CHECK(s.open(path) && canon(s) == manyDoc);
+    }
     int fine = 0;
     for (int k = 0; k < 60; ++k) {
         reset(spoil(many, 16 + rnd() % (many.size() - 16), 24), {});
@@ -257,7 +263,9 @@ int main() {
         film::Reel reel;
         reel.open(s);
         CHECK(!reel.film().lanes.empty());
-        if (s.document().parked.size() < 2) { std::printf("estrago %d: %zu animações\n", k, s.document().parked.size() + 1); ++fails; }
+        // apanhando os índices de duas animações vizinhas, elas juntam-se, mas os traços têm de voltar todos
+        const size_t kept = s.document().parked.size() + 1;
+        if (kept < 2 || (kept < 3 && strokes < 12)) { std::printf("estrago %d: %zu animações\n", k, s.document().parked.size() + 1); ++fails; }
         s.close();
         app::Session again;
         CHECK(again.open(path) && !again.rescued().ok);

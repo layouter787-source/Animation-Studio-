@@ -21,98 +21,217 @@
 
 namespace studio::dfill {
 
-/** A folha do desenho como vista pelo balde: ARGB (não premultiplicado), W x H, com as linhas de fecho a valer como tinta preta. */
-inline std::vector<uint32_t> flatten(pstore::Project& P, int64_t drawingId, int W, int H, bool inkOnly = false) {
-    std::vector<uint32_t> out(static_cast<size_t>(W) * H, 0u);
-    auto d = P.doc.drawings.find(drawingId);
-    if (d == P.doc.drawings.end() || W < 1 || H < 1) return out;
-    canvas::Layer L(W, H);
-    if (!inkOnly) {
-        dpaint::paintDrawing(P, drawingId, L);
-    } else {  // só a tinta (sem preenchimentos nem imagens): o que é parede para quem arrasta
-        for (size_t i = 0; i < d->second.strokes.size(); ++i) {
-            dpaint::Item it;
-            if (dpaint::itemAt(P, drawingId, i, true, &it, dpaint::sizeOnly) && !it.isImage && !render::isFill(it.el) && !render::isErase(it.el)) dpaint::paintItem(L, it);
-        }
-    }
-    // linhas de fecho: tinta opaca, só para o balde
-    for (const pdoc::Stroke& s : d->second.strokes) {
-        if (s.mode != dpaint::kGapCloser || s.pts.size() < 1) continue;
-        pdoc::Stroke c = s;
-        c.mode = 0; c.erase = false; c.brush.clear(); c.color = 0xFF000000u; c.hardness = 1.f; c.taper = 0.f;
-        c.tune.reset();
-        c.fillBlob = c.imageBlob = -1;
-        dpaint::Item it;
-        if (dpaint::inkItem(c, false, &it)) dpaint::paintItem(L, it);
-    }
-    // Paredes da geometria: o eixo de cada traço de tinta marca os píxeis que atravessa (mesmo que a tinta renderizada ali tenha opacidade 0:
-    // pontas afiladas, linhas de espessura 0,3, extremidades). Assim nenhuma linha, por mais fina que seja, deixa vãos. Uma borracha
-    // de píxeis posterior abre a parede onde apagou (o utilizador abriu de propósito).
-    std::vector<uint32_t> axis(static_cast<size_t>(W) * H, 0u);
-    auto stamp = [&](int x, int y, uint32_t argb, float radius) {
+/**
+ * O eixo de cada traço de tinta, píxel a píxel (0 = nenhum). É parede mesmo onde a tinta tem opacidade 0: pontas afiladas, linhas de
+ * espessura 0,3. Uma borracha posterior abre a parede onde apagou (foi de propósito).
+ */
+inline std::vector<uint8_t> axes(const pdoc::Drawing& d, int W, int H) {
+    std::vector<uint8_t> axis(static_cast<size_t>(W) * H, 0);
+    auto stamp = [&](int x, int y, uint8_t v, float radius) {
         const int r = static_cast<int>(std::ceil(radius));
         for (int yy = std::max(0, y - r); yy <= std::min(H - 1, y + r); ++yy)
             for (int xx = std::max(0, x - r); xx <= std::min(W - 1, x + r); ++xx) {
-                if (radius > 0.f) {
-                    const float dx = xx - x, dy = yy - y;
-                    if (dx * dx + dy * dy > radius * radius) continue;
-                }
-                axis[static_cast<size_t>(yy) * W + xx] = argb;
+                const float dx = static_cast<float>(xx - x), dy = static_cast<float>(yy - y);
+                if (radius <= 0.f || dx * dx + dy * dy <= radius * radius) axis[static_cast<size_t>(yy) * W + xx] = v;
             }
     };
     // as paredes de um conjunto (o que o laço levou) fazem-se à parte: as borrachas dele não abrem as outras
-    std::vector<uint32_t> rest;
+    std::vector<uint8_t> rest;
     uint32_t set = 0;
     auto enter = [&](uint32_t next) {
         if (next == set) return;
         if (set) {
-            for (size_t i = 0; i < axis.size(); ++i) if (axis[i]) rest[i] = axis[i];
+            for (size_t i = 0; i < axis.size(); ++i) if (axis[i]) rest[i] = 1;
             axis.swap(rest);
         }
-        if (next) rest.assign(axis.size(), 0u), axis.swap(rest);
+        if (next) { rest.assign(axis.size(), 0); axis.swap(rest); }
         set = next;
     };
-    for (const pdoc::Stroke& s : d->second.strokes) {
+    for (const pdoc::Stroke& s : d.strokes) {
         if (s.fillBlob >= 0 || s.imageBlob >= 0 || s.pts.empty()) continue;
         enter(s.set);
         const bool erase = s.erase && s.mode != dpaint::kGapCloser;
-        if (s.mode == dpaint::kGapCloser) continue;  // já pintadas acima
-        const uint32_t col = erase ? 0u : ((s.color & 0x00FFFFFFu) | 0x01000000u);
         for (std::vector<pdoc::Pt>& pts : cut::pieces(s)) {
-        // no sítio mais fino: apagar de mais aqui abria uma falha na linha
-        float thin = pdoc::widthOf(s);
-        if (erase && s.place.bent) for (size_t i = 0; i < pts.size(); ++i) thin = std::min(thin, pdoc::widthAt(s, pts, i));
-        const float rad = erase ? thin * 0.5f + 0.5f : 0.f;
-        for (pdoc::Pt& p : pts) s.place.apply(p.x, p.y, &p.x, &p.y);
-        float px = pts[0].x, py = pts[0].y;
-        stamp(static_cast<int>(std::floor(px)), static_cast<int>(std::floor(py)), col, rad);
-        for (size_t i = 1; i < pts.size(); ++i) {
-            const float qx = pts[i].x, qy = pts[i].y;
-            const float len = std::hypot(qx - px, qy - py);
-            const int steps = std::max(1, static_cast<int>(std::ceil(len / 0.4f)));
-            for (int t = 1; t <= steps; ++t) {
-                const float u = static_cast<float>(t) / steps;
-                stamp(static_cast<int>(std::floor(px + (qx - px) * u)), static_cast<int>(std::floor(py + (qy - py) * u)), col, rad);
+            // no sítio mais fino: apagar de mais aqui abria uma falha na linha
+            float thin = pdoc::widthOf(s);
+            if (erase && s.place.bent) for (size_t i = 0; i < pts.size(); ++i) thin = std::min(thin, pdoc::widthAt(s, pts, i));
+            const float rad = erase ? thin * 0.5f + 0.5f : 0.f;
+            for (pdoc::Pt& p : pts) s.place.apply(p.x, p.y, &p.x, &p.y);
+            float px = pts[0].x, py = pts[0].y;
+            stamp(static_cast<int>(std::floor(px)), static_cast<int>(std::floor(py)), !erase, rad);
+            for (size_t i = 1; i < pts.size(); ++i) {
+                const float qx = pts[i].x, qy = pts[i].y;
+                const int steps = std::max(1, static_cast<int>(std::ceil(std::hypot(qx - px, qy - py) / (erase ? std::max(0.4f, rad * 0.25f) : 0.4f))));
+                for (int t = 1; t <= steps; ++t) {
+                    const float u = static_cast<float>(t) / static_cast<float>(steps);
+                    stamp(static_cast<int>(std::floor(px + (qx - px) * u)), static_cast<int>(std::floor(py + (qy - py) * u)), !erase, rad);
+                }
+                px = qx; py = qy;
             }
-            px = qx; py = qy;
-        }
         }
     }
     enter(0);
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x) {
-            uint8_t p[4];
-            L.pixel(x, y, p);
-            const int a = p[3];
-            if (a == 0) {
-                const uint32_t ax = axis[static_cast<size_t>(y) * W + x];
-                if (ax) out[static_cast<size_t>(y) * W + x] = ax;  // opacidade 1: parede quase invisível
-                continue;
-            }
-            const int r = std::min(255, (p[0] * 255 + a / 2) / a), g = std::min(255, (p[1] * 255 + a / 2) / a), b = std::min(255, (p[2] * 255 + a / 2) / a);
-            out[static_cast<size_t>(y) * W + x] = (static_cast<uint32_t>(a) << 24) | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b);
+    return axis;
+}
+
+/** Os traços do desenho com geometria (tinta e fechos de falhas): cada pedaço à vista, onde está agora. */
+template <class F> void walls(const pdoc::Drawing& d, F each) {
+    for (const pdoc::Stroke& s : d.strokes) {
+        if (s.fillBlob >= 0 || s.imageBlob >= 0 || s.pts.empty() || (s.erase && s.mode != dpaint::kGapCloser)) continue;
+        for (std::vector<pdoc::Pt>& pts : cut::pieces(s)) {
+            if (pts.empty()) continue;
+            std::vector<float> wide(pts.size(), pdoc::widthOf(s));
+            if (s.place.bent) for (size_t i = 0; i < pts.size(); ++i) wide[i] = pdoc::widthAt(s, pts, i);
+            for (pdoc::Pt& p : pts) s.place.apply(p.x, p.y, &p.x, &p.y);
+            each(s, pts, wide);
         }
-    return out;
+    }
+}
+
+/** A folha como o balde a vê, e os eixos dos traços com precisão abaixo do píxel. */
+struct Sheet {
+    Ground ground;
+    std::vector<fillaa::Seg> segs, closed;  // [closed]: as linhas que faltam entre pontas
+};
+
+/** Até onde a ponta de um traço procura a linha a que devia chegar, sem contar a tinta das duas. */
+constexpr float kGap = 24.f;
+
+inline void joinEnds(Sheet& s, const pdoc::Drawing& d) {
+    struct Bit { float ax, ay, bx, by, half, from; int line; };
+    struct End { float x, y, half, at; int line; };
+    std::vector<Bit> bits;
+    std::vector<End> ends;
+    int line = 0;
+    float most = 0.f;
+    walls(d, [&](const pdoc::Stroke&, const std::vector<pdoc::Pt>& p, const std::vector<float>& wide) {
+        float run = 0.f;
+        for (size_t i = 1; i < p.size(); ++i) {
+            bits.push_back({p[i - 1].x, p[i - 1].y, p[i].x, p[i].y, wide[i] * 0.5f, run, line});
+            run += std::hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
+            most = std::max(most, wide[i] * 0.5f);
+        }
+        ends.push_back({p.front().x, p.front().y, wide.front() * 0.5f, 0.f, line});
+        ends.push_back({p.back().x, p.back().y, wide.back() * 0.5f, run, line});
+        ++line;
+    });
+    const int W = s.ground.w, H = s.ground.h;
+    constexpr float kCell = 32.f;
+    const int gw = static_cast<int>(static_cast<float>(W) / kCell) + 1, gh = static_cast<int>(static_cast<float>(H) / kCell) + 1;
+    std::vector<std::vector<int>> grid(static_cast<size_t>(gw) * gh);
+    const auto span = [&](float lo, float hi, int count, int* a, int* b) { *a = std::max(0, static_cast<int>(std::floor(lo / kCell))); *b = std::min(count - 1, static_cast<int>(std::floor(hi / kCell))); };
+    for (size_t i = 0; i < bits.size(); ++i) {
+        const Bit& b = bits[i];
+        int x0, x1, y0, y1;
+        span(std::min(b.ax, b.bx), std::max(b.ax, b.bx), gw, &x0, &x1); span(std::min(b.ay, b.by), std::max(b.ay, b.by), gh, &y0, &y1);
+        for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) grid[static_cast<size_t>(y) * gw + x].push_back(static_cast<int>(i));
+    }
+    for (const End& e : ends) {
+        const float reach = kGap + e.half + most;
+        int x0, x1, y0, y1;
+        span(e.x - reach, e.x + reach, gw, &x0, &x1); span(e.y - reach, e.y + reach, gh, &y0, &y1);
+        float best = 1e9f, tx = 0.f, ty = 0.f;
+        for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) for (const int i : grid[static_cast<size_t>(y) * gw + x]) {
+            const Bit& b = bits[static_cast<size_t>(i)];
+            const float ex = b.bx - b.ax, ey = b.by - b.ay, l2 = ex * ex + ey * ey;
+            const float t = l2 > 0.f ? std::min(1.f, std::max(0.f, ((e.x - b.ax) * ex + (e.y - b.ay) * ey) / l2)) : 0.f;
+            const float qx = b.ax + ex * t, qy = b.ay + ey * t, far = std::hypot(e.x - qx, e.y - qy);
+            if (far - e.half - b.half > kGap || far >= best) continue;
+            // no próprio traço só conta o que já deu a volta: o resto é a linha a chegar à ponta
+            if (b.line == e.line && std::fabs(b.from + std::sqrt(l2) * t - e.at) < far * 2.5f + 4.f) continue;
+            best = far; tx = qx; ty = qy;
+        }
+        if (best > 1e8f || best < 0.5f) continue;
+        const float xy[4] = {e.x, e.y, tx, ty};
+        std::vector<fillaa::Seg> one;
+        fillaa::addPolyline(one, xy, 2, 0.f);
+        s.closed.insert(s.closed.end(), one.begin(), one.end());
+        const int steps = static_cast<int>(std::ceil(best / 0.4f));
+        for (int k = 0; k <= steps; ++k) {
+            const float u = static_cast<float>(k) / static_cast<float>(steps);
+            const int x = static_cast<int>(std::floor(e.x + (tx - e.x) * u)), y = static_cast<int>(std::floor(e.y + (ty - e.y) * u));
+            if (x >= 0 && y >= 0 && x < W && y < H) s.ground.joins.push_back(y * W + x);
+        }
+    }
+}
+
+inline Sheet read(pstore::Project& P, int64_t drawingId, int W, int H) {
+    Sheet s;
+    Ground& g = s.ground;
+    g.w = W; g.h = H;
+    g.ink.assign(g.size(), 0);
+    const auto found = P.doc.drawings.find(drawingId);
+    if (found == P.doc.drawings.end()) return s;
+    const pdoc::Drawing& d = found->second;
+    std::vector<dpaint::Item> items;
+    dpaint::loadDrawing(P, drawingId, &items, true);
+    bool under = false, rough = false;
+    for (const dpaint::Item& it : items) under = under || it.isImage || render::isFill(it.el);
+    const auto read = [&](const canvas::Layer& L, auto put) {
+        for (int ty = 0; ty < L.tileRows(); ++ty) for (int tx = 0; tx * canvas::kTile < W; ++tx) {
+            const canvas::Tile* const t = L.tile(tx, ty);
+            if (!t) continue;
+            const int x0 = tx * canvas::kTile, x1 = std::min(W, x0 + canvas::kTile);
+            for (int y = ty * canvas::kTile; y < std::min(H, (ty + 1) * canvas::kTile); ++y) {
+                const uint8_t* p = t->data() + (y % canvas::kTile) * canvas::kTile * 4;
+                for (int x = x0; x < x1; ++x, p += 4) if (p[3]) put(static_cast<size_t>(y) * W + x, p);
+            }
+        }
+    };
+    {
+        canvas::Layer L(W, H);
+        dpaint::paintItems(L, items, nullptr, [](const dpaint::Item& it) { return !it.isImage && !render::isFill(it.el); });
+        for (const pdoc::Stroke& s0 : d.strokes) {  // as linhas de fecho de falhas: tinta opaca, só para o balde
+            if (s0.mode != dpaint::kGapCloser || s0.pts.empty()) continue;
+            pdoc::Stroke c = s0;
+            c.mode = 0; c.erase = false; c.brush.clear(); c.color = 0xFF000000u; c.hardness = 1.f; c.taper = 0.f;
+            c.tune.reset();
+            c.fillBlob = c.imageBlob = -1;
+            dpaint::Item it;
+            if (dpaint::inkItem(c, false, &it)) dpaint::paintItem(L, it);
+        }
+        read(L, [&](size_t i, const uint8_t* p) { g.ink[i] = p[3]; });
+    }
+    if (under) {
+        g.paint.assign(g.size(), 0u);
+        canvas::Layer L(W, H);
+        dpaint::paintItems(L, items, nullptr, [](const dpaint::Item& it) { return it.isImage || render::isFill(it.el) || render::isErase(it.el); });
+        read(L, [&](size_t i, const uint8_t* p) {
+            const int a = p[3];
+            if (a == 255) { g.paint[i] = 0xFF000000u | static_cast<uint32_t>(p[0]) << 16 | static_cast<uint32_t>(p[1]) << 8 | p[2]; return; }
+            uint32_t v = static_cast<uint32_t>(a) << 24;
+            for (int m = 0; m < 3; ++m) v |= static_cast<uint32_t>(std::min(255, (p[m] * 255 + a / 2) / a)) << (16 - 8 * m);
+            g.paint[i] = v;
+        });
+    }
+    g.axis = axes(d, W, H);
+    // o corpo dos traços com textura: o papel que se vê lá dentro é grão
+    std::vector<uint8_t> grainy(d.strokes.size(), 0);
+    for (const dpaint::Item& it : items) if (!it.isImage && !render::isFill(it.el) && !render::isErase(it.el) && it.el.spec.kind != stroke::SOLID && it.el.spec.kind != stroke::SOFT_STACK) grainy[it.stroke] = 1, rough = true;
+    if (rough) g.body.assign(g.size(), 0);
+    walls(d, [&](const pdoc::Stroke& s0, const std::vector<pdoc::Pt>& p, const std::vector<float>& wide) {
+        std::vector<float> xy;
+        for (const pdoc::Pt& q : p) { xy.push_back(q.x); xy.push_back(q.y); }
+        fillaa::addPolyline(s.segs, xy.data(), p.size(), 0.f, wide.data());
+        if (!grainy[static_cast<size_t>(&s0 - d.strokes.data())]) return;
+        for (size_t i = 0; i < p.size(); ++i) {
+            const pdoc::Pt &a = p[i ? i - 1 : 0], &b = p[i];
+            const float r = wide[i] * 0.45f, len = std::hypot(b.x - a.x, b.y - a.y);
+            const int steps = std::max(1, static_cast<int>(std::ceil(len / std::max(0.5f, r * 0.4f))));
+            for (int t = 1; t <= steps; ++t) {
+                const float u = static_cast<float>(t) / static_cast<float>(steps), x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u;
+                for (int yy = std::max(0, static_cast<int>(y - r)); yy <= std::min(H - 1, static_cast<int>(y + r)); ++yy) {
+                    const float dy = static_cast<float>(yy) + 0.5f - y, half = r * r - dy * dy;
+                    if (half <= 0.f) continue;
+                    const float k = std::sqrt(half);
+                    const int x0 = std::max(0, static_cast<int>(std::floor(x - k))), x1 = std::min(W - 1, static_cast<int>(std::ceil(x + k)));
+                    if (x1 >= x0) std::memset(&g.body[static_cast<size_t>(yy) * W + x0], 1, static_cast<size_t>(x1 - x0 + 1));
+                }
+            }
+        }
+    });
+    joinEnds(s, d);
+    return s;
 }
 
 /** Máscara (1 = preencher) -> dados do preenchimento: x, y, w, h, bits da unidade (1.0), corridas alternadas começando por "desligado". Vazio se a máscara está vazia. */
@@ -141,42 +260,17 @@ inline std::vector<int32_t> encode(const std::vector<uint8_t>& mask, int W, int 
     return out;
 }
 
-/** Região que o balde preenche ao tocar em (sx, sy) sobre a folha [img]; vazia se não há onde. */
-inline std::vector<uint8_t> region(const std::vector<uint32_t>& img, int W, int H, int sx, int sy, const FillParams& P) {
-    return computeFill(img.data(), W, H, sx, sy, P);
-}
+/** Região que o balde preenche ao tocar em (sx, sy); vazia se não há onde. */
+inline std::vector<uint8_t> region(const Sheet& s, int sx, int sy, const FillParams& P = {}) { return computeFill(s.ground, sx, sy, P); }
 
-/** Eixos das linhas de tinta do desenho (e das linhas de fecho de falhas), para o balde seguir a linha com precisão de sub-píxel. */
-inline std::vector<fillaa::Seg> wallSegments(pstore::Project& P, int64_t drawingId) {
-    std::vector<fillaa::Seg> segs;
-    auto d = P.doc.drawings.find(drawingId);
-    if (d == P.doc.drawings.end()) return segs;
-    std::vector<float> xy;
-    for (const pdoc::Stroke& s : d->second.strokes) {
-        if (s.fillBlob >= 0 || s.imageBlob >= 0 || s.pts.size() < 2) continue;
-        if (s.erase && s.mode != dpaint::kGapCloser) continue;
-        for (const std::vector<pdoc::Pt>& piece : cut::pieces(s)) {
-            if (piece.size() < 2) continue;
-            xy.clear();
-            for (const pdoc::Pt& p : piece) { float x, y; s.place.apply(p.x, p.y, &x, &y); xy.push_back(x); xy.push_back(y); }
-            if (!s.place.bent) { fillaa::addPolyline(segs, xy.data(), piece.size(), pdoc::widthOf(s)); continue; }
-            std::vector<float> wide;
-            for (size_t i = 0; i < piece.size(); ++i) wide.push_back(pdoc::widthAt(s, piece, i));
-            fillaa::addPolyline(segs, xy.data(), piece.size(), 0.f, wide.data());
-        }
-    }
-    return segs;
-}
-
-/** Região do toque já com a borda suave (k×k células por píxel); vazio se não há onde. */
-inline std::vector<int32_t> regionSmooth(const std::vector<uint32_t>& img, int W, int H, int sx, int sy, const FillParams& P, const std::vector<fillaa::Seg>* segs = nullptr) {
-    FillDetail d;
-    const std::vector<uint8_t> m = computeFill(img.data(), W, H, sx, sy, P, &d);
-    if (m.empty()) return {};
-    fillaa::Params ap;
-    ap.growCap = static_cast<float>(P.growCap);
-    const std::vector<int32_t> out = fillaa::encode(d, W, H, segs, ap);
-    return out.empty() ? encode(m, W, H) : out;
+/** A região do toque já com a borda suave; vazio se não há onde. */
+inline std::vector<int32_t> regionSmooth(const Sheet& s, int sx, int sy, const FillParams& P, FillDetail* d) {
+    const int W = s.ground.w, H = s.ground.h;
+    if (computeFill(s.ground, sx, sy, P, d).empty()) return {};
+    if (!d->closed) return fillaa::encode(*d, W, H, &s.segs, s.ground.paint);
+    std::vector<fillaa::Seg> all = s.segs;
+    all.insert(all.end(), s.closed.begin(), s.closed.end());
+    return fillaa::encode(*d, W, H, &all, s.ground.paint);
 }
 
 inline bool addFill(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, const std::vector<int32_t>& data, uint32_t argb, bool inside = false, cut::Cuts cuts = {}) {
@@ -192,12 +286,119 @@ inline bool addFill(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, co
     return ed.addStroke(drawingId, std::move(s));
 }
 
-/** Um toque: preenche a região de (sx, sy) com [argb]. false se não há região (parede, fora da folha). */
+/** Os baldes que a tinta nova tapa por inteiro: ficavam por baixo a aparecer na borda, e o desenho a crescer a cada mudança de cor. */
+inline std::vector<size_t> buried(pstore::Project& P, int64_t drawingId, int W, int H, const std::vector<int32_t>& data) {
+    std::vector<size_t> out;
+    const std::vector<pdoc::Stroke>& all = P.doc.drawings[drawingId].strokes;
+    render::Element e;
+    e.kind = render::Element::FILL;
+    e.fill.x = data[0]; e.fill.y = data[1]; e.fill.w = data[2]; e.fill.h = data[3];
+    std::memcpy(&e.fill.unit, &data[4], 4);
+    e.fill.runs.assign(data.begin() + 5, data.end());
+    raster::Mask now;
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (all[i].fillBlob < 0 || all[i].erase || all[i].set || !all[i].place.identity()) continue;
+        dpaint::Item it;
+        if (!dpaint::itemAt(P, drawingId, i, true, &it)) continue;
+        const raster::Mask was = render::fillMaskCover(it.el, W, H);
+        if (was.empty()) continue;
+        if (now.empty()) now = render::fillMaskCover(e, W, H);
+        bool hidden = !now.empty();
+        for (int y = 0; y < was.h && hidden; ++y) for (int x = 0; x < was.w; ++x) {
+            const int c = was.cov[static_cast<size_t>(y) * was.w + x], u = was.x0 + x - now.x0, v = was.y0 + y - now.y0;
+            if (c && (u < 0 || v < 0 || u >= now.w || v >= now.h || now.cov[static_cast<size_t>(v) * now.w + u] + 1 < c)) { hidden = false; break; }
+        }
+        if (hidden) out.push_back(i);
+    }
+    return out;
+}
+
+/** Tocar em tinta cheia: muda a cor do traço de cima e dos da mesma cor pegados a ele. */
+inline bool dye(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, int sx, int sy, uint32_t argb) {
+    const std::vector<pdoc::Stroke>& all = P.doc.drawings[drawingId].strokes;
+    std::vector<dpaint::Item> items;
+    dpaint::loadDrawing(P, drawingId, &items, true);
+    const auto ink = [](const dpaint::Item& it) { return !it.isImage && !render::isFill(it.el) && !render::isErase(it.el); };
+    uint32_t color = 0;
+    bool found = false;
+    for (size_t k = items.size(); k-- > 0 && !found;) {
+        if (!ink(items[k])) continue;
+        canvas::Layer L(W, H);
+        dpaint::paintItem(L, items[k]);
+        uint8_t p[4];
+        L.pixel(sx, sy, p);
+        if (p[3] >= 100) { color = all[items[k].stroke].color; found = true; }
+    }
+    if (!found || color == argb) return false;
+    // a mancha dessa cor onde se tocou
+    canvas::Layer L(W, H);
+    dpaint::paintItems(L, items, nullptr, [&](const dpaint::Item& it) { return ink(it) ? all[it.stroke].color == color : !it.isImage && render::isErase(it.el); });
+    std::vector<uint8_t> in(static_cast<size_t>(W) * H, 0);
+    std::vector<int> stack{sy * W + sx};
+    in[static_cast<size_t>(stack[0])] = 1;
+    while (!stack.empty()) {
+        const int i = stack.back(), x = i % W, y = i / W;
+        stack.pop_back();
+        const auto look = [&](int u, int v) {
+            if (u < 0 || v < 0 || u >= W || v >= H || in[static_cast<size_t>(v) * W + u]) return;
+            uint8_t p[4];
+            L.pixel(u, v, p);
+            if (p[3] < 16) return;
+            in[static_cast<size_t>(v) * W + u] = 1;
+            stack.push_back(v * W + u);
+        };
+        look(x - 1, y); look(x + 1, y); look(x, y - 1); look(x, y + 1);
+    }
+    std::vector<size_t> which;
+    for (size_t i = 0; i < all.size(); ++i) {
+        const pdoc::Stroke& s = all[i];
+        if (s.color != color || s.erase || s.fillBlob >= 0 || s.imageBlob >= 0 || s.mode == dpaint::kGapCloser) continue;
+        bool hit = false;
+        for (const std::vector<pdoc::Pt>& pts : cut::pieces(s)) for (const pdoc::Pt& p : pts) {
+            float x, y;
+            s.place.apply(p.x, p.y, &x, &y);
+            const int u = static_cast<int>(std::floor(x)), v = static_cast<int>(std::floor(y));
+            hit = hit || (u >= 0 && v >= 0 && u < W && v < H && in[static_cast<size_t>(v) * W + u]);
+        }
+        if (hit) which.push_back(i);
+    }
+    if (which.empty()) return false;
+    ed.beginGroup();
+    for (size_t from = 0, to; from < which.size(); from = to) {  // os seguidos vão juntos: um traço de cada vez era lento em rabiscos
+        for (to = from + 1; to < which.size() && which[to] == which[to - 1] + 1;) ++to;
+        std::vector<pdoc::Stroke> fresh(all.begin() + static_cast<std::ptrdiff_t>(which[from]), all.begin() + static_cast<std::ptrdiff_t>(which[to - 1] + 1));
+        for (pdoc::Stroke& s : fresh) { s.color = argb; s.uid = pdoc::freshUid(); }
+        ed.removeStrokes(drawingId, std::vector<size_t>(which.begin() + static_cast<std::ptrdiff_t>(from), which.begin() + static_cast<std::ptrdiff_t>(to)));
+        ed.insertStrokes(drawingId, which[from], std::move(fresh));
+    }
+    ed.endGroup();
+    return true;
+}
+
+/** Pinta a região [data]: o que ela tapa por inteiro sai. Um só passo de desfazer. */
+inline bool lay(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, const std::vector<int32_t>& data, uint32_t argb, bool inside, cut::Cuts cuts) {
+    if (data.empty()) return false;
+    std::vector<size_t> old;
+    if ((argb >> 24) == 255 && !inside && cuts.empty()) old = buried(P, drawingId, W, H, data);
+    if (old.empty()) return addFill(ed, P, drawingId, data, argb, inside, std::move(cuts));
+    ed.beginGroup();
+    ed.removeStrokes(drawingId, old);
+    const bool done = addFill(ed, P, drawingId, data, argb);
+    ed.endGroup();
+    return done;
+}
+
+/**
+ * Um toque: preenche a região de (sx, sy) com [argb]; em tinta cheia, muda-lhe a cor. false se não há onde. Com uma área marcada
+ * ([cuts]) nunca se muda a cor de um traço, que sairia dela.
+ */
 inline bool bucket(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, int sx, int sy, uint32_t argb, const FillParams& params = FillParams{}, bool inside = false, cut::Cuts cuts = {}) {
-    if (P.doc.drawings.find(drawingId) == P.doc.drawings.end()) return false;
-    const std::vector<uint32_t> img = flatten(P, drawingId, W, H);
-    const std::vector<fillaa::Seg> segs = wallSegments(P, drawingId);
-    return addFill(ed, P, drawingId, regionSmooth(img, W, H, sx, sy, params, &segs), argb, inside, std::move(cuts));
+    if (sx < 0 || sy < 0 || sx >= W || sy >= H || P.doc.drawings.find(drawingId) == P.doc.drawings.end()) return false;
+    const Sheet s = read(P, drawingId, W, H);
+    FillDetail d;
+    const std::vector<int32_t> data = regionSmooth(s, sx, sy, params, &d);
+    if (d.onInk && cuts.empty()) return dye(ed, P, drawingId, W, H, sx, sy, argb);
+    return lay(ed, P, drawingId, W, H, data, argb, inside, std::move(cuts));
 }
 
 /**
@@ -207,30 +408,19 @@ inline bool bucket(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int
 inline int bucketDrag(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, const float* xy, size_t n, uint32_t argb,
                       const FillParams& params = FillParams{}) {
     if (!xy || n == 0 || P.doc.drawings.find(drawingId) == P.doc.drawings.end()) return 0;
-    const std::vector<uint32_t> img = flatten(P, drawingId, W, H);
-    const std::vector<uint32_t> ink = flatten(P, drawingId, W, H, true);
-    const std::vector<fillaa::Seg> segs = wallSegments(P, drawingId);
-    std::vector<uint8_t> covered(static_cast<size_t>(W) * H, 0), tried(static_cast<size_t>(W) * H, 0);
+    const Sheet s = read(P, drawingId, W, H);
+    std::vector<uint8_t> covered(s.ground.size(), 0);
     int count = 0;
     ed.beginGroup();
     auto visit = [&](int x, int y) {
         if (x < 0 || y < 0 || x >= W || y >= H) return;
         const size_t at = static_cast<size_t>(y) * W + x;
-        if (covered[at] || tried[at] || (ink[at] >> 24) > static_cast<uint32_t>(params.inkAlpha)) return;  // em cima de uma linha: nada
-        tried[at] = 1;
-        FillDetail dd;
-        const std::vector<uint8_t> m = computeFill(img.data(), W, H, x, y, params, &dd);
-        if (m.empty()) return;
-        // Um toque em cima de uma linha escolhe a região mais próxima, que pode já estar preenchida: não a repetir.
-        size_t on = 0, already = 0;
-        for (size_t i = 0; i < m.size(); ++i) if (m[i]) { ++on; if (covered[i]) ++already; }
-        if (on == 0 || already * 2 > on) return;
-        for (size_t i = 0; i < m.size(); ++i) if (m[i]) covered[i] = 1;
-        fillaa::Params ap;
-        ap.growCap = static_cast<float>(params.growCap);
-        std::vector<int32_t> data = fillaa::encode(dd, W, H, &segs, ap);
-        if (data.empty()) data = encode(m, W, H);
-        if (addFill(ed, P, drawingId, data, argb)) ++count;
+        if (covered[at] || s.ground.ink[at] > params.inkAlpha || s.ground.axis[at]) return;  // em cima de uma linha: nada
+        FillDetail d;
+        const std::vector<int32_t> data = regionSmooth(s, x, y, params, &d);
+        covered[at] = 1;
+        for (size_t i = 0; i < d.mask.size(); ++i) if (d.mask[i]) covered[i] = 1;
+        if (lay(ed, P, drawingId, W, H, data, argb, false, {})) ++count;
     };
     int px = static_cast<int>(std::floor(xy[0])), py = static_cast<int>(std::floor(xy[1]));
     visit(px, py);
@@ -238,7 +428,7 @@ inline int bucketDrag(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, 
         const int x = static_cast<int>(std::floor(xy[2 * i])), y = static_cast<int>(std::floor(xy[2 * i + 1]));
         // pontos intermédios, para um arrasto rápido não saltar por cima de uma região fina
         const int steps = std::max(std::abs(x - px), std::abs(y - py));
-        for (int s = 1; s <= steps; ++s) visit(px + (x - px) * s / steps, py + (y - py) * s / steps);
+        for (int k = 1; k <= steps; ++k) visit(px + (x - px) * k / steps, py + (y - py) * k / steps);
         px = x; py = y;
     }
     ed.endGroup();

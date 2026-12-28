@@ -32,7 +32,8 @@ Perform = gravar o gesto.
 | Gravar o gesto num pedaço; câmara em tempo real no Desenho | feito, falta ver no telemóvel |
 | Modos de mistura, máscaras, filtros (desfoque, nitidez, ruído, cor) | por fazer |
 | Ossos, dobrar membros, malha | contas feitas e com testes (`studio_rig`, `studio_skin`, `studio_mesh`), por ligar |
-| Câmara com profundidade, céu, grade | por fazer |
+| Câmara com profundidade | feita, falta ver no telemóvel |
+| Céu, grade | por fazer |
 
 ## Onde se afasta dos documentos, e porquê
 - **Sem os modos Compose, Perform e Keyframe.** Três modos são três sítios onde alguém se perde. Escolher um pedaço e arrastar arruma-o; o botão
@@ -86,7 +87,7 @@ Cada passo compila, tem testes e deixa o Desenho a funcionar como estava. Os tes
 5. Vídeo na timeline, com o som dele, que se pode separar. **Feito**, por ver no telemóvel. TL-013.
 6. Texto, transições, grupos, escolher vários. TL-011.
 7. Personagem: ossos, dobrar membros, malha.
-8. Palco: câmara com profundidade, céu, grade.
+8. Palco: câmara com profundidade (feita), céu, grade.
 9. ✔ Gravar o gesto. Modos de mistura, máscaras, filtros. TL-010.
 
 ## Gravar o gesto: o que se aprendeu com o Procreate Dreams

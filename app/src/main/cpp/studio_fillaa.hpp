@@ -1,9 +1,8 @@
-// Borda suave do balde: a região calculada à resolução da folha (inundação, sem vazar) é refinada em k×k células por píxel.
-// Os píxeis livres da região ficam cheios. Os píxeis de parede (a tinta) repartem-se célula a célula usando a GEOMETRIA do traço:
-// uma célula entra na região se está do mesmo lado do eixo da linha que a região (com uma sobreposição minúscula, para nunca
-// ficar um fio sem cor). A borda segue o eixo da linha com precisão de 1/k de píxel, sem os degraus de um píxel de parede,
-// mesmo debaixo de uma linha de espessura 0,3. Onde não há geometria que explique a parede (imagens, junções) usa-se a máscara
-// em píxeis. O resultado é uma máscara com unit = 1/k, que a pintura (render::paintFill) reduz a cobertura por píxel. Só C++ padrão.
+// Borda suave do balde: a máscara em píxeis (studio_fill.hpp) é refinada em k×k células por píxel, só onde passa o eixo de um traço.
+// Uma célula fica com a cor se, do lado do eixo em que ela está, o píxel mais perto também ficou. Assim a borda segue o eixo com
+// precisão de 1/k de píxel, mesmo debaixo de uma linha de espessura 0,3, e uma linha solta no meio da região não deixa risco nenhum.
+// Fora dos eixos vale a máscara. O resultado é uma máscara com unit = 1/k, que a pintura (render::paintFill) reduz a cobertura por
+// píxel. Só C++ padrão.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -105,17 +104,17 @@ private:
 struct Params {
     int k = 3;               // células por píxel, em cada eixo (2..6)
     float overlap = 0.2f;    // quanto a região entra no lado de lá do eixo da linha, em píxeis
-    float growCap = 24.f;    // até onde a região pode entrar debaixo de uma linha, em píxeis
+    float meet = 0.5f;       // o mesmo quando do outro lado já há pintura: as duas sobrepõem-se e não se vê papel entre elas
 };
 
-
 /**
- * Preenchimento com borda suave: [d] é o pormenor de computeFill; [segs] são os eixos das linhas (pode ser nulo). Devolve os dados
- * no formato de dfill::encode (x, y, w, h, bits da unidade, corridas), em células de 1/k de píxel. Vazio se não há região.
+ * Preenchimento com borda suave: [d] é o pormenor de computeFill; [segs] são os eixos das linhas (pode ser nulo); [paint] é o que já
+ * estava pintado por baixo dos traços (pode vir vazio). Devolve os dados no formato de dfill::encode (x, y, w, h, bits da unidade,
+ * corridas), em células de 1/k de píxel. Vazio se não há região.
  */
-inline std::vector<int32_t> encode(const FillDetail& d, int W, int H, const std::vector<Seg>* segs = nullptr, const Params& P = Params{}) {
+inline std::vector<int32_t> encode(const FillDetail& d, int W, int H, const std::vector<Seg>* segs = nullptr, const std::vector<uint32_t>& paint = {}, const Params& P = Params{}) {
     const size_t n = static_cast<size_t>(W) * H;
-    if (W < 1 || H < 1 || d.mask.size() != n || d.visited.size() != n || d.barrier.size() != n) return {};
+    if (W < 1 || H < 1 || d.mask.size() != n || d.axis.size() != n) return {};
     const int k = std::min(6, std::max(2, P.k));
     int x0 = W, y0 = H, x1 = -1, y1 = -1;
     for (int y = 0; y < H; ++y)
@@ -138,55 +137,53 @@ inline std::vector<int32_t> encode(const FillDetail& d, int W, int H, const std:
         run = 1;
         on = v;
     };
-    // pixel mais perto da região (centro) para saber de que lado da linha ela está
-    auto regionSide = [&](int x, int y, float* qx, float* qy) {
-        for (int r = 1; r <= 3; ++r) {
-            float bestD = 1e9f;
-            bool found = false;
-            for (int yy = std::max(0, y - r); yy <= std::min(H - 1, y + r); ++yy)
-                for (int xx = std::max(0, x - r); xx <= std::min(W - 1, x + r); ++xx) {
-                    if (!d.visited[static_cast<size_t>(yy) * W + xx]) continue;
-                    const float dd = static_cast<float>((xx - x) * (xx - x) + (yy - y) * (yy - y));
-                    if (dd < bestD) { bestD = dd; *qx = xx + 0.5f; *qy = yy + 0.5f; found = true; }
-                }
-            if (found) return true;
-        }
+    const auto spine = [&](int x, int y) {
+        for (int yy = std::max(0, y - 1); yy <= std::min(H - 1, y + 1); ++yy)
+            for (int xx = std::max(0, x - 1); xx <= std::min(W - 1, x + 1); ++xx) if (d.axis[static_cast<size_t>(yy) * W + xx]) return true;
         return false;
     };
     std::vector<uint8_t> kind(static_cast<size_t>(bw));
     std::vector<uint8_t> cells(static_cast<size_t>(bw) * k * k);
     for (int y = y0; y <= y1; ++y) {
         for (int x = x0; x <= x1; ++x) {
-            const size_t i = static_cast<size_t>(y) * W + x;
             uint8_t& kd = kind[static_cast<size_t>(x - x0)];
-            if (d.visited[i]) { kd = 1; continue; }
-            if (!d.barrier[i]) { kd = 0; continue; }
-            const uint8_t fallback = d.mask[i] ? 1 : 0;  // sem geometria: a decisão em píxeis
-            // parede ao lado da região: se há geometria que a explica, a borda segue o eixo da linha (mesmo que o píxel inteiro fosse para a vizinha)
-            float qx = 0, qy = 0;
-            if (!index || !regionSide(x, y, &qx, &qy)) { kd = fallback; continue; }
-            if (!d.mask[i]) {
-                // parede que a máscara não deu à região: só se toca nela (a meia-linha de cá do eixo)
-                bool touch = false;
-                for (int yy = std::max(0, y - 1); yy <= std::min(H - 1, y + 1) && !touch; ++yy)
-                    for (int xx = std::max(0, x - 1); xx <= std::min(W - 1, x + 1); ++xx)
-                        if (d.visited[static_cast<size_t>(yy) * W + xx]) { touch = true; break; }
-                if (!touch) { kd = 0; continue; }
-            }
+            kd = d.mask[static_cast<size_t>(y) * W + x] ? 1 : 0;
+            if (!index || !spine(x, y)) continue;
+            // quem está à volta, sem contar o próprio eixo: a cor (1) ou não (0), e se lá já havia pintura
+            struct Near { float x, y; bool mine, painted; } near[49];
+            int count = 0, mine = 0;
+            for (int yy = std::max(0, y - 3); yy <= std::min(H - 1, y + 3); ++yy)
+                for (int xx = std::max(0, x - 3); xx <= std::min(W - 1, x + 3); ++xx) {
+                    const size_t j = static_cast<size_t>(yy) * W + xx;
+                    if (d.axis[j]) continue;
+                    near[count] = {static_cast<float>(xx) + 0.5f, static_cast<float>(yy) + 0.5f, d.mask[j] != 0, !paint.empty() && (paint[j] >> 24) != 0};
+                    mine += near[count++].mine;
+                }
+            if (!count) continue;
+            if (mine == count || mine == 0) { kd = mine ? 1 : 0; continue; }
             uint8_t* cc = cells.data() + static_cast<size_t>(x - x0) * k * k;
-            bool usable = true;
-            for (int cy = 0; cy < k && usable; ++cy)
+            const uint8_t plain = kd;
+            kd = 2;
+            for (int cy = 0; cy < k; ++cy)
                 for (int cx = 0; cx < k; ++cx) {
+                    uint8_t& c = cc[cy * k + cx];
+                    c = plain;
                     const float fx = x + (cx + 0.5f) / k, fy = y + (cy + 0.5f) / k;
                     float dx, dy, nx, ny, half;
-                    if (!index->nearest(fx, fy, &dx, &dy, &nx, &ny, &half) || (nx == 0.f && ny == 0.f) || std::hypot(dx, dy) > half + 1.5f) { usable = false; break; }
-                    // lado da região em relação ao mesmo ponto do eixo
-                    const float sideQ = (qx - (fx - dx)) * nx + (qy - (fy - dy)) * ny;
-                    if (std::fabs(sideQ) < 0.25f) { usable = false; break; }
-                    const float sideC = dx * nx + dy * ny;
-                    cc[cy * k + cx] = (sideC * sideQ > 0.f || std::fabs(sideC) < P.overlap) ? 1 : 0;
+                    if (!index->nearest(fx, fy, &dx, &dy, &nx, &ny, &half) || (nx == 0.f && ny == 0.f) || std::hypot(dx, dy) > 2.2f) continue;
+                    const float side = dx * nx + dy * ny;
+                    const Near *here = nullptr, *there = nullptr;
+                    float a = 1e9f, b = 1e9f;
+                    for (int i = 0; i < count; ++i) {
+                        const Near& q = near[i];
+                        const float s = (q.x - (fx - dx)) * nx + (q.y - (fy - dy)) * ny;
+                        if (std::fabs(s) < 0.25f) continue;
+                        const float far = (q.x - fx) * (q.x - fx) + (q.y - fy) * (q.y - fy);
+                        if (s * side >= 0.f) { if (far < a) { a = far; here = &q; } } else if (far < b) { b = far; there = &q; }
+                    }
+                    if (here) c = here->mine;
+                    if (!c && there && there->mine && std::fabs(side) < (here && here->painted ? P.meet : P.overlap)) c = 1;
                 }
-            kd = usable ? 2 : fallback;
         }
         for (int cy = 0; cy < k; ++cy)
             for (int x = 0; x < bw; ++x) {
@@ -200,10 +197,8 @@ inline std::vector<int32_t> encode(const FillDetail& d, int W, int H, const std:
             }
     }
     out.push_back(run);
-    bool any = false;
-    for (size_t i = 5; i < out.size(); ++i) if ((i - 5) % 2 == 1 && out[i] > 0) { any = true; break; }
-    if (!any) return {};
-    return out;
+    for (size_t i = 6; i < out.size(); i += 2) if (out[i] > 0) return out;
+    return {};
 }
 
 }  // namespace studio::fillaa

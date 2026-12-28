@@ -62,6 +62,8 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
     Scene s;
     s.w = static_cast<float>(field.fw); s.h = static_cast<float>(field.fh);
     s.view = view;
+    const float cx = s.w * 0.5f, cy = s.h * 0.5f;
+    const motion::Pose cam = poseAt(f.camera, t);
     // [by]: para onde a passagem o leva; [fade]: quanto dele se vê; devolve se ficou alguma coisa
     const auto put = [&](const Piece* p, const Xform& by, float fade, bool mixed) {
         const pdoc::Animation* a = p->kind == Animation || p->kind == Picture ? doc.animation(p->source) : nullptr;
@@ -69,9 +71,11 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
         Part part;
         part.piece = p->id;
         part.mixed = mixed;
-        const Xform place = by.after(placeAt(*p, t, s.w * 0.5f, s.h * 0.5f));
+        float seen = 1.f;
+        const Xform home = placeAt(*p, t, cx, cy), place = by.after(seenFrom(cam, cx, cy, p->depth, &seen).after(home));
+        if (!p->depths.empty()) seen = 1.f;  // cada camada tem a sua
         part.frame = view.after(place);
-        part.opacity = static_cast<float>(p->opacity) / 100.f * std::max(0.f, std::min(1.f, poseAt(*p, t).alpha)) * fade;
+        part.opacity = static_cast<float>(p->opacity) / 100.f * std::max(0.f, std::min(1.f, poseAt(*p, t).alpha)) * fade * seen;
         part.whole = place.identity() && part.opacity >= 1.f;
         if (part.opacity <= 0.f) return false;
         if (p->kind == Text) {
@@ -87,15 +91,24 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
             return true;
         }
         const int64_t frame = frameOf(*p, *a, fps, t);
-        Xform sheet = field::onFrame(part.frame, field);
-        if (!a->camera.empty()) sheet = sheet.after(motion::xformAt(a->camera, frame).inverse());
+        const auto sheetAt = [&](const Xform& at) { const Xform x = field::onFrame(view.after(at), field); return a->camera.empty() ? x : x.after(motion::xformAt(a->camera, frame).inverse()); };
+        Xform sheet = sheetAt(place);
+        if (!cam.still() && home.identity()) {  // enche o filme: a câmara anda por cima da folha toda, também do que está desenhado fora do quadro
+            part.frame = view.after(by);
+            part.whole = by.identity() && part.opacity >= 1.f;
+        }
+        bool tied = false;
+        float left = 1.f;
         const auto inked = [&](const pdoc::Layer& l) {
             const auto it = doc.drawings.find(pdoc::Doc::opacityAt(l, frame) > 0 ? a->drawingAt(l, frame) : -1);
             return it != doc.drawings.end() && !it->second.strokes.empty();
         };
         style::visible(a->layers, inked, [&](const pdoc::Layer& l, bool clip) {
-            part.sheets.push_back({a->drawingAt(l, frame), pdoc::Doc::opacityAt(l, frame), l.move.empty() ? sheet : sheet.after(motion::xformAt(l.move, frame)), l.style, clip, sheet});
+            if (!clip && !p->depths.empty()) sheet = sheetAt(by.after(seenFrom(cam, cx, cy, depthOf(*p, l.id), &left).after(home)));  // uma camada presa vai com a de baixo
+            tied = tied || clip || !l.style.plain();
+            part.sheets.push_back({a->drawingAt(l, frame), static_cast<int>(std::lround(static_cast<float>(pdoc::Doc::opacityAt(l, frame)) * left)), l.move.empty() ? sheet : sheet.after(motion::xformAt(l.move, frame)), l.style, clip, sheet});
         });
+        if (!tied) part.sheets.erase(std::remove_if(part.sheets.begin(), part.sheets.end(), [](const Sheet& q) { return q.opacity <= 0; }), part.sheets.end());
         s.parts.push_back(std::move(part));
         return true;
     };

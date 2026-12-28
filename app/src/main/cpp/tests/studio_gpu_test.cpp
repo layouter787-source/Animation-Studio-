@@ -1088,6 +1088,17 @@ int main(int argc, char** argv) {
                 two.edit(s, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, last); p->joint = j; p->blend = film::kRate; return true; });
                 same(two.scene(s, cut - film::kRate / 5, view), film::kJointNames[j]);
             }
+            {   // a câmara andada, e cada camada à sua distância
+                two.edit(s, [&](film::Film& f) {
+                    film::pieceOf(f, last)->joint = film::Straight;
+                    motion::put(f.camera.move, 0, {40, -20, 1.5f, 0.2f, 1});
+                    f.camera.move.px = 240; f.camera.move.py = 160;
+                    for (film::Lane& l : f.lanes) for (film::Piece& p : l.pieces) { const pdoc::Animation* a = s.document().animation(p.source); int d = 60; if (a) for (const pdoc::Layer& y : a->layers) { p.depths[y.id] = d; d -= 90; } }
+                    return true;
+                });
+                for (const int64_t t : {int64_t{0}, cut + film::kRate / 10}) { const film::Scene v = two.scene(s, t, view); CHECK(!v.parts.empty()); for (const film::Part& p : v.parts) if (p.sheets.size() > 1) CHECK(p.sheets[0].view != p.sheets[1].view); same(v, "câmara"); }
+                two.undo(s);
+            }
             two.edit(s, [&](film::Film& f) { film::pieceOf(f, last)->joint = film::Melt; return true; });
             {   // a meio de dissolver, onde os dois estão pintados não se vê o papel
                 film::Scene v = two.scene(s, cut, view);

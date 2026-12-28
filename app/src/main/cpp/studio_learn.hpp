@@ -26,7 +26,7 @@ namespace theme = ui::theme;
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
     None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Layer, Effects, Motion, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
-    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, MoveNext, MoveKey, MovePlay, MoveDone
+    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still };
@@ -44,6 +44,8 @@ struct Now {
     std::string brush;
     bool pen = false, eraser = false, lasso = false, wand = false, area = false, playing = false, moving = false, film = false, touching = false, styled = false;
     bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
+    bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
+    int depth = 0;
 };
 
 struct Step {
@@ -148,6 +150,18 @@ inline const std::vector<Lesson>& lessons() {
             {"Escolhe uma animação que já exista.", Spot::FilmList, Show::Press, {}, [](N a, N b) { return b.pieces > a.pieces || !b.film; }},
             {"Vê o filme.", Spot::FilmPlay, Show::Press, {}, [](N, N b) { return b.playing || !b.film; }},
             {"Esta seta leva-te de volta ao desenho.", Spot::FilmBack, Show::Press, {}, [](N, N b) { return !b.film; }},
+        }},
+        {"camara", "Câmara com profundidade", "Gravar uma viagem com o dedo", Tool::Camera, Sign::Check, false, Paper::Ball, {
+            {"A câmara do filme mora no Studio. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},
+            {"Toca no +.", Spot::FilmAdd, Show::Press, {}, [](N, N b) { return b.menu || b.moving; }},
+            {"Escolhe \"Câmara\".", Spot::FilmCamera, Show::Press, {}, [](N, N b) { return b.moving; }},
+            {"Toca no botão vermelho. O filme só anda enquanto o dedo mexe.", Spot::FilmRecord, Show::Press, {}, [](N, N b) { return b.armed; }},
+            {"Arrasta devagar: o que fazes com o dedo fica gravado.", Spot::None, Show::Draw, {0.35f, 0.5f, 0.5f, 0.42f, 0.65f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Está gravado. Toca em Pronto.", Spot::FilmDone, Show::Press, {}, [](N, N b) { return !b.moving; }},
+            {"Agora toca no desenho, na fita.", Spot::FilmPiece, Show::Press, {}, [](N, N b) { return b.picked > 0; }},
+            {"Este botão diz a que distância ele está da câmara.", Spot::FilmDepth, Show::Press, {}, [](N, N b) { return b.deep; }},
+            {"Puxa para Longe: assim ele anda menos do que a câmara.", Spot::FilmSlider, Show::Pull, {}, [](N, N b) { return !b.touching && b.depth > 0; }},
+            {"Vê a viagem.", Spot::FilmPlay, Show::Press, {}, [](N, N b) { return b.playing; }},
         }},
         {"exportar", "Exportar", "Vídeo, GIF ou PNG", Tool::Menu, Sign::Out, true, Paper::Ball, {
             {"Abre o menu.", Spot::Menu, Show::Press, {}, [](N, N b) { return b.menu; }},

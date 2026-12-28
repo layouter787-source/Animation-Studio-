@@ -256,7 +256,8 @@ public:
             }
         }
         ix_ = scan(FileSource(f_));
-        if (!ix_.badHeader && !ix_.corrupt && ix_.tailDiscarded) {
+        // sem nenhuma confirmação inteira não se apara: o que lá está pode ser o projeto todo, com a única confirmação estragada
+        if (!ix_.badHeader && !ix_.corrupt && ix_.tailDiscarded && ix_.commits > 0) {
             if (::ftruncate(::fileno(f_), static_cast<off_t>(ix_.committedEnd)) == 0) ix_.fileSize = ix_.committedEnd;
         }
         if (!ix_.badHeader && !ix_.corrupt && ix_.lineage == 0) {

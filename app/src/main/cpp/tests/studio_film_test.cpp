@@ -147,6 +147,38 @@ int main() {
         CHECK(decode(encode(m), &h) && pieceOf(h, 10)->look == pieceOf(m, 10)->look && pieceOf(h, 10)->name == "Olá" && pieceOf(h, 10)->group == 77);
     }
 
+    // a câmara e a distância
+    {
+        const motion::Pose rest, pan{100, 0, 1, 0, 1}, in{0, 0, 2, 0, 1}, both{80, -30, 1.7f, 0.4f, 1};
+        const auto where = [&](const motion::Pose& c, int depth, float x) { float u, v; seenFrom(c, 500, 300, depth).apply(x, 300, &u, &v); return u; };
+        for (const int d : {-100, -40, 0, 30, 100}) CHECK(seenFrom(rest, 500, 300, d).identity());  // parada, a distância não muda nada
+        CHECK(std::fabs(where(pan, 0, 500) - 600) < 0.01f && std::fabs(where(pan, 50, 500) - 550) < 0.01f && std::fabs(where(pan, 100, 500) - 500) < 0.01f && std::fabs(where(pan, -100, 500) - 900) < 0.01f);
+        CHECK(std::fabs(seenFrom(in, 500, 300, 0).scale - 2) < 1e-4f && std::fabs(seenFrom(in, 500, 300, 50).scale - 4.f / 3) < 1e-4f && std::fabs(seenFrom(in, 500, 300, 100).scale - 1) < 1e-4f && seenFrom(in, 500, 300, -30).scale > 3);
+        float seen = 1;
+        seenFrom(in, 500, 300, -100, &seen); CHECK(seen == 0.f);  // já ficou para trás da câmara
+        seenFrom(in, 500, 300, 0, &seen); CHECK(seen == 1.f);
+        for (int d = -100; d < 100; ++d) CHECK(std::fabs(where(both, d, 620) - where(both, d + 1, 620)) < 40 || d < -15);  // sem saltos de uma distância para a seguinte
+        {   // ao pé do plano da câmara é o próprio plano
+            const Xform a = motion::xform(both, 500, 300); Xform b = seenFrom(both, 500, 300, 1);
+            CHECK(std::fabs(a.scale - b.scale) < 0.03f && std::fabs(a.ox - b.ox) < 15 && std::fabs(a.oy - b.oy) < 15);
+        }
+        Film m;
+        m.lanes.resize(1);
+        insert(m, 0, piece(1, Picture, 0, 4 * s, 4 * s));
+        stretch(m);
+        const std::vector<uint8_t> plain = encode(m);
+        CHECK(plain[0] == 1 && !moves(m) && pieceOf(m, kCamera) == &m.camera && m.camera.length == 4 * s);
+        Where w; CHECK(!find(m, kCamera, &w) && !split(m, kCamera, s, 9) && !remove(m, kCamera));
+        pieceOf(m, 1)->depth = 40; pieceOf(m, 1)->depths[7] = -90;
+        CHECK(depthOf(*pieceOf(m, 1), 7) == -50 && depthOf(*pieceOf(m, 1), 8) == 40);
+        motion::put(m.camera.move, 0, {}); motion::put(m.camera.move, 120, in);
+        CHECK(moves(m) && tickAt(m.camera, 2 * s) == 120 && timeOf(m.camera, 120) == 2 * s);
+        Film b;
+        CHECK(encode(m)[0] == 4 && decode(encode(m), &b) && encode(b) == encode(m) && b.camera.move == m.camera.move && b.lanes[0].pieces[0].depths == m.lanes[0].pieces[0].depths && b.camera.length == 4 * s);
+        CHECK(split(m, 1, s, 2) && pieceOf(m, 2)->depth == 40 && pieceOf(m, 2)->depths == pieceOf(m, 1)->depths);
+        std::vector<uint8_t> cut = encode(m); cut.resize(cut.size() - 5); CHECK(!decode(cut, &b));
+    }
+
     // gestos ao acaso: as regras valem sempre, e o que se grava lê-se igual
     std::mt19937 rng(7);
     const auto any = [&](int64_t lo, int64_t hi) { return std::uniform_int_distribution<int64_t>(lo, hi)(rng); };
@@ -157,7 +189,7 @@ int main() {
         int64_t next = 1;
         for (int step = 0; step < 300; ++step) {
             const int64_t id = any(1, next), at = any(-s, 40 * s);
-            if (any(0, 5) == 0) if (Piece* p = pieceOf(r, id)) { p->group = any(0, 4); p->joint = static_cast<int32_t>(any(0, kJoints - 1)); p->blend = p->joint ? any(kShortJoint, kLongJoint) : 0; }
+            if (any(0, 5) == 0) if (Piece* p = pieceOf(r, id)) { p->depth = static_cast<int32_t>(any(-100, 100)); if (any(0, 1)) p->depths[any(1, 5)] = static_cast<int32_t>(any(1, 90)); p->group = any(0, 4); p->joint = static_cast<int32_t>(any(0, kJoints - 1)); p->blend = p->joint ? any(kShortJoint, kLongJoint) : 0; }
             if (any(0, 9) == 0) { std::vector<int64_t> made; const std::set<int64_t> ids = together(r, {id, any(1, next)}); if (any(0, 1)) moveAll(r, ids, id, at); else if (ids.size() < 6) twiceAll(r, ids, [&] { return next++; }, &made); CHECK(sound(r)); }
             switch (any(0, 7)) {
                 case 0: case 1: { const int32_t kind = static_cast<int32_t>(any(0, kKinds - 1)); const int64_t total = kind == Picture || kind == Text ? 0 : any(1, 12 * s);

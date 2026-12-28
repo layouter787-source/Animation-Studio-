@@ -229,7 +229,7 @@ int main() {
         Sheet s;
         for (const pdoc::Stroke& e : {line(130, 40, 230, 40, "", 0.3f), line(230, 40, 230, 160, "", 0.3f), line(230, 160, 130, 160, "", 0.3f), line(130, 160, 130, 40, "", 0.3f)}) s.ed->addStroke(s.d, e);
         const auto area = [&]() {
-            const std::vector<uint8_t> m = dfill::region(dfill::flatten(s.P, s.d, W, H), W, H, 180, 100, FillParams{});
+            const std::vector<uint8_t> m = dfill::region(dfill::read(s.P, s.d, W, H), 180, 100);
             return std::count(m.begin(), m.end(), uint8_t{1});
         };
         const auto closed = area();
@@ -240,7 +240,7 @@ int main() {
         const auto cut = area();
         CHECK(std::abs(static_cast<long>(cut - closed)) < 40);  // cortada mas no sítio
         CHECK(dlasso::transform(*s.ed, s.P, s.d, &p, Xform::shift(60.f, 0.f)));
-        const std::vector<uint32_t> walls = dfill::flatten(s.P, s.d, W, H);
+        const std::vector<uint8_t> walls = dfill::read(s.P, s.d, W, H).ground.axis;
         const auto wall = [&](int x, int y) { return walls[static_cast<size_t>(y) * W + x] != 0 || walls[static_cast<size_t>(y) * W + x - 1] != 0; };
         CHECK(wall(230, 60) && !wall(230, 100) && wall(290, 100) && !wall(290, 60) && wall(230, 140));
     }

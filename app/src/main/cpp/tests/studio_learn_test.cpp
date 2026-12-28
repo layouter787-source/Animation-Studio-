@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
         t += 16;
         feed(app::Up, 1, x1, y1);
     };
-    const auto at = [&](float u, float v, float* x, float* y) { S.view().apply(u * static_cast<float>(S.sheetW()), v * static_cast<float>(S.sheetH()), x, y); };
+    const auto at = [&](float u, float v, float* x, float* y) { if (U.studio().on()) U.studio().view(S).apply(u * static_cast<float>(S.field().fw), v * static_cast<float>(S.field().fh), x, y); else S.view().apply(u * static_cast<float>(S.sheetW()), v * static_cast<float>(S.sheetH()), x, y); };
     const auto away = [&] { tap(W * 0.5f, H - 12.f); };  // fora de qualquer painel
     using learn::Show;
     const auto& all = learn::lessons();
@@ -134,7 +134,7 @@ int main(int argc, char** argv) {
                             const float u = static_cast<float>(k) / 4.f;
                             at(step.way[was] + (step.way[i] - step.way[was]) * u, step.way[was + 1] + (step.way[i + 1] - step.way[was + 1]) * u, &x, &y);
                             feed(i == 0 && k == 1 ? app::Down : app::Move, 1, x, y);
-                            t += 8;
+                            if (id == "camara") run(80); else t += 8;  // a gravar, o tempo conta
                         }
                     }
                     feed(app::Up, 1, x, y);

@@ -144,6 +144,12 @@ public:
             case P::FilmRow: return film(suite::Act::Row);
             case P::FilmPlay: return film(suite::Act::Play);
             case P::FilmBack: return film(suite::Act::Back);
+            case P::FilmCamera: return film(suite::Act::Camera);
+            case P::FilmRecord: return film(suite::Act::Record);
+            case P::FilmDone: return film(suite::Act::Done);
+            case P::FilmPiece: { const auto& v = suite_.reel().film().lanes; return suite_.on() && !v.empty() && !v[0].pieces.empty() ? suite_.boxOf(S, suite::Act::Piece, v[0].pieces[0].id) : Box{}; }
+            case P::FilmDepth: return film(suite::Act::Depth);
+            case P::FilmSlider: return film(suite::Act::Slider);
             case P::MoveNext: return move(moves::Act::Next);
             case P::MoveKey: return move(moves::Act::Ruler);
             case P::MovePlay: return move(moves::Act::Play);
@@ -532,8 +538,8 @@ public:
         if (!coach_.on() || loader_.active() || popup_ == Popup::Exporting || popup_ == Popup::Hearing) return;
         Painter g(dst, stride, w_, h_, &masks_);
         const learn::Step* const s = coach_.now();
-        coach_.draw(g, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_ + (toast_.empty() ? 0.f : dp(48)), s ? spotBox(S, s->spot) : Box{}, popup_ == Popup::None ? Box{} : arrange(S).popup, S.view(),
-                    static_cast<float>(S.sheetW()), static_cast<float>(S.sheetH()), [this](Painter& p, const Box& b, float r) { card(p, b, r); });
+        coach_.draw(g, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_ + (toast_.empty() ? 0.f : dp(48)), s ? spotBox(S, s->spot) : Box{}, popup_ == Popup::None ? Box{} : arrange(S).popup, suite_.on() ? suite_.view(S) : S.view(),
+                    static_cast<float>(suite_.on() ? S.field().fw : S.sheetW()), static_cast<float>(suite_.on() ? S.field().fh : S.sheetH()), [this](Painter& p, const Box& b, float r) { card(p, b, r); });
     }
 
 private:
@@ -603,6 +609,12 @@ private:
         n.color = S.color; n.brush = S.brush;
         n.playing = n.film ? suite_.reel().playing() : S.playing();
         n.moving = S.moving() != app::Session::Moving::Off;
+        if (n.film) {
+            const film::Piece* p = suite_.reel().picked();
+            n.moving = suite_.marking(); n.armed = suite_.armed(); n.deep = suite_.deep(); n.picked = p ? 1 : 0;
+            n.depth = p ? p->depth : 0;
+            n.keys = p ? static_cast<int>(p->move.keys.size()) : 0;
+        }
         n.touching = holding() || S.strokeActive() || S.navigating();
         n.library = popup_ == Popup::Library; n.settings = popup_ == Popup::Size || popup_ == Popup::Tune; n.colors = popup_ == Popup::Colors;
         n.layerMenu = popup_ == Popup::LayerMenu; n.props = popup_ == Popup::LayerProps; n.effects = popup_ == Popup::LayerStyle;

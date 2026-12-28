@@ -186,7 +186,7 @@ inline Field growBlank(pstore::Project& P, int64_t drawing, const Sheet& s, int 
     Field f;
     const int px = static_cast<int>(std::floor(x)), py = static_cast<int>(std::floor(y));
     if (s.empty() || px < 0 || py < 0 || px >= W || py >= H) return f;
-    const std::vector<uint8_t> room = dfill::region(dfill::flatten(P, drawing, W, H), W, H, px, py, FillParams{});
+    const std::vector<uint8_t> room = dfill::region(dfill::read(P, drawing, W, H), px, py);
     if (room.empty()) return f;
     const size_t n = static_cast<size_t>(s.w) * static_cast<size_t>(s.h);
     f.blank = true;

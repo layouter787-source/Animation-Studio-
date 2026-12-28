@@ -556,6 +556,80 @@ int main(int argc, char** argv) {
         tapAt(W * 0.5f, 100);
         CHECK(!Z.menuOpen());
         look("z_marca");
+
+        // a câmara do filme, com um pedaço ao longe
+        for (int i = 0; i < 3; ++i) U.back(S);
+        if (!Z.on()) tap(Btn::Studio);
+        R.chosen = 0; R.more.clear();
+        R.seek(0);
+        const film::Film before = R.film();
+        const auto cam = [&]() -> const film::Piece& { return R.film().camera; };
+        const float k0 = Z.view(S).scale;
+        press(Act::Add);
+        look("za_menu");
+        press(Act::Camera);
+        CHECK(Z.marking() && R.chosen == film::kCamera && Z.boxOf(S, Act::Fade).w <= 0 && Z.boxOf(S, Act::Trash).w <= 0);
+        const float k = Z.view(S).scale;
+        CHECK(k <= k0);
+        R.seek(K);
+        drag(820, 200, 920, 200);
+        CHECK(cam().move.keys.size() == 2 && cam().move.keys[0].pose.still() && cam().move.keys[1].pose.dx * k > 75 && cam().move.keys[1].pose.dx * k < 101);  // o começo do arrasto é folga
+        look("zb_camara");
+        CHECK(R.undo(S) && cam().move.empty() && Z.marking());
+        // gravar por passagens: primeiro o caminho, depois só o tamanho por cima, com um dedo
+        const auto frame = [&] { t += 16; U.tick(S, t); };
+        R.seek(0);
+        press(Act::Record);
+        CHECK(Z.armed() && Z.boxOf(S, Act::Carry).w > 0 && Z.boxOf(S, Act::Grow).w > 0 && Z.boxOf(S, Act::Ease).w <= 0);
+        t += 500; U.tick(S, t); touch(app::Down, 1, 720, 200);
+        for (int i = 1; i <= 60; ++i) { touch(app::Move, 1, 720.f + 2 * i, 200); frame(); }
+        CHECK(Z.recording());
+        look("zc_gravar");
+        touch(app::Up, 1, 840, 200);
+        const film::Piece one = cam();
+        CHECK(one.move.keys.size() >= 2 && film::poseAt(one, K * 9 / 10).dx * k > 80 && std::fabs(film::poseAt(one, K * 9 / 10).scale - 1) < 1e-3f);
+        press(Act::Grow);
+        R.seek(0);
+        { float cx, cy; Z.view(S).apply(640, 360, &cx, &cy);
+          t += 500; U.tick(S, t); touch(app::Down, 1, cx + 60, cy);
+          for (int i = 1; i <= 60; ++i) { touch(app::Move, 1, cx + 60 + 2 * i, cy); frame(); }
+          touch(app::Up, 1, cx + 180, cy); }
+        CHECK(film::poseAt(cam(), K * 9 / 10).scale > 1.6f && std::fabs(film::poseAt(cam(), K * 9 / 10).angle) < 1e-3f);
+        for (int64_t u = 0; u < K; u += K / 20) CHECK(std::fabs(film::poseAt(cam(), u).dx - film::poseAt(one, u).dx) * k < 6);  // o caminho de antes ficou
+        press(Act::Grow);  // sem nenhum aceso, volta tudo
+        press(Act::Turn); press(Act::Turn);
+        CHECK(R.undo(S) && cam().move == one.move);
+        press(Act::Done);
+        CHECK(!Z.marking() && R.chosen == 0 && Z.boxOf(S, Act::Piece, film::kCamera).w > 0);
+        // ao longe anda menos; tudo isto num passo de desfazer
+        const int64_t far = main()[0].id;
+        R.seek(0);
+        R.chosen = far;
+        press(Act::Depth);
+        CHECK(Z.deep());
+        look("zd_distancia");
+        { const ui::Box b = Z.boxOf(S, Act::Slider); CHECK(b.w > 0); drag(b.x + b.w * 0.5f, b.y + b.h / 2, b.x + b.w * 0.68f, b.y + b.h / 2); }
+        CHECK(R.piece(far)->depth > 30 && R.piece(far)->depth < 80);
+        press(Act::Done);
+        CHECK(!Z.deep() && R.chosen == far);
+        CHECK(R.undo(S) && R.piece(far)->depth == 0 && R.redo(S) && R.piece(far)->depth > 30);
+        // mexer num pedaço com a câmara andada: ele vai com o dedo
+        R.edit(S, [&](film::Film& f) { motion::put(f.camera.move, 0, {30, 10, 1.6f, 0.5f, 1}); return true; });
+        {
+            const auto spot = [&](float* x, float* y) { const film::Piece& p = *R.piece(far); Z.view(S).after(film::lensAt(R.film(), p.depth, 0, 640, 360)).after(film::placeAt(p, 0, 640, 360)).apply(640, 360, x, y); };
+            float ax, ay, bx, by;
+            R.edit(S, [&](film::Film& f) { film::pieceOf(f, far)->base = {150, 60, 1, 0, 1}; return true; });
+            spot(&ax, &ay); drag(820, 200, 760, 260); spot(&bx, &by);
+            CHECK(ax - bx > 40 && ax - bx < 61 && std::fabs(ax - bx - (by - ay)) < 1);
+        }
+        look("ze_longe");
+        // tocar na linha da câmara volta a ela, e num pedaço sai-se dela
+        press(Act::Piece, film::kCamera);
+        CHECK(Z.marking() && R.chosen == film::kCamera);
+        { const ui::Box b = visible(far); if (b.w > 4) { tapAt(b.x + b.w / 2, b.y + b.h / 2); CHECK(!Z.marking() && R.chosen == far); } }
+        // a de várias camadas: cada uma à sua distância; a CPU pinta-as onde devem estar
+        for (int i = 0; i < 40 && film::encode(R.film()) != film::encode(before); ++i) R.undo(S);
+        CHECK(film::encode(R.film()) == film::encode(before));
         CHECK(S.save());
     }
 

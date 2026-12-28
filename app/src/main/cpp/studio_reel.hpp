@@ -85,6 +85,7 @@ public:
         if (!held_) { before_ = film_; held_ = true; same_ = same && canUndo(); }
         Film now = before_;
         if (!how(now)) return false;
+        stretch(now);
         film_ = std::move(now);
         ++revision_;
         return true;
@@ -307,6 +308,7 @@ private:
         const pdoc::Doc& doc = S.project()->doc;
         doc.every([&](const pdoc::Animation& a) { follow(film_, a.number, totalOf(S, a.number)); });
         lanes(film_);
+        stretch(film_);
         needle_ = std::max<int64_t>(0, std::min(needle_, length()));
         std::set<uint64_t> used;
         blobs(film_, &used);

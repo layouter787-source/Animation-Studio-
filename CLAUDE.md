@@ -85,6 +85,15 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Teste da GPU no computador (não está no Gradle porque precisa de EGL), a partir de `app/src/main/cpp`:
   `g++ -std=c++17 -O1 -pthread -I. -Itests tests/studio_gpu_test.cpp -lEGL -lGLESv2 -o /tmp/g && EGL_PLATFORM=surfaceless /tmp/g`
 
+## Balde (`studio_fill.hpp`, `studio_fillaa.hpp`, `studio_dfill.hpp`)
+
+- Lê três coisas **separadas** (`Ground`): a tinta, o eixo de cada traço e o que está pintado por baixo. Nunca as juntar numa imagem só: a zona vizinha já pintada passava
+  por linha e a cor nova entrava 24 píxeis por ela dentro (era o defeito até 28/12/2026).
+- Debaixo de uma linha cada região vai até ao **eixo** e nunca o passa, seja qual for a espessura ou o pincel. Papel dentro de um traço com textura é grão, não região (`body`).
+- Frestas: só se a cor chegar à beira da folha. Primeiro pelas pontas dos traços (`joinEnds`, até 24), depois pelo fecho morfológico.
+- Repintar com cor cheia tira o balde de baixo (`buried`). Tocar em tinta cheia muda a cor do traço (`dye`); a até 4 píxeis da beira conta a região ao lado.
+- `studio_bucket_test`: espessuras 0,3 a 60, a biblioteca toda, cores, repintar, frestas e 96 folhas de linhas ao acaso com cada zona de sua cor. Mexer no balde = passar neste.
+
 ## Camadas
 
 - Lista (`studio_ui.hpp`): deslizar rola; segurar 420 ms ou puxar a pega (seis pontos) levanta a camada, a lista abre até 5 linhas e
@@ -357,6 +366,12 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
 - Movimento de um pedaço (`Piece::move`): botão com dois losangos. Ligado, o dedo na folha marca o keyframe da agulha (o primeiro marca-se sozinho onde se entrou);
   desligado, leva o pedaço inteiro com os keyframes (`film::carry`). Os keyframes contam-se no tempo da origem: cortar, aparar e mover não mudam o que se vê.
 - Gravar o gesto (`studio_take.hpp`): botão vermelho dentro de Movimento; o filme só corre enquanto o dedo mexe, e o gesto reduz-se a poucos keyframes. O cursor Suavizar refaz o último.
+  Grava-se **por passagens** (pedido do dono, como o Perform do Procreate): três botões dizem o que fica gravado (lugar, tamanho, rotação); só isso se escreve e o resto
+  fica da passagem anterior. Sem o lugar, um só dedo aumenta e roda à volta do meio (`Suite::reach`, `what_`).
+- **Câmara com profundidade**: `Film::camera` é um pedaço que dura o filme todo (`film::kCamera`), com os mesmos keyframes e a mesma gravação; entra-se por +, Câmara, ou pela
+  linha dela na fita. `Piece::depth` e `Piece::depths` (por camada): -100 perto, 0 o plano da câmara, 100 o horizonte, que não se mexe. As contas são só `film::seenFrom`/`lensAt`; com a
+  câmara parada a distância não muda nada, e a ordem de quem tapa continua a ser a das camadas. O dedo mexe no que se vê: `Suite::within` passa o gesto para trás da câmara.
+  Um filme sem câmara nem distâncias grava-se byte a byte como antes.
 - Exportar o filme: `Exporter::film(S, Film, ...)`. Com desenhos abaixo de 24 por segundo o vídeo e a reprodução usam o múltiplo seguinte (`film::smooth`): 12 passa
   a 24, os desenhos trocam quando devem e o movimento não anda aos saltos. Imagens iguais seguidas pintam-se uma vez.
 - A placa pinta o filme (`Renderer::draw` com `film::Scene`); sem ela, `cover::paintFilm`. `studio_gpu_test` compara as duas.
