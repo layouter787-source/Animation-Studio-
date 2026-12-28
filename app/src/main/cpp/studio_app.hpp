@@ -127,7 +127,7 @@ public:
     /** Grava o que mudou (incremental). Com [sync] só volta com tudo no disco; sem ele quem espera é outro fio. */
     bool save(bool sync = true) {
         if (!P_) return false;
-        P_->setScene(frame_, P_->doc.sceneLength, P_->doc.nextId);
+        P_->setScene(frame_, soundFrom_ ? sceneFrom_ : P_->doc.sceneLength, P_->doc.nextId);
         if (!P_->commit(sync).ok) { unsaved_ = true; return false; }
         dirty_ = unsaved_ = false;
         return true;
@@ -498,8 +498,9 @@ public:
     /** Enquanto se arrasta: vê-se e ouve-se logo, e só conta como um passo em [endTracks]. */
     void previewTracks(sound::Tracks now) {
         if (!P_ || strokeActive_) return;
-        if (!soundFrom_) soundFrom_ = std::make_unique<sound::Tracks>(tracks());
+        if (!soundFrom_) { soundFrom_ = std::make_unique<sound::Tracks>(tracks()); sceneFrom_ = P_->doc.sceneLength; grows_ = followsSound(); }
         P_->doc.tracks = std::move(now);
+        if (grows_) P_->doc.sceneLength = std::max(sceneFrom_, soundLength());  // a timeline cresce com o som; só encolhe quando se larga
         stage_.changed(*P_);
     }
     /** Como estavam quando se pegou nelas. */
@@ -509,6 +510,7 @@ public:
         if (!soundFrom_ || !P_) return;
         sound::Tracks now = std::move(P_->doc.tracks);
         P_->doc.tracks = std::move(*soundFrom_);
+        P_->doc.sceneLength = sceneFrom_;
         soundFrom_.reset();
         if (keep) setTracks(std::move(now));
         else { stage_.changed(*P_); touched(); }
@@ -1609,6 +1611,8 @@ private:
     std::vector<dedit::Editor::Film> film_;  // as imagens que se estão a importar
     sound::Stage stage_;
     std::unique_ptr<sound::Tracks> soundFrom_;  // as faixas antes do gesto em curso
+    int32_t sceneFrom_ = 0;                     // e a duração que a animação tinha
+    bool grows_ = false;                        // a animação dura o que dura o som
     bool byEar_ = false;                        // a reprodução segue o som
     int playLength_ = 1;
     static constexpr size_t kStage = size_t{4} << 20;  // de quantos em quantos bytes se põem no disco

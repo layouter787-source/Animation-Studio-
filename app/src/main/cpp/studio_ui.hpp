@@ -320,7 +320,7 @@ public:
                 if (colorTab_ == ColorTab::Harmony) holdDisc(S, L, x, y);
                 pick(S, L, x, y);
             }
-            if (h.b == Btn::Hold) holdBarX_ = L.bar.x;
+            if (h.b == Btn::Hold || h.b == Btn::Sound) holdBarX_ = L.bar.x;
             if (h.b == Btn::Board) { board_.down(x, y); tried_ = board_.holding(); }
             return true;
         }
@@ -545,7 +545,7 @@ private:
         const float barH = dp(4 + 4) + std::max(2, L.rows) * dp(33) - dp(3) + rows_.height(S, expanded_);
         const float fixed = dp(4 + 30 + 3 + 92 + 3 + 3 + 63 + 4);
         // enquanto se arrasta a pega, a barra não se recentra (a pega fica debaixo do dedo) e cresce só para a direita
-        const bool held = down_.b == Btn::Hold;
+        const bool held = down_.b == Btn::Hold || (down_.b == Btn::Sound && rows_.holding());
         const float room = held ? w_ - holdBarX_ - fixed - dp(8) : w_ - fixed - dp(16);
         const float stripW = std::max(dp(41), std::min(L.frames * cellW() + gripPad(), room));
         const float barW = fixed + stripW;
@@ -608,7 +608,7 @@ private:
         add(L.barTab, Btn::BarTab);
 
         // painel de ferramentas: centrado no espaço que a barra deixa
-        const float pw = dp(71), ph = dp(203);
+        const float pw = dp(organize::kPanelW), ph = dp(organize::kPanelH);
         const float taken = dp(79) + rows_.height(S, expanded_);
         const float areaTop = insetTop_ + (timelineBottom ? 0.f : taken), areaBot = h_ - insetBottom_ - (timelineBottom ? taken : 0.f);
         const float poff = dragging_ && down_.b == Btn::PanelTab ? lx_ - dx0_ : 0.f;
@@ -911,7 +911,7 @@ private:
             S.moveLayer(S.indexOfLayer(lifted_), S.layerCount() - 1 - liftSlot(S, arrange(S).names.y));
             return;
         }
-        if (down_.b == Btn::Sound) { rows_.drop(S, true); return; }
+        if (down_.b == Btn::Sound) { stay_ = rows_.holding(); rows_.drop(S, true); return; }
         if (down_.b == Btn::Layer) {
             const float v = tMs - moveT_ > 60 ? 0.f : vspeed_;
             vgoal_ = listAt(S, std::round((vpos_ + v * 160.f) / rowH()) * rowH());
@@ -1384,6 +1384,7 @@ private:
             seenLength_ = S.length();
             if (down_.b == Btn::Hold) { showEnd(S); return; }  // a arrastar a pega a fita segue o fim, não salta
             const Layout L = arrange(S);
+            if (rows_.holding() || stay_) { stay_ = false; scroll_ = std::max(0.f, std::min(scroll_, maxScroll(L))); return; }  // a mexer no som, a fita não foge para o frame atual
             const float left = S.frame() * cellW(), right = left + cellW() + (S.frame() + 1 >= S.length() ? gripPad() : 0.f);
             if (S.playing()) scroll_ = left - L.strip.w * 0.3f;
             else if (left < scroll_) scroll_ = left;
@@ -2312,7 +2313,7 @@ private:
         const bool can = !live || (id == Btn::Undo ? S.canUndo() && idle : id == Btn::Redo ? S.canRedo() && idle : id == Btn::Prev ? idle && S.frame() > 0 :
                                    id == Btn::Next ? idle && S.frame() < S.length() - 1 : true);
         const uint32_t col = cellBg(g, b, live ? id : Btn::None, on, can, k);
-        const float s = dp(15) * k;
+        const float s = dp(b.w > dp(35) * k ? 18.f : 15.f) * k;  // nas ferramentas, que são mais largas, o desenho também cresce
         const char* d = nullptr;
         switch (id) {
             case Btn::More: d = path::kMore; break;
@@ -2623,6 +2624,7 @@ private:
     float vpos_ = 0.f, vgoal_ = 0.f, vspeed_ = 0.f;  // lista de camadas: onde está (píxeis), para onde vai e a que velocidade
     bool settling_ = false;
     int64_t lifted_ = -1;          // camada na mão (id)
+    bool stay_ = false;            // largou-se agora um som: a fita fica onde está
     float grab_ = 0.f;             // onde o dedo a agarrou
     bool carried_ = false;         // já andou o bastante para mudar de lugar
     std::map<int64_t, float> glide_;  // linha de cada camada enquanto se arruma

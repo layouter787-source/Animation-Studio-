@@ -221,6 +221,7 @@ O dono não quer "cara de app feito por IA". As medidas estão em `studio_painte
 `studio_organize.hpp`, aberta pelo menu: uma pré-visualização onde se arrastam os botões (trocam de lugar entre si, e a troca vê-se antes de largar; nenhum se perde; a cor também), a timeline e as
 ferramentas; transparência dos painéis (10% de base, até 40%); só vale com Confirmar. `organize::slots` dá os lugares ao ecrã e à pré-visualização: um botão
 novo na barra ou no painel entra em `Ui::kMovable` e desenha-se em `Ui::glyph`. Guarda-se em `interface.txt`.
+O painel das ferramentas mede-se em `organize::kTool` e `kPanelW` (alargado a pedido do dono).
 As células são `kTint` (branco muito leve por cima do painel), para a transparência passar.
 
 Uma camada mais curta do que a animação segura o último frame: na fita veem-se todos os frames, os segurados mais escuros. Nunca deixar um buraco.
@@ -235,7 +236,7 @@ tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes es
 - `studio_stage.hpp`: o som do projeto aberto (`Stage`) e importar noutro fio (`Listener`). **Na reprodução quem manda é o som que se ouve** (`Speaker::heard`):
   a imagem segue-o. Sem som, ou se o altifalante não arranca em 0,9 s, vai pelo relógio.
 - `studio_tracks.hpp`: as faixas na timeline, por baixo das camadas (2 à vista, 4 com a barra aberta). Tocar escolhe; só o pedaço escolhido se mexe e
-  se apara (senão desliza-se a fita); tocar outra vez abre o menu (volume, entrada e saída suaves, animar até ao fim do som, partir, duplicar, apagar).
+  se apara (senão desliza-se a fita), pelas pegas brancas, com as medidas das dos frames (pedido do dono); a timeline cresce enquanto se estica; tocar outra vez abre o menu (volume, entrada e saída suaves, animar até ao fim do som, partir, duplicar, apagar).
 - Importar: Som, no menu principal, abre **os ficheiros do próprio telemóvel**, só com os sons (pedido do dono: como a galeria, sem lista nossa;
   `Popup::Sounds` fica para a autorização e para um Android que não os abra), ou Partilhar/Abrir com um som. É a mesma ideia da galeria: tira-se o acesso
   antigo, abre-se (`OPEN_DOCUMENT`) e no fim `Gallery::heard` procura a que som a app ficou com acesso. O endereço depende da pasta por onde se chegou a ele:

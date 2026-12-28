@@ -226,10 +226,46 @@ int main(int argc, char** argv) {
     CHECK(clip(0, 0).start == 0);
     // aparar o princípio
     b = U.boxOf(S, Btn::Sound, part(tracks_part::Left), 0);
-    CHECK(b.w > 0);
+    CHECK(b.w >= 54 && b.h >= 78);  // do tamanho de um dedo, como a pega dos frames
+    shot("som-pegas");
     dragTo(b.x + 6, b.y + 10, b.x + 6 + 82 * 2, b.y + 10);
     CHECK(clip(0, 0).start == sound::atFrame(2, 24) && clip(0, 0).from == clip(0, 0).start);
     CHECK(S.undo() && clip(0, 0).from == 0);
+    // aparar o fim, e depois voltar a esticar: a timeline cresce debaixo do dedo e a pega não lhe foge
+    {
+        const int64_t whole = clip(0, 0).length;
+        sound::Tracks cut = S.tracks();
+        sound::trim(cut, clip(0, 0).id, false, sound::atFrame(6, 24));
+        S.previewTracks(cut); S.endTracks(true);
+        S.setFrame(0);
+        draw();
+        CHECK(S.length() == 6 && S.followsSound());
+        b = U.boxOf(S, Btn::Sound, part(tracks_part::Right), 0);
+        CHECK(b.w >= 58 && b.h >= 78);
+        const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f;
+        const float off = b.x + b.w - x;
+        U.touch(S, app::Down, 1, x, y, t += 400);
+        for (int i = 1; i <= 3; ++i) {
+            U.touch(S, app::Move, 1, x + 82.f * i, y, t += 16);
+            draw();
+            CHECK(clip(0, 0).length == sound::atFrame(6 + i, 24) && S.length() == 6 + i);
+            const ui::Box r = U.boxOf(S, Btn::Sound, part(tracks_part::Right), 0);
+            CHECK(std::fabs(r.x + r.w - off - (x + 82.f * i)) < 4.f);
+        }
+        shot("som-esticar");
+        U.touch(S, app::Up, 1, x + 82.f * 3, y, t += 16);
+        draw();
+        CHECK(S.length() == 9 && S.followsSound() && S.undo() && S.length() == 6);
+        // o sistema tira o toque a meio: a duração também volta
+        draw();
+        b = U.boxOf(S, Btn::Sound, part(tracks_part::Right), 0);
+        U.touch(S, app::Down, 1, b.x + 20, b.y + 40, t += 400);
+        U.touch(S, app::Move, 1, b.x + 300, b.y + 40, t += 16);
+        CHECK(S.length() > 6);
+        U.touch(S, app::Cancel, 1, 0, 0, t += 16);
+        CHECK(S.length() == 6 && S.undo() && clip(0, 0).length == whole);
+        draw();
+    }
 
     // o menu: volume, entrada suave, partir, duplicar, apagar
     S.setFrame(6);

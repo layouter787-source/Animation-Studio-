@@ -22,7 +22,7 @@ struct View {
 
 class Rows {
 public:
-    static constexpr float kRow = 25.f, kLine = 22.f;
+    static constexpr float kRow = 33.f, kLine = 30.f;  // as medidas de uma camada, para as pegas terem o tamanho das dos frames
     Rows(const float& density, const font::Font& f) : d_(density), font_(f) {}
     int64_t chosen = -1;  // o pedaço escolhido (id)
 
@@ -57,14 +57,10 @@ public:
             for (const pdoc::Clip& c : S.tracks()[t].clips) {
                 const Box b = seen(v, c, y);
                 put(b, Part::Clip, n);
-                if (c.id == chosen && b.w > 0) {
-                    const float w = std::min(dp(20), b.w * 0.33f);
-                    if (v.x(c.start) >= v.strip.x - dp(1)) put(Box{b.x, y, w, b.h}, Part::Left, n);
-                    if (endX(S, v, c) <= v.strip.x + v.strip.w + dp(2)) put(Box{b.x + b.w - w, y, w, b.h}, Part::Right, n);
-                }
                 ++n;
             }
         }
+        grips(S, v, [&](const Box& b, Part p, int i) { add(b, p, i); });  // por cima de tudo, também dos pedaços do lado
     }
 
     /** O dedo começou a arrastar em [p]. false = não é nada que se mexa (desliza-se a fita). */
@@ -133,6 +129,30 @@ private:
     float scrolled(const app::Session& S, const View& v) const { return std::max(0.f, std::min(scroll_, (static_cast<float>(S.tracks().size()) - std::floor(v.names.h / dp(kRow))) * dp(kRow))); }
     float top(const app::Session& S, const View& v, size_t t) const { return std::round(v.names.y + static_cast<float>(t) * dp(kRow) - scrolled(S, v)); }
     static float endX(const app::Session& S, const View& v, const pdoc::Clip& c) { return std::min(v.x(c.start + c.length), v.x(sound::atFrame(S.length(), S.fps()))); }
+    static constexpr float kFinger = 40.f;
+    /** A largura da pega dos frames; num pedaço curto, menos, para o meio dele continuar livre. */
+    float gripWidth(const View& v, float clip) const { return std::min(std::max(dp(10), std::min(dp(14), v.cell * 0.55f)), clip * 0.33f); }
+    /** Onde se apanham as pegas do pedaço escolhido: do tamanho de um dedo, a sair para fora do pedaço o que não couber dentro. */
+    template <class Put> void grips(const app::Session& S, const View& v, Put&& put) const {
+        size_t t, k;
+        if (S.playing() || !sound::find(S.tracks(), chosen, &t, &k)) return;
+        const std::vector<pdoc::Clip>& all = S.tracks()[t].clips;
+        const pdoc::Clip& c = all[k];
+        const float y = top(S, v, t), w = seen(v, c, y).w;
+        if (w <= 0 || y < v.names.y - dp(1) || y + dp(kLine) > v.names.y + v.names.h + dp(1)) return;
+        int n = static_cast<int>(k);
+        for (size_t i = 0; i < t; ++i) n += static_cast<int>(S.tracks()[i].clips.size());
+        const float in = std::min(dp(kFinger * 0.7f), w * 0.33f), out = dp(kFinger) - in;
+        // para fora: nunca mais de um terço do pedaço do lado, que também se quer tocar
+        const auto spare = [&](size_t i, float gap) { return std::min(out, gap + seen(v, all[i], y).w * 0.33f); };
+        const float left = v.x(c.start), right = endX(S, v, c), end = v.strip.x + v.strip.w;
+        const auto one = [&](float x0, float x1, Part p) {
+            x0 = std::max(x0, v.strip.x); x1 = std::min(x1, end + dp(2));
+            if (x1 > x0) put(Box{x0, y - dp(5), x1 - x0, dp(kFinger)}, p, n);
+        };
+        if (left >= v.strip.x - dp(1)) one(left - (k ? spare(k - 1, left - v.x(all[k - 1].start + all[k - 1].length)) : out), left + in, Part::Left);
+        if (right <= end + dp(2)) one(right - in, right + (k + 1 < all.size() ? spare(k + 1, v.x(all[k + 1].start) - right) : out), Part::Right);
+    }
     /** O que se vê do pedaço. */
     Box seen(const View& v, const pdoc::Clip& c, float y) const {
         const float x0 = std::max(v.strip.x, v.x(c.start)), x1 = std::min(v.strip.x + v.strip.w, v.x(c.start + c.length));
@@ -172,9 +192,14 @@ private:
         }
         if (!on) return;
         g.border(body, r, dp(1.5f), theme::kWhite);
-        const auto handle = [&](float x) { g.rrect(Box{x, y + dp(4), dp(3), dp(kLine - 8)}, dp(1.5f), theme::kWhite); };
-        handle(v.x(c.start) + dp(3.5f));
-        handle(endX(S, v, c) - dp(6.5f));
+        // as pegas dos frames, ao contrário: brancas com riscos azuis, para se verem em cima da onda
+        const float w = gripWidth(v, see.w);
+        const auto handle = [&](float x) {
+            g.rrect(Box{x, y, w, dp(kLine)}, std::min(dp(5), w * 0.4f), theme::kWhite);
+            for (int k = -1; k <= 1; k += 2) g.rrect(Box{x + w * 0.5f + static_cast<float>(k) * dp(2) - dp(0.75f), y + dp(kLine) * 0.3f, dp(1.5f), dp(kLine) * 0.4f}, dp(0.75f), theme::kBlue);
+        };
+        handle(v.x(c.start));
+        handle(endX(S, v, c) - w);
     }
 
     const float& d_;

@@ -935,7 +935,7 @@ int main(int argc, char** argv) {
         CHECK(tap(U, S, Btn::LookDone) && U.popup() == ui::Popup::None && U.timelineBottom && U.toolsRight && U.panelOpacity == organize::kLeast);
         const ui::Box real = U.boxOf(S, Btn::Studio);
         CHECK(std::fabs((seen.x - scr.x) / kk - real.x) < 4 && std::fabs((seen.y - scr.y) / kk - real.y) < 4);
-        CHECK(U.boxOf(S, Btn::Menu).w == 126);
+        CHECK(U.boxOf(S, Btn::Menu).w == (2 * organize::kTool + 3) * 2);
         shot("arrumado");
         tap(U, S, Btn::Layer, -1); if (U.popup() == ui::Popup::None) tap(U, S, Btn::Layer, S.layer());
         shot("camada");

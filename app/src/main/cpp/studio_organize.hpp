@@ -32,6 +32,9 @@ struct Look {
     }
 };
 
+/** O painel das ferramentas, em dp: a largura de um botão e a de tudo. O dono achou-o estreito com botões de 30. */
+constexpr float kTool = 40, kPanelW = 4 + kTool + 3 + kTool + 4, kPanelH = 203;
+
 /** Os lugares dos botões na barra e no painel. [dp] = píxeis por dp. */
 inline std::array<Box, kSlots> slots(const Box& bar, const Box& panel, float dp) {
     std::array<Box, kSlots> s;
@@ -41,11 +44,11 @@ inline std::array<Box, kSlots> slots(const Box& bar, const Box& panel, float dp)
     size_t at = kBarSlots;
     for (int row = 1; row <= 5; ++row) {
         const float y = panel.y + 4 * dp + static_cast<float>(row) * step;
-        if (row == 4) { s[at++] = Box{panel.x + 4 * dp, y, 63 * dp, cell}; continue; }
-        s[at++] = Box{panel.x + 4 * dp, y, cell, cell};
-        s[at++] = Box{panel.x + 37 * dp, y, cell, cell};
+        if (row == 4) { s[at++] = Box{panel.x + 4 * dp, y, (2 * kTool + 3) * dp, cell}; continue; }
+        s[at++] = Box{panel.x + 4 * dp, y, kTool * dp, cell};
+        s[at++] = Box{panel.x + (7 + kTool) * dp, y, kTool * dp, cell};
     }
-    s[at] = Box{panel.x + 20.5f * dp, panel.y + 4 * dp, cell, cell};
+    s[at] = Box{panel.x + (kPanelW - 30) * 0.5f * dp, panel.y + 4 * dp, cell, cell};
     return s;
 }
 
@@ -169,7 +172,7 @@ private:
         return place((w_ - w) * 0.5f, look.bottom ? h_ - 4 * dp_ - h : 4 * dp_, w, h);
     }
     Box panelHome() const {
-        const float w = 71 * dp_, h = 203 * dp_, top = look.bottom ? 0.f : 79 * dp_, room = h_ - 79 * dp_;
+        const float w = kPanelW * dp_, h = kPanelH * dp_, top = look.bottom ? 0.f : 79 * dp_, room = h_ - 79 * dp_;
         return place(look.right ? w_ - 6 * dp_ - w : 6 * dp_, std::max(top + 13 * dp_, top + (room - h) * 0.5f), w, h);
     }
     /** Onde o botão do lugar [i] acaba por parar. */
