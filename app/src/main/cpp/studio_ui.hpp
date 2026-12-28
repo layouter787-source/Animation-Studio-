@@ -2210,7 +2210,7 @@ private:
             const float radius = dp(theme::kCel);
             const int64_t local = doc.localOf(l, i);
             const bool own = frames::Pick::real(S, z.hit.layer, i);
-            if (!own && !(local >= 0 && pdoc::Doc::loops(l))) {
+            if (!own) {  // também as repetições de um loop: são por dentro, não se copiam para a fita (pedido do dono)
                 if (track.w > 0 && track.y == b.y && b.x > track.x) track.w = b.x + b.w - track.x; else { lay(); track = b; }
                 if (i == S.frame()) g.rrect(Box{b.x + b.w * 0.5f - dp(1), b.y, dp(2), b.h}, dp(1), theme::kAccent);  // por aqui passa o frame atual
                 continue;
@@ -2218,16 +2218,15 @@ private:
             lay();
             const int64_t id = l.drawingAt(local);
             const thumbs::Thumb* t = id >= 0 ? &thumb(S, id) : nullptr;
-            const bool drawn = t && !t->empty, current = i == S.frame();
+            const bool drawn = t && !t->empty, current = i == (pdoc::Doc::loops(l) ? doc.localOf(l, S.frame()) : S.frame());  // numa repetição acende-se o frame do ciclo que se está a ver
             if (drawn) g.thumbnail(t->px, t->w, t->h, b, radius);
             else g.rrect(b, radius, theme::kTint);
-            if (!own) g.rrect(b, radius, (theme::kBar & 0xFFFFFFu) | (drawn ? 0x96000000u : 0x50000000u));  // uma repetição do loop
             if (current) g.border(b, radius, dp(2), theme::kAccent);
             // comprimidos, numera-se só de tantos em tantos frames (e o atual, se couber)
             const int every = std::max(1, static_cast<int>(std::ceil(dp(22) / cellW())));
             if (i % every != 0) continue;
             const float ns = dp(8.5f);  // pequeno, no canto de cima: não tapa o desenho
-            g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, drawn && own ? theme::kDark : own ? theme::kWhite : 0xFFA9ADB4u);
+            g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, drawn ? theme::kDark : theme::kWhite);
         }
         lay();
         const bool some = frames_.on(S) && lifted_ < 0;

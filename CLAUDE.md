@@ -228,7 +228,7 @@ Guarda-se tudo em `interface.txt`.
 O painel das ferramentas mede-se em `organize::kTool` e `kPanelW` (alargado a pedido do dono).
 As células são `kTint` (branco muito leve por cima do painel), para a transparência passar.
 
-Uma camada mais curta do que a animação segura o último frame. Na fita só os frames dela são células numeradas; o resto da linha é **um fundo seguido, sem divisões**: nem um buraco
+Uma camada mais curta do que a animação segura o último frame. Na fita só os frames dela são células numeradas (as repetições de um loop ficam por dentro, não aparecem); o resto da linha é **um fundo seguido, sem divisões**: nem um buraco
 (o dono tomou-o por um bug), nem células que parecem frames que não existem. Tocar ou desenhar lá funciona na mesma.
 
 **Ícones em vez de palavras** onde o desenho se percebe (pedido do dono): `studio_signs.hpp`. Segurar num ícone diz o nome dele (`Ui::nameOf`). O menu principal

@@ -196,6 +196,21 @@ int main(int argc, char** argv) {
     tap(Btn::Time, -1, 3);
     CHECK(mineTime().repeats == 2 && S.length() == 10 && topAt() == alone);
     look("h_loop");
+    {   // as repetições não aparecem como frames: depois dos 5 dele a linha é um fundo seguido, e acende-se o frame do ciclo que se vê
+        const int was = S.frame();
+        const auto row = [&](int f) {
+            S.setFrame(f);
+            std::vector<uint8_t> px(static_cast<size_t>(1640) * 720 * 4, 0);
+            U.draw(px.data(), 1640 * 4, S);
+            const auto at = [&](float x, float y) { return static_cast<int>(px[(static_cast<size_t>(y) * 1640 + static_cast<size_t>(x)) * 4]); };
+            const ui::Box p = U.boxOf(S, Btn::Frame, me, 8), q = U.boxOf(S, Btn::Frame, me, 9), one = U.boxOf(S, Btn::Frame, me, 1);
+            const float y = p.y + p.h / 2;
+            CHECK(at(p.x + 8, y) == at((p.x + p.w + q.x) / 2, y) && at(p.x + 8, y) == at(q.x + 8, y));
+            return at(one.x + 1.5f, one.y + one.h / 2);
+        };
+        CHECK(row(1) == row(6) && row(6) != row(5) && S.length() == 10);
+        S.setFrame(was);
+    }
     tap(Btn::Time, -1, 2);
     CHECK(mineTime().repeats == 3 && S.length() == 15 && topAt() == alone);
     tap(Btn::Time, -1, 1); tap(Btn::Time, -1, 0);
