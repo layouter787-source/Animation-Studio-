@@ -96,12 +96,12 @@ V['titulos']=[
  ("Quer mexer em tudo de uma vez? Escolhe vários, agrupa, e eles andam juntos. No filme e na timeline!",('w5grupo',0,1),"Tudo *junto*",'thumb',0xD9573A),
  ("Qual vai ser o nome do seu filme? Me conta nos comentários! Curte o vídeo, se inscreve no canal, e até a próxima!",'fim',"",'wave',0x3D55B8)]
 V['caixa']=[
- ("Olha essa câmera chegando pertinho. Quer fazer igual?",('f1camara',.62,1),"Câmera *de cinema*",'show',0x3D55B8),
- ("Eu sou o AMATCH, e hoje são seis ferramentas que muita gente nem descobriu.",'amatch',"*6* ferramentas",'wave',0x5A3FA8),
- ("Câmera! Vai pro último frame, puxa o canto do quadro, e coloca em cima do personagem. O caminho ela faz sozinha.",('f1camara',0,.62),"1. *Câmera*",'point',0x3D55B8),
+ ("A sua mão treme na hora de desenhar um círculo? Então segura, e olha isso!",('f4forma',0,.36),"Mão *tremendo?*",'think',0xD9573A),
+ ("Eu sou o AMATCH, e esse é só um dos seis truques de hoje. O da câmera vem primeiro!",'amatch',"*6* truques",'wave',0x5A3FA8),
+ ("Vai pro último frame, puxa o canto do quadro, e coloca em cima do personagem. O caminho a câmera faz sozinha.",('f1camara',0,1),"1. *Câmera*",'point',0x3D55B8),
  ("Laço! Ele corta exatamente onde você riscou. Aí é só levar, e aumentar.",('f2laco',0,1),"2. *Laço*",'point',0x2F8F7A),
  ("E com a perspectiva, você puxa os cantos e entorta o desenho.",('f3perspetiva',0,1),"3. *Perspectiva*",'think',0x5A3FA8),
- ("A mão tremeu? Desenha e segura. Vira círculo, retângulo, linha reta!",('f4forma',0,1),"4. Desenha *e segura*",'pen',0xD9573A),
+ ("E o truque do começo: desenha, e segura sem levantar. Vira círculo, retângulo, linha reta!",('f4forma',.3,1),"4. Desenha *e segura*",'pen',0xD9573A),
  ("Que cor combina com essa? A bolinha pequena te mostra. É só tocar nela.",('f5harmonia',0,1),"5. *Cor que combina*",'point',0x3D55B8),
  ("Deixa uma imagem de referência do lado, e desenha olhando pra ela.",('f6referencia',0,1),"6. *Referência*",'pen',0x2F8F7A),
  ("E de bônus: adiciona um som, corta o começo, e aperta o play!",('f7som',0,1),"Bônus: *som*",'thumb',0xD9573A),

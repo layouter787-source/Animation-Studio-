@@ -12,6 +12,7 @@ camiseta. É um personagem do dono (ele pediu a atitude do Satoru Gojo; o Gojo n
 | `parte.py` | Corta nas cenas uma narração inteira feita na ElevenLabs: `python parte.py voz.mp3 timeline 1.06` |
 | `vozes.py` | Voz de reserva, sem ligação (Kokoro, voz `pm_alex`, licença Apache) |
 | `amatch.py` | O desenho do AMATCH: bocas, gestos, olhar |
+| `voz-do-canal.md`, `publicar.md` | O que as skills `yt-*` leem antes de escrever; título, capa e descrição de cada vídeo. Antes de um guião novo: `/yt-script` e `/yt-package` |
 | `capa.py` | A capa, com o ecrã da app no telemóvel: `python capa.py titulos` |
 | `monta.py` | Junta tudo: `python monta.py anuncio` ou `python monta.py anuncio v` (ao alto) |
 
