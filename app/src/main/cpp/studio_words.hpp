@@ -145,7 +145,7 @@ inline constexpr Word kWords[] = {
 
     // laço
     {"Laço", "Lasso", "Lazo"}, {"Retângulo", "Rectangle", "Rectángulo"}, {"Selecionar tudo", "Select all", "Seleccionar todo"}, {"Largar a seleção", "Drop the selection", "Soltar la selección"}, {"Perspetiva", "Perspective", "Perspectiva"}, {"Varinha mágica", "Magic wand", "Varita mágica"},
-    {"Toca dentro da folha", "Tap inside the canvas", "Toca dentro del lienzo"}, {"Encher com a cor", "Fill with the colour", "Rellenar con el color"}, {"Apagar o que está escolhido", "Delete what is selected", "Borrar lo elegido"}, {"Inverter a seleção", "Invert the selection", "Invertir la selección"}, {"Semelhança", "Similarity", "Semejanza"}, {"O laço não apanhou nada", "The lasso caught nothing", "El lazo no atrapó nada"}, {"Semelhança %", "Similarity %", "Semejanza %"},
+    {"Toca dentro da folha", "Tap inside the canvas", "Toca dentro del lienzo"}, {"Encher com a cor", "Fill with the colour", "Rellenar con el color"}, {"Apagar o que está escolhido", "Delete what is selected", "Borrar lo elegido"}, {"Virar na horizontal", "Flip horizontally", "Voltear en horizontal"}, {"Virar na vertical", "Flip vertically", "Voltear en vertical"}, {"Inverter a seleção", "Invert the selection", "Invertir la selección"}, {"Semelhança", "Similarity", "Semejanza"}, {"O laço não apanhou nada", "The lasso caught nothing", "El lazo no atrapó nada"}, {"Semelhança %", "Similarity %", "Semejanza %"},
     {"Copiado: muda de frame ou de camada e toca em Colar", "Copied: change frame or layer and tap Paste", "Copiado: cambia de frame o de capa y toca Pegar"}, {"Não há nada para escolher neste frame", "There is nothing to select on this frame", "No hay nada que elegir en este frame"},
 
     // som

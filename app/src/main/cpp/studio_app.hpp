@@ -808,13 +808,13 @@ public:
         if (!dlasso::paste(*ed_, *P_, pick_.drawing, copy, by, &pick_.what)) return false;
         return placedPick(by);
     }
-    /** Espelha da esquerda para a direita, sem sair do sítio. */
-    bool mirrorPicked() {
+    /** Vira o que está escolhido, sem sair do sítio: da esquerda para a direita, ou de cima para baixo ([upright]). */
+    bool mirrorPicked(bool upright = false) {
         if (!idle() || !picked()) return false;
         const pick::Frame& f = pick_.frame;
         float x, y;
         f.pose.apply((f.x0 + f.x1) * 0.5f, (f.y0 + f.y1) * 0.5f, &x, &y);
-        const Xform by = Xform::around(x, y, 1.f, 0.f, true);
+        const Xform by = Xform::around(x, y, 1.f, upright ? 3.14159265f : 0.f, true);
         if (!dlasso::transform(*ed_, *P_, pick_.drawing, &pick_.what, by)) return false;
         return placedPick(by);
     }

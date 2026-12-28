@@ -168,6 +168,15 @@ int main() {
         s.setFrame(0);
         CHECK(s.paste());  // no mesmo desenho: ao lado, e escolhida a cópia
         CHECK(shown() != slid && s.pickedCount() == 2);
+        for (const bool upright : {false, true}) {  // virar: muda, e virar outra vez dá o mesmo desenho
+            const auto was = shown();
+            CHECK(s.mirrorPicked(upright) && s.pickedCount() == 2 && shown() != was);
+            CHECK(s.mirrorPicked(upright));
+            const auto back = shown();
+            size_t off = 0;
+            for (size_t i = 0; i < was.size(); ++i) off += std::abs(static_cast<int>(was[i]) - static_cast<int>(back[i])) > 6;
+            CHECK(off < 20 && s.undo() && s.undo() && shown() == was);
+        }
         CHECK(s.mirrorPicked());
         s.setView(home);
         kept = shown();

@@ -11,7 +11,7 @@ namespace studio::ui {
 enum class Sign : int {
     Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
     Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check,
-    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many, Guides, Wand, Bucket, Invert
+    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many, Guides, Wand, Bucket, Invert, FlipH, FlipV
 };
 
 namespace path {  // ícones Material (Apache 2.0)
@@ -118,6 +118,15 @@ inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
             for (float v = 0.5f; v < 0.8f; v += 0.05f) g.line(x + s * (0.42f - (0.82f - v)), y + s * v, x + s * (0.42f + (0.82f - v)), y + s * v, s * 0.07f, c);
             g.circle(x + s * 0.88f, y + s * 0.78f, s * 0.1f, c);
             g.line(x + s * 0.88f, y + s * 0.6f, x + s * 0.88f, y + s * 0.76f, s * 0.07f, c);
+            break;
+        }
+        case Sign::FlipH: case Sign::FlipV: {  // o eixo a tracejado: de um lado a forma cheia, do outro a virada
+            const auto to = [&](float u, float v) { return what == Sign::FlipH ? std::pair<float, float>{x + s * u, y + s * v} : std::pair<float, float>{x + s * v, y + s * u}; };
+            const auto stroke = [&](float u0, float v0, float u1, float v1, float w) { const auto a = to(u0, v0), b_ = to(u1, v1); g.line(a.first, a.second, b_.first, b_.second, w, c); };
+            for (float v = 0.02f; v < 0.95f; v += 0.21f) stroke(0.5f, v, 0.5f, v + 0.11f, s * 0.08f);
+            const auto a = to(0.36f, 0.14f), b_ = to(0.36f, 0.86f), d = to(0.f, 0.86f);
+            g.polys({3.f, a.first, a.second, b_.first, b_.second, d.first, d.second}, c);
+            stroke(0.66f, 0.2f, 0.66f, 0.84f, s * 0.07f); stroke(0.66f, 0.84f, 0.96f, 0.84f, s * 0.07f); stroke(0.96f, 0.84f, 0.66f, 0.2f, s * 0.07f);
             break;
         }
         case Sign::Invert: {  // o que era fundo passa a escolhido

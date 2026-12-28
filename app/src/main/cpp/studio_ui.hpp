@@ -561,7 +561,7 @@ private:
         drawPanel(g, S, L);
         drawPicked(g, S, L);
         ref_.draw(g);
-        dropper_.draw(g, static_cast<float>(w_), density, insetTop_, S.color);
+        dropper_.draw(g, font_, static_cast<float>(w_), density, insetTop_, S.color);
         if (dragging_ && down_.b == Btn::Hold) drawHoldBubble(g, S, L);
         if (popup_ != Popup::None) drawPopup(g, S, L);
         if (dragging_ && down_.b == Btn::Swatch) {
@@ -887,14 +887,14 @@ private:
                 switch (i) {
                     case kAll: return true;
                     case kPaste: return S.canPaste();
-                    case kCopy: case kLean: case kErase: return had;
+                    case kCopy: case kLean: case kErase: case kFlipH: case kFlipV: return had;
                     case kNone: return had || area;
                     case kFill: case kInvert: return area;
                     default: return !had && !area;
                 }
             };
             std::vector<int> keys;
-            for (const int i : {kFree, kRect, kWand, kFill, kErase, kInvert, kCopy, kPaste, kAll, kNone, kLean}) if (there(i)) keys.push_back(i);
+            for (const int i : {kFree, kRect, kWand, kFill, kErase, kInvert, kLean, kFlipH, kFlipV, kCopy, kPaste, kAll, kNone}) if (there(i)) keys.push_back(i);
             const int cols = keys.size() > 5 ? 2 : 1, lines = (static_cast<int>(keys.size()) + cols - 1) / cols;
             const float w = dp(5) + static_cast<float>(cols) * dp(33), h = dp(5) + static_cast<float>(lines) * dp(33);
             const float low = std::max(insetTop_ + dp(4), h_ - insetBottom_ - dp(4) - h);
@@ -1549,6 +1549,7 @@ private:
                 else if (h.frame == kFill) S.fillArea();
                 else if (h.frame == kErase) S.eraseHere();
                 else if (h.frame == kInvert) S.invertArea();
+                else if (h.frame == kFlipH || h.frame == kFlipV) S.mirrorPicked(h.frame == kFlipV);
                 else { S.lassoRect = h.frame == kRect; S.lassoWand = h.frame == kWand; }
                 break;
             case Btn::Fit: fit(S); break;
@@ -3023,7 +3024,7 @@ private:
     }
     /** O nome do que se está a segurar; nulo se segurar serve para outra coisa ou se já está escrito. */
     const char* nameOf(const Hit& h) const {
-        static constexpr const char* kPickedNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selecionar tudo", "Largar a seleção", "Perspetiva", "Varinha mágica", "Encher com a cor", "Apagar o que está escolhido", "Inverter a seleção"};
+        static constexpr const char* kPickedNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selecionar tudo", "Largar a seleção", "Perspetiva", "Varinha mágica", "Encher com a cor", "Apagar o que está escolhido", "Inverter a seleção", "Virar na horizontal", "Virar na vertical"};
         switch (h.b) {
             case Btn::Picked: return tr(kPickedNames[h.frame]);
             case Btn::Loose: return tr("Semelhança");
@@ -3046,7 +3047,7 @@ private:
         }
     }
 
-    static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kLean = 6, kWand = 7, kFill = 8, kErase = 9, kInvert = 10, kPickedCount = 11;
+    static constexpr int kFree = 0, kRect = 1, kCopy = 2, kPaste = 3, kAll = 4, kNone = 5, kLean = 6, kWand = 7, kFill = 8, kErase = 9, kInvert = 10, kFlipH = 11, kFlipV = 12, kPickedCount = 13;
     void drawPicked(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.picked.w <= 0.f) return;
         card(g, L.picked, dp(theme::kPanel));
@@ -3056,7 +3057,7 @@ private:
             const bool on = z.hit.frame == (S.lassoWand ? kWand : S.lassoRect ? kRect : kFree) || (z.hit.frame == kLean && S.lassoLean);
             g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
             if (down_ == z.hit && !dragging_) g.rrect(b, dp(theme::kKey), theme::kPress);
-            static constexpr Sign kSigns[kPickedCount] = {Sign::Lasso, Sign::Rect, Sign::Copy, Sign::Paste, Sign::All, Sign::None_, Sign::Lean, Sign::Wand, Sign::Bucket, Sign::Trash, Sign::Invert};
+            static constexpr Sign kSigns[kPickedCount] = {Sign::Lasso, Sign::Rect, Sign::Copy, Sign::Paste, Sign::All, Sign::None_, Sign::Lean, Sign::Wand, Sign::Bucket, Sign::Trash, Sign::Invert, Sign::FlipH, Sign::FlipV};
             sign(g, kSigns[z.hit.frame], b, dp(16), on ? theme::kDark : theme::kInk);
         }
         if (L.loose.h <= 0.f) return;

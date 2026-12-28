@@ -13,7 +13,7 @@
 
 namespace studio::dropper {
 
-constexpr int kCells = 11;  // píxeis da folha de lado a lado da lupa
+constexpr int kCells = 13;  // píxeis da folha de lado a lado da lupa
 
 class Dropper {
 public:
@@ -50,32 +50,66 @@ public:
     }
     bool open() const { return open_; }
 
-    /** A lupa, acima do dedo: os píxeis ampliados, o que se está a apanhar ao meio, e à volta a cor nova (em cima) e a que estava (em baixo). */
-    void draw(ui::Painter& g, float w, float dp, float top, uint32_t color) const {
+    /**
+     * A lupa, acima do dedo: a folha ampliada píxel a píxel, a mira em cruz com o píxel que se apanha ao meio, e à volta um anel com a
+     * cor nova (em cima) e a que estava (em baixo). Por baixo, a cor escrita. Tudo com beiras lisas: calcula-se a distância ao centro.
+     */
+    void draw(ui::Painter& g, const font::Font& font, float w, float dp, float top, uint32_t color) const {
         if (!open_ || !seen_) return;
-        const float r = 46.f * dp, ring = 9.f * dp, cell = 2.f * (r - ring) / static_cast<float>(kCells);
-        const float cx = std::clamp(x_, r + 4.f * dp, w - r - 4.f * dp);
-        const float cy = y_ - 78.f * dp - r > top ? y_ - 78.f * dp : y_ + 78.f * dp;
-        g.circle(cx, cy, r + 1.5f * dp, 0xFF2A3140u);
-        g.circle(cx, cy, r, 0xFF000000u | color);
-        // a metade de baixo do anel, às tiras
-        for (float y = 0.f; y < r; y += 1.f) { const float half = std::sqrt(r * r - y * y); g.rect(ui::Box{cx - half, cy + y, 2.f * half, 1.f}, 0xFF000000u | before_); }
-        g.circle(cx, cy, r - ring + 1.5f * dp, 0xFFFFFFFFu);
-        const float in = r - ring;
-        for (float y = -in; y < in; y += 1.f) {
-            const float half = std::sqrt(std::max(0.f, in * in - y * y));
-            const int row = std::min(kCells - 1, static_cast<int>((y + in) / cell)) - kCells / 2;
-            for (int k = 0; k < kCells; ++k) {
-                const float x0 = std::max(-half, -in + static_cast<float>(k) * cell), x1 = std::min(half, -in + static_cast<float>(k + 1) * cell);
-                if (x1 <= x0) continue;
-                const int px = px_ + k - kCells / 2, py = py_ + row;
-                g.rect(ui::Box{cx + x0, cy + y, x1 - x0, 1.f}, inside(px, py) ? 0xFF000000u | at(px, py) : 0xFF8E939Au);
+        const float r = 54.f * dp, band = 9.f * dp, line = 1.5f * dp, in = r - band - line, shade = 10.f * dp, cell = 2.f * in / static_cast<float>(kCells);
+        const bool above = y_ - 92.f * dp - r > top;
+        const float cx = std::round(std::clamp(x_, r + 6.f * dp, w - r - 6.f * dp)), cy = std::round(above ? y_ - 92.f * dp : y_ + 92.f * dp);
+        const int half = static_cast<int>(std::ceil(r + line + shade)), side = 2 * half + 1;
+        std::vector<uint32_t> img(static_cast<size_t>(side) * static_cast<size_t>(side), 0);
+        constexpr float kWhite[3] = {255, 255, 255}, kDark[3] = {24, 28, 38};
+        const auto part = [](uint32_t c, float* o) { o[0] = static_cast<float>(c >> 16 & 255); o[1] = static_cast<float>(c >> 8 & 255); o[2] = static_cast<float>(c & 255); };
+        const auto over = [](float* o, const float* c, float a) { a = std::clamp(a, 0.f, 1.f); for (int k = 0; k < 3; ++k) o[k] += (c[k] - o[k]) * a; };
+        const auto within = [](float d) { return std::clamp(0.5f - d, 0.f, 1.f); };  // d: distância à beira, negativa por dentro
+        float now[3], was[3];
+        part(color, now); part(before_, was);
+        for (int j = 0; j < side; ++j) for (int i = 0; i < side; ++i) {
+            const float x = static_cast<float>(i - half), y = static_cast<float>(j - half), d = std::hypot(x, y);
+            uint32_t& out = img[static_cast<size_t>(j) * static_cast<size_t>(side) + static_cast<size_t>(i)];
+            const float body = within(d - r - line);
+            // a sombra, um nada para baixo
+            const float far = std::clamp(1.f - (std::hypot(x, y - 3.f * dp) - r) / shade, 0.f, 1.f), dark = 0.34f * far * far;
+            if (body <= 0.f) { out = static_cast<uint32_t>(std::lround(255.f * dark)) << 24 | 0x0A0D14u; continue; }
+            float c[3] = {kDark[0], kDark[1], kDark[2]};
+            if (d > in - 1.f) {
+                float ring[3] = {was[0], was[1], was[2]};
+                over(ring, now, within(y));
+                over(ring, kWhite, within(std::fabs(y) - 1.f * dp));  // a separar as duas
+                over(c, ring, within(d - r));
+                over(c, kWhite, within(d - in - line));
             }
+            if (d < in + 1.f) {
+                const float u = (x + in) / cell, v = (y + in) / cell;
+                const int col = static_cast<int>(std::floor(u)), row = static_cast<int>(std::floor(v)), px = px_ + col - kCells / 2, py = py_ + row - kCells / 2;
+                float p[3] = {60, 64, 74};  // fora da folha
+                if (inside(px, py)) part(at(px, py), p);
+                const float light = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+                const float edge = std::min(std::min(u - std::floor(u), std::ceil(u) - u), std::min(v - std::floor(v), std::ceil(v) - v)) * cell;
+                over(p, light > 128.f ? kDark : kWhite, 0.13f * within(edge - 0.5f));  // a grelha dos píxeis
+                // a mira: um + que não tapa o píxel do meio
+                const float ax = std::fabs(x), ay = std::fabs(y), hole = cell * 0.5f + 3.f * dp, tip = in * 0.62f;
+                const auto arm = [&](float along, float across, float thick) { return within(across - thick) * within(hole - along) * within(along - tip); };
+                over(p, kDark, 0.75f * std::max(arm(ax, ay, 1.9f * dp), arm(ay, ax, 1.9f * dp)));
+                over(p, kWhite, std::max(arm(ax, ay, 0.9f * dp), arm(ay, ax, 0.9f * dp)));
+                const float box = std::max(ax, ay) - cell * 0.5f;
+                over(p, kDark, 0.75f * within(std::fabs(box - 0.9f * dp) - 1.7f * dp) * within(-box - 0.2f * dp));
+                over(p, kWhite, within(std::fabs(box - 0.9f * dp) - 0.8f * dp));
+                over(c, p, within(d - in));
+            }
+            const float alpha = body + dark * (1.f - body);
+            out = static_cast<uint32_t>(std::lround(255.f * alpha)) << 24 | static_cast<uint32_t>(std::lround(c[0])) << 16 | static_cast<uint32_t>(std::lround(c[1])) << 8 | static_cast<uint32_t>(std::lround(c[2]));
         }
-        g.border(ui::Box{cx - in - dp, cy - in - dp, 2.f * (in + dp), 2.f * (in + dp)}, in + dp, 2.f * dp, 0xFFFFFFFFu);  // as beiras redondas, lisas
-        g.border(ui::Box{cx - r - dp, cy - r - dp, 2.f * (r + dp), 2.f * (r + dp)}, r + dp, 2.f * dp, 0xFF2A3140u);
-        g.border(ui::Box{cx - cell * 0.5f - dp, cy - cell * 0.5f - dp, cell + 2.f * dp, cell + 2.f * dp}, dp, 2.5f * dp, 0xFF2A3140u);
-        g.border(ui::Box{cx - cell * 0.5f - dp, cy - cell * 0.5f - dp, cell + 2.f * dp, cell + 2.f * dp}, dp, 1.2f * dp, 0xFFFFFFFFu);
+        g.pixels(img, side, side, static_cast<int>(cx) - half, static_cast<int>(cy) - half);
+        char name[8];
+        std::snprintf(name, sizeof name, "#%06X", color & 0xFFFFFFu);
+        const float size = 11.f * dp, wide = font.width(name, size) + 16.f * dp, tall = 20.f * dp, ty = above ? cy - r - tall - 5.f * dp : cy + r + 5.f * dp;
+        if (ty < top) return;
+        g.rrect(ui::Box{cx - wide * 0.5f, ty, wide, tall}, tall * 0.5f, 0xE6181C26u);
+        g.text(font, name, cx - wide * 0.5f + 8.f * dp, ty + tall * 0.5f + size * 0.36f, size, 0xFFFFFFFFu);
     }
 
 private:

@@ -179,7 +179,7 @@ texto novo = linha nova em `studio_words.hpp`. Uma língua nova é mais uma colu
   paredes do balde: não passa por frestas). Tocar noutro sítio junta; tocar dentro da área tira; tocar fora da folha larga tudo. A
   semelhança muda-se a arrastar o toque ou na régua ao lado dos botões, que refaz o último toque. Só olha para a camada ativa.
 - A área fica marcada com qualquer ferramenta e em qualquer camada, naquele frame: pincel, borracha e balde só pintam lá dentro (o traço
-  leva-a como recorte, `Stroke::cuts`; ao vivo já se vê cortado). Botões: encher, apagar, inverter, copiar, perspetiva, largar.
+  leva-a como recorte, `Stroke::cuts`; ao vivo já se vê cortado). Botões: encher, apagar, inverter, copiar, perspetiva, virar (horizontal e vertical), largar.
 - `Area::seen` é onde se pinta e apaga; `Area::under` entra por baixo das linhas à volta, para encher sem fio de papel.
 - Escolhe traços, não píxeis: sabe-se quem faz cada píxel (`wand::Sheet`). O que está todo na mancha vai inteiro, sem corte nem halo; um
   pincel de várias cores ou falhado conta como um só; o que está tapado por baixo de outra cor fica. Só se corta um traço que tenha partes à
