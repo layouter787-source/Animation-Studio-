@@ -19,6 +19,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "studio_field.hpp"
 #include "studio_pstore.hpp"
 #include "studio_rescue.hpp"
 
@@ -259,6 +260,8 @@ private:
             c.name = m.count("name") && !m["name"].empty() ? m["name"] : "Sem nome";
             c.w = number("w", 1920, 1, 1 << 16);
             c.h = number("h", 1080, 1, 1 << 16);
+            const field::Field frame = field::fromMeta(m, c.w, c.h);  // numa folha de animação o que conta é o quadro
+            c.w = frame.fw; c.h = frame.fh;
             c.fps = number("fps", 12, 1, 240);
             c.frames = number("frames", 1, 1, 1 << 30);
             struct stat st{};

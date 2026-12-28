@@ -174,7 +174,10 @@ private:
     }
     void create(const home::Want& w, int64_t t) {
         const std::string id = shelf_.reserve();
-        if (id.empty() || !session_.create(shelf_.file(id), w.w, w.h, w.fps, shelf::Shelf::birth(id, w.name))) {
+        const field::Field f = field::make(w.w, w.h, w.paper);
+        std::map<std::string, std::string> about = shelf::Shelf::birth(id, w.name);
+        about.merge(field::toMeta(f));
+        if (id.empty() || !session_.create(shelf_.file(id), f.w, f.h, w.fps, about)) {
             home_.say("Não foi possível criar o projeto: liberta espaço no telemóvel", t, 6000);
             return;
         }

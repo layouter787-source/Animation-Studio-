@@ -101,7 +101,8 @@ public:
     void film(app::Session& S, int side, std::unique_ptr<Sink> to) {
         stop();
         takes_ = takesOf(S.project()->doc);
-        size_ = frameFor(S.sheetW(), S.sheetH(), side);
+        size_ = frameFor(S.field().fw, S.field().fh, side);
+        size_.view = field::onFrame(size_.view, S.field());
         total_ = S.length();
         next_ = 0; written_ = 0;
         quit_ = full_ = cpu_ = false;

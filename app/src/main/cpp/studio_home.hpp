@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_field.hpp"
 #include "studio_album.hpp"
 #include "studio_cover.hpp"
 #include "studio_dthumb.hpp"
@@ -40,7 +41,7 @@ constexpr int kFormatCount = 5, kCustom = 4;
 constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};
 constexpr int kRateCount = 8;
 
-enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place };
+enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Paper, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place };
 enum class Page : int { Projects, Bin, New, Settings };
 enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip, From, Move, Break };
 
@@ -54,7 +55,7 @@ struct Hit {
 struct Want {
     enum Kind { None, Open, Create } kind = None;
     std::string id, name;
-    int w = 0, h = 0, fps = 0;
+    int w = 0, h = 0, fps = 0, paper = 0;  // [w] x [h]: o quadro; [paper]: field::Paper
     bool sharing = false;  // abrir já com o painel de exportar
 };
 
@@ -150,7 +151,12 @@ public:
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !held_ && (down_.b == Btn::Card || down_.b == Btn::Folder) && tMs - downT_ >= kLongPressMs) {
             held_ = true;
-            openMenu(down_.i, down_.b == Btn::Folder);
+            if (down_.b == Btn::Card && page_ == Page::Projects) {  // o projeto levanta: ou se leva para uma pasta, ou se larga onde está e vem o menu
+                chosen_ = down_.i;
+                onFolder_ = carried_ = false;
+                lifting_ = true;
+                toast_.clear();
+            } else openMenu(down_.i, down_.b == Btn::Folder);
             redraw = true;
         }
         if (const float e = edge(); e != 0) {  // com um projeto na mão, a lista anda quando se chega à beira
@@ -198,13 +204,10 @@ public:
         }
         if (id != ptr_ && action != app::Cancel) return false;
         if (action == app::Move) {
-            if (held_) {  // segurou-se um projeto e puxa-se: vai na mão, para o pousar numa pasta
+            if (held_) {
                 lx_ = x; ly_ = y;
-                if (lifting_) return true;
-                if (sheet_ != Sheet::Menu || page_ != Page::Projects || onFolder_ || std::hypot(x - dx_, y - dy_) <= 10 * density) return false;
-                sheet_ = Sheet::None;
-                toast_.clear();
-                return lifting_ = true;
+                if (lifting_ && !carried_) carried_ = std::hypot(x - dx_, y - dy_) > 10 * density;
+                return lifting_ && carried_;
             }
             if (!dragging_ && !held_ && ((sheet_ == Sheet::None && page_ != Page::New) || sheet_ == Sheet::Album || sheet_ == Sheet::Move) && busy_.empty() && std::hypot(x - dx_, y - dy_) > 8 * density) { dragging_ = true; ly_ = y; lastT_ = t; }
             if (!dragging_) return false;
@@ -221,7 +224,12 @@ public:
         }
         if (action == app::Cancel) { release(); speed_ = 0; return true; }
         lx_ = x;
-        if (lifting_) { ly_ = y; drop(t); release(); return true; }
+        if (lifting_) {
+            ly_ = y;
+            if (carried_) drop(t); else openMenu(chosen_);
+            release();
+            return true;
+        }
         if (dragging_) {
             if (t - lastT_ > 60) speed_ = 0;  // parou antes de levantar
             const float top = 4.f * density;
@@ -367,6 +375,10 @@ private:
     Box widthBox() const { const Box n = nameBox(); return Box{n.x + n.w + dp(14), n.y, dp(96), n.h}; }
     Box heightBox() const { const Box n = widthBox(); return Box{n.x + n.w + dp(24), n.y, n.w, n.h}; }
     Box rateBox(int i) const { const float w = std::min(dp(62), (w_ - dp(32) - 7 * dp(8)) / 8.f); return Box{dp(16) + static_cast<float>(i) * (w + dp(8)), nameBox().y + nameBox().h + dp(32), w, dp(36)}; }
+    Box paperBox(int i) const {  // à direita, na linha do nome
+        const float from = dp(16 + 236 + 14 + 96 + 24 + 96 + 18), gap = dp(8), w = std::min(dp(104), (static_cast<float>(w_) - dp(16) - from - 2 * gap) / 3.f);
+        return Box{static_cast<float>(w_) - dp(16) - static_cast<float>(field::kPapers - i) * w - static_cast<float>(field::kPapers - 1 - i) * gap, nameBox().y, w, nameBox().h};
+    }
     int sheetW() const { return format_ == kCustom ? customW_ : kFormats[format_].w; }
     int sheetH() const { return format_ == kCustom ? customH_ : kFormats[format_].h; }
 
@@ -380,6 +392,7 @@ private:
             for (int i = 0; i < kFormatCount; ++i) add(formatBox(i), Btn::Format, i);
             add(nameBox(), Btn::Name);
             if (format_ == kCustom) { add(widthBox(), Btn::Width); add(heightBox(), Btn::Height); }
+            for (int i = 0; i < field::kPapers; ++i) add(paperBox(i), Btn::Paper, i);
             for (int i = 0; i < kRateCount; ++i) add(rateBox(i), Btn::Rate, i);
         } else {
             for (int i = 0; i < static_cast<int>(list_.size()); ++i) {
@@ -471,13 +484,14 @@ private:
 
     /** Com um projeto na mão perto da beira de cima ou de baixo: para que lado a lista anda. */
     float edge() const {
-        if (!lifting_) return 0;
+        if (!lifting_ || !carried_) return 0;
         const float top = topBar().h, up = top + dp(34) - ly_, down = ly_ - (h_ - dp(34));
         if (up > 0 && ly_ > top && scroll_ > 0) return -std::min(1.f, up / dp(34));
         return down > 0 ? std::min(1.f, down / dp(34)) : 0;
     }
     /** O que está por baixo do projeto que se leva: uma pasta, outro projeto (faz-se uma pasta com os dois) ou, dentro de uma pasta, a barra de cima. */
     Hit under() const {
+        if (!carried_) return {};
         if (ly_ < topBar().h) return folder_.empty() ? Hit{} : Hit{Btn::Back, -1};
         for (int i = 0; i < static_cast<int>(folders_.size()); ++i) if (folderBox(i).has(lx_, ly_)) return Hit{Btn::Folder, i};
         if (folder_.empty()) for (int i = 0; i < static_cast<int>(list_.size()); ++i) if (i != chosen_ && cardBox(i).has(lx_, ly_)) return Hit{Btn::Card, i};
@@ -592,12 +606,13 @@ private:
                 break;
             }
             case Btn::Format: format_ = h.i; break;
+            case Btn::Paper: paper_ = h.i; break;
             case Btn::Rate: rate_ = kRates[h.i]; break;
             case Btn::Name: write(Btn::Name, name_); break;
             case Btn::Width: write(Btn::Width, std::to_string(customW_)); break;
             case Btn::Height: write(Btn::Height, std::to_string(customH_)); break;
             case Btn::Create:
-                want_ = Want{Want::Create, {}, name_, sheetW(), sheetH(), rate_};
+                want_ = Want{Want::Create, {}, name_, sheetW(), sheetH(), rate_, paper_};
                 break;
             default: break;
         }
@@ -770,9 +785,9 @@ private:
         for (int y = std::max(0, from - y0); y < p.h && y0 + y < h_; ++y)
             std::memcpy(dst + static_cast<size_t>(y0 + y) * stride + static_cast<size_t>(x0 + skip) * 4, &p.rgba[(static_cast<size_t>(y) * p.w + skip) * 4], static_cast<size_t>(n) * 4);
     }
-    void ring(Painter& g, const Box& b, int from) const {
+    void ring(Painter& g, const Box& b, int from, uint32_t color = theme::kAccent) const {
         g.clip(Box{0, static_cast<float>(from), static_cast<float>(w_), static_cast<float>(h_ - from)});
-        g.border(Box{b.x, b.y, b.w, coverH()}, dp(theme::kKey), dp(2), theme::kAccent);  // só a capa
+        g.border(Box{b.x, b.y, b.w, coverH()}, dp(theme::kKey), dp(2), color);  // só a capa
         g.unclip();
     }
     void shadeCard(Painter& g, const Box& b, int from) const {
@@ -782,7 +797,9 @@ private:
     }
     /** O projeto que vai na mão, e o que acontece se se largar aqui. */
     void carry(Painter& g, uint8_t* dst, int stride, const Hit& over) {
-        const Box c = cardBox(chosen_), b{lx_ - c.w * 0.5f, ly_ - c.h * 0.6f, c.w, c.h};
+        const Box c = cardBox(chosen_);
+        Box b{c.x, c.y - dp(5), c.w, c.h};
+        if (carried_) { b.x = lx_ - c.w * 0.5f; b.y = ly_ - c.h * 0.6f; }
         if (!folder_.empty()) {
             const Box t = topBar();
             g.rrect(t, 0, over.b == Btn::Back ? theme::kBlue : theme::kBar);
@@ -791,12 +808,13 @@ private:
         }
         paste(card(chosen_), b, dst, stride, 0);
         g.border(b, dp(theme::kKey), dp(2), theme::kAccent);
-        if (over.b != Btn::Card && over.b != Btn::Folder) return;
-        const std::string say = over.b == Btn::Card ? "Juntar os dois numa pasta" : "Pôr em “" + folders_[static_cast<size_t>(over.i)].is.name + "”";
+        if (!folder_.empty()) return;
+        const bool aimed = over.b == Btn::Card || over.b == Btn::Folder;
+        const std::string say = !aimed ? folders_.empty() ? "Arrasta para cima de outro projeto e faz uma pasta" : "Arrasta para uma pasta" : over.b == Btn::Card ? "Juntar os dois numa pasta" : "Pôr em “" + folders_[static_cast<size_t>(over.i)].is.name + "”";
         const float ts = dp(12), tw = font_.width(say, ts) + dp(28);
         const Box tag{(w_ - tw) * 0.5f, h_ - dp(46), tw, dp(32)};
-        g.rrect(tag, dp(16), theme::kBlue);
-        middle(g, say, tag, ts, theme::kWhite);
+        g.rrect(tag, dp(16), aimed ? theme::kBlue : theme::kBar);
+        middle(g, say, tag, ts, aimed ? theme::kWhite : theme::kStrong);
     }
 
     void drawGrid(Painter& g, uint8_t* dst, int stride) {
@@ -815,6 +833,7 @@ private:
             if (b.y > h_ || b.y + b.h < from) continue;
             paste(group(i), b, dst, stride, from);
             if (pressed(Btn::Folder, i) || (about && onFolder_ && chosen_ == i) || over == Hit{Btn::Folder, i}) ring(g, b, from);
+            else if (lifting_) ring(g, b, from, theme::kBlue);  // aqui pode largar-se
         }
         const Box t = topBar();
         g.rrect(t, 0, theme::kBack);
@@ -860,6 +879,14 @@ private:
         if (pressed(k)) g.border(b, dp(9), dp(1), theme::kAccent);
         g.text(font_, fitted(s, dp(14), b.w - dp(24)), b.x + dp(12), b.y + b.h * 0.5f + dp(14) * 0.36f, dp(14), theme::kStrong);
     }
+    /** As guias em ponto pequeno, na folha [s] desenhada a [k]. */
+    void guides(Painter& g, const field::Field& f, const Box& s, float k) const {
+        std::vector<field::Rule> lines;
+        std::vector<field::Hole> holes;
+        field::rules(f, &lines, &holes);
+        for (const field::Rule& l : lines) g.line(s.x + l.x0 * k, s.y + l.y0 * k, s.x + l.x1 * k, s.y + l.y1 * k, l.kind == 0 ? dp(0.9f) : dp(0.5f), l.kind == 0 ? 0xFF4A6FA5u : 0xFF8FB0D9u);
+        for (const field::Hole& o : holes) g.line(s.x + o.x0 * k - 0.1f, s.y + o.y * k, s.x + o.x1 * k + 0.1f, s.y + o.y * k, std::max(dp(1.6f), 2.f * o.r * k), 0xFF2A2F36u);
+    }
     void drawNew(Painter& g) const {
         g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
         g.text(font_, "Novo projeto", dp(54), dp(33), dp(18), theme::kStrong);
@@ -872,10 +899,12 @@ private:
             if (on) g.border(b, dp(theme::kKey), dp(2), theme::kAccent);
             // a folha desenhada à escala
             const int fw = f.w ? f.w : customW_, fh = f.h ? f.h : customH_;
-            const float room = b.h - dp(60), k = std::min((b.w - dp(40)) / static_cast<float>(fw), room / static_cast<float>(fh));
-            const Box s{b.x + (b.w - fw * k) * 0.5f, b.y + dp(8) + (room - fh * k) * 0.5f, fw * k, fh * k};
-            if (i == kCustom) { g.border(s, dp(3), dp(1.5f), theme::kInk); g.icon(ui::path::kAdd, s, dp(16), theme::kInk); }
+            const field::Field paper = field::make(fw, fh, on ? paper_ : field::Plain);
+            const float pw = static_cast<float>(paper.w), ph = static_cast<float>(paper.h), room = b.h - dp(60), k = std::min((b.w - dp(40)) / pw, room / ph);
+            const Box s{b.x + (b.w - pw * k) * 0.5f, b.y + dp(8) + (room - ph * k) * 0.5f, pw * k, ph * k};
+            if (i == kCustom && !paper.shown) { g.border(s, dp(3), dp(1.5f), theme::kInk); g.icon(ui::path::kAdd, s, dp(16), theme::kInk); }
             else { g.rrect(s, dp(3), theme::kWhite); g.border(s, dp(3), dp(1), theme::kOutline); }
+            if (paper.shown) guides(g, paper, s, k);
             const Box l{b.x, b.y + b.h - dp(50), b.w, dp(16)};
             middle(g, fitted(f.name, dp(12.5f), b.w - dp(8)), l, dp(12.5f), theme::kStrong);
             middle(g, f.ratio, Box{l.x, l.y + dp(16), l.w, l.h}, dp(10), theme::kSoft);
@@ -889,6 +918,13 @@ private:
             value(g, widthBox(), std::to_string(customW_), Btn::Width);
             value(g, heightBox(), std::to_string(customH_), Btn::Height);
             middle(g, "×", Box{widthBox().x + widthBox().w, widthBox().y, dp(24), widthBox().h}, dp(14), theme::kSoft);
+        }
+        title(g, "Folha", paperBox(0).x + dp(2), paperBox(0).y - dp(6));
+        for (int i = 0; i < field::kPapers; ++i) {
+            const Box b = paperBox(i);
+            g.rrect(b, dp(theme::kKey), i == paper_ ? theme::kAccent : theme::kBar);
+            const float size = std::min(dp(13), b.w * 0.15f);
+            middle(g, field::kNames[i], b, size, i == paper_ ? theme::kDark : theme::kStrong);
         }
         title(g, "Frames por segundo", rateBox(0).x + dp(2), rateBox(0).y - dp(8));
         for (int i = 0; i < kRateCount; ++i) {
@@ -972,13 +1008,13 @@ private:
     std::string folder_;                 // a que está aberta
     std::vector<std::string> with_;      // os projetos que vão para a pasta que se está a criar
     float outside_ = 0, placeAt_ = 0;    // onde ia a lista fora da pasta; a lista de Mudar de pasta
-    bool onFolder_ = false, lifting_ = false;  // o menu é o de uma pasta; leva-se um projeto na mão
+    bool onFolder_ = false, lifting_ = false, carried_ = false;  // o menu é o de uma pasta; tem-se um projeto na mão, e já saiu do lugar
     size_t binned_ = 0;
     int chosen_ = 0;
     Want want_;
     // projeto novo
     std::string name_;
-    int format_ = 0, customW_ = 1280, customH_ = 720, rate_ = 12;
+    int format_ = 0, customW_ = 1280, customH_ = 720, rate_ = 12, paper_ = field::Plain;
     album::Album album_{density, font_};  // a galeria, para importar
     settings::Settings settings_{density, font_};
     media::Finder::Open seek_;

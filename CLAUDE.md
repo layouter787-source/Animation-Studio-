@@ -156,7 +156,7 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   (`studio_cover.hpp`). O teste `studio_desk_test` percorre-a como quem usa a app; com `<letras.ttf> <pasta>` guarda imagens dos ecrãs.
 - Cada projeto é uma pasta: `projetos/<id>/projeto.studio`, com `.info` (a ficha para a lista), `.copia` (o espelho) e `capa.img`.
   Apagar muda para os apagados durante 30 dias.
-- Pastas (um só nível): o ícone no canto superior esquerdo cria uma. Um projeto entra segurando nele e arrastando-o para a pasta (em cima de outro projeto
+- Pastas (um só nível): o ícone no canto superior esquerdo cria uma. Um projeto entra segurando nele (levanta-se; o menu só vem se se largar sem o mexer) e arrastando-o para a pasta (em cima de outro projeto
   faz-se uma pasta com os dois; dentro dela, largar na barra de cima tira-o) ou por ⋮, Mudar de pasta. O que se cria ou importa com uma pasta aberta fica
   nela. Apagar uma pasta nunca apaga projetos. No disco: `pastas/<id>` (o nome) e `projetos/<id>/pasta` (em que pasta está).
 - Grava-se sozinho 0,7 s depois de a mão parar (sem esperar pelo disco) e, ao sair ou ir para trás, com tudo confirmado no disco.
@@ -236,6 +236,10 @@ Uma camada mais curta do que a animação segura o último frame. Na fita só os
 **Pincel e borracha** (como no Kotlin antigo, pedido do dono): um toque escolhe a ferramenta; na que já está escolhida abre a biblioteca, e segurar também; dois toques
 seguidos abrem as configurações (tamanho com −/+, opacidade, suavização e corda, numa caixa baixa de duas colunas junto da ferramenta). A biblioteca abre logo ao primeiro
 toque, sem esperar pelo segundo. Dali escolhe-se também desenhar Normal, Dentro ou Por trás. Do Kotlin falta o pixelado.
+
+**Folha** (`studio_field.hpp`): Simples, Com guias ou Animação, escolhida em Novo projeto. Na de animação a folha (`w`×`h`) é maior do que o quadro
+(`fx fy fw fh`): desenha-se na folha toda, mas vídeo, capa e miniaturas são só o quadro (`field::onFrame`). As guias (quadro, zona segura, cruz, furos) são
+marcas por cima (`Session::marks`), nunca desenho: não vão para o vídeo, não param o balde, e somem ao reproduzir. Menu, Guias mostra-as ou esconde-as em qualquer projeto.
 
 **Definições avançadas** (`studio_tune.hpp`, `studio_tuning.hpp`): a tabela `tune::kFields` diz o que se pode afinar, entre que valores e em que pincéis (`brushspec::tunable`); o painel,
 a gravação e a leitura saem dela. O número de cada campo fica nos projetos: **os novos entram no fim, nunca se trocam**. O painel só mostra o que mexe mesmo no pincel escolhido.

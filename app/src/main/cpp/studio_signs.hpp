@@ -11,7 +11,7 @@ namespace studio::ui {
 enum class Sign : int {
     Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
     Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check,
-    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many
+    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many, Guides
 };
 
 namespace path {  // ícones Material (Apache 2.0)
@@ -105,6 +105,11 @@ inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
             break;
         }
         case Sign::Rect: dashed(g, frame(0.06f, 0.16f, 0.94f, 0.84f), s * 0.15f, s * 0.11f, t, c); break;
+        case Sign::Guides:  // o quadro com a cruz ao meio
+            g.border(Box{x + s * 0.04f, y + s * 0.16f, s * 0.92f, s * 0.68f}, s * 0.04f, s * 0.08f, c);
+            g.line(x + s * 0.36f, y + s * 0.5f, x + s * 0.64f, y + s * 0.5f, s * 0.07f, c);
+            g.line(x + s * 0.5f, y + s * 0.36f, x + s * 0.5f, y + s * 0.64f, s * 0.07f, c);
+            break;
         case Sign::All:  // tudo o que está dentro
             dashed(g, frame(0.06f, 0.06f, 0.94f, 0.94f), s * 0.12f, s * 0.1f, t, c);
             g.rrect(Box{x + s * 0.27f, y + s * 0.27f, s * 0.46f, s * 0.46f}, s * 0.06f, c);

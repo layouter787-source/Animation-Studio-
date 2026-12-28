@@ -111,14 +111,17 @@ int main(int argc, char** argv) {
     type(h, "9a999");
     CHECK(tap(h, Btn::Height));
     type(h, "3");
-    CHECK(tap(h, Btn::Create));
+    CHECK(tap(h, Btn::Paper, 1) && tap(h, Btn::Create));
     {
         const home::Want w = h.take();
-        CHECK(w.w == 4096 && w.h == 64 && w.name == "Dança");
+        CHECK(w.w == 4096 && w.h == 64 && w.name == "Dança" && w.paper == field::Guided);
     }
     CHECK(tap(h, Btn::Height));
     type(h, "");  // vazio não muda nada
     CHECK(tap(h, Btn::Format, 1));
+    CHECK(tap(h, Btn::Format, 0) && tap(h, Btn::Paper, 2));
+    shot(h, "novo-animacao");
+    CHECK(tap(h, Btn::Format, 1) && tap(h, Btn::Paper, 0));
     shot(h, "novo");
     CHECK(tap(h, Btn::Create));
     run(*D, S, 1);
@@ -161,7 +164,7 @@ int main(int argc, char** argv) {
         const ui::Box m = U.boxOf(S, ui::Btn::Menu);
         U.touch(S, app::Down, 1, m.x + 9, m.y + 9, t += 500);
         U.touch(S, app::Up, 1, m.x + 9, m.y + 9, t += 30);
-        const ui::Box b = U.boxOf(S, ui::Btn::Item, -1, 4);
+        const ui::Box b = U.boxOf(S, ui::Btn::Item, -1, 5);
         U.touch(S, app::Down, 1, b.x + 9, b.y + 9, t += 500);
         U.touch(S, app::Up, 1, b.x + 9, b.y + 9, t += 30);
         run(*D, S, 1);
@@ -556,7 +559,7 @@ int main(int argc, char** argv) {
     };
     CHECK(press(ui::Btn::Menu) && U.popup() == ui::Popup::Main);
     screen("menu-projeto");
-    CHECK(press(ui::Btn::Item, 3) && U.popup() == ui::Popup::Export);
+    CHECK(press(ui::Btn::Item, 4) && U.popup() == ui::Popup::Export);
     screen("exportar");
     CHECK(press(ui::Btn::ExportSide, 0) && U.exportSide == 720 && press(ui::Btn::ExportSide, 1) && U.exportSide == 1080);
     phone.can = false;
@@ -609,6 +612,20 @@ int main(int argc, char** argv) {
     settle([&] { return !D->waiting(); });
     CHECK(D->atHome() && D->shelf().list().size() == before9 + 1);
 
+    // folha de animação: na lista conta o quadro, e a ficha chega para a refazer se o ficheiro se perder
+    {
+        h.show();
+        CHECK(tap(h, Btn::New) && tap(h, Btn::Format, 0) && tap(h, Btn::Paper, 2) && tap(h, Btn::Create));
+        run(*D, S, 6);
+        const field::Field f = field::make(1920, 1080, field::Animation);
+        CHECK(!D->atHome() && S.sheetW() == f.w && S.sheetH() == f.h && S.field().fy == f.fy && S.field().shown);
+        CHECK(D->leave(t) && h.cards()[0].w == 1920 && h.cards()[0].h == 1080);
+        std::map<std::string, std::string> m;
+        CHECK(pstore::Project::readInfo(D->shelf().file(h.cards()[0].id), &m) && field::fromMeta(m, f.w, f.h).fy == f.fy);
+        const std::string gone = h.cards()[0].id;
+        CHECK(D->shelf().discard(gone) && D->shelf().destroy(gone));
+        h.show();
+    }
     // pastas: criar, pôr projetos lá dentro (a arrastar e pelo menu), entrar, criar lá, tirar, mudar o nome e apagar sem perder nada
     {
         const auto mid = [&](const ui::Box& b) { return std::make_pair(b.x + b.w * 0.5f, b.y + b.h * 0.4f); };
@@ -616,13 +633,22 @@ int main(int argc, char** argv) {
             const auto from = mid(h.boxOf(Btn::Card, i));
             h.touch(app::Down, 1, from.first, from.second, t += 300);
             h.tick(t += 500);
-            CHECK(h.sheet() == home::Sheet::Menu);
+            CHECK(h.sheet() == home::Sheet::None);  // na mão, sem menu a tapar as pastas
+            if (name) shot(h, "pasta-na-mao");
             for (int k = 1; k <= 5; ++k) h.touch(app::Move, 1, from.first + (to.first - from.first) * k / 5, from.second + (to.second - from.second) * k / 5, t += 16);
             CHECK(h.sheet() == home::Sheet::None);
             if (name) shot(h, name);
             h.touch(app::Up, 1, to.first, to.second, t += 16);
         };
         h.show();
+        {  // segurar e largar no mesmo sítio: o menu
+            const auto at = mid(h.boxOf(Btn::Card, 0));
+            h.touch(app::Down, 1, at.first, at.second, t += 300);
+            h.tick(t += 500);
+            h.touch(app::Move, 1, at.first + 3, at.second + 2, t += 16);
+            h.touch(app::Up, 1, at.first + 3, at.second + 2, t += 16);
+            CHECK(h.sheet() == home::Sheet::Menu && h.back() && h.sheet() == home::Sheet::None);
+        }
         const size_t whole = D->shelf().list().size();
         CHECK(h.cards().size() == whole && h.folders().empty() && whole >= 3);
         CHECK(tap(h, Btn::NewFolder) && h.typing());

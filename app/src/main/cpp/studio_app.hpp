@@ -26,6 +26,7 @@
 #include "studio_dfill.hpp"
 #include "studio_dpaint.hpp"
 #include "studio_dthumb.hpp"
+#include "studio_field.hpp"
 #include "studio_gesture.hpp"
 #include "studio_pstore.hpp"
 #include "studio_rescue.hpp"
@@ -161,6 +162,15 @@ public:
     const std::string& error() const { return err_; }
     int sheetW() const { return W_; }
     int sheetH() const { return H_; }
+    /** O quadro do vídeo dentro da folha, e se as guias se veem (studio_field.hpp). */
+    const field::Field& field() const { return field_; }
+    void showGuides(bool on) {
+        if (!P_ || field_.shown == on) return;
+        field_.shown = on;
+        P_->setMeta("guides", on ? "1" : "0");
+        dirty_ = true;
+        screenInvalid_ = true;
+    }
     int fps() const { return fps_; }
     pstore::Project* project() { return P_.get(); }
     /** Um número por projeto aberto: o endereço de [project] pode repetir-se depois de fechar um e abrir outro. */
@@ -710,7 +720,8 @@ public:
     /** [hold]: quantos frames dura; [opened]: a imagem, se já está aberta (assim não se abre outra vez). false = falta espaço ou não presta. */
     bool addImage(const std::vector<uint8_t>& file, int w, int h, int hold = 1, png::Image* opened = nullptr) {
         if (!P_ || file.empty() || w < 1 || h < 1) return false;
-        const intake::Spot at = intake::spotFor(w, h, W_, H_);
+        intake::Spot at = intake::spotFor(w, h, field_.fw, field_.fh);  // o que se importa enche o quadro
+        at.x += static_cast<float>(field_.fx); at.y += static_cast<float>(field_.fy);
         const float img[8] = {static_cast<float>(w), static_cast<float>(h), at.scale, 0.f, 0.f, at.scale, at.x, at.y};
         pstore::StrokeIn in;
         in.png = file.data(); in.pngLen = file.size(); in.img = img;
@@ -788,10 +799,12 @@ public:
         touched();
         return true;
     }
-    /** O que o laço mostra por cima da folha, no ecrã. Uma coisa de cada vez: o risco enquanto se desenha, a caixa depois de largar. */
+    /** O que se vê por cima da folha sem ser desenho: as guias e o laço. Deste, uma coisa de cada vez: o risco enquanto se desenha, a caixa depois de largar. */
     std::vector<marks::Mark> marks() const {
         std::vector<marks::Mark> out;
-        if (!P_ || tool != Tool::Lasso) return out;
+        if (!P_) return out;
+        if (field_.shown && !playing_) field::show(out, field_, view_, dp, static_cast<float>(vw_), static_cast<float>(vh_));
+        if (tool != Tool::Lasso) return out;
         if (strokeActive_ && grab_ == pick::None) {
             std::vector<float> xy = lassoLine();
             for (size_t i = 0; i + 1 < xy.size(); i += 2) view_.apply(xy[i], xy[i + 1], &xy[i], &xy[i + 1]);
@@ -1037,6 +1050,7 @@ private:
         static uint64_t opened = 0;
         projectSerial_ = ++opened;
         W_ = w; H_ = h; fps_ = std::max(1, fps);
+        field_ = field::fromMeta(P_->doc.meta, W_, H_);
         rend_ = std::make_unique<dpaint::DocRenderer>(P_.get(), W_, H_);
         wire();
         frame_ = 0;
@@ -1566,6 +1580,7 @@ private:
     std::unique_ptr<dpaint::DocRenderer> rend_;
     std::string err_;
     int W_ = 0, H_ = 0, fps_ = 12;
+    field::Field field_;
     int64_t fading_ = -1;       // camada cuja opacidade se está a arrastar
     int32_t fadedFrom_ = 100;
     bool refusing_ = false, refused_ = false;

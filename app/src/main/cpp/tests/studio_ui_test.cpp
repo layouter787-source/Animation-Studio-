@@ -958,7 +958,7 @@ int main(int argc, char** argv) {
         std::swap(moved.places[6], moved.places[4]);
         std::swap(moved.places[12], moved.places[0]);
         const auto centred = [&] { const ui::Box m = U.boxOf(S, Btn::Item, -1, 0); return std::fabs(m.x + m.w / 2 - W / 2) < 90; };
-        CHECK(tap(U, S, Btn::Menu) && centred() && U.boxOf(S, Btn::Item, -1, 5).w <= 0 && U.back(S));
+        CHECK(tap(U, S, Btn::Menu) && centred() && U.boxOf(S, Btn::Item, -1, 6).w <= 0 && U.back(S));
         U.setLook(moved);
         U.fit(S);
         tap(U, S, Btn::Layer, -1); if (U.popup() == ui::Popup::None) tap(U, S, Btn::Layer, S.layer());
@@ -977,7 +977,7 @@ int main(int argc, char** argv) {
         U.setLook(organize::Look{});
         U.fit(S);
         { organize::Look bad; int twice[organize::kSlots] = {}; CHECK(!bad.arrange(twice) && bad == organize::Look{}); }
-        CHECK(!U.takeLeaving() && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 4) && U.takeLeaving());
+        CHECK(!U.takeLeaving() && tap(U, S, Btn::Menu) && tap(U, S, Btn::Item, -1, 5) && U.takeLeaving());
         // uma camada mais curta segura o último frame até ao fim: esses também se veem e se escolhem, e a pega fica no fim do que é dela
         {
             S.addLayer();

@@ -102,8 +102,8 @@ inline Scene sceneOf(app::Session& S) {
     int64_t frame = S.frame();
     if (!drawn(frame)) for (int64_t f = 0; f < doc.length(); ++f) if (drawn(f)) { frame = f; break; }
     Xform view;
-    view.scale = static_cast<float>(kSide) / static_cast<float>(std::max(S.sheetW(), S.sheetH()));
-    return sceneAt(S, frame, view, std::max(1, static_cast<int>(std::lround(S.sheetW() * view.scale))), std::max(1, static_cast<int>(std::lround(S.sheetH() * view.scale))));
+    view.scale = static_cast<float>(kSide) / static_cast<float>(std::max(S.field().fw, S.field().fh));
+    return sceneAt(S, frame, field::onFrame(view, S.field()), std::max(1, static_cast<int>(std::lround(S.field().fw * view.scale))), std::max(1, static_cast<int>(std::lround(S.field().fh * view.scale))));
 }
 
 inline Picture paint(const Scene& c) {

@@ -60,9 +60,10 @@ public:
         k.asked = v; k.w = w; k.h = h;
         auto job = std::make_unique<Job>();
         job->id = id; job->version = v; job->w = w; job->h = h; job->serial = serial_;
-        job->view.scale = std::min(static_cast<float>(w) / S.sheetW(), static_cast<float>(h) / S.sheetH());
-        job->view.ox = (w - S.sheetW() * job->view.scale) * 0.5f;
-        job->view.oy = (h - S.sheetH() * job->view.scale) * 0.5f;
+        job->view.scale = std::min(static_cast<float>(w) / S.field().fw, static_cast<float>(h) / S.field().fh);
+        job->view.ox = (w - S.field().fw * job->view.scale) * 0.5f;
+        job->view.oy = (h - S.field().fh * job->view.scale) * 0.5f;
+        job->view = field::onFrame(job->view, S.field());
         read(S, id, d->second, job.get());
         {
             std::lock_guard<std::mutex> g(m_);

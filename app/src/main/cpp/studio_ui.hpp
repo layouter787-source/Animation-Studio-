@@ -741,7 +741,7 @@ private:
         else S.timeLayer(S.layer(), pdoc::TimeFree, l.repeats, i == 3 ? S.frame() : l.start + step);
     }
     /** O menu principal, por grupos: o que entra, o que sai, a app. */
-    Box mainRow(const Box& M, int i) const { return Box{M.x + dp(4), M.y + dp(4) + static_cast<float>(i) * dp(34) + (i > 2 ? dp(9) : 0.f) + (i > 3 ? dp(9) : 0.f), M.w - dp(8), dp(34)}; }
+    Box mainRow(const Box& M, int i) const { return Box{M.x + dp(4), M.y + dp(4) + static_cast<float>(i) * dp(34) + (i > 3 ? dp(9) : 0.f) + (i > 4 ? dp(9) : 0.f), M.w - dp(8), dp(34)}; }
     void drawTime(Painter& g, const app::Session& S, const Box& M) const {
         if (!timed(S)) return;
         const pdoc::Layer& l = S.document().layers[static_cast<size_t>(S.layer())];
@@ -1251,8 +1251,9 @@ private:
                     if (h.frame == 0) { openPhotos(S, t, false); break; }
                     if (h.frame == 1) { popup_ = Popup::Zip; break; }
                     if (h.frame == 2) { openSongs(S, t); break; }
-                    if (h.frame == 3) { askExport(S); break; }
-                    if (h.frame == 4) leaving_ = true;
+                    if (h.frame == 3) S.showGuides(!S.field().shown);
+                    if (h.frame == 4) { askExport(S); break; }
+                    if (h.frame == 5) leaving_ = true;
                 } else if (popup_ == Popup::LayerMenu) {
                     if (h.frame == 2) { popup_ = Popup::Onion; break; }
                     if (h.frame == 0) S.addLayer(); else S.addScenery();
@@ -2344,7 +2345,7 @@ private:
     /** A miniatura de um desenho, com as proporções da folha e do maior tamanho que a célula mostra (células estreitas reduzem-na). */
     const thumbs::Thumb& thumb(app::Session& S, int64_t drawing) {
         const int h = static_cast<int>(std::lround(dp(30)));
-        return thumbs_.get(S, drawing, std::max(1, static_cast<int>(std::lround(dp(30) * S.sheetW() / std::max(1, S.sheetH())))), h);
+        return thumbs_.get(S, drawing, std::max(1, static_cast<int>(std::lround(dp(30) * S.field().fw / std::max(1, S.field().fh)))), h);
     }
 
     void drawBar(Painter& g, app::Session& S, const Layout& L) {
@@ -2472,12 +2473,12 @@ private:
 
     /** O desenho e o nome de cada linha do menu aberto. */
     Sign itemSign(int i) const {
-        static constexpr Sign kMain[kMainCount] = {Sign::Picture, Sign::Zip, Sign::Music, Sign::Out, Sign::Projects};
+        static constexpr Sign kMain[kMainCount] = {Sign::Picture, Sign::Zip, Sign::Music, Sign::Guides, Sign::Out, Sign::Projects};
         static constexpr Sign kFrames[frames::kActs] = {Sign::PasteLeft, Sign::NewLeft, Sign::Copy, Sign::Many, Sign::Twice, Sign::Trash, Sign::NewRight, Sign::PasteRight};
         return popup_ == Popup::Main ? kMain[i] : kFrames[i];
     }
     const char* itemName(app::Session& S, int i) const {
-        static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Som", "Exportar", "Projetos"};
+        static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Som", "Guias", "Exportar", "Projetos"};
         static constexpr const char* kLayer[3] = {"Adicionar camada", "Adicionar cenário", "Configurar onion"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Apagar", "Novo", "Colar"};
         const char* const props[5] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar"};
@@ -2554,7 +2555,7 @@ private:
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         const float ts = dp(13);
         if (popup_ == Popup::LayerProps) drawTime(g, S, M);
-        if (popup_ == Popup::Main) for (const int i : {3, 4}) { const float y = std::round(mainRow(M, i).y - dp(4.5f)); g.rrect(Box{M.x + dp(12), y, M.w - dp(24), dp(1)}, 0.f, theme::kTintOn); }
+        if (popup_ == Popup::Main) for (const int i : {4, 5}) { const float y = std::round(mainRow(M, i).y - dp(4.5f)); g.rrect(Box{M.x + dp(12), y, M.w - dp(24), dp(1)}, 0.f, theme::kTintOn); }
         for (const Zone& z : L.zones) {
             if (popup_ == Popup::Onion && z.hit.b == Btn::Item) {
                 if (z.hit.frame == 0) {  // interruptor
@@ -2587,6 +2588,7 @@ private:
                 if (layers) { g.text(font_, itemName(S, z.hit.frame), z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, c); continue; }
                 const Box at = words ? Box{z.box.x + dp(4), z.box.y, dp(28), z.box.h} : z.box;
                 sign(g, itemSign(z.hit.frame), at, dp(words ? 16 : 18), c);
+                if (words && z.hit.frame == 3 && S.field().shown) sign(g, Sign::Check, Box{z.box.x + z.box.w - dp(30), z.box.y, dp(28), z.box.h}, dp(16), theme::kAccent);
                 if (words) g.text(font_, itemName(S, z.hit.frame), z.box.x + dp(38), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, c);
             } else if (z.hit.b == Btn::SizeStep) {
                 cellBg(g, z.box, Btn::None);
@@ -2664,7 +2666,7 @@ private:
     std::vector<uint32_t> ring_;
     int ringN_ = 0;
     std::vector<uint8_t> shade_;
-    static constexpr int kMainCount = 5;
+    static constexpr int kMainCount = 6;
     bool leaving_ = false;
     typing::Field name_;             // o nome que se está a escrever
     int seenFrame_ = -1, seenLength_ = -1, seenLayer_ = -1, seenLayers_ = -1;
