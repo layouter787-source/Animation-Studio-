@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_lang.hpp"
 #include "studio_field.hpp"
 #include "studio_learn.hpp"
 #include "studio_album.hpp"
@@ -197,7 +198,7 @@ public:
         if (copying_.valid() && copying_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             const bool ok = !copying_.get().empty();
             busy_.clear();
-            say(ok ? "Projeto duplicado" : "Sem espaço para duplicar", tMs);
+            say(ok ? tr("Projeto duplicado") : tr("Sem espaço para duplicar"), tMs);
             refresh();
             redraw = true;
         }
@@ -210,7 +211,7 @@ public:
             if (end == settings::End::Kept) {
                 if (chooseLook) chooseLook(settings_.choice());
                 turn(Page::Projects);
-                say("Interface guardada", t);
+                say(tr("Definições guardadas"), t);
             } else if (end == settings::End::Left) settle();
             return true;
         }
@@ -351,9 +352,9 @@ private:
 
     // o menu de um cartão
     std::vector<const char*> items() const {
-        if (page_ == Page::Bin) return {"Recuperar", "Apagar para sempre"};
-        if (onFolder_) return {"Abrir", "Mudar o nome", "Apagar a pasta"};
-        return {"Abrir", "Mudar o nome", "Duplicar", "Mudar de pasta", "Exportar", "Apagar"};
+        if (page_ == Page::Bin) return {tr("Recuperar"), tr("Apagar para sempre")};
+        if (onFolder_) return {tr("Abrir"), tr("Mudar o nome"), tr("Apagar a pasta")};
+        return {tr("Abrir"), tr("Mudar o nome"), tr("Duplicar"), tr("Mudar de pasta"), tr("Exportar"), tr("Apagar")};
     }
     Box menuBox() const {
         const Box c = onFolder_ ? folderBox(chosen_) : cardBox(chosen_);
@@ -374,8 +375,8 @@ private:
     // mudar de pasta: uma nova, fora de todas (se está numa), e as que há
     struct Place { std::string id, name; const char* icon; };
     std::vector<Place> places() const {
-        std::vector<Place> v{{"+", "Nova pasta", ui::path::kAdd}};
-        if (!folder_.empty()) v.push_back({"", "Fora das pastas", kBackIcon});
+        std::vector<Place> v{{"+", tr("Nova pasta"), ui::path::kAdd}};
+        if (!folder_.empty()) v.push_back({"", tr("Fora das pastas"), kBackIcon});
         for (const shelf::Folder& f : all_) if (f.id != folder_) v.push_back({f.id, f.name, ui::path::kFolder});
         return v;
     }
@@ -556,7 +557,7 @@ private:
         refresh();
         std::string name;
         for (const shelf::Folder& f : all_) if (f.id == to) name = f.name;
-        say(!ok ? "Não foi possível mudar de pasta" : to.empty() ? "Fora das pastas" : "Está em “" + name + "”", t);
+        say(!ok ? tr("Não foi possível mudar de pasta") : to.empty() ? tr("Fora das pastas") : lang::with(tr("Está em “%”"), {name}), t);
     }
     const shelf::Card& chosen() const { return list_[static_cast<size_t>(chosen_)]; }
 
@@ -572,16 +573,16 @@ private:
             const std::string id = shelf_.makeFolder(v.empty() ? shelf_.freeFolder() : v);
             const std::vector<std::string> with = std::move(with_);
             with_.clear();
-            if (id.empty()) say("Não foi possível criar a pasta", last_);
+            if (id.empty()) say(tr("Não foi possível criar a pasta"), last_);
             else if (!with.empty()) place(with, id, last_);
-            else { refresh(); say("Pasta criada: segura num projeto e arrasta-o para ela", last_, 4000); }
+            else { refresh(); say(tr("Pasta criada: segura num projeto e arrasta-o para ela"), last_, 4000); }
         } else if (writing_ == Btn::Folder) {
             if (v.empty() || v == group().name) return;
-            say(shelf_.renameFolder(group().id, v) ? "Nome mudado" : "Não foi possível mudar o nome", last_);
+            say(shelf_.renameFolder(group().id, v) ? tr("Nome mudado") : tr("Não foi possível mudar o nome"), last_);
             refresh();
         } else if (!v.empty() && v != chosen().name) {
             const bool ok = shelf_.rename(chosen().id, v);
-            say(ok ? "Nome mudado" : "Não foi possível mudar o nome", last_);
+            say(ok ? tr("Nome mudado") : tr("Não foi possível mudar o nome"), last_);
             cards_.clear();
             refresh();
         }
@@ -615,7 +616,7 @@ private:
                 turn(Page::New);
                 break;
             case Btn::Import:
-                if (!photos) { say("Só no telemóvel", t); break; }
+                if (!photos) { say(tr("Só no telemóvel"), t); break; }
                 sheet_ = Sheet::From;
                 break;
             case Btn::From: sheet_ = h.i ? Sheet::Zip : album_.open(photos) == album::Step::Show ? Sheet::Album : Sheet::None; break;
@@ -637,14 +638,14 @@ private:
             case Btn::Yes: {
                 if (sheet_ == Sheet::Write) { finish(); break; }
                 if (sheet_ == Sheet::Break) {
-                    say(shelf_.dropFolder(group().id) ? "Pasta apagada; os projetos continuam cá" : "Não foi possível apagar a pasta", t);
+                    say(shelf_.dropFolder(group().id) ? tr("Pasta apagada; os projetos continuam cá") : tr("Não foi possível apagar a pasta"), t);
                     sheet_ = Sheet::None;
                     refresh();
                     break;
                 }
                 const std::string id = chosen().id;
                 const bool gone = sheet_ == Sheet::Discard ? shelf_.discard(id) : shelf_.destroy(id);
-                say(!gone ? "Não foi possível apagar" : sheet_ == Sheet::Discard ? "Está nos apagados durante 30 dias" : "Apagado para sempre", t);
+                say(!gone ? tr("Não foi possível apagar") : sheet_ == Sheet::Discard ? tr("Está nos apagados durante 30 dias") : tr("Apagado para sempre"), t);
                 sheet_ = Sheet::None;
                 refresh();
                 break;
@@ -683,7 +684,7 @@ private:
         sheet_ = Sheet::None;
         if (page_ == Page::Bin) {
             if (item == 1) { sheet_ = Sheet::Destroy; return; }
-            say(shelf_.restore(chosen().id) ? "Projeto recuperado" : "Não foi possível recuperar", t);
+            say(shelf_.restore(chosen().id) ? tr("Projeto recuperado") : tr("Não foi possível recuperar"), t);
             if (list_.size() == 1) turn(Page::Projects); else refresh();
             return;
         }
@@ -699,8 +700,8 @@ private:
         else if (item == 4) { open(chosen_); want_.sharing = true; }
         else if (item == 5) sheet_ = Sheet::Discard;
         else if (!copying_.valid()) {
-            const std::string id = chosen().id, name = chosen().name + " (cópia)";
-            busy_ = "A duplicar…";
+            const std::string id = chosen().id, name = lang::with(tr("% (cópia)"), {chosen().name});
+            busy_ = tr("A duplicar…");
             copying_ = std::async(std::launch::async, [this, id, name]() { return shelf_.duplicate(id, name); });
         }
     }
@@ -740,8 +741,8 @@ private:
         const shelf::Card& c = list_[static_cast<size_t>(i)];
         const bool bin = page_ == Page::Bin;
         const int left = bin ? std::max(0, shelf::kTrashDays - static_cast<int>((now_ - c.deleted) / 86400)) : 0;
-        const std::string when = bin ? "apaga-se em " + std::to_string(left) + (left == 1 ? " dia" : " dias") : shelf::ago(c.touched, now_);
-        const std::string note = std::to_string(c.frames) + (c.frames == 1 ? " frame, " : " frames, ") + when;
+        const std::string when = bin ? lang::with(left == 1 ? tr("apaga-se em % dia") : tr("apaga-se em % dias"), left) : shelf::ago(c.touched, now_);
+        const std::string note = lang::with(c.frames == 1 ? tr("% frame, %") : tr("% frames, %"), {std::to_string(c.frames), when});
         const std::string key = c.name + "|" + note;
         Painted& p = cards_[c.id];
         p.used = ++turn_;
@@ -761,7 +762,7 @@ private:
     /** Uma pasta: as capas dos primeiros quatro projetos. */
     const Painted& group(int i) {
         const Group& f = folders_[static_cast<size_t>(i)];
-        const std::string note = f.count == 0 ? "vazia" : std::to_string(f.count) + (f.count == 1 ? " projeto" : " projetos");
+        const std::string note = f.count == 0 ? tr("vazia") : lang::with(f.count == 1 ? tr("% projeto") : tr("% projetos"), f.count);
         std::string key = f.is.name + "|" + note;
         for (const shelf::Card& c : f.first) key += "|" + c.id + ":" + std::to_string(c.order);
         Painted& p = cards_["pasta " + f.is.id];
@@ -848,13 +849,13 @@ private:
             const Box t = topBar();
             g.rrect(t, 0, over.b == Btn::Back ? theme::kBlue : theme::kBar);
             g.icon(kBackIcon, backButton(), dp(20), theme::kStrong);
-            g.text(font_, "Larga aqui para tirar da pasta", dp(56), t.h * 0.5f + dp(5), dp(14), theme::kStrong);
+            g.text(font_, tr("Larga aqui para tirar da pasta"), dp(56), t.h * 0.5f + dp(5), dp(14), theme::kStrong);
         }
         paste(card(chosen_), b, dst, stride, 0);
         g.border(b, dp(theme::kKey), dp(2), theme::kAccent);
         if (!folder_.empty()) return;
         const bool aimed = over.b == Btn::Card || over.b == Btn::Folder;
-        const std::string say = !aimed ? folders_.empty() ? "Arrasta para cima de outro projeto e faz uma pasta" : "Arrasta para uma pasta" : over.b == Btn::Card ? "Juntar os dois numa pasta" : "Pôr em “" + folders_[static_cast<size_t>(over.i)].is.name + "”";
+        const std::string say = !aimed ? folders_.empty() ? tr("Arrasta para cima de outro projeto e faz uma pasta") : tr("Arrasta para uma pasta") : over.b == Btn::Card ? tr("Juntar os dois numa pasta") : lang::with(tr("Pôr em “%”"), {folders_[static_cast<size_t>(over.i)].is.name});
         const float ts = dp(12), tw = font_.width(say, ts) + dp(28);
         const Box tag{(w_ - tw) * 0.5f, h_ - dp(46), tw, dp(32)};
         g.rrect(tag, dp(16), aimed ? theme::kBlue : theme::kBar);
@@ -884,8 +885,8 @@ private:
         const bool bin = page_ == Page::Bin;
         if (bin) {
             g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
-            g.text(font_, "Apagados", dp(54), dp(33), dp(18), theme::kStrong);
-            g.text(font_, "Toca num projeto para o recuperar", dp(54) + font_.width("Apagados", dp(18)) + dp(14), dp(33), dp(11), theme::kSoft);
+            g.text(font_, tr("Apagados"), dp(54), dp(33), dp(18), theme::kStrong);
+            g.text(font_, tr("Toca num projeto para o recuperar"), dp(54) + font_.width(tr("Apagados"), dp(18)) + dp(14), dp(33), dp(11), theme::kSoft);
         } else {
             const std::string* open = nullptr;
             for (const shelf::Folder& f : all_) if (f.id == folder_) open = &f.name;
@@ -897,9 +898,9 @@ private:
                 const uint32_t ink = pressed(Btn::NewFolder) ? theme::kDark : theme::kInk;
                 g.icon(ui::path::kNewFolder, b, dp(21), ink);
             }
-            g.text(font_, fitted(open ? *open : "Os meus projetos", dp(18), room), dp(56), dp(33), dp(18), theme::kStrong);
-            if (!bare()) button(g, newButton(), "Novo projeto", Btn::New, theme::kBlue, ui::path::kAdd);
-            if (!bare()) button(g, importButton(), "Importar", Btn::Import, theme::kCell, ui::path::kImage);
+            g.text(font_, fitted(open ? *open : tr("Os meus projetos"), dp(18), room), dp(56), dp(33), dp(18), theme::kStrong);
+            if (!bare()) button(g, newButton(), tr("Novo projeto"), Btn::New, theme::kBlue, ui::path::kAdd);
+            if (!bare()) button(g, importButton(), tr("Importar"), Btn::Import, theme::kCell, ui::path::kImage);
             const auto corner = [&](const Box& b, const char* icon, Btn k) {  // só o desenho, sem caixa, como a seta de voltar
                 if (pressed(k)) g.rrect(b, dp(theme::kKey), theme::kAccent);
                 g.icon(icon, b, dp(21), pressed(k) ? theme::kDark : theme::kInk);
@@ -911,11 +912,11 @@ private:
         if (lifting_) carry(g, dst, stride, over);
         if (!bare()) return;
         const Box mid{0, h_ * 0.5f - dp(46), static_cast<float>(w_), dp(30)};
-        if (bin) { middle(g, "Não há nada apagado", mid, dp(15), theme::kSoft); return; }
-        middle(g, folder_.empty() ? "Ainda não há projetos" : "Esta pasta está vazia", mid, dp(20), theme::kStrong);
-        middle(g, folder_.empty() ? "Cria o primeiro e começa a desenhar" : "Cria aqui um projeto, ou traz um que já tenhas", Box{0, mid.y + dp(30), mid.w, dp(24)}, dp(12.5f), theme::kSoft);
-        button(g, firstButton(), "Novo projeto", Btn::New, theme::kBlue, ui::path::kAdd);
-        button(g, secondButton(), "Importar", Btn::Import, theme::kCell, ui::path::kImage);
+        if (bin) { middle(g, tr("Não há nada apagado"), mid, dp(15), theme::kSoft); return; }
+        middle(g, folder_.empty() ? tr("Ainda não há projetos") : tr("Esta pasta está vazia"), mid, dp(20), theme::kStrong);
+        middle(g, folder_.empty() ? tr("Cria o primeiro e começa a desenhar") : tr("Cria aqui um projeto, ou traz um que já tenhas"), Box{0, mid.y + dp(30), mid.w, dp(24)}, dp(12.5f), theme::kSoft);
+        button(g, firstButton(), tr("Novo projeto"), Btn::New, theme::kBlue, ui::path::kAdd);
+        button(g, secondButton(), tr("Importar"), Btn::Import, theme::kCell, ui::path::kImage);
     }
 
     void title(Painter& g, const char* s, float x, float y) const { g.text(font_, s, x, y, dp(11), theme::kSoft); }
@@ -945,8 +946,8 @@ private:
             else if (l.signed_) ui::sign(g, l.sign, pic, dp(20), theme::kInk);
             else ui::glyph(g, l.icon, pic, dp(20), density, theme::kInk);
             const float room = b.w - dp(knows(l.id) ? 60 + 34 : 60 + 8);
-            g.text(font_, fitted(l.name, dp(13.5f), room), b.x + dp(60), b.y + dp(26), dp(13.5f), theme::kStrong);
-            g.text(font_, fitted(l.about, dp(11), room), b.x + dp(60), b.y + dp(44), dp(11), theme::kSoft);
+            g.text(font_, fitted(tr(l.name), dp(13.5f), room), b.x + dp(60), b.y + dp(26), dp(13.5f), theme::kStrong);
+            g.text(font_, fitted(tr(l.about), dp(11), room), b.x + dp(60), b.y + dp(44), dp(11), theme::kSoft);
             if (knows(l.id)) {
                 const Box c{b.x + b.w - dp(32), b.y + dp(19), dp(22), dp(22)};
                 g.circle(c.x + dp(11), c.y + dp(11), dp(11), theme::kBlue);
@@ -955,13 +956,13 @@ private:
         }
         g.rrect(topBar(), 0, theme::kBack);
         g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
-        g.text(font_, "Aprender", dp(54), dp(33), dp(18), theme::kStrong);
-        g.text(font_, "Aprende a fazer: cada lição demora menos de um minuto", dp(54) + font_.width("Aprender", dp(18)) + dp(14), dp(33), dp(11), theme::kSoft);
+        g.text(font_, tr("Aprender"), dp(54), dp(33), dp(18), theme::kStrong);
+        g.text(font_, tr("Aprende a fazer: cada lição demora menos de um minuto"), dp(54) + font_.width(tr("Aprender"), dp(18)) + dp(14), dp(33), dp(11), theme::kSoft);
     }
     void drawNew(Painter& g) const {
         g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
-        g.text(font_, "Novo projeto", dp(54), dp(33), dp(18), theme::kStrong);
-        button(g, createButton(), "Criar", Btn::Create, theme::kBlue);
+        g.text(font_, tr("Novo projeto"), dp(54), dp(33), dp(18), theme::kStrong);
+        button(g, createButton(), tr("Criar"), Btn::Create, theme::kBlue);
         for (int i = 0; i < kFormatCount; ++i) {
             const Box b = formatBox(i);
             const bool on = i == format_;
@@ -977,27 +978,27 @@ private:
             else { g.rrect(s, dp(3), theme::kWhite); g.border(s, dp(3), dp(1), theme::kOutline); }
             if (paper.shown) guides(g, paper, s, k);
             const Box l{b.x, b.y + b.h - dp(50), b.w, dp(16)};
-            middle(g, fitted(f.name, dp(12.5f), b.w - dp(8)), l, dp(12.5f), theme::kStrong);
-            middle(g, f.ratio, Box{l.x, l.y + dp(16), l.w, l.h}, dp(10), theme::kSoft);
+            middle(g, fitted(tr(f.name), dp(12.5f), b.w - dp(8)), l, dp(12.5f), theme::kStrong);
+            middle(g, tr(f.ratio), Box{l.x, l.y + dp(16), l.w, l.h}, dp(10), theme::kSoft);
             middle(g, std::to_string(fw) + " × " + std::to_string(fh), Box{l.x, l.y + dp(30), l.w, l.h}, dp(10), theme::kSoft);
         }
-        title(g, "Nome", nameBox().x + dp(2), nameBox().y - dp(6));
+        title(g, tr("Nome"), nameBox().x + dp(2), nameBox().y - dp(6));
         value(g, nameBox(), name_, Btn::Name);
         if (format_ == kCustom) {
-            title(g, "Largura", widthBox().x + dp(2), widthBox().y - dp(6));
-            title(g, "Altura", heightBox().x + dp(2), heightBox().y - dp(6));
+            title(g, tr("Largura"), widthBox().x + dp(2), widthBox().y - dp(6));
+            title(g, tr("Altura"), heightBox().x + dp(2), heightBox().y - dp(6));
             value(g, widthBox(), std::to_string(customW_), Btn::Width);
             value(g, heightBox(), std::to_string(customH_), Btn::Height);
             middle(g, "×", Box{widthBox().x + widthBox().w, widthBox().y, dp(24), widthBox().h}, dp(14), theme::kSoft);
         }
-        title(g, "Folha", paperBox(0).x + dp(2), paperBox(0).y - dp(6));
+        title(g, tr("Folha"), paperBox(0).x + dp(2), paperBox(0).y - dp(6));
         for (int i = 0; i < field::kPapers; ++i) {
             const Box b = paperBox(i);
             g.rrect(b, dp(theme::kKey), i == paper_ ? theme::kAccent : theme::kBar);
             const float size = std::min(dp(13), b.w * 0.15f);
-            middle(g, field::kNames[i], b, size, i == paper_ ? theme::kDark : theme::kStrong);
+            middle(g, tr(field::kNames[i]), b, size, i == paper_ ? theme::kDark : theme::kStrong);
         }
-        title(g, "Frames por segundo", rateBox(0).x + dp(2), rateBox(0).y - dp(8));
+        title(g, tr("Frames por segundo"), rateBox(0).x + dp(2), rateBox(0).y - dp(8));
         for (int i = 0; i < kRateCount; ++i) {
             const Box b = rateBox(i);
             const bool on = kRates[i] == rate_;
@@ -1040,7 +1041,7 @@ private:
             for (int i = 0; i < 2; ++i) {
                 const Box b = fromItem(i);
                 if (pressed(Btn::From, i)) g.rrect(b, dp(theme::kKey), theme::kCell);
-                g.text(font_, i ? "Sequência de imagens (ZIP)" : "Imagens ou vídeo", b.x + dp(12), b.y + b.h * 0.5f + dp(13) * 0.36f, dp(13), theme::kStrong);
+                g.text(font_, i ? tr("Sequência de imagens (ZIP)") : tr("Imagens ou vídeo"), b.x + dp(12), b.y + b.h * 0.5f + dp(13) * 0.36f, dp(13), theme::kStrong);
             }
             return;
         }
@@ -1052,20 +1053,20 @@ private:
         if (sheet_ == Sheet::Write) {
             const Box m = writeBox();
             panel(g, m);
-            const char* what = writing_ == Btn::Width ? "Largura (64 a 4096)" : writing_ == Btn::Height ? "Altura (64 a 4096)" : writing_ == Btn::NewFolder || writing_ == Btn::Folder ? "Nome da pasta" : "Nome do projeto";
+            const char* what = writing_ == Btn::Width ? tr("Largura (64 a 4096)") : writing_ == Btn::Height ? tr("Altura (64 a 4096)") : writing_ == Btn::NewFolder || writing_ == Btn::Folder ? tr("Nome da pasta") : tr("Nome do projeto");
             title(g, what, m.x + dp(12), m.y + dp(19));
             field_.draw(g, font_, fieldBox(), density, digits() ? "1080" : what);
-            button(g, dropBox(), "Cancelar", Btn::No, theme::kCell);
-            button(g, keepBox(), "OK", Btn::Yes, theme::kBlue);
+            button(g, dropBox(), tr("Cancelar"), Btn::No, theme::kCell);
+            button(g, keepBox(), tr("OK"), Btn::Yes, theme::kBlue);
             return;
         }
         const Box a = askBox();
         panel(g, a);
         const bool forever = sheet_ == Sheet::Destroy, folder = sheet_ == Sheet::Break;
-        g.text(font_, fitted(folder ? "Apagar a pasta “" + group().name + "”?" : forever ? "Apagar para sempre?" : "Apagar “" + chosen().name + "”?", dp(15), a.w - dp(28)), a.x + dp(14), a.y + dp(32), dp(15), theme::kStrong);
-        g.text(font_, folder ? "Os projetos não se apagam: ficam fora da pasta." : forever ? "Depois disto já não há maneira de o recuperar." : "Fica 30 dias nos apagados, se mudares de ideias.", a.x + dp(14), a.y + dp(56), dp(theme::kNote), theme::kSoft);
-        button(g, noBox(), "Cancelar", Btn::No, theme::kCell);
-        button(g, yesBox(), "Apagar", Btn::Yes, kRed);
+        g.text(font_, fitted(folder ? lang::with(tr("Apagar a pasta “%”?"), {group().name}) : forever ? tr("Apagar para sempre?") : lang::with(tr("Apagar “%”?"), {chosen().name}), dp(15), a.w - dp(28)), a.x + dp(14), a.y + dp(32), dp(15), theme::kStrong);
+        g.text(font_, folder ? tr("Os projetos não se apagam: ficam fora da pasta.") : forever ? tr("Depois disto já não há maneira de o recuperar.") : tr("Fica 30 dias nos apagados, se mudares de ideias."), a.x + dp(14), a.y + dp(56), dp(theme::kNote), theme::kSoft);
+        button(g, noBox(), tr("Cancelar"), Btn::No, theme::kCell);
+        button(g, yesBox(), tr("Apagar"), Btn::Yes, kRed);
     }
 
     shelf::Shelf& shelf_;

@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 
+#include "studio_lang.hpp"
 #include "studio_app.hpp"
 #include "studio_cover.hpp"
 #include "studio_export.hpp"
@@ -22,8 +23,8 @@ public:
         u.room = [this] { return shelf_.room(); };
         home_.readLearned(root + "/licoes.txt");
         practice_ = root + "/treino.studio";
-        home_.chosenLook = [this] { return settings::Choice{ui_.look(), ui_.tone}; };
-        home_.chooseLook = [this](const settings::Choice& c) { ui_.setLook(c.look); ui_.setTone(c.tone); };
+        home_.chosenLook = [this] { return settings::Choice{ui_.look(), ui_.tone, lang::state().chosen}; };
+        home_.chooseLook = [this](const settings::Choice& c) { ui_.setLook(c.look); ui_.setTone(c.tone); lang::state().chosen = c.tongue; };
     }
 
     /** Quem guarda o que se exporta, e quem pinta (a GPU; sem ela pinta-se na CPU). [painted]: acabou, pode largar o que tinha. */
@@ -45,10 +46,10 @@ public:
         bool redraw = false;
         if (std::shared_ptr<media::Reel> reel; (!atHome() || job_.kind == home::Want::None) && finder_.take(&reel)) {
             redraw = true;
-            if (reel && reel->tune() && atHome()) { toHome_ = false; home_.busy(""); home_.say("Abre primeiro o projeto e volta a mandar o som", t, 5000); return true; }
+            if (reel && reel->tune() && atHome()) { toHome_ = false; home_.busy(""); home_.say(tr("Abre primeiro o projeto e volta a mandar o som"), t, 5000); return true; }
             if (!atHome() && toHome_) { toHome_ = false; ui_.reading(session_); }  // entretanto abriu-se um projeto: pergunta-se
             if (!atHome()) { if (!ui_.seeking()) ui_.offer(session_, std::move(reel), t); }  // já se quer outro: este não conta
-            else if (toHome_) { home_.busy(""); if (reel) make(std::move(reel), t); else home_.say("Não se conseguiu ler este ficheiro", t, 5000); }
+            else if (toHome_) { home_.busy(""); if (reel) make(std::move(reel), t); else home_.say(tr("Não se conseguiu ler este ficheiro"), t, 5000); }
         }
         if (atHome()) {
             if (covers_.finished()) { home_.recover(); redraw = true; }
@@ -58,7 +59,7 @@ public:
             return redraw;
         }
         if (session_.unsaved() && t >= warnAt_) {
-            ui_.announce("Não foi possível guardar: liberta espaço no telemóvel", t, 6000);
+            ui_.announce(tr("Não foi possível guardar: liberta espaço no telemóvel"), t, 6000);
             warnAt_ = t + 20000;
             redraw = true;
         }
@@ -76,10 +77,10 @@ public:
     }
     /** Chegou um vídeo ou um ZIP de fora da app: abre-se noutro fio, e depois ou se pergunta para onde vai ou, na lista, faz-se um projeto. */
     void receive(media::Finder::Open how, int64_t t) {
-        if (finder_.busy() || ui_.waitingImport() || exporting()) { say(exporting() ? "Espera que acabe de exportar" : "Espera que acabe esta importação", t); return; }
+        if (finder_.busy() || ui_.waitingImport() || exporting()) { say(exporting() ? tr("Espera que acabe de exportar") : tr("Espera que acabe esta importação"), t); return; }
         finder_.start(std::move(how));
         toHome_ = atHome();
-        if (atHome()) home_.busy("A ler o ficheiro…"); else ui_.reading(session_);
+        if (atHome()) home_.busy(tr("A ler o ficheiro…")); else ui_.reading(session_);
     }
     /** Falta fazer algo já na próxima volta? */
     bool pressing() const { return exporting() || (atHome() && (job_.kind != home::Want::None || home_.moving())); }
@@ -102,7 +103,7 @@ public:
         session_.pointer(app::Cancel, 0, 0, 0, 0, t);
         if (lesson_ >= 0) { endLesson(); return true; }
         if (!session_.save(false)) {
-            ui_.announce("Não foi possível guardar: liberta espaço no telemóvel", t, 6000);
+            ui_.announce(tr("Não foi possível guardar: liberta espaço no telemóvel"), t, 6000);
             return false;
         }
         covers_.shoot(session_, shelf_.cover(id_));
@@ -136,7 +137,7 @@ private:
     /** Exportar: o que se pediu na interface, uma imagem por volta, e o fim. */
     bool deliver(int64_t t) {
         if (const ui::Ui::Out o = ui_.takeExport(); o != ui::Ui::Out::None && device && !exporting()) {
-            if (!device->ready()) { ui_.exported("Autoriza e volta a exportar", t); return true; }
+            if (!device->ready()) { ui_.exported(tr("Autoriza e volta a exportar"), t); return true; }
             session_.play(false, t);
             ui_.rest(session_, t);
             const auto name = session_.project()->doc.meta.find("name");
@@ -150,7 +151,7 @@ private:
                 const int side = ui_.exportHeight();
                 if (ui_.studio().on()) exporter_.film(session_, ui_.studio().reel().film(), side, std::move(to), ui_.exportGuides);
                 else exporter_.film(session_, side, std::move(to), ui_.exportGuides);
-            } else if (!session_.save()) { ui_.exported("Não foi possível guardar: liberta espaço no telemóvel", t); return true; }
+            } else if (!session_.save()) { ui_.exported(tr("Não foi possível guardar: liberta espaço no telemóvel"), t); return true; }
             else exporter_.task([d = device, file = shelf_.file(id_), called] { return d->project(file, called); });
             sent_ = o;
             ui_.exporting(0, exporter_.total());
@@ -162,7 +163,7 @@ private:
         const out::Exporter::End end = exporter_.poll();
         if (end != out::Exporter::End::None) {
             if (painted) painted();
-            ui_.exported(end != out::Exporter::End::Done ? "Não se conseguiu exportar" : sent_ == ui::Ui::Out::Film ? "Vídeo guardado na galeria" : sent_ == ui::Ui::Out::Gif ? "GIF guardado na galeria" : sent_ == ui::Ui::Out::Images ? "Imagens guardadas em Transferências" : "Projeto guardado em Transferências", t);
+            ui_.exported(end != out::Exporter::End::Done ? tr("Não se conseguiu exportar") : sent_ == ui::Ui::Out::Film ? tr("Vídeo guardado na galeria") : sent_ == ui::Ui::Out::Gif ? tr("GIF guardado na galeria") : sent_ == ui::Ui::Out::Images ? tr("Imagens guardadas em Transferências") : tr("Projeto guardado em Transferências"), t);
             return true;
         }
         if (t - told_ < 200 && t >= told_) return false;  // o cartão só se pinta de vez em quando: o tempo é para o vídeo
@@ -175,7 +176,7 @@ private:
         if (job_.kind == home::Want::None) {
             job_ = home_.take();
             if (job_.kind == home::Want::None) return false;
-            home_.busy(job_.kind == home::Want::Open ? "A abrir “" + job_.name + "”…" : job_.kind == home::Want::Learn ? "A preparar a folha…" : "A criar…");
+            home_.busy(job_.kind == home::Want::Open ? lang::with(tr("A abrir “%”…"), {job_.name}) : job_.kind == home::Want::Learn ? tr("A preparar a folha…") : tr("A criar…"));
             shown_ = false;
             return true;
         }
@@ -188,7 +189,7 @@ private:
     }
     void open(const home::Want& w, int64_t t) {
         if (!session_.open(shelf_.file(w.id), shelf_.known(w.id))) {
-            home_.say("Não foi possível abrir: " + (session_.rescued().err.empty() ? session_.error() : session_.rescued().err), t, 6000);
+            home_.say(lang::with(tr("Não foi possível abrir: %"), {lang::reason(session_.rescued().err.empty() ? session_.error() : session_.rescued().err)}), t, 6000);
             return;
         }
         enter(w.id);
@@ -200,7 +201,7 @@ private:
         const learn::Lesson* l = learn::find(lesson);
         if (!l) return;
         forget();
-        if (!session_.create(practice_, 1280, 720, 12, shelf::Shelf::birth("", "Treino"))) { home_.say("Não foi possível abrir a folha de treino: liberta espaço no telemóvel", t, 6000); return; }
+        if (!session_.create(practice_, 1280, 720, 12, shelf::Shelf::birth("", tr("Treino")))) { home_.say(tr("Não foi possível abrir a folha de treino: liberta espaço no telemóvel"), t, 6000); return; }
         enter("");
         lesson_ = lesson;
         ui_.teach(session_, lesson);
@@ -223,7 +224,7 @@ private:
         std::map<std::string, std::string> about = shelf::Shelf::birth(id, w.name);
         about.merge(field::toMeta(f));
         if (id.empty() || !session_.create(shelf_.file(id), f.w, f.h, w.fps, about)) {
-            home_.say("Não foi possível criar o projeto: liberta espaço no telemóvel", t, 6000);
+            home_.say(tr("Não foi possível criar o projeto: liberta espaço no telemóvel"), t, 6000);
             return;
         }
         shelf_.put(id, home_.folder());
@@ -235,7 +236,7 @@ private:
         const auto sheet = intake::sheetFor(reel->w, reel->h, 2560);
         const std::string id = shelf_.reserve();
         if (id.empty() || !session_.create(shelf_.file(id), sheet.first, sheet.second, reel->fps(), shelf::Shelf::birth(id, reel->name))) {
-            home_.say("Não foi possível criar o projeto: liberta espaço no telemóvel", t, 6000);
+            home_.say(tr("Não foi possível criar o projeto: liberta espaço no telemóvel"), t, 6000);
             return;
         }
         shelf_.put(id, home_.folder());
@@ -246,7 +247,7 @@ private:
     void adopt(const media::Reel& reel, int64_t t) {
         const std::string id = shelf_.reserve();
         if (id.empty() || std::rename(reel.project.c_str(), shelf_.file(id).c_str()) != 0) {
-            home_.say("Não foi possível criar o projeto: liberta espaço no telemóvel", t, 6000);
+            home_.say(tr("Não foi possível criar o projeto: liberta espaço no telemóvel"), t, 6000);
             return;
         }
         for (const std::string& v : reel.videos) std::rename((reel.project + "." + v).c_str(), (shelf_.folder(id) + "/" + v).c_str());
@@ -254,7 +255,7 @@ private:
             shelf_.discard(id);
             shelf_.destroy(id);
             home_.refresh();
-            home_.say("Este ficheiro não é um projeto que se consiga abrir", t, 6000);
+            home_.say(tr("Este ficheiro não é um projeto que se consiga abrir"), t, 6000);
             return;
         }
         shelf_.put(id, home_.folder());

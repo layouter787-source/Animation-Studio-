@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "studio_lang.hpp"
 #include "studio_intake.hpp"
 #include "studio_dedit.hpp"
 #include "studio_derase.hpp"
@@ -93,11 +94,11 @@ public:
         for (const auto& kv : extra) P_->setMeta(kv.first, kv.second);
         ed_ = std::make_unique<dedit::Editor>(P_.get());
         wire();
-        ed_->addLayer(0, "Cenário 1", 1);
-        ed_->addLayer(1, "Camada 1", 0);
+        ed_->addLayer(0, tr("Cenário 1"), 1);
+        ed_->addLayer(1, tr("Camada 1"), 0);
         ed_->clearHistory();
         P_->setScene(0, 0, P_->doc.nextId);
-        if (!P_->commit().ok) { err_ = "não foi possível gravar"; P_.reset(); ed_.reset(); return false; }
+        if (!P_->commit().ok) { err_ = tr("não foi possível gravar"); P_.reset(); ed_.reset(); return false; }
         P_->protect();
         start(w, h, fps);
         layer_ = topDrawingLayer();
@@ -127,7 +128,7 @@ public:
         };
         ed_ = std::make_unique<dedit::Editor>(P_.get());
         wire();
-        if (P_->doc.layers.empty()) { ed_->addLayer(0, "Camada 1", 0); ed_->clearHistory(); }
+        if (P_->doc.layers.empty()) { ed_->addLayer(0, tr("Camada 1"), 0); ed_->clearHistory(); }
         start(geti("w", 1920), geti("h", 1080), geti("fps", 12));
         frame_ = std::max(0, std::min(P_->doc.currentFrame, length() - 1));
         layer_ = topDrawingLayer();
@@ -244,7 +245,7 @@ public:
         }
         while (kept_.size() > kKept) kept_.erase(std::min_element(kept_.begin(), kept_.end(), [](const auto& a, const auto& b) { return a.second.at < b.second.at; }));
         wire();
-        if (P_->doc.layers.empty()) { ed_->addLayer(0, "Camada 1", 0); ed_->clearHistory(); }
+        if (P_->doc.layers.empty()) { ed_->addLayer(0, tr("Camada 1"), 0); ed_->clearHistory(); }
         if (layer_ < 0 || layer_ >= layerCount()) layer_ = topDrawingLayer();
         frame_ = std::max(0, std::min(P_->doc.currentFrame, length() - 1));
         boxOf_ = -1;
@@ -370,7 +371,7 @@ public:
     }
     bool addLayer() {
         if (!P_ || strokeActive_) return false;
-        if (ed_->addLayer(P_->doc.layers.size(), freeName("Camada 1"), 0) < 0) return false;
+        if (ed_->addLayer(P_->doc.layers.size(), freeName(tr("Camada 1")), 0) < 0) return false;
         layer_ = layerCount() - 1;
         touched();
         return true;
@@ -379,7 +380,7 @@ public:
     /** Cenário novo por baixo de tudo; a camada ativa continua a mesma. */
     bool addScenery() {
         if (!P_ || strokeActive_) return false;
-        if (ed_->addLayer(0, freeName("Cenário 1"), 1) < 0) return false;
+        if (ed_->addLayer(0, freeName(tr("Cenário 1")), 1) < 0) return false;
         ++layer_;
         touched();
         return true;
@@ -514,10 +515,10 @@ public:
     bool takeRefused() { const bool r = refused_; refused_ = false; return r; }
     /** Porque não se pode desenhar aqui. */
     std::string refusal() const {
-        if (!P_ || hidden()) return "A camada está escondida";
-        if (lockedOut_) return "Alpha bloqueado: não se apaga nesta camada";
+        if (!P_ || hidden()) return tr("A camada está escondida");
+        if (lockedOut_) return tr("Alpha bloqueado: não se apaga nesta camada");
         const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
-        return pdoc::Doc::loops(l) ? "O loop acaba no frame " + std::to_string(l.repeats * static_cast<int64_t>(l.frames.size())) : "A camada começa no frame " + std::to_string(P_->doc.startOf(l) + 1);
+        return pdoc::Doc::loops(l) ? lang::with(tr("O loop acaba no frame %"), l.repeats * static_cast<int64_t>(l.frames.size())) : lang::with(tr("A camada começa no frame %"), P_->doc.startOf(l) + 1);
     }
     int64_t layerId(int l = -1) const {
         if (l < 0) l = layer_;
@@ -1688,7 +1689,7 @@ private:
         pdoc::Doc& doc = P_->doc;
         pdoc::Animation a;
         a.number = doc.nextId++;
-        a.title = "Animação " + std::to_string(doc.parked.size() + 2);
+        a.title = lang::with(tr("Animação %"), static_cast<long long>(doc.parked.size() + 2));
         const auto layer = [&](const char* name, int32_t kind, std::vector<pdoc::Stroke> strokes) {
             pdoc::Layer l;
             l.id = doc.nextId++;
@@ -1704,8 +1705,8 @@ private:
             doc.drawings[d.id] = std::move(d);
             a.layers.push_back(std::move(l));
         };
-        if (picture.empty()) layer("Cenário 1", 1, {}); else layer("Imagem", 0, std::move(picture));
-        layer("Camada 1", 0, {});
+        if (picture.empty()) layer(tr("Cenário 1"), 1, {}); else layer(tr("Imagem"), 0, std::move(picture));
+        layer(tr("Camada 1"), 0, {});
         doc.parked.push_back(std::move(a));
         touched();
         return doc.parked.back().number;

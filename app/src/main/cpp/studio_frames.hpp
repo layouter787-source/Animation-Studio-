@@ -6,6 +6,7 @@
 #include <cmath>
 #include <string>
 
+#include "studio_lang.hpp"
 #include "studio_app.hpp"
 #include "studio_signs.hpp"
 
@@ -119,7 +120,7 @@ public:
             }
         if (mode_ != Mode::Carry) {  // quantos são
             const float x0 = std::max(r.x, v.strip.x), x1 = std::min(r.x + r.w, v.strip.x + v.strip.w);
-            std::string s = std::to_string(count()) + (count() == 1 ? " frame" : " frames");
+            std::string s = lang::with(count() == 1 ? tr("% frame") : tr("% frames"), static_cast<long long>(count()));
             if (font_.width(s, dp(10.5f)) + dp(30) > x1 - x0) s = std::to_string(count());
             pill(g, s, (x0 + x1) * 0.5f, r.y + r.h - dp(9));
             return;

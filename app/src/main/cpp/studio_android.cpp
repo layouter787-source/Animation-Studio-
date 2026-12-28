@@ -84,7 +84,14 @@ std::string brushesPath(android_app* a) { return std::string(a->activity->intern
 
 std::string colorsPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/cores.txt"; }
 
+/** A língua do telemóvel, tal como está agora. */
+void listen(android_app* a) {
+    char code[2] = {0, 0};
+    AConfiguration_getLanguage(a->config, code);
+    lang::state().device = lang::spoken(std::string_view(code, 2));
+}
 void loadPrefs(android_app* a, State& s) {
+    listen(a);
     colors::load(colorsPath(a), &s.ui.inks, &s.session.color);
     brushlist::load(brushesPath(a), &s.ui.penLists, &s.ui.rubberLists);
     std::FILE* f = std::fopen(prefsPath(a).c_str(), "r");
@@ -118,6 +125,8 @@ void loadPrefs(android_app* a, State& s) {
     if (whole && std::fscanf(f, "%f %f", &even, &rope) == 2) {
         s.session.smoothing = std::max(0.f, std::min(1.f, even));
         s.session.stabilizer = std::max(0.f, std::min(1.f, rope));
+        int tongue = lang::kAuto;
+        if (std::fscanf(f, "%d", &tongue) == 1 && tongue >= lang::kAuto && tongue < lang::kTongues) lang::state().chosen = tongue;
     }
     std::fclose(f);
 }
@@ -137,6 +146,7 @@ void savePrefs(android_app* a, const State& s) {
     for (const int v : s.ui.places) std::fprintf(f, " %d", v);
     std::fprintf(f, "\n%d %d %d %d\n%.2f %.2f\n", s.ui.tone.which, s.ui.tone.hue, s.ui.tone.day ? 1 : 0, s.ui.tone.act, static_cast<double>(s.session.smoothing),
                  static_cast<double>(s.session.stabilizer));
+    std::fprintf(f, "%d\n", lang::state().chosen);
     std::fclose(f);
 }
 
@@ -433,7 +443,7 @@ void onCommand(android_app* a, int32_t cmd) {
             break;
         case APP_CMD_WINDOW_RESIZED:
         case APP_CMD_WINDOW_REDRAW_NEEDED:
-        case APP_CMD_CONFIG_CHANGED:
+        case APP_CMD_CONFIG_CHANGED: listen(a); s.redraw = true; break;
         case APP_CMD_GAINED_FOCUS:
             s.redraw = true;
             break;

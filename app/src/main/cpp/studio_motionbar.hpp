@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_lang.hpp"
 #include "studio_app.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_thumbs.hpp"
@@ -119,13 +120,13 @@ public:
     /** true = há algo novo a desenhar. [say]: o nome do que se está a segurar. */
     bool tick(app::Session& S, int64_t t, float dt, std::string* say) {
         follow(S);
-        if (hint_) { hint_ = false; *say = "Arrasta para mover, dois dedos para aproximar"; return true; }
+        if (hint_) { hint_ = false; *say = tr("Arrasta para mover, dois dedos para aproximar"); return true; }
         if (ptr_ < 0) return false;
         const int a = static_cast<int>(act_);
         if (!roamed_ && !told_ && t - t0_ >= 420 && a >= 0 && a < kActs) {
             static constexpr const char* kNames[kActs] = {"Desfazer", "Refazer", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Reproduzir", "Ritmo", "Transparência", "Tirar os keyframes todos", "Pronto"};
             told_ = true;
-            *say = act_ == Act::Fade && S.moving() == app::Session::Moving::Camera ? "Câmara em tempo real" : kNames[a];
+            *say = act_ == Act::Fade && S.moving() == app::Session::Moving::Camera ? tr("Câmara em tempo real") : tr(kNames[a]);
             return true;
         }
         if (two_ < 0 && roamed_ && onStrip()) {  // junto à beira a fita anda
@@ -146,7 +147,7 @@ public:
         const bool idle = !S.playing(), camera = S.moving() == app::Session::Moving::Camera, here = m.find(S.frame()) >= 0;
         if (boxOf(Act::Undo).x > bar_.x + dp(40)) {
             const Box n{bar_.x + dp(4), bar_.y + dp(4), dp(92), dp(32)};
-            const std::string name = camera ? "Câmara" : S.document().layers[static_cast<size_t>(S.layer())].name;
+            const std::string name = camera ? tr("Câmara") : S.document().layers[static_cast<size_t>(S.layer())].name;
             const float ts = dp(12);
             g.clip(n);
             g.text(font_, name, n.x + dp(8), n.y + n.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
@@ -205,7 +206,7 @@ public:
                 if (ptr_ >= 0 && act_ == Act::Ease && index_ == i) g.rrect(b, dp(theme::kKey), theme::kPress);
                 const uint32_t c = on ? theme::kDark : theme::kInk;
                 curve(g, i, Box{b.x, b.y + dp(4), b.w, dp(22)}, dp(19), c);
-                g.text(font_, motion::kEaseNames[i], b.x + (b.w - font_.width(motion::kEaseNames[i], dp(9.5f))) * 0.5f, b.y + dp(37), dp(9.5f), c);
+                g.text(font_, tr(motion::kEaseNames[i]), b.x + (b.w - font_.width(tr(motion::kEaseNames[i]), dp(9.5f))) * 0.5f, b.y + dp(37), dp(9.5f), c);
             }
         } else if (open_ == Open::Fade) {
             const Box c = card(), z = boxOf(Act::Slider);

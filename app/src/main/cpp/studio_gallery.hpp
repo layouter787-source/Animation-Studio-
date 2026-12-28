@@ -25,6 +25,7 @@
 #include <thread>
 #include <vector>
 
+#include "studio_lang.hpp"
 #include "studio_java.hpp"
 #include "studio_media.hpp"
 #include "studio_video.hpp"
@@ -173,7 +174,7 @@ inline std::string nameOf(java::Java& j, jobject activity, jobject uri) {
     j.ok = true;
     const size_t dot = s.rfind('.');
     if (dot != std::string::npos && dot > 0) s.resize(dot);
-    return s.empty() ? "Importado" : s;
+    return s.empty() ? tr("Importado") : s;
 }
 /** O Java escreve os sinais fora do plano básico (emojis) em duas metades: volta a juntá-las, como estão no disco. */
 inline std::string joined(const std::string& s) {

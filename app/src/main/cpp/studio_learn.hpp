@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_lang.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_signs.hpp"
 
@@ -247,7 +248,7 @@ public:
             g.circle(k.x + k.w * 0.5f, k.y + k.h * 0.5f, dp(12), theme::kBlue);
             ui::sign(g, Sign::Check, k, dp(16), theme::kWhite);
         } else if (k.w > 0) {
-            const char* const name = s ? "Saltar" : "Próxima lição";
+            const char* const name = s ? tr("Saltar") : tr("Próxima lição");
             if (!s) g.rrect(k, dp(theme::kKey), theme::kBlue);
             const float z = dp(12);
             g.text(font_, name, k.x + (k.w - font_.width(name, z)) * 0.5f, k.y + k.h * 0.5f + z * 0.36f, z, s ? theme::kSoft : theme::kWhite);
@@ -285,7 +286,7 @@ private:
     /** O melhor sítio para um cartão com [wide] de largura; devolve quanto tapa. */
     float fit(float wide, float w, float h, float top, float bottom, const Box& target, const Box& open, const Box& path) {
         const Step* s = now();
-        wrap(s ? s->text : std::string("Já sabes! ") + lesson_->name + ": feito.", dp(13), wide - dp(32));
+        wrap(s ? std::string(tr(s->text)) : lang::with(tr("Já sabes! %: feito."), {tr(lesson_->name)}), dp(13), wide - dp(32 + 12));
         const float tall = dp(5 + 12 + 15 + 8) + static_cast<float>(lines_.size()) * dp(17) + (s ? dp(12) : dp(30));
         const float xs[3] = {(w - wide) * 0.5f, w - wide - dp(8), dp(8)}, ys[3] = {h - bottom - tall - dp(8), top + dp(8), (h - tall) * 0.5f};
         const Box aim{target.x - dp(14), target.y - dp(14), target.w + dp(28), target.h + dp(28)};

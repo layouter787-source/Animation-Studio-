@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "studio_lang.hpp"
 #include "studio_pdoc.hpp"
 #include "studio_pfile.hpp"
 #include "studio_safety.hpp"
@@ -38,11 +39,11 @@ struct Report {
 
     /** O que dizer a quem o abriu. */
     std::string text() const {
-        if (!ok) return "Não foi possível recuperar este projeto";
-        if (whole) return "O ficheiro estava estragado: o projeto foi recuperado inteiro";
-        if (lost) return "Projeto recuperado, mas " + std::to_string(lost) + (lost == 1 ? " parte perdeu-se" : " partes perderam-se");
-        if (older || returned) return "Projeto recuperado: confirma os últimos desenhos";
-        return "Projeto recuperado: a última alteração pode faltar";
+        if (!ok) return tr("Não foi possível recuperar este projeto");
+        if (whole) return tr("O ficheiro estava estragado: o projeto foi recuperado inteiro");
+        if (lost) return lang::with(lost == 1 ? tr("Projeto recuperado, mas % parte perdeu-se") : tr("Projeto recuperado, mas % partes perderam-se"), lost);
+        if (older || returned) return tr("Projeto recuperado: confirma os últimos desenhos");
+        return tr("Projeto recuperado: a última alteração pode faltar");
     }
 };
 
@@ -253,7 +254,7 @@ inline Report recover(const std::string& path, const std::map<std::string, std::
     // a mais recente primeiro; as outras só tapam buracos
     std::stable_sort(stories.begin(), stories.end(), [](const Story& a, const Story& b) { return a.seq > b.seq; });
     while (!stories.empty() && stories.front().all.empty()) stories.erase(stories.begin());
-    if (stories.empty()) { rep.err = "não há nada legível"; return rep; }
+    if (stories.empty()) { rep.err = tr("não há nada legível"); return rep; }
     Story& best = stories.front();
     rep.healed = best.healed;
     rep.damaged = best.damaged;
@@ -325,12 +326,12 @@ inline Report recover(const std::string& path, const std::map<std::string, std::
     }
     if (!extra.frames.empty() && (bad || !scene || doc.layers.empty())) {
         extra.id = ++top;
-        extra.name = "Recuperado";
+        extra.name = tr("Recuperado");
         rep.returned = static_cast<int>(extra.frames.size());
         doc.layers.push_back(extra);
     }
     doc.nextId = std::max(doc.nextId, top + 1);
-    if (doc.drawings.empty() && doc.layers.empty() && doc.meta.empty()) { rep.err = "não há nada legível"; return rep; }
+    if (doc.drawings.empty() && doc.layers.empty() && doc.meta.empty()) { rep.err = tr("não há nada legível"); return rep; }
     for (const auto& kv : known) if (!doc.meta.count(kv.first)) doc.meta[kv.first] = kv.second;
 
     // o ficheiro novo, conferido antes de tomar o lugar do outro

@@ -167,6 +167,12 @@ verdadeira. Um passo = uma frase + o botão marcado (`Spot`) + o gesto do dedo a
 Nada se bloqueia. O pincel, a cor e a ferramenta da pessoa voltam no fim (`Ui::unteach`). `studio_learn_test` faz todas as lições seguindo só
 o que o ecrã mostra: ao mudar um botão ou um fluxo, a lição correspondente tem de continuar a cumprir-se; ferramenta nova = lição nova.
 
+### Línguas (`studio_lang.hpp`, `studio_words.hpp`)
+Português, inglês e espanhol. A do telemóvel (outra qualquer: inglês), ou a escolhida nas definições (globo). O texto no código é o português
+dentro de `tr("…")`; as listas de nomes ficam em português e passam por `tr()` ao desenhar. Frases com números ou nomes: uma frase só, com `%`
+(`lang::with`), nunca aos bocados. O que a pessoa escreveu nunca se traduz. `studio_lang_test` lê o código e falha se faltar uma tradução:
+texto novo = linha nova em `studio_words.hpp`. Uma língua nova é mais uma coluna, e um código e um nome em `studio_lang.hpp`.
+
 ### Varinha mágica (`studio_wand.hpp`)
 
 - Terceiro botão do laço. Tocar numa cor escolhe a mancha; tocar noutra junta; tocar numa já escolhida tira-a; tocar no vazio larga tudo.

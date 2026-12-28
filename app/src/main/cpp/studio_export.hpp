@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_lang.hpp"
 #include "studio_app.hpp"
 #include "studio_cover.hpp"
 #include "studio_scene.hpp"
@@ -61,7 +62,7 @@ inline std::string fileName(std::string s) {
     size_t n = std::min<size_t>(s.size(), 80);
     while (n < s.size() && n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;  // não corta uma letra a meio
     s.resize(n);
-    return s.empty() ? "Animação" : s;
+    return s.empty() ? tr("Animação") : s;
 }
 
 /** O tamanho do vídeo: [side] no lado menor, sem passar de 16:9 no maior, e par (os codificadores não aceitam ímpares). A folha enche-o. */

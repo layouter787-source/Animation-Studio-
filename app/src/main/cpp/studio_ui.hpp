@@ -15,6 +15,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "studio_lang.hpp"
 #include "studio_album.hpp"
 #include "studio_app.hpp"
 #include "studio_painter.hpp"
@@ -241,7 +242,7 @@ public:
         if (!reading_) return;  // entretanto desistiu-se
         reading_ = false;
         film_ = std::move(reel);
-        if (!film_) { popup_ = Popup::None; announce("Não se conseguiu ler este ficheiro", t, 4000); }
+        if (!film_) { popup_ = Popup::None; announce(tr("Não se conseguiu ler este ficheiro"), t, 4000); }
         else if (film_->tune()) {  // um som não se pergunta: vai para a timeline
             std::string name = film_->name;
             hearSong(S, std::move(name), 0, [reel = std::exchange(film_, nullptr)](std::vector<uint8_t>* f) { int64_t late; return reel->sound(f, &late); });
@@ -256,7 +257,7 @@ public:
         const int64_t need = reel->video() ? static_cast<int64_t>(what.size()) * reel->w * reel->h / 2 : 0;
         if (what.empty() || (room >= 0 && need + (int64_t{100} << 20) > room)) {
             popup_ = Popup::None;
-            announce("Não há espaço no telemóvel para importar isto", t, 5000);
+            announce(tr("Não há espaço no telemóvel para importar isto"), t, 5000);
             return;
         }
         layerName_ = reel->name;
@@ -348,10 +349,9 @@ public:
         if (lifted_ >= 0) redraw = carry(S, dt) || redraw;
         else if (settling_) settle(dt);
         if (!S.strokeActive() && !S.navigating() && thumbs_.ready()) redraw = true;  // mostram-se quando a mão levanta
-        if (S.takeMissed()) { say(S.lassoWand ? "Toca numa cor desta camada" : "O laço não apanhou nada", tMs); redraw = true; }
+        if (S.takeMissed()) { say(S.lassoWand ? tr("Toca numa cor desta camada") : tr("O laço não apanhou nada"), tMs); redraw = true; }
         if (S.wandTuning()) {
-            char s[40];
-            std::snprintf(s, sizeof s, "Semelhança %d%%", static_cast<int>(std::lround(S.wandLoose * 100.f)));
+            const std::string s = lang::with(tr("Semelhança %"), {std::to_string(std::lround(S.wandLoose * 100.f)) + "%"});
             if (toast_ != s) redraw = true;
             say(s, tMs);
         }
@@ -369,7 +369,7 @@ public:
         if (ptr_ >= 0 && ptr2_ < 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && down_.b == Btn::Frame && !S.playing() && popup_ == Popup::None) {
             longDone_ = true;
             if (frames::Pick::real(S, down_.layer, down_.frame)) { S.setLayer(down_.layer); frames_.begin(S, down_.frame, dx0_); }
-            else { frames_.clear(); say(pdoc::Doc::loops(S.document().layers[static_cast<size_t>(down_.layer)]) ? "Só se selecionam os frames originais do loop" : "Esta camada não tem um frame aqui", tMs); }
+            else { frames_.clear(); say(pdoc::Doc::loops(S.document().layers[static_cast<size_t>(down_.layer)]) ? tr("Só se selecionam os frames originais do loop") : tr("Esta camada não tem um frame aqui"), tMs); }
             redraw = true;
         }
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs && down_.b == Btn::Frames && down_.layer == static_cast<int>(frames::Part::Body) && !frames_.armed()) {
@@ -383,7 +383,7 @@ public:
             redraw = true;
         }
         if (const reference::Window::Loaded l = ref_.poll(); l != reference::Window::Loaded::No) {
-            if (l == reference::Window::Loaded::Failed) say("Não se conseguiu abrir a imagem", tMs);
+            if (l == reference::Window::Loaded::Failed) say(tr("Não se conseguiu abrir a imagem"), tMs);
             redraw = true;
         }
         if (ptr_ >= 0 && !dragging_ && !longDone_ && tMs - downT_ >= kLongPressMs) {
@@ -644,7 +644,7 @@ private:
         viewFrom_ = S.view();
         framed_ = what == app::Session::Moving::Camera;
         if (framed_) S.fitView(dp(8), bottomReserve() + dp(4), topReserve() + dp(34));  // o quadro todo e a pega de rodar à vista
-        if (S.motionNow().empty() && !coach_.on()) announce(framed_ ? "Vai a outro frame e arrasta o quadro" : "Vai a outro frame e arrasta o desenho", t, 3500);
+        if (S.motionNow().empty() && !coach_.on()) announce(framed_ ? tr("Vai a outro frame e arrasta o quadro") : tr("Vai a outro frame e arrasta o desenho"), t, 3500);
     }
     /** Acabou-se com a câmara: a folha volta a ver-se como estava. */
     void unframe(app::Session& S) { if (framed_ && S.moving() == app::Session::Moving::Off) { framed_ = false; S.setView(viewFrom_); } }
@@ -1041,8 +1041,8 @@ private:
         };
         const Box mode = styleBox(M, 0);
         press(mode, 0);
-        name("Modo de mistura", mode);
-        right(style::kNames[s.mode], mode);
+        name(tr("Modo de mistura"), mode);
+        right(tr(style::kNames[s.mode]), mode);
         const auto toggle = [&](int i, const char* n, bool on) {
             const Box b = styleBox(M, i);
             press(b, i);
@@ -1051,18 +1051,18 @@ private:
             g.rrect(Box{sx, cy - dp(10), dp(38), dp(20)}, dp(10), on ? theme::kBlue : theme::kOutline);
             g.circle(sx + (on ? dp(28) : dp(10)), cy, dp(8), theme::kWhite);
         };
-        toggle(1, "Bloquear Alpha", s.lock);
-        toggle(2, "Máscara de corte", s.clip);
+        toggle(1, tr("Bloquear Alpha"), s.lock);
+        toggle(2, tr("Máscara de corte"), s.clip);
         Box px = styleBox(M, 3);
         px.h = dp(26);
-        name("Efeito pixel", px);
+        name(tr("Efeito pixel"), px);
         right(std::to_string(s.pixel) + "px", px);
         slider(kPixels);
-        toggle(4, "Efeito de Brilho", s.glow);
+        toggle(4, tr("Efeito de Brilho"), s.glow);
         if (!s.glow) return;
         const float lx = M.x + dp(kLook - 3);
         g.line(lx, M.y + dp(12), lx, M.y + M.h - dp(12), dp(1), theme::kOutline);
-        const std::pair<const char*, std::string> rows[3] = {{"Tamanho", std::to_string(s.size) + "px"}, {"Solidez", std::to_string(s.solid) + "%"}, {"Alpha", std::to_string(s.alpha) + "%"}};
+        const std::pair<const char*, std::string> rows[3] = {{tr("Tamanho"), std::to_string(s.size) + "px"}, {tr("Solidez"), std::to_string(s.solid) + "%"}, {tr("Alpha"), std::to_string(s.alpha) + "%"}};
         for (int i = 0; i < 3; ++i) {
             const Box b{M.x + dp(kLook), M.y + dp(6 + 42 * i), dp(kShine - 8), dp(20)};
             name(rows[i].first, b);
@@ -1071,7 +1071,7 @@ private:
         }
         const Box tint = styleBox(M, 5);
         press(tint, 5);
-        name("Colorida", tint);
+        name(tr("Colorida"), tint);
         g.circle(tint.x + tint.w - dp(20), tint.y + tint.h * 0.5f, dp(11), theme::kOutline);
         g.circle(tint.x + tint.w - dp(20), tint.y + tint.h * 0.5f, dp(9.5f), s.color);
     }
@@ -1083,7 +1083,7 @@ private:
             const bool on = styleOf(S).mode == i;
             if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey), theme::kAccent);
             else if (down_ == Hit{Btn::StyleMode, -1, i} && !dragging_) g.rrect(b, dp(theme::kKey), theme::kTintOn);
-            g.text(font_, style::kNames[i], b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, on ? theme::kDark : theme::kInk);
+            g.text(font_, tr(style::kNames[i]), b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, on ? theme::kDark : theme::kInk);
         }
     }
 
@@ -1121,15 +1121,15 @@ private:
         };
         const Box z = timeBox(M, 0), less = timeBox(M, 1), more = timeBox(M, 2);
         const float cy = z.y + z.h * 0.5f, sx = z.x + z.w - dp(42);
-        g.text(font_, "Loop", z.x + dp(8), cy + ts * 0.36f, ts, theme::kInk);
+        g.text(font_, tr("Loop"), z.x + dp(8), cy + ts * 0.36f, ts, theme::kInk);
         g.rrect(Box{sx, cy - dp(10), dp(38), dp(20)}, dp(10), loop ? theme::kBlue : theme::kOutline);
         g.circle(sx + (loop ? dp(28) : dp(10)), cy, dp(8), theme::kWhite);
-        g.text(font_, start ? "Começa no frame" : "Repetições", less.x + dp(8), less.y - dp(6), dp(theme::kNote), live ? theme::kAccent : theme::kDim);
+        g.text(font_, start ? tr("Começa no frame") : tr("Repetições"), less.x + dp(8), less.y - dp(6), dp(theme::kNote), live ? theme::kAccent : theme::kDim);
         word(1, "−", false);
         word(2, "+", false);
         const std::string n = start ? std::to_string(l.timing == pdoc::TimeFree ? l.start + 1 : 1) : loop && l.repeats ? std::to_string(l.repeats) : "–";
         g.text(font_, n, (less.x + less.w + more.x - font_.width(n, ts)) * 0.5f, less.y + less.h * 0.5f + ts * 0.36f, ts, live ? theme::kStrong : theme::kDim);
-        word(3, start ? "No frame atual" : "Até ao fim", loop && l.repeats == 0);
+        word(3, start ? tr("No frame atual") : tr("Até ao fim"), loop && l.repeats == 0);
     }
 
     frames::View framesView(const app::Session& S, const Layout& L) const {
@@ -1424,14 +1424,14 @@ private:
         const Box n = F.name();
         g.text(font_, ellipsize(brushName(S), dp(theme::kText), n.w), n.x, n.y + n.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), theme::kStrong);
         cellBg(g, r, Btn::TuneReset);
-        middle("Repor", r, dp(theme::kText), tuneOf(S) ? theme::kInk : theme::kDim);
+        middle(tr("Repor"), r, dp(theme::kText), tuneOf(S) ? theme::kInk : theme::kDim);
         const std::vector<int> tabs = tuning::tabs(k.can, T, er);
         const int open = tuneTab(tabs);
         g.rrect(bar, dp(theme::kKey), theme::kTint);
         for (size_t i = 0; i < tabs.size(); ++i) {
             const Box b = F.tab(static_cast<int>(i), static_cast<int>(tabs.size()));
             if (tabs[i] == open) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
-            middle(tune::kTabNames[tabs[i]], b, dp(theme::kText), tabs[i] == open ? theme::kDark : theme::kInk);
+            middle(tr(tune::kTabNames[tabs[i]]), b, dp(theme::kText), tabs[i] == open ? theme::kDark : theme::kInk);
         }
         const std::vector<int> rows = tuning::rows(open, k.can, T, er);
         for (size_t i = 0; i < rows.size(); ++i) {
@@ -1473,7 +1473,7 @@ private:
         (S.tool == app::Tool::Eraser ? S.eraserWidth : S.width) = v;
     }
 
-    void say(const char* text, int64_t t) { toast_ = text; toastUntil_ = t + kToastMs; }
+    void say(const std::string& text, int64_t t) { toast_ = text; toastUntil_ = t + kToastMs; }
 
     void tap(app::Session& S, const Hit& h, int64_t t) {
         const bool twice = h.b == lastTap_ && t - lastTapT_ < kTwiceMs;
@@ -1510,9 +1510,9 @@ private:
             case Btn::Picked:
                 if (h.frame == kNone) S.unpick();
                 else if (h.frame == kLean) S.lassoLean = !S.lassoLean;
-                else if (h.frame == kCopy) { if (S.copyPicked()) say("Copiado: muda de frame ou de camada e toca em Colar", t); }
+                else if (h.frame == kCopy) { if (S.copyPicked()) say(tr("Copiado: muda de frame ou de camada e toca em Colar"), t); }
                 else if (h.frame == kPaste) S.paste();
-                else if (h.frame == kAll) { if (!S.pickAll()) say("Não há nada para escolher neste frame", t); }
+                else if (h.frame == kAll) { if (!S.pickAll()) say(tr("Não há nada para escolher neste frame"), t); }
                 else { S.lassoRect = h.frame == kRect; S.lassoWand = h.frame == kWand; }
                 break;
             case Btn::Fit: fit(S); break;
@@ -1539,7 +1539,7 @@ private:
                 break;
             case Btn::ColorTab: colorTab_ = static_cast<ColorTab>(h.frame); break;
             case Btn::ColorBack: S.color = before_; break;
-            case Btn::KeepColor: say(inks.toggle(S.color) ? "Cor guardada em Paletas" : "Cor retirada das guardadas", t); scrollPalettes(0.f); break;
+            case Btn::KeepColor: say(inks.toggle(S.color) ? tr("Cor guardada em Paletas") : tr("Cor retirada das guardadas"), t); scrollPalettes(0.f); break;
             case Btn::RecentColor: takeColor(S, inks.recent, h.frame); break;
             case Btn::MyColor: takeColor(S, inks.mine, h.frame); break;
             case Btn::Brush:
@@ -1558,7 +1558,7 @@ private:
             case Btn::StyleRow: styleTap(S, h.frame); break;
             case Btn::StyleMode: { style::Style s = styleOf(S); s.mode = h.frame; S.styleLayer(S.layer(), s); popup_ = Popup::LayerStyle; break; }
             case Btn::TuneTab: tuneTab_ = h.frame; break;
-            case Btn::TuneReset: { const brushspec::Knobs k = knobs(S); setTune(S, k.natural, k); say("Pincel reposto", t); break; }
+            case Btn::TuneReset: { const brushspec::Knobs k = knobs(S); setTune(S, k.natural, k); say(tr("Pincel reposto"), t); break; }
             case Btn::TuneStep:
                 if (tuning::isSwitch(h.layer)) setValue(S, h.layer, valueOf(S, h.layer, tuneNow(S, knobs(S))) > 0.5f ? 0.f : 1.f);
                 else stepValue(S, h.layer, h.frame > 0);
@@ -1584,7 +1584,7 @@ private:
             case Btn::KeepBrush: {
                 const bool er = S.tool == app::Tool::Eraser;
                 const bool fresh = lists(S).keep({er ? S.eraserBrush : S.brush, er ? S.eraserWidth : S.width, er ? S.eraserOpacity : S.opacity});
-                say(fresh ? "Pincel guardado" : "Este pincel já está guardado", t);
+                say(fresh ? tr("Pincel guardado") : tr("Este pincel já está guardado"), t);
                 break;
             }
             case Btn::ForgetBrush: lists(S).remove(static_cast<size_t>(h.frame)); scrollLibrary(S, false, 0.f); break;
@@ -1639,7 +1639,7 @@ private:
                     if (h.frame == kPropMove) { startMoving(S, app::Session::Moving::Layer, t); break; }
                     if (h.frame == 1) S.showLayer(l, !layer.visible);
                     if (h.frame == 2 || h.frame == 3) S.duplicateLayer(l, h.frame == 3);
-                    if (h.frame == 4) say(S.removeLayer(l) ? "Camada apagada. Dois dedos desfazem" : "A última camada não se apaga", t);
+                    if (h.frame == 4) say(S.removeLayer(l) ? tr("Camada apagada. Dois dedos desfazem") : tr("A última camada não se apaga"), t);
                 }
                 else if (popup_ == Popup::FrameMenu) { if (!frameAct(S, h.frame, t)) break; }
                 else if (popup_ == Popup::Colors) S.color = 0xFF000000u | colors::kPalettes[h.frame / 12].c[h.frame % 12];
@@ -1710,14 +1710,14 @@ private:
     void actSound(app::Session& S, int what, int64_t t) {
         const int64_t id = rows_.chosen;
         if (what == 0) {
-            if (!splits(S)) { say("Põe-te num frame a meio do som para o partir", t); return; }
+            if (!splits(S)) { say(tr("Põe-te num frame a meio do som para o partir"), t); return; }
             S.editTracks([&](sound::Tracks& all) { return sound::split(all, id, sound::atFrame(S.frame(), S.fps()), S.freshId()); });
         } else if (what == 1) {
             const int64_t fresh = S.freshId();
             if (S.editTracks([&](sound::Tracks& all) { return sound::duplicate(all, id, fresh); })) rows_.chosen = fresh;
         } else {
             S.editTracks([&](sound::Tracks& all) { return sound::remove(all, id); });
-            say("Som apagado. Dois dedos desfazem", t);
+            say(tr("Som apagado. Dois dedos desfazem"), t);
         }
         popup_ = Popup::None;
     }
@@ -1733,7 +1733,7 @@ private:
             const float u = i == 0 ? static_cast<float>(c->volume) / 200.f : static_cast<float>(fade) / static_cast<float>(std::max<int64_t>(1, fadeMost(*c)));
             const int tenths = static_cast<int>((fade + 2400) / 4800);
             const std::string value = i == 0 ? std::to_string(c->volume) + "%" : std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s";
-            g.text(font_, kNames[i], M.x + dp(12), b.y - dp(3), ts, theme::kInk);
+            g.text(font_, tr(kNames[i]), M.x + dp(12), b.y - dp(3), ts, theme::kInk);
             g.text(font_, value, M.x + M.w - dp(12) - font_.width(value, ts), b.y - dp(3), ts, theme::kInk);
             const float x0 = M.x + dp(20), x1 = M.x + M.w - dp(20), cy = b.y + b.h * 0.5f, kx = x0 + (x1 - x0) * std::min(1.f, u);
             g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
@@ -1744,7 +1744,7 @@ private:
         const float cy = m.follow.y + m.follow.h * 0.5f, x = m.follow.x + dp(5);
         g.rrect(Box{x, cy - dp(9), dp(34), dp(18)}, dp(9), on ? theme::kBlue : theme::kOutline);
         g.circle(x + (on ? dp(25) : dp(9)), cy, dp(7), theme::kWhite);
-        g.text(font_, "Animar até ao fim do som", x + dp(42), cy + ts * 0.36f, ts, theme::kInk);
+        g.text(font_, tr("Animar até ao fim do som"), x + dp(42), cy + ts * 0.36f, ts, theme::kInk);
         static constexpr Sign kActs[3] = {Sign::Split, Sign::Copy, Sign::Trash};
         for (int i = 0; i < 3; ++i) {
             const Hit h{Btn::SoundAct, -1, i};
@@ -1757,7 +1757,7 @@ private:
     float songScroll(const Box& M, float v) const { return std::max(0.f, std::min(v, static_cast<float>(songs_ ? songs_->size() : 0) * dp(kSongRow) - songList(M).h)); }
     void openSongs(app::Session& S, int64_t t) {
         popup_ = Popup::None;
-        if (!photos) { say("Só no telemóvel", t); return; }
+        if (!photos) { say(tr("Só no telemóvel"), t); return; }
         if (S.playing()) S.play(false, t);
         S.unpick();
         songs_ = nullptr;
@@ -1795,7 +1795,7 @@ private:
             if (c == media::Source::Choice::Waiting) return redraw;
             tuning_ = false;
             if (c == media::Source::Choice::Broken) pickSong(true);
-            else if (one.empty()) announce("Nenhum som escolhido", t, 3000);
+            else if (one.empty()) announce(tr("Nenhum som escolhido"), t, 3000);
             else hearSong(S, one[0].name, one[0].ms, [from = photos, id = one[0].id](std::vector<uint8_t>* f) { return from->readSound(id, f); });
             return true;
         }
@@ -1807,8 +1807,8 @@ private:
             came_.reset();
             listener_.drop();
             popup_ = Popup::None;
-            if (!ok) announce("Não se conseguiu importar o vídeo: vê se há espaço no telemóvel", t, 5000);
-            else if (mute) announce("O vídeo entrou, mas não se conseguiu ler o som dele", t, 4000);
+            if (!ok) announce(tr("Não se conseguiu importar o vídeo: vê se há espaço no telemóvel"), t, 5000);
+            else if (mute) announce(tr("O vídeo entrou, mas não se conseguiu ler o som dele"), t, 4000);
             nextFilm(S);
             return true;
         }
@@ -1816,7 +1816,7 @@ private:
             const bool ok = listener_.good() && suite_.sound(S, *listener_.heard());
             listener_.drop();
             popup_ = Popup::None;
-            if (!ok) announce("Não se conseguiu ler este som", t, 4000);
+            if (!ok) announce(tr("Não se conseguiu ler este som"), t, 4000);
             return true;
         }
         const bool only = S.length() == 1 && S.tracks().empty();  // um projeto por começar: passa a durar o que dura o som
@@ -1824,7 +1824,7 @@ private:
         const int64_t id = listener_.good() ? S.addSound(*listener_.heard(), sound::atFrame(S.frame(), S.fps())) : -1;
         listener_.drop();
         popup_ = Popup::None;
-        if (id < 0) { announce("Não se conseguiu ler este som", t, 4000); return true; }
+        if (id < 0) { announce(tr("Não se conseguiu ler este som"), t, 4000); return true; }
         if (only) S.followSound(true);
         rows_.chosen = id;
         rows_.reveal(S, expanded_);
@@ -1838,23 +1838,23 @@ private:
     void drawHearing(Painter& g, const Box& M) const {
         const sound::Heard* const h = listener_.heard();
         const Box bar{M.x + dp(14), M.y + dp(38), M.w - dp(28), dp(6)};
-        middleText(g, came_ ? "A importar o vídeo" : "A importar o som", Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(theme::kText));
+        middleText(g, came_ ? tr("A importar o vídeo") : tr("A importar o som"), Box{M.x, M.y + dp(8), M.w, dp(26)}, dp(theme::kText));
         g.rrect(bar, dp(3), theme::kDark);
         if (came_) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(came_->part) / 1000.f), bar.h}, dp(3), theme::kBlue);
         else if (h && h->about > 0) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * std::min(1.f, static_cast<float>(h->pcm->ready()) / static_cast<float>(h->about))), bar.h}, dp(3), theme::kBlue);
         g.rrect(stopImportBox(M), dp(theme::kKey), theme::kTint);
-        middleText(g, "Parar", stopImportBox(M), dp(14));
+        middleText(g, tr("Parar"), stopImportBox(M), dp(14));
     }
     void drawSongs(Painter& g, const Box& M) const {
         const Box list = songList(M);
-        middleText(g, "Som", Box{M.x, M.y + dp(6), M.w, dp(26)}, dp(14));
+        middleText(g, tr("Som"), Box{M.x, M.y + dp(6), M.w, dp(26)}, dp(14));
         if (asked_) {
-            middleText(g, "Falta a autorização para os sons", Box{list.x, list.y + dp(20), list.w, dp(24)}, dp(theme::kText));
+            middleText(g, tr("Falta a autorização para os sons"), Box{list.x, list.y + dp(20), list.w, dp(24)}, dp(theme::kText));
             g.rrect(songAsk(M), dp(theme::kKey), theme::kBlue);
-            middleText(g, "Autorizar", songAsk(M), dp(13));
+            middleText(g, tr("Autorizar"), songAsk(M), dp(13));
             return;
         }
-        if (!songs_ || songs_->empty()) { middleText(g, songs_ ? "Não há sons no telemóvel" : "A ler…", list, dp(theme::kText)); return; }
+        if (!songs_ || songs_->empty()) { middleText(g, songs_ ? tr("Não há sons no telemóvel") : tr("A ler…"), list, dp(theme::kText)); return; }
         const float at = songScroll(M, songAt_), ts = dp(theme::kText);
         g.clip(list);
         for (size_t i = static_cast<size_t>(at / dp(kSongRow)); i < songs_->size(); ++i) {
@@ -1888,10 +1888,10 @@ private:
                 break;
             case frames::NewLeft: S.newFrame(a); break;
             case frames::NewRight: S.newFrame(b + 1); break;
-            case frames::Copy: if (S.keepFrames(a, b)) say(n == 1 ? "Frame copiado" : "Frames copiados", t); return true;
-            case frames::Many: frames_.arm(S, static_cast<int>(S.document().startOf(S.document().layers[static_cast<size_t>(S.layer())])) + a); say("Arrasta sobre os frames desta camada", t); return true;
+            case frames::Copy: if (S.keepFrames(a, b)) say(n == 1 ? tr("Frame copiado") : tr("Frames copiados"), t); return true;
+            case frames::Many: frames_.arm(S, static_cast<int>(S.document().startOf(S.document().layers[static_cast<size_t>(S.layer())])) + a); say(tr("Arrasta sobre os frames desta camada"), t); return true;
             case frames::Twice: S.copyFrames(a, b, b + 1); if (some) { frames_.choose(b + 1, n); return true; } break;
-            case frames::Erase: if (S.removeFrames(a, b)) say(n == 1 ? "Frame apagado. Dois dedos desfazem" : "Frames apagados. Dois dedos desfazem", t); break;
+            case frames::Erase: if (S.removeFrames(a, b)) say(n == 1 ? tr("Frame apagado. Dois dedos desfazem") : tr("Frames apagados. Dois dedos desfazem"), t); break;
             default: break;
         }
         frames_.clear();
@@ -1974,10 +1974,10 @@ private:
         s.cellW = std::floor(std::min(s.list.w / static_cast<float>(s.cols), dp(113)));  // a mesma casa em todas as vistas: as amostras servem
         return s;
     }
-    static const char* titleOf(const app::Session& S, int index) { return index >= 0 ? library::kBrushes[index].name : S.tool == app::Tool::Eraser ? "Borracha" : "Caneta"; }
+    static const char* titleOf(const app::Session& S, int index) { return index >= 0 ? tr(library::kBrushes[index].name) : S.tool == app::Tool::Eraser ? tr("Borracha") : tr("Caneta"); }
     bool found(const app::Session& S, int index) const {
         const int cat = index >= 0 ? static_cast<int>(library::kBrushes[index].category) : S.tool == app::Tool::Eraser ? static_cast<int>(library::ERASER) : static_cast<int>(library::INK);
-        return brushlist::matches(titleOf(S, index), library::kCategoryNames[cat], find_.text);
+        return brushlist::matches(titleOf(S, index), tr(library::kCategoryNames[cat]), find_.text);
     }
     std::vector<Cell> listed(const app::Session& S) const {
         const bool er = S.tool == app::Tool::Eraser;
@@ -2033,7 +2033,7 @@ private:
     /** Escolher o que se importa, ou ([ref]) a imagem de referência. */
     void openPhotos(app::Session& S, int64_t t, bool ref) {
         popup_ = Popup::None;
-        if (!photos) { say("Só no telemóvel", t); return; }
+        if (!photos) { say(tr("Só no telemóvel"), t); return; }
         if (!ref) S.unpick();
         forRef_ = ref;
         layerName_.clear();
@@ -2098,7 +2098,7 @@ private:
             seek_ = [from = photos, e = album_.film] { return from->video(e); };
             reading(S);
         } else if (!S.project()->doc.layers[static_cast<size_t>(S.layer())].visible) {
-            say("Escolhe uma camada que se veja", t);
+            say(tr("Escolhe uma camada que se veja"), t);
         } else {
             S.beginImages();
             loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, album_.chosen);
@@ -2146,7 +2146,7 @@ private:
                 if (!layerName_.empty()) S.extendImage(one.hold);
             } else if (!S.addImage(one.file, one.w, one.h, one.hold, &one.img)) {
                 cancelImport(S);
-                announce("Não há espaço no telemóvel para importar isto", t, 5000);
+                announce(tr("Não há espaço no telemóvel para importar isto"), t, 5000);
                 return true;
             }
         }
@@ -2159,16 +2159,16 @@ private:
             if (suite_.on()) {
                 const std::vector<int64_t> made = S.endPictures();
                 suite_.pictures(S, made);
-                if (made.empty()) say("Não se conseguiu abrir a imagem", t);
+                if (made.empty()) say(tr("Não se conseguiu abrir a imagem"), t);
                 cancelImport(S);
                 nextFilm(S);
                 return true;
             }
             const bool ok = got > 0 && (layerName_.empty() ? S.endImages() : S.endFilm(layerName_, heard));
             if (!ok && got > 0 && layerName_.empty() && !S.drawable()) announce(S.refusal(), t, kToastMs);
-            else if (!ok) say("Não se conseguiu importar", t);
-            else if (unread_ > 0) say(unread_ == 1 ? "Não se conseguiu abrir uma das imagens" : "Não se conseguiram abrir algumas imagens", t);
-            else if (mute) announce("O vídeo entrou, mas não se conseguiu ler o som dele", t, 4000);
+            else if (!ok) say(tr("Não se conseguiu importar"), t);
+            else if (unread_ > 0) say(unread_ == 1 ? tr("Não se conseguiu abrir uma das imagens") : tr("Não se conseguiram abrir algumas imagens"), t);
+            else if (mute) announce(tr("O vídeo entrou, mas não se conseguiu ler o som dele"), t, 4000);
             cancelImport(S);  // já nada está a meio: só arruma
             if (tracks::Rows::shown(S, false) != before) fit(S);
             redraw = true;
@@ -2205,18 +2205,18 @@ private:
         if (popup_ == Popup::Exporting) {
             const Box bar{M.x + dp(14), M.y + dp(38), M.w - dp(28), dp(6)};
             const bool counted = outTotal_ > 0 && outDone_ < outTotal_;
-            g.text(font_, counted ? "A exportar " + std::to_string(outDone_) + " de " + std::to_string(outTotal_) : "A guardar…", bar.x, M.y + dp(26), dp(theme::kText), theme::kInk);
+            g.text(font_, counted ? lang::with(tr("A exportar % de %"), {std::to_string(outDone_), std::to_string(outTotal_)}) : tr("A guardar…"), bar.x, M.y + dp(26), dp(theme::kText), theme::kInk);
             g.rrect(bar, dp(3), theme::kDark);
             if (outTotal_ > 0) g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(std::min(outDone_, outTotal_)) / static_cast<float>(outTotal_)), bar.h}, dp(3), theme::kBlue);
-            button("Parar", stopBox(M), false);
+            button(tr("Parar"), stopBox(M), false);
             return;
         }
-        g.text(font_, "Exportar", M.x + dp(14), M.y + dp(24), dp(theme::kTitle), theme::kInk);
+        g.text(font_, tr("Exportar"), M.x + dp(14), M.y + dp(24), dp(theme::kTitle), theme::kInk);
         const bool studio = suite_.on();
         const int rate = studio ? film::rate(suite_.reel().film(), S.fps()) : S.fps(), many = studio ? static_cast<int>(sound::frameAt(suite_.reel().length() - 1, rate)) + 1 : S.length();
         const int tenths = static_cast<int>(std::lround(many * 10.0 / std::max(1, rate)));
         const std::string time = tenths < 600 ? std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s" : std::to_string(tenths / 600) + " min " + std::to_string(tenths % 600 / 10) + " s";
-        g.text(font_, std::to_string(many) + (many == 1 ? " frame a " : " frames a ") + std::to_string(rate) + " por segundo", M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
+        g.text(font_, lang::with(many == 1 ? tr("% frame a % por segundo") : tr("% frames a % por segundo"), {std::to_string(many), std::to_string(rate)}), M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
         g.text(font_, time, M.x + M.w - dp(14) - font_.width(time, dp(theme::kNote)), M.y + dp(43), dp(theme::kNote), theme::kAccent);
         const auto part = [&](const std::string& text, const Box& b, float size, bool on) {
             if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
@@ -2225,16 +2225,16 @@ private:
         const auto under = [&](const Box& a, const Box& z) { g.rrect(Box{a.x, a.y, z.x + z.w - a.x, a.h}, dp(theme::kKey), theme::kTint); };
         static constexpr const char* kKinds[kOuts] = {"Vídeo", "GIF", "PNG", "Projeto"};
         under(kindBox(M, 0), kindBox(M, kOuts - 1));
-        for (int i = 0; i < kOuts; ++i) part(kKinds[i], kindBox(M, i), 13, exportKind == static_cast<Out>(i + 1));
+        for (int i = 0; i < kOuts; ++i) part(tr(kKinds[i]), kindBox(M, i), 13, exportKind == static_cast<Out>(i + 1));
         if (exportKind != Out::Project) {
             under(sideBox(M, 0), sideBox(M, 1));
             for (int i = 0; i < 2; ++i) part(std::to_string(sideOf(i)) + "p", sideBox(M, i), 12, (exportSide == 1080) == (i == 1));
             const Box b = guidesBox(M), c = clearBox(M);
             under(b, b);
-            if (exportKind == Out::Film) for (int i = 0; i < 2; ++i) part(i ? "Com guias" : "Sem guias", askBox(M, i), 12, exportGuides == (i == 1));
-            else { part("Guias", b, 12, exportGuides); under(c, c); part("Transparente", c, 12, exportClear); }
+            if (exportKind == Out::Film) for (int i = 0; i < 2; ++i) part(i ? tr("Com guias") : tr("Sem guias"), askBox(M, i), 12, exportGuides == (i == 1));
+            else { part(tr("Guias"), b, 12, exportGuides); under(c, c); part(tr("Transparente"), c, 12, exportClear); }
         }
-        button("Exportar", goBox(M), true);
+        button(tr("Exportar"), goBox(M), true);
     }
     void drawFilm(Painter& g, const Box& M) {
         const auto middle = [&](std::string text, const Box& b, float size, uint32_t color) {
@@ -2248,23 +2248,23 @@ private:
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
         };
         const auto left = [&](const std::string& text, float y, float size, uint32_t color) { g.text(font_, ellipsize(text, size, M.w - dp(28)), M.x + dp(14), M.y + dp(y), size, color); };
-        if (!film_) { middle("A ler…", M, dp(14), theme::kInk); return; }
+        if (!film_) { middle(tr("A ler…"), M, dp(14), theme::kInk); return; }
         if (!film_->project.empty()) {
             left(film_->name, 28, dp(theme::kTitle), theme::kInk);
-            left("Projeto do Animation Studio", 48, dp(theme::kNote), theme::kAccent);
+            left(tr("Projeto do Animation Studio"), 48, dp(theme::kNote), theme::kAccent);
             g.rrect(zipFiles(M), dp(theme::kKey), theme::kBlue);
-            middle("Abrir", zipFiles(M), dp(13), theme::kWhite);
+            middle(tr("Abrir"), zipFiles(M), dp(13), theme::kWhite);
             return;
         }
         const size_t frames = film_->video() ? intake::framesOf(film_->times, film_->fps()).size() : film_->count;
         left(film_->name, 24, dp(theme::kTitle), theme::kInk);
         const std::string format = intake::formatName(film_->w, film_->h);
-        left(std::to_string(film_->w) + " × " + std::to_string(film_->h) + (format == "Livre" ? "" : ", " + format), 43, dp(theme::kNote), theme::kAccent);
-        left(std::to_string(frames) + (film_->video() ? " frames a " + std::to_string(film_->fps()) + " por segundo" : frames == 1 ? " imagem" : " imagens, uma por frame"), 59, dp(theme::kNote), theme::kAccent);
+        left(std::to_string(film_->w) + " × " + std::to_string(film_->h) + (format == "Livre" ? "" : ", " + std::string(tr(format.c_str()))), 43, dp(theme::kNote), theme::kAccent);
+        left(lang::with(film_->video() ? tr("% frames a % por segundo") : frames == 1 ? tr("% imagem") : tr("% imagens, uma por frame"), {std::to_string(frames), std::to_string(film_->fps())}), 59, dp(theme::kNote), theme::kAccent);
         for (int i = 0; i < 2; ++i) {
             const Box b = filmButton(M, i);
             g.rrect(b, dp(theme::kKey), i ? theme::kBlue : theme::kTint);
-            middle(i ? "Projeto novo" : "Camada nova", b, dp(13), i ? theme::kWhite : theme::kInk);
+            middle(i ? tr("Projeto novo") : tr("Camada nova"), b, dp(13), i ? theme::kWhite : theme::kInk);
         }
     }
     void drawPhotos(Painter& g, const Box& M) {
@@ -2273,11 +2273,11 @@ private:
         };
         if (loader_.active()) {
             const Box bar{M.x + dp(14), M.y + dp(38), M.w - dp(28), dp(6)};
-            g.text(font_, "A importar " + std::to_string(std::min(loader_.taken() + 1, loader_.total())) + " de " + std::to_string(loader_.total()), bar.x, M.y + dp(26), dp(theme::kText), theme::kInk);
+            g.text(font_, lang::with(tr("A importar % de %"), {std::to_string(std::min(loader_.taken() + 1, loader_.total())), std::to_string(loader_.total())}), bar.x, M.y + dp(26), dp(theme::kText), theme::kInk);
             g.rrect(bar, dp(3), theme::kDark);
             g.rrect(Box{bar.x, bar.y, std::max(dp(6), bar.w * static_cast<float>(loader_.taken()) / static_cast<float>(loader_.total())), bar.h}, dp(3), theme::kBlue);
             g.rrect(stopImportBox(M), dp(theme::kKey), theme::kTint);
-            middle("Parar", stopImportBox(M), dp(14), theme::kInk);
+            middle(tr("Parar"), stopImportBox(M), dp(14), theme::kInk);
             return;
         }
         album_.draw(photos, g, M);
@@ -2328,7 +2328,7 @@ private:
     static const char* brushName(const app::Session& S) {
         const bool er = S.tool == app::Tool::Eraser;
         const library::Brush* b = library::find((er ? S.eraserBrush : S.brush).c_str());
-        return b ? b->name : er ? "Borracha" : "Caneta";
+        return b ? tr(b->name) : er ? tr("Borracha") : tr("Caneta");
     }
     /** Escolhe um pincel; cada um lembra-se da última espessura com que foi usado. */
     void choose(app::Session& S, int index) {
@@ -2391,13 +2391,13 @@ private:
             const Box b = tabBox(s, i);
             const bool on = static_cast<int>(tab_) == i;
             if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
-            middle(kTabs[i], b, dp(theme::kText), on ? theme::kDark : theme::kInk);
+            middle(tr(kTabs[i]), b, dp(theme::kText), on ? theme::kDark : theme::kInk);
         }
         // pesquisa
         g.rrect(s.search, dp(theme::kKey), theme::kDark);
         if (keys_) g.border(s.search, dp(theme::kKey), dp(1), theme::kAccent);
         g.icon(path::kSearch, Box{s.search.x + dp(4), s.search.y, dp(26), s.search.h}, dp(17), theme::kInk);
-        find_.drawText(g, font_, s.search, s.search.x + dp(34), dp(13), density, "Pesquisar pincéis", keys_);
+        find_.drawText(g, font_, s.search, s.search.x + dp(34), dp(13), density, tr("Pesquisar pincéis"), keys_);
         if (!find_.text.empty()) g.icon(path::kClose, clearBox(s), dp(16), theme::kInk);
 
         if (s.cats.w > 0) {
@@ -2406,7 +2406,7 @@ private:
                 const Box b = catBox(s, i);
                 if (inside(b, s.cats).h <= 0) continue;
                 if (i == category_) g.rrect(Box{b.x, b.y + dp(1), b.w, b.h - dp(2)}, dp(theme::kKey), theme::kAccent);
-                g.text(font_, library::kCategoryNames[i], b.x + dp(8), b.y + b.h * 0.5f + dp(12) * 0.36f, dp(12), i == category_ ? theme::kDark : theme::kInk);
+                g.text(font_, tr(library::kCategoryNames[i]), b.x + dp(8), b.y + b.h * 0.5f + dp(12) * 0.36f, dp(12), i == category_ ? theme::kDark : theme::kInk);
             }
         }
         g.clip(s.list);
@@ -2419,7 +2419,7 @@ private:
             if (v[i].kind == Cell::Keep) {
                 g.rrect(b, dp(theme::kKey), theme::kDark);
                 g.icon(path::kAdd, Box{b.x, b.y + dp(3), b.w, dp(24)}, dp(18), theme::kInk);
-                middle("Guardar o atual", Box{b.x, b.y + dp(26), b.w, dp(16)}, dp(11), theme::kStrong);
+                middle(tr("Guardar o atual"), Box{b.x, b.y + dp(26), b.w, dp(16)}, dp(11), theme::kStrong);
                 continue;
             }
             const brushlist::Mine* mine = v[i].kind == Cell::Mine ? &lists(S).mine[static_cast<size_t>(v[i].index)] : nullptr;
@@ -2442,7 +2442,7 @@ private:
             }
         }
         if (v.empty() || (v.size() == 1 && v[0].kind == Cell::Keep)) {
-            const char* why = !find_.text.empty() ? "Nenhum pincel encontrado" : tab_ == LibraryTab::Recent ? "Os pincéis que escolher aparecem aqui" : "Guarda o pincel com o seu tamanho e opacidade";
+            const char* why = !find_.text.empty() ? tr("Nenhum pincel encontrado") : tab_ == LibraryTab::Recent ? tr("Os pincéis que escolher aparecem aqui") : tr("Guarda o pincel com o seu tamanho e opacidade");
             const float top = v.empty() ? 0.f : dp(kRowDp);
             middle(why, Box{s.list.x, s.list.y + top, s.list.w, std::min(dp(60), s.list.h - top)}, dp(12), theme::kSoft);
         }
@@ -2450,10 +2450,10 @@ private:
     }
     /** Mudar o nome da camada: o nome, por cima do teclado da app. */
     void drawRename(Painter& g, const Box& M) const {
-        name_.draw(g, font_, nameField(M), density, "Nome da camada");
+        name_.draw(g, font_, nameField(M), density, tr("Nome da camada"));
         const Box b = nameDone(M);
         g.rrect(b, dp(theme::kKey), theme::kBlue);
-        g.text(font_, "OK", b.x + (b.w - font_.width("OK", dp(14))) * 0.5f, b.y + b.h * 0.5f + dp(14) * 0.36f, dp(14), theme::kWhite);
+        g.text(font_, tr("OK"), b.x + (b.w - font_.width(tr("OK"), dp(14))) * 0.5f, b.y + b.h * 0.5f + dp(14) * 0.36f, dp(14), theme::kWhite);
     }
 
     // ---------- cor ----------
@@ -2472,12 +2472,12 @@ private:
     Box colorTabBox(const Pots& p, int i) const {  // cada separador tem a largura da palavra, e o que sobra reparte-se
         float all = 0, before = 0;
         for (int k = 0; k < kColorTabs; ++k) {
-            const float w = font_.width(kColorNames[k], dp(theme::kNote));
+            const float w = font_.width(tr(kColorNames[k]), dp(theme::kNote));
             all += w;
             if (k < i) before += w;
         }
         const float gap = (p.tabs.w - all) / kColorTabs;
-        return Box{p.tabs.x + before + gap * static_cast<float>(i), p.tabs.y, font_.width(kColorNames[i], dp(theme::kNote)) + gap, p.tabs.h};
+        return Box{p.tabs.x + before + gap * static_cast<float>(i), p.tabs.y, font_.width(tr(kColorNames[i]), dp(theme::kNote)) + gap, p.tabs.h};
     }
     Box recentBox(const Pots& p, int i) const {
         const float w = p.recent.w / static_cast<float>(colors::kRecents);
@@ -2512,9 +2512,9 @@ private:
             for (int i = 0; i < count; ++i) each(nullptr, first + i, Box{B.x + w * static_cast<float>(i % 6), y + static_cast<float>(i / 6) * dp(kDropDp), w, dp(kDropDp)});
             y += static_cast<float>((count + 5) / 6) * dp(kDropDp) + dp(4);
         };
-        title("Guardadas");
+        title(tr("Guardadas"));
         drops(-2, static_cast<int>(inks.mine.size()) + 1);  // a primeira casa (-2) guarda ou tira a cor atual; ver dropIndex
-        for (int k = 0; k < colors::kPaletteCount; ++k) { title(colors::kPalettes[k].name); drops(1000 + 12 * k, 12); }
+        for (int k = 0; k < colors::kPaletteCount; ++k) { title(tr(colors::kPalettes[k].name)); drops(1000 + 12 * k, 12); }
         return y - top;
     }
     void scrollPalettes(float dy) {
@@ -2720,7 +2720,7 @@ private:
             const Box b = colorTabBox(p, i);
             const bool on = static_cast<int>(colorTab_) == i;
             if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
-            middle(kColorNames[i], b, dp(theme::kNote), on ? theme::kDark : theme::kInk);
+            middle(tr(kColorNames[i]), b, dp(theme::kNote), on ? theme::kDark : theme::kInk);
         }
         if (colorTab_ == ColorTab::Wheel) {
             const Box W = wheelBox(p), Q = shadeBox(W);
@@ -2759,8 +2759,8 @@ private:
         } else {
             const Box n = nowBox(p), half{n.x, n.y, n.w * 0.5f, n.h}, old{n.x + n.w * 0.5f, n.y, n.w * 0.5f, n.h};
             shade(g, n, dp(9), true, [&](float u, float) { return u < 0.5f ? now : before_ & 0xFFFFFFu; });
-            middle("Agora", half, dp(11), inkOn(now));
-            middle("Antes", old, dp(11), inkOn(before_ & 0xFFFFFFu));
+            middle(tr("Agora"), half, dp(11), inkOn(now));
+            middle(tr("Antes"), old, dp(11), inkOn(before_ & 0xFFFFFFu));
             keep(zone(L, Btn::KeepColor));
             const bool hsb = colorTab_ == ColorTab::Hsb;
             static constexpr const char* kNames[2][3] = {{"Matiz", "Saturação", "Brilho"}, {"Vermelho", "Verde", "Azul"}};
@@ -2772,7 +2772,7 @@ private:
                 char num[16];
                 if (hsb) std::snprintf(num, sizeof num, i == 0 ? "%d°" : "%d%%", static_cast<int>(std::lround(u * (i == 0 ? 360.f : 100.f))));
                 else std::snprintf(num, sizeof num, "%d", static_cast<int>(now >> shift & 255));
-                g.text(font_, kNames[hsb ? 0 : 1][i], x0 - dp(8), b.y - dp(3), dp(11), theme::kInk);
+                g.text(font_, tr(kNames[hsb ? 0 : 1][i]), x0 - dp(8), b.y - dp(3), dp(11), theme::kInk);
                 g.text(font_, num, x1 + dp(8) - font_.width(num, dp(11)), b.y - dp(3), dp(11), theme::kInk);
                 // a faixa mostra no que a cor se torna em cada ponto
                 shade(g, Box{x0 - dp(7), std::round(cy - dp(7)), x1 - x0 + dp(14), std::round(dp(14))}, dp(7), true, [&](float e, float) {
@@ -2931,7 +2931,7 @@ private:
 
     /** Enquanto se arrasta a pega: até que frame vai o desenho. */
     void drawHoldBubble(Painter& g, app::Session& S, const Layout& L) const {
-        const std::string text = "até ao frame " + std::to_string(S.holdEnd() + 1);
+        const std::string text = lang::with(tr("até ao frame %"), S.holdEnd() + 1);
         const float ts = dp(12), tw = font_.width(text, ts) + dp(20);
         const float end = L.strip.x + (S.holdEnd() + 1) * cellW() - scroll_;
         const Box b{std::max(dp(4), std::min(end - tw * 0.5f, w_ - tw - dp(4))), timelineBottom ? L.bar.y - dp(36) : L.bar.y + L.bar.h + dp(14), tw, dp(28)};
@@ -2983,28 +2983,28 @@ private:
         static constexpr const char* kLayer[kLayerCount] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Apagar", "Novo", "Colar"};
         const char* const props[kPropCount] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos"};
-        return popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i];
+        return tr(popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i]);
     }
     /** O nome do que se está a segurar; nulo se segurar serve para outra coisa ou se já está escrito. */
     const char* nameOf(const Hit& h) const {
         static constexpr const char* kPickedNames[kPickedCount] = {"Laço", "Retângulo", "Copiar", "Colar", "Selecionar tudo", "Largar a seleção", "Perspetiva", "Varinha mágica"};
         switch (h.b) {
-            case Btn::Picked: return kPickedNames[h.frame];
-            case Btn::SoundAct: { static constexpr const char* kActs[3] = {"Partir aqui", "Duplicar", "Apagar"}; return kActs[h.frame]; }
-            case Btn::Menu: return "Menu";
-            case Btn::More: return "Camadas";
-            case Btn::Camera: return "Câmara";
-            case Btn::Fit: return "Ver a folha inteira";
-            case Btn::Studio: return "Modo Studio";
-            case Btn::Brush: return "Pincel";
-            case Btn::Eraser: return "Borracha";
-            case Btn::Lasso: return "Laço";
-            case Btn::AddFrame: return "Frame novo";
-            case Btn::Undo: return "Desfazer";
-            case Btn::Redo: return "Refazer";
-            case Btn::Play: return "Reproduzir";
-            case Btn::Prev: return "Frame anterior";
-            case Btn::Next: return "Frame seguinte";
+            case Btn::Picked: return tr(kPickedNames[h.frame]);
+            case Btn::SoundAct: { static constexpr const char* kActs[3] = {"Partir aqui", "Duplicar", "Apagar"}; return tr(kActs[h.frame]); }
+            case Btn::Menu: return tr("Menu");
+            case Btn::More: return tr("Camadas");
+            case Btn::Camera: return tr("Câmara");
+            case Btn::Fit: return tr("Ver a folha inteira");
+            case Btn::Studio: return tr("Modo Studio");
+            case Btn::Brush: return tr("Pincel");
+            case Btn::Eraser: return tr("Borracha");
+            case Btn::Lasso: return tr("Laço");
+            case Btn::AddFrame: return tr("Frame novo");
+            case Btn::Undo: return tr("Desfazer");
+            case Btn::Redo: return tr("Refazer");
+            case Btn::Play: return tr("Reproduzir");
+            case Btn::Prev: return tr("Frame anterior");
+            case Btn::Next: return tr("Frame seguinte");
             default: return nullptr;
         }
     }
@@ -3065,7 +3065,7 @@ private:
                     const float cy = z.box.y + z.box.h * 0.5f, x = z.box.x + dp(6);
                     g.rrect(Box{x, cy - dp(10), dp(38), dp(20)}, dp(10), S.onion ? theme::kBlue : theme::kOutline);
                     g.circle(x + (S.onion ? dp(28) : dp(10)), cy, dp(8), theme::kWhite);
-                    g.text(font_, "Onion skin", x + dp(48), cy + ts * 0.36f, ts, theme::kInk);
+                    g.text(font_, tr("Onion skin"), x + dp(48), cy + ts * 0.36f, ts, theme::kInk);
                 } else {
                     g.rrect(z.box, dp(theme::kKey), theme::kBlue);
                     sign(g, Sign::Check, z.box, dp(18), theme::kWhite);
@@ -3075,7 +3075,7 @@ private:
                 const uint32_t tint = z.hit.layer == 0 ? 0xFFFF5C7Au : 0xFF3DD9A0u;
                 char num[8];
                 std::snprintf(num, sizeof num, "%d", v);
-                g.text(font_, z.hit.layer == 0 ? "Antes" : "Depois", M.x + dp(14), z.box.y - dp(4), dp(11), tint);
+                g.text(font_, z.hit.layer == 0 ? tr("Antes") : tr("Depois"), M.x + dp(14), z.box.y - dp(4), dp(11), tint);
                 g.text(font_, num, M.x + M.w - dp(20), z.box.y - dp(4), dp(12), theme::kInk);
                 const float x0 = M.x + dp(24), x1 = M.x + M.w - dp(24), cy = z.box.y + z.box.h * 0.5f;
                 const float kx = x0 + (x1 - x0) * v / 3.f;
@@ -3106,13 +3106,13 @@ private:
             } else if (z.hit.b == Btn::DrawMode) {
                 if (!z.hit.frame) g.rrect(Box{z.box.x, z.box.y, z.box.w * 3.f, z.box.h}, dp(theme::kKey), theme::kTint);
                 const bool on = S.drawMode == z.hit.frame;
-                const char* const name = tuning::kModes[z.hit.frame];
+                const char* const name = tr(tuning::kModes[z.hit.frame]);
                 const float note = dp(theme::kNote);
                 if (on) g.rrect(z.box.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
                 g.text(font_, name, z.box.x + (z.box.w - font_.width(name, note)) * 0.5f, z.box.y + z.box.h * 0.5f + note * 0.36f, note, on ? theme::kDark : theme::kInk);
             } else if (z.hit.b == Btn::Advanced) {
                 cellBg(g, z.box, Btn::Advanced);
-                g.text(font_, "Avançadas", z.box.x + (z.box.w - font_.width("Avançadas", ts)) * 0.5f, z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
+                g.text(font_, tr("Avançadas"), z.box.x + (z.box.w - font_.width(tr("Avançadas"), ts)) * 0.5f, z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
             } else if (z.hit.b == Btn::OpenLibrary) {  // o pincel escolhido: tocar abre a biblioteca
                 cellBg(g, z.box, Btn::OpenLibrary);
                 const float cx = z.box.x + z.box.w - dp(14), cy = z.box.y + z.box.h * 0.5f;
@@ -3131,7 +3131,7 @@ private:
                 else if (what == kRope) std::snprintf(buf, sizeof buf, "%d px", static_cast<int>(std::lround(v * 40.f)));
                 else std::snprintf(buf, sizeof buf, "%d%%", static_cast<int>(std::lround(v * 100.f)));
                 const float note = dp(theme::kNote), pad = dp(12), over = z.box.y - dp(ofLayer ? 2 : 1);
-                g.text(font_, size ? "Tamanho" : what == kEven ? "Suavização" : what == kRope ? "Corda" : "Opacidade", ofLayer ? M.x + pad : z.box.x + pad, over, note, theme::kAccent);
+                g.text(font_, size ? tr("Tamanho") : what == kEven ? tr("Suavização") : what == kRope ? tr("Corda") : tr("Opacidade"), ofLayer ? M.x + pad : z.box.x + pad, over, note, theme::kAccent);
                 g.text(font_, buf, z.box.x + z.box.w - dp(ofLayer ? 6 : 12) - font_.width(buf, note), over, note, theme::kAccent);
                 const float x0 = ofLayer ? M.x + dp(20) : z.box.x + dp(12), x1 = ofLayer ? M.x + dp(kProps) - dp(20) : z.box.x + z.box.w - dp(12), cy = z.box.y + z.box.h * 0.5f;
                 const float u = std::max(0.f, std::min(1.f, size ? std::log(v / kMinSize) / std::log(kMaxSize / kMinSize) : v));

@@ -19,6 +19,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "studio_lang.hpp"
 #include "studio_clip.hpp"
 #include "studio_field.hpp"
 #include "studio_pstore.hpp"
@@ -44,11 +45,11 @@ struct Folder { std::string id, name; int64_t made = 0; };
 /** "há 5 min", "ontem", "12/03/2026". */
 inline std::string ago(int64_t then, int64_t now) {
     const int64_t s = now - then;
-    if (s < 60) return "agora mesmo";
-    if (s < 3600) return "há " + std::to_string(s / 60) + " min";
-    if (s < 86400) return "há " + std::to_string(s / 3600) + " h";
-    if (s < 2 * 86400) return "ontem";
-    if (s < 7 * 86400) return "há " + std::to_string(s / 86400) + " dias";
+    if (s < 60) return tr("agora mesmo");
+    if (s < 3600) return lang::with(tr("há % min"), s / 60);
+    if (s < 86400) return lang::with(tr("há % h"), s / 3600);
+    if (s < 2 * 86400) return tr("ontem");
+    if (s < 7 * 86400) return lang::with(tr("há % dias"), s / 86400);
     const std::time_t t = static_cast<std::time_t>(then);
     std::tm d{};
     ::localtime_r(&t, &d);
@@ -107,7 +108,7 @@ public:
         return m;
     }
     /** "Projeto 4": o primeiro número livre. */
-    std::string freeName(const std::string& base = "Projeto") const {
+    std::string freeName(const std::string& base = tr("Projeto")) const {
         const std::vector<Card> all = list();
         for (int n = 1;; ++n) {
             const std::string name = base + " " + std::to_string(n);
@@ -145,7 +146,7 @@ public:
             struct stat st{};
             if (id.find('.') != std::string::npos || ::stat(group(id).c_str(), &st) != 0) continue;  // com ponto: uma gravação que ficou a meio
             out.push_back({id, line(group(id)), static_cast<int64_t>(std::strtoull(id.c_str() + 1, nullptr, 16))});
-            if (out.back().name.empty()) out.back().name = "Pasta";
+            if (out.back().name.empty()) out.back().name = tr("Pasta");
         }
         std::sort(out.begin(), out.end(), [](const Folder& a, const Folder& b) { return a.made != b.made ? a.made > b.made : a.id > b.id; });
         return out;
@@ -173,7 +174,7 @@ public:
     std::string freeFolder() const {
         const std::vector<Folder> all = folders();
         for (int n = 1;; ++n) {
-            const std::string name = "Pasta " + std::to_string(n);
+            const std::string name = lang::with(tr("Pasta %"), n);
             if (std::none_of(all.begin(), all.end(), [&](const Folder& f) { return f.name == name; })) return name;
         }
     }
@@ -260,7 +261,7 @@ private:
                 const int v = it == m.end() ? d : std::atoi(it->second.c_str());
                 return v >= lo && v <= hi ? v : d;
             };
-            c.name = m.count("name") && !m["name"].empty() ? m["name"] : "Sem nome";
+            c.name = m.count("name") && !m["name"].empty() ? m["name"] : tr("Sem nome");
             c.w = number("w", 1920, 1, 1 << 16);
             c.h = number("h", 1080, 1, 1 << 16);
             const field::Field frame = field::fromMeta(m, c.w, c.h);  // numa folha de animação o que conta é o quadro
@@ -320,8 +321,8 @@ private:
             for (const char* more : {".info", ".bak", ".copia"}) std::rename((from + more).c_str(), (file(id) + more).c_str());
             label(folder(id), {{"id", id}, {"name", name}});
         };
-        if (exists(old)) take(old, "Projeto 1");
-        for (const std::string& n : names(root_)) if (n.compare(0, broken.size(), broken) == 0) take(root_ + "/" + n, "Projeto por recuperar");
+        if (exists(old)) take(old, tr("Projeto 1"));
+        for (const std::string& n : names(root_)) if (n.compare(0, broken.size(), broken) == 0) take(root_ + "/" + n, tr("Projeto por recuperar"));
     }
 
     std::string root_;

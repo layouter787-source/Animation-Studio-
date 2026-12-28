@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "studio_glyphs.hpp"
+#include "studio_lang.hpp"
 #include "studio_organize.hpp"
 #include "studio_tones.hpp"
 
@@ -21,10 +22,11 @@ namespace theme = ui::theme;
 struct Choice {
     organize::Look look;
     tones::Tone tone;
-    bool operator==(const Choice& o) const { return look == o.look && tone == o.tone; }
+    int tongue = lang::kAuto;  // a língua
+    bool operator==(const Choice& o) const { return look == o.look && tone == o.tone && tongue == o.tongue; }
 };
 
-enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back };
+enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back, Tongue, Speak };
 enum class End : int { Open, Kept, Left };
 
 class Settings {
@@ -37,13 +39,15 @@ public:
     void open(const Choice& now) {
         was_ = now;
         tone_ = now.tone;
+        listed_ = false;
+        lang::state().chosen = now.tongue;
         board_.open(now.look);
         ptr_ = -1; down_ = Zone{}; tried_ = false; told_.clear();
         tones::wear(tone_);
     }
     /** Sai sem guardar: volta a cor que estava. */
-    void leave() { tones::wear(was_.tone); ptr_ = -1; }
-    Choice choice() const { return Choice{board_.look, tone_}; }
+    void leave() { tones::wear(was_.tone); lang::state().chosen = was_.tongue; listed_ = false; ptr_ = -1; }
+    Choice choice() const { return Choice{board_.look, tone_, lang::state().chosen}; }
     const organize::Board& board() const { return board_; }
     /** O nome do desenho que se está a segurar; lê-se uma vez. */
     std::string takeTold() { return std::exchange(told_, std::string()); }
@@ -55,7 +59,7 @@ public:
         if (waiting() && !held_ && t - downT_ >= kHoldMs) {
             static constexpr const char* kSides[4] = {"Timeline em cima", "Timeline em baixo", "Ferramentas à esquerda", "Ferramentas à direita"};
             held_ = true;
-            told_ = kSides[down_.i];
+            told_ = tr(kSides[down_.i]);
             return true;
         }
         return moving_ = board_.tick(dt);
@@ -85,7 +89,14 @@ public:
         if (d.b == Btn::Board) { board_.up(action == 2 && dragged_); moving_ = true; }
         ptr_ = -1; down_ = Zone{}; dragged_ = false;
         if (!same) return End::Open;
-        if (d.b == Btn::Side) {
+        if (listed_) {  // a lista das línguas: escolher ou tocar fora fecha
+            listed_ = false;
+            if (d.b == Btn::Speak && d.i >= 0) lang::state().chosen = d.i - 1;
+            return End::Open;
+        }
+        if (d.b == Btn::Tongue) {
+            listed_ = true;
+        } else if (d.b == Btn::Side) {
             organize::Look l = board_.look;
             if (d.i < 2) l.bottom = d.i == 1; else l.right = d.i == 3;
             board_.change(l);
@@ -100,6 +111,7 @@ public:
         } else if (d.b == Btn::Reset) {
             board_.change(organize::Look{});
             tones::wear(tone_ = tones::Tone{});
+            lang::state().chosen = lang::kAuto;
             moving_ = true;
         } else if (d.b == Btn::Done) {
             was_ = choice();
@@ -113,11 +125,17 @@ public:
     void draw(Painter& g) {
         g.rrect(Box{0, 0, w_, h_}, 0, theme::kBack);
         g.icon("M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z", backBox(), dp(20), down_.b == Btn::Back ? theme::kAccent : theme::kInk);
-        g.text(font_, "Definições", dp(54), dp(33), dp(18), theme::kStrong);
-        key(g, resetBox(), "Repor", Sign::Reset, Btn::Reset, theme::kCell);
-        key(g, doneBox(), "Confirmar", Sign::Check, Btn::Done, theme::kBlue);
+        g.text(font_, tr("Definições"), dp(54), dp(33), dp(18), theme::kStrong);
+        key(g, resetBox(), tr("Repor"), Sign::Reset, Btn::Reset, theme::kCell);
+        key(g, doneBox(), tr("Confirmar"), Sign::Check, Btn::Done, theme::kBlue);
 
-        title(g, "Posição", {}, dp(62));
+        {
+            const Box b = tongueBox();
+            g.rrect(b, dp(theme::kKey), down_.b == Btn::Tongue || listed_ ? theme::kActive : theme::kCell);
+            g.icon(kGlobe, Box{b.x + dp(9), b.y, dp(18), b.h}, dp(17), theme::kStrong);
+            g.text(font_, lang::kTongueNames[lang::now()], b.x + dp(33), b.y + b.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), theme::kStrong);
+        }
+        title(g, tr("Posição"), {}, dp(62));
         static constexpr Sign kSides[4] = {Sign::BarTop, Sign::BarBottom, Sign::ToolsLeft, Sign::ToolsRight};
         for (int i = 0; i < 4; ++i) {
             const Box b = sideBox(i);
@@ -125,13 +143,13 @@ public:
             g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kPaper);
             ui::sign(g, kSides[i], b, dp(18), on ? theme::kDark : theme::kInk);
         }
-        title(g, "Transparência", std::to_string(100 - board_.look.opacity) + "%", dp(120));
+        title(g, tr("Transparência"), std::to_string(100 - board_.look.opacity) + "%", dp(120));
         const Box o = opacityBox();
         const float x0 = o.x + dp(9), x1 = o.x + o.w - dp(9), cy = o.y + o.h * 0.5f, at = x0 + (x1 - x0) * static_cast<float>(100 - board_.look.opacity) / static_cast<float>(100 - organize::kLeast);
         g.line(x0, cy, x1, cy, dp(4), theme::kOutline);
         g.line(x0, cy, at, cy, dp(4), theme::kBlue);
         g.circle(at, cy, dp(9), theme::kInk);
-        title(g, "Cor da interface", tone_.is().name, dp(166));
+        title(g, tr("Cor da interface"), tr(tone_.is().name), dp(166));
         for (int i = 0; i < tones::kOwn; ++i) {
             const Box b = toneBox(i);
             const tones::Colors c = tones::colors(tones::Tone{i, tone_.hue});
@@ -140,7 +158,7 @@ public:
             g.border(b, dp(theme::kKey), tone_.which == i ? dp(2) : dp(1), tone_.which == i ? theme::kAccent : theme::kPress);
         }
         hues(g, hueBox(), tone_.hue, tone_.which == tones::kOwn, [](float hue) { return tones::fromHsl(hue, 0.55f, 0.55f); });
-        title(g, "Cor de destaque", tone_.accentName(), dp(277));
+        title(g, tr("Cor de destaque"), tr(tone_.accentName().c_str()), dp(277));
         for (int i = 0; i <= tones::kAccentCount; ++i) {
             const Box b = accentBox(i);
             const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
@@ -155,6 +173,17 @@ public:
         for (const tones::Accent& a : tones::kAccents) named = named || a.hue == tone_.act;
         hues(g, accentHueBox(), std::max(0, tone_.act), !named, tones::actOf);
         preview(g);
+        if (!listed_) return;
+        const Box m = listBox();
+        g.rrect(m, dp(theme::kPanel), theme::kBar);
+        for (int i = 0; i <= lang::kTongues; ++i) {
+            const Box b = rowBox(i);
+            const bool on = lang::state().chosen == i - 1;
+            if (on || (down_.b == Btn::Speak && down_.i == i)) g.rrect(b, dp(theme::kKey), theme::kTintOn);
+            const std::string name = i ? std::string(lang::kTongueNames[i - 1]) : lang::with(tr("Automático (%)"), {lang::kTongueNames[lang::state().device]});
+            g.text(font_, name, b.x + dp(12), b.y + b.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), theme::kInk);
+            if (on) ui::sign(g, Sign::Check, Box{b.x + b.w - dp(28), b.y, dp(20), b.h}, dp(16), theme::kInk);
+        }
     }
 
     /** Onde está um comando (para os testes). */
@@ -180,12 +209,16 @@ private:
     }
 
     float dp(float v) const { return v * density_; }
+    static constexpr const char* kGlobe = "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95c-.32-1.25-.78-2.45-1.38-3.56 1.84.63 3.37 1.91 4.33 3.56zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56-1.84-.63-3.37-1.9-4.33-3.56zm2.95-8H5.08c.96-1.66 2.49-2.93 4.33-3.56C8.81 5.55 8.35 6.75 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95c-.96 1.65-2.49 2.93-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z";
     static constexpr float kSide = 196.f;
     float column() const { return w_ - dp(16 + kSide); }
     Box backBox() const { return Box{dp(10), dp(9), dp(36), dp(36)}; }
     Box doneBox() const { return Box{w_ - dp(16 + 122), dp(10), dp(122), dp(34)}; }
     Box resetBox() const { return Box{doneBox().x - dp(10 + 92), dp(10), dp(92), dp(34)}; }
     Box four(int i, float y, float h) const { const float w = (dp(kSide) - 3 * dp(6)) / 4.f; return Box{column() + static_cast<float>(i) * (w + dp(6)), y, w, h}; }
+    Box tongueBox() const { return Box{resetBox().x - dp(10 + 116), dp(10), dp(116), dp(34)}; }
+    Box listBox() const { const float w = dp(232), h = dp(8) + static_cast<float>(lang::kTongues + 1) * dp(36); return Box{std::round((w_ - w) * 0.5f), std::round((h_ - h) * 0.5f), w, h}; }
+    Box rowBox(int i) const { const Box m = listBox(); return Box{m.x + dp(4), m.y + dp(4) + static_cast<float>(i) * dp(36), m.w - dp(8), dp(36)}; }
     Box sideBox(int i) const { return four(i, dp(80), dp(34)); }
     Box opacityBox() const { return Box{column(), dp(134), dp(kSide), dp(28)}; }
     Box toneBox(int i) const { const float w = (dp(kSide) - 4 * dp(6)) / 5.f; return Box{column() + static_cast<float>(i % 5) * (w + dp(6)), dp(184) + static_cast<float>(i / 5) * dp(33), w, dp(28)}; }
@@ -196,10 +229,14 @@ private:
     void place() { board_.layout(room(), w_, h_, density_); }
 
     std::vector<Zone> zones() const {
-        std::vector<Zone> z{{room(), Btn::Board}, {backBox(), Btn::Back}, {resetBox(), Btn::Reset}, {doneBox(), Btn::Done}, {opacityBox(), Btn::Opacity}, {hueBox(), Btn::Hue}, {accentHueBox(), Btn::AccentHue}};
+        std::vector<Zone> z{{room(), Btn::Board}, {backBox(), Btn::Back}, {resetBox(), Btn::Reset}, {doneBox(), Btn::Done}, {opacityBox(), Btn::Opacity}, {hueBox(), Btn::Hue}, {accentHueBox(), Btn::AccentHue}, {tongueBox(), Btn::Tongue}};
         for (int i = 0; i < 4; ++i) z.push_back({sideBox(i), Btn::Side, i});
         for (int i = 0; i < tones::kOwn; ++i) z.push_back({toneBox(i), Btn::Tone, i});
         for (int i = 0; i <= tones::kAccentCount; ++i) z.push_back({accentBox(i), Btn::Accent, i});
+        if (listed_) {
+            z.push_back({Box{0, 0, w_, h_}, Btn::Speak, -1});
+            for (int i = 0; i <= lang::kTongues; ++i) z.push_back({rowBox(i), Btn::Speak, i});
+        }
         return z;
     }
     void slide(float x) {
@@ -247,7 +284,7 @@ private:
             const float y = B.y + (dp(4) + static_cast<float>(row) * dp(33)) * k, right = B.x + B.w - dp(70) * k;
             const Box n{B.x + dp(37) * k, y, dp(92) * k, dp(30) * k};
             g.rrect(n, dp(theme::kKey) * k, row ? theme::kTint : theme::kTintOn);
-            g.text(font_, row ? "Camada 1" : "Camada 2", n.x + dp(8) * k, n.y + n.h * 0.5f + dp(4) * k, dp(11) * k, theme::kStrong);
+            g.text(font_, row ? tr("Camada 1") : tr("Camada 2"), n.x + dp(8) * k, n.y + n.h * 0.5f + dp(4) * k, dp(11) * k, theme::kStrong);
             for (float x = B.x + dp(133.5f) * k; x + dp(38) * k <= right; x += dp(41) * k) g.rrect(Box{x, y, dp(38) * k, dp(30) * k}, dp(theme::kCel) * k, theme::kTint);
         }
         const int to = b.target();
@@ -263,7 +300,7 @@ private:
         }
         g.unclip();
         if (!tried_) {
-            const char* const hint = "Arrasta os botões, a timeline ou as ferramentas";
+            const char* const hint = tr("Arrasta os botões, a timeline ou as ferramentas");
             const float hs = dp(theme::kNote), hw = font_.width(hint, hs) + dp(20);
             const Box h{s.x + (s.w - hw) * 0.5f, s.y + (s.h - dp(26)) * 0.5f, hw, dp(26)};
             g.rrect(h, dp(theme::kKey), 0xE01B1E24u);
@@ -290,6 +327,7 @@ private:
     int ptr_ = -1;
     float x0_ = 0, y0_ = 0;
     int64_t downT_ = 0, last_ = 0;
+    bool listed_ = false;  // a lista das línguas está aberta
     bool held_ = false, dragged_ = false, tried_ = false, moving_ = false;
     std::string told_;
 };

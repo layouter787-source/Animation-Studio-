@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_lang.hpp"
 #include "studio_app.hpp"
 #include "studio_cover.hpp"
 #include "studio_gesture.hpp"
@@ -317,7 +318,7 @@ private:
     }
     static const char* nameOf(Act a) {
         static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Ritmo", "Transparência", "Volume", "Separar o som", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
-        return kNames[static_cast<int>(a)];
+        return tr(kNames[static_cast<int>(a)]);
     }
     int menuRows(const app::Session& S) const { return open_ == Open::Menu ? 4 : static_cast<int>(S.document().parked.size()) + 1; }
     Box menuBox(const app::Session& S) const {
@@ -754,7 +755,7 @@ private:
         return Box{x + static_cast<float>(i) * each, sliderBox().y - dp(5), each, dp(45)};
     }
     /** Onde começa o traço do cursor: Suavizar leva o nome, os outros dois já o dizem no botão aceso. */
-    float sliderLeft() const { return dp(16) + (open_ == Open::Soft ? font_.width("Suavizar", dp(theme::kText)) + dp(14) : 0.f); }
+    float sliderLeft() const { return dp(16) + (open_ == Open::Soft ? font_.width(tr("Suavizar"), dp(theme::kText)) + dp(14) : 0.f); }
     int valueAt(float x) const {
         const Box b = sliderBox();
         return static_cast<int>(std::lround(std::max(0.f, std::min(1.f, (x - b.x - sliderLeft()) / (b.w - sliderLeft() - dp(64)))) * (open_ == Open::Volume ? 200.f : 100.f)));
@@ -835,7 +836,7 @@ private:
             }
             case Act::Record:
                 armed_ = !armed_;
-                if (armed_) note_ = "Arrasta na folha: grava enquanto mexes";
+                if (armed_) note_ = tr("Arrasta na folha: grava enquanto mexes");
                 break;
             case Act::Slider: if (armed_ && open_ == Open::Fade) { aim(); slide(x); reel_.end(S, true); } break;
             case Act::Ease: open_ = Open::Ease; break;
@@ -942,7 +943,7 @@ private:
             if (act_ == Act::Rhythm && actId_ == i && !fingers_.empty()) g.rrect(b, dp(theme::kKey), theme::kPress);
             const uint32_t c = on ? theme::kDark : theme::kInk;
             moves::Bar::curve(g, i, Box{b.x, b.y + dp(4), b.w, dp(22)}, dp(19), c);
-            g.text(font_, motion::kEaseNames[i], b.x + (b.w - font_.width(motion::kEaseNames[i], dp(9.5f))) * 0.5f, b.y + dp(37), dp(9.5f), c);
+            g.text(font_, tr(motion::kEaseNames[i]), b.x + (b.w - font_.width(tr(motion::kEaseNames[i]), dp(9.5f))) * 0.5f, b.y + dp(37), dp(9.5f), c);
         }
     }
     static std::string clock(int64_t t) {
@@ -1158,7 +1159,7 @@ private:
         const bool soft = open_ == Open::Soft;
         const int v = soft ? static_cast<int>(std::lround(soft_ * 100.f)) : fade && live_ ? static_cast<int>(std::lround(film::poseAt(*p, eye()).alpha * 100.f)) : fade ? p->opacity : p->volume;
         const float x = b.x + sliderLeft(), w = b.w - sliderLeft() - dp(64), y = b.y + b.h * 0.5f, at = x + w * static_cast<float>(v) / (open_ == Open::Volume ? 200.f : 100.f), ts = dp(theme::kText);
-        if (soft) g.text(font_, "Suavizar", b.x + dp(16), y + ts * 0.36f, ts, theme::kInk);
+        if (soft) g.text(font_, tr("Suavizar"), b.x + dp(16), y + ts * 0.36f, ts, theme::kInk);
         g.rrect(Box{x, y - dp(2), w, dp(4)}, dp(2), theme::kTintOn);
         g.rrect(Box{x, y - dp(2), at - x, dp(4)}, dp(2), theme::kBlue);
         g.circle(at, y, dp(8), theme::kStrong);
@@ -1183,14 +1184,14 @@ private:
                 if (i == 0) glyph(g, Tool::Brush, k, dp(18), d_, theme::kInk);
                 else if (i == 1) sign(g, Sign::Many, k, dp(18), theme::kInk);
                 else sign(g, i == 2 ? Sign::Picture : Sign::Music, k, dp(18), theme::kInk);
-                g.text(font_, kNames[i], r.x + dp(48), mid, ts, theme::kInk);
+                g.text(font_, tr(kNames[i]), r.x + dp(48), mid, ts, theme::kInk);
                 continue;
             }
             const pdoc::Animation& n = *v[static_cast<size_t>(i)];
             const Box k{r.x + dp(6), r.y + dp(5), dp(44), dp(30)};
             g.rrect(k, dp(theme::kCel), theme::kWhite);
             if (const int64_t id = faceOf(S.document(), n, 0); id >= 0) if (const thumbs::Thumb& f = face(S, id); !f.empty) g.thumbnail(f.px, f.w, f.h, k, dp(theme::kCel));
-            g.text(font_, n.title.empty() ? "Animação " + std::to_string(i + 1) : n.title, r.x + dp(60), mid, ts, theme::kInk);
+            g.text(font_, n.title.empty() ? lang::with(tr("Animação %"), i + 1) : n.title, r.x + dp(60), mid, ts, theme::kInk);
             const std::string d = std::to_string(n.length());
             g.text(font_, d, r.x + r.w - dp(8) - font_.width(d, ns), mid, ns, theme::kSoft);
         }

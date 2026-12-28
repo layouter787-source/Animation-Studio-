@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_lang.hpp"
 #include "studio_font.hpp"
 #include "studio_media.hpp"
 #include "studio_painter.hpp"
@@ -109,21 +110,21 @@ public:
     }
 
     void draw(media::Source* from, Painter& g, const Box& M) const {
-        g.text(font_, "Galeria", M.x + dp(14), M.y + dp(27), dp(14), theme::kInk);
+        g.text(font_, tr("Galeria"), M.x + dp(14), M.y + dp(27), dp(14), theme::kInk);
         if (!from || !from->allowed()) {
-            middle(g, "Para importar, a app precisa de ver", Box{M.x, M.y + M.h * 0.30f, M.w, dp(22)}, dp(theme::kText), theme::kInk);
-            middle(g, "todas as imagens e vídeos do telemóvel.", Box{M.x, M.y + M.h * 0.30f + dp(22), M.w, dp(22)}, dp(theme::kText), theme::kInk);
+            middle(g, tr("Para importar, a app precisa de ver"), Box{M.x, M.y + M.h * 0.30f, M.w, dp(22)}, dp(theme::kText), theme::kInk);
+            middle(g, tr("todas as imagens e vídeos do telemóvel."), Box{M.x, M.y + M.h * 0.30f + dp(22), M.w, dp(22)}, dp(theme::kText), theme::kInk);
             g.rrect(askBox(M), dp(theme::kKey), theme::kBlue);
-            middle(g, "Autorizar", askBox(M), dp(14), theme::kWhite);
+            middle(g, tr("Autorizar"), askBox(M), dp(14), theme::kWhite);
             return;
         }
         const media::List all = from->list();
         const Box a = area(M);
-        if (!all || all->empty()) { middle(g, all ? "Não há imagens nem vídeos" : "A procurar", a, dp(theme::kText), theme::kInk); return; }
+        if (!all || all->empty()) { middle(g, all ? tr("Não há imagens nem vídeos") : tr("A procurar"), a, dp(theme::kText), theme::kInk); return; }
         if (!chosen.empty()) {
             const Box b = doneBox(M);
             g.rrect(b, dp(theme::kKey), theme::kBlue);
-            middle(g, chosen.size() == 1 ? "Importar" : "Importar " + std::to_string(chosen.size()), b, dp(theme::kText), theme::kWhite);
+            middle(g, chosen.size() == 1 ? tr("Importar") : "Importar " + std::to_string(chosen.size()), b, dp(theme::kText), theme::kWhite);
         }
         g.clip(a);
         for (int i = 0; i < static_cast<int>(all->size()); ++i) {
@@ -153,10 +154,10 @@ public:
         g.unclip();
     }
     void drawHelp(Painter& g, const Box& M) const {
-        const char* const lines[] = {"Junta as imagens num ZIP.", "Escolhe-o nos ficheiros,", "toca em Partilhar ou Abrir com", "e depois em Animation Studio."};
+        const char* const lines[] = {tr("Junta as imagens num ZIP."), tr("Escolhe-o nos ficheiros,"), tr("toca em Partilhar ou Abrir com"), tr("e depois em Animation Studio.")};
         for (int i = 0; i < 4; ++i) g.text(font_, lines[i], M.x + dp(14), M.y + dp(24) + static_cast<float>(i) * dp(19), dp(theme::kText), theme::kInk);
         g.rrect(filesBox(M), dp(theme::kKey), theme::kBlue);
-        middle(g, "Abrir os ficheiros", filesBox(M), dp(13), theme::kWhite);
+        middle(g, tr("Abrir os ficheiros"), filesBox(M), dp(13), theme::kWhite);
     }
 
 private:

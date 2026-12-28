@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "studio_lang.hpp"
 #include "studio_font.hpp"
 #include "studio_painter.hpp"
 #include "studio_tune.hpp"
@@ -18,7 +19,7 @@ enum Own : int { Size = tune::kCount, Opacity, Even, Rope, Mode };
 constexpr const char* kOwn[5] = {"Tamanho", "Opacidade", "Suavização", "Corda", "Desenhar"};
 constexpr const char* kModes[3] = {"Normal", "Dentro", "Por trás"};
 
-inline const char* nameOf(int code) { return code < tune::kCount ? tune::kFields[code].name : kOwn[code - tune::kCount]; }
+inline const char* nameOf(int code) { return tr(code < tune::kCount ? tune::kFields[code].name : kOwn[code - tune::kCount]); }
 inline bool isSwitch(int code) { return code < tune::kCount && tune::kFields[code].unit == tune::Unit::Switch; }
 
 constexpr int kGapCell = -1;  // um lugar vazio
@@ -97,7 +98,7 @@ inline void drawCell(Painter& g, const font::Font& f, const Box& c, int code, fl
             const Box b = Frame::mode(c, i, d);
             const bool on = i == static_cast<int>(v);
             if (on) g.rrect(b.inset(2 * d), d * (theme::kKey - 1.5f), theme::kAccent);
-            g.text(f, kModes[i], b.x + (b.w - f.width(kModes[i], note)) * 0.5f, b.y + b.h * 0.5f + note * 0.36f, note, on ? theme::kDark : theme::kInk);
+            g.text(f, tr(kModes[i]), b.x + (b.w - f.width(tr(kModes[i]), note)) * 0.5f, b.y + b.h * 0.5f + note * 0.36f, note, on ? theme::kDark : theme::kInk);
         }
         return;
     }

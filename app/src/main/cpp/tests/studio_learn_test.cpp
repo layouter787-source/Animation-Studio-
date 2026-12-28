@@ -14,6 +14,7 @@ constexpr int W = 1640, H = 720;
 static int64_t t = 1000;
 
 int main(int argc, char** argv) {
+    if (argc > 3) lang::state().chosen = std::atoi(argv[3]);
     const std::string root = "/tmp/studio_learn_" + std::to_string(::getpid());
     std::filesystem::create_directories(root);
     app::Session S;
