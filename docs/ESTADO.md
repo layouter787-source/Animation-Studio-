@@ -6,6 +6,10 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 - **Efeito de Brilho travava a app** (o dono, com a versão instalada). Refazia-se em cada imagem, no ecrã inteiro. Agora guarda-se e só
   se refaz quando algo muda: no computador, parado, de 65 para 6 ms por imagem. **Falta ele confirmar no telemóvel.**
+- **Conta-gotas lento, sem lupa** (o dono, no telemóvel). Pintava a folha toda no processador antes de abrir. Agora lê a cor do ecrã que a GPU já tem
+  e aguenta mais o tremer do dedo. **Falta ele confirmar.**
+- **Frames da linha do tempo estreitos no telemóvel dele** (27 dp, guardados de um aperto com dois dedos). Passam a 34 dp: "só um pouquinho de nada". A
+  largura antiga guardada já não conta; a escolhida de novo com dois dedos guarda-se.
 - **Vídeos para o YouTube**, narrados pelo AMATCH (`ferramentas/video/`): anúncio (deitado e ao alto), primeira animação, três ferramentas, timeline (loop, vários frames, movimento, câmara).
 
 ## Pedido e ainda por fazer, por ordem

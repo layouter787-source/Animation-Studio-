@@ -96,10 +96,10 @@ int main(int argc, char** argv) {
     U.loadFont(argc > 2 ? argv[2] : "/system/fonts/Roboto-Regular.ttf");  // sem letras a interface funciona na mesma
     U.fit(S);
 
-    // as medidas do desenho original, em píxeis da captura
+    // as medidas do desenho original, em píxeis da captura (a barra tem mais 3 dp: a pega ao lado do frame, sem o tapar)
     const ui::Box menu = U.boxOf(S, Btn::Menu), brush = U.boxOf(S, Btn::Brush), cam = U.boxOf(S, Btn::Camera);
-    CHECK(std::fabs(menu.x - 585) <= 1 && std::fabs(menu.y - 16) <= 1 && menu.w == 60);
-    CHECK(std::fabs(cam.x - 929) <= 1);
+    CHECK(std::fabs(menu.x - 582) <= 1 && std::fabs(menu.y - 16) <= 1 && menu.w == 60);
+    CHECK(std::fabs(cam.x - 932) <= 1);
     CHECK(std::fabs(brush.x - 20) <= 1 && std::fabs(brush.y - 310) <= 1);
 
     // o centro (área de desenho) não é consumido pela interface
@@ -155,7 +155,7 @@ int main(int argc, char** argv) {
         S.addFrame(); S.addFrame(); S.addFrame(); S.addFrame();
         const int length = S.length(), frame = S.frame();
         const ui::Box a = U.boxOf(S, Btn::Frame, 1, 0), b = U.boxOf(S, Btn::Frame, 1, 3);
-        CHECK(a.w == 76 && b.w == 76);  // 38 dp
+        CHECK(a.w == 62 && b.w == 62);  // 31 dp
         const float y = a.y + a.h / 2;
         auto two = [&](float from0, float from1, float to0, float to1) {
             t += 500;
@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
         };
         const float mid = a.x + 120;
         two(mid - 60, mid + 60, mid - 120, mid + 120);  // afastar: dobro da largura
-        CHECK(U.frameWidth > 80.f && U.boxOf(S, Btn::Frame, 1, 3).w > 150);
+        CHECK(U.frameWidth > 66.f && U.boxOf(S, Btn::Frame, 1, 3).w > 124);
         CHECK(S.length() == length && S.frame() == frame && U.popup() == ui::Popup::None);
         two(mid - 200, mid + 200, mid - 20, mid + 20);  // juntar: comprime até ao mínimo
         CHECK(U.frameWidth == ui::Ui::kCellMin);
@@ -202,13 +202,13 @@ int main(int argc, char** argv) {
         const float y = z.y + z.h / 2;
         t += 500;
         CHECK(U.touch(S, app::Down, 1, z.x + 6, y, t));  // na beira da zona, longe do desenho da pega
-        for (int i = 1; i <= 20; ++i) U.touch(S, app::Move, 1, z.x + 6 + i * 82 * 3 / 20.f, y, t + 10 * i);
+        for (int i = 1; i <= 20; ++i) U.touch(S, app::Move, 1, z.x + 6 + i * 68 * 3 / 20.f, y, t + 10 * i);
         CHECK(S.length() == 4 && S.holdEnd() == 3);
         CHECK(U.boxOf(S, Btn::Menu).x == bar.x);  // a barra não foge enquanto se arrasta
-        CHECK(std::fabs(U.boxOf(S, Btn::Hold).x - (z.x + 3 * 82)) <= 1);
+        CHECK(std::fabs(U.boxOf(S, Btn::Hold).x - (z.x + 3 * 68)) <= 1);
         std::vector<uint8_t> img(static_cast<size_t>(W) * H * 4, 0);
         U.draw(img.data(), W * 4, S);
-        U.touch(S, app::Up, 1, z.x + 6 + 3 * 82, y, t + 300);
+        U.touch(S, app::Up, 1, z.x + 6 + 3 * 68, y, t + 300);
         CHECK(U.boxOf(S, Btn::Menu).x < bar.x);  // largada, a barra volta ao centro
         const ui::Box e = U.boxOf(S, Btn::Hold), last = U.boxOf(S, Btn::Frame, 1, 3);
         CHECK(tapAt(U, S, last.x + last.w - 6, e.y + e.h / 2) && S.frame() == 3 && S.length() == 4);

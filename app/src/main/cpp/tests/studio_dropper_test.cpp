@@ -115,6 +115,46 @@ int main() {
             s.pointer(app::Up, 1, 200, 200, 1.f, t += 8);
             run(40);
         }
+        // a ler do ecrã: abre à hora certa, já com a cor, sem pintar nada antes; vê-se com qualquer vista, e fora da folha a cor não muda
+        {
+            int shots = 0;
+            bool can = true;
+            d.shot = [&](app::Session& S, cover::Picture* p) {
+                if (!can) return false;
+                ++shots;
+                *p = cover::paint(cover::sceneAt(S, S.frame(), S.view(), 400, 300));
+                return true;
+            };
+            const Xform home = s.view();
+            for (const float zoom : {0.5f, 1.f, 3.f}) {
+                Xform v;
+                v.scale = zoom * home.scale; v.angle = 0.2f;
+                float cx, cy;
+                v.apply(0.45f * static_cast<float>(s.sheetW()), 0.5f * static_cast<float>(s.sheetH()), &cx, &cy);
+                v.ox = 200.f - cx; v.oy = 150.f - cy;
+                s.setView(v);
+                s.dropMs = 300; s.color = 0xFF0000FFu; shots = 0;
+                s.pointer(app::Down, 1, 200, 150, 1.f, t);
+                for (int ms = 0; ms < 288; ms += 16) { s.tick(t += 16); d.tick(s, [](uint32_t, uint32_t) {}); }
+                CHECK(!d.open() && !shots);
+                s.tick(t += 16);
+                CHECK(d.tick(s, [](uint32_t, uint32_t) {}) && d.open() && shots == 1 && s.color == 0xFFC03020u);
+                s.pointer(app::Move, 1, 201, 151, 1.f, t += 8);
+                run(40);
+                CHECK(shots == 1);
+                s.pointer(app::Up, 1, 201, 151, 1.f, t += 8);
+                run(40);
+                CHECK(!d.open() && s.color == 0xFFC03020u);
+            }
+            can = false;  // não deu para ler: pinta-se à parte, como sem GPU
+            s.setView(home);
+            s.color = 0xFF0000FFu;
+            s.pointer(app::Down, 1, (ax + bx) * 0.5f, ay, 1.f, t);
+            run(700);
+            CHECK(d.open() && s.color == 0xFFC03020u);
+            s.pointer(app::Up, 1, (ax + bx) * 0.5f, ay, 1.f, t += 8);
+            run(40);
+        }
         s.close();
     }
     ::unlink(file.c_str());

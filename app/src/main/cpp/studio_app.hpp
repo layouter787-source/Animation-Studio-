@@ -922,7 +922,7 @@ public:
     static constexpr int kDropLeast = 100, kDropMost = 3000;
     int dropMs = 500;  // quanto se segura até a lupa abrir: escolhe-o a pessoa
     /** O dedo que mal se mexe conta como parado; quanto menos se espera, menos se perdoa, para um traço devagar não abrir a lupa. */
-    float dropSlack() const { return std::clamp(8.f * static_cast<float>(dropMs) / 1000.f, 3.f, 8.f) * dp; }
+    float dropSlack() const { return std::clamp(16.f * static_cast<float>(dropMs) / 1000.f - 1.f, 3.f, 8.f) * dp; }
     struct Dropper { bool warm = false, on = false, done = false; float x = 0.f, y = 0.f; uint32_t before = 0; int id = -1; };
     const Dropper& dropper() const { return dropper_; }
     void dropped() { dropper_.done = false; ++drops_; }

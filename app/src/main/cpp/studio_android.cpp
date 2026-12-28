@@ -107,7 +107,6 @@ void loadPrefs(android_app* a, State& s) {
         s.session.onionBefore = std::max(0, std::min(3, before));
         s.session.onionAfter = std::max(0, std::min(3, after));
     }
-    if (n == 6) s.ui.frameWidth = std::max(ui::Ui::kCellMin, std::min(ui::Ui::kCellMax, static_cast<float>(frameWidth)));
     char pen[64] = "", rubber[64] = "";
     float w = 0, o = 0, ew = 0, eo = 0;
     if (n == 6 && std::fscanf(f, "%63s %f %f %63s %f %f", pen, &w, &o, rubber, &ew, &eo) == 6) s.ui.restoreBrushes(s.session, pen, w, o, rubber, ew, eo);
@@ -130,6 +129,9 @@ void loadPrefs(android_app* a, State& s) {
             lang::state().chosen = tongue;
             int drop = 0;
             if (std::fscanf(f, "%d", &drop) == 1) s.session.dropMs = std::max(app::Session::kDropLeast, std::min(app::Session::kDropMost, drop));
+            // a largura dos frames escolhida com dois dedos; a da primeira linha era a das versões antigas, estreita, e já não conta
+            float wide = 0;
+            if (std::fscanf(f, "%f", &wide) == 1 && wide > 0) s.ui.frameWidth = std::max(ui::Ui::kCellMin, std::min(ui::Ui::kCellMax, wide));
         }
     }
     std::fclose(f);
@@ -150,7 +152,7 @@ void savePrefs(android_app* a, const State& s) {
     for (const int v : s.ui.places) std::fprintf(f, " %d", v);
     std::fprintf(f, "\n%d %d %d %d\n%.2f %.2f\n", s.ui.tone.which, s.ui.tone.hue, s.ui.tone.day ? 1 : 0, s.ui.tone.act, static_cast<double>(s.session.smoothing),
                  static_cast<double>(s.session.stabilizer));
-    std::fprintf(f, "%d\n%d\n", lang::state().chosen, s.session.dropMs);
+    std::fprintf(f, "%d\n%d\n%.1f\n", lang::state().chosen, s.session.dropMs, static_cast<double>(s.ui.frameWidth));
     std::fclose(f);
 }
 
@@ -200,6 +202,11 @@ std::string startGpu(android_app* a, State& s) {
             line = "GPU " + std::to_string(r->samples()) + "x · " + name;
             s.gpu = std::move(r);
             s.session.setGpu(true);
+            s.ui.readsScreen([&s](app::Session& S, cover::Picture* p) {
+                if (!s.gpu || !s.egl.attached()) return false;
+                p->w = S.viewportW(); p->h = S.viewportH();
+                return s.gpu->screen(S, &p->rgba);
+            });
         } else {
             line = "CPU (" + name + " não passou no teste)";
             r->release();

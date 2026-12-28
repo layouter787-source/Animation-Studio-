@@ -193,6 +193,10 @@ public:
     bool film(app::Session& S, int64_t frame, const Xform& view, int w, int h, std::vector<uint8_t>* rgba, bool clear = false) {
         return photograph(S, Look{frame, view, w, h, true, {}, clear}, [&] { compose(S, filmFbo_, false); }, rgba);
     }
+    /** O que está no ecrã, só o desenho, para o conta-gotas. Junta o que já está pintado: não se pinta nada de novo, nem se espera por imagens. */
+    bool screen(app::Session& S, std::vector<uint8_t>* rgba) {
+        return photograph(S, Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), true, S.paper()}, [&] { compose(S, filmFbo_, false); missing_ = false; }, rgba);
+    }
     /** O mesmo para o filme do modo Studio, tal como está em [now]. */
     bool film(app::Session& S, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba, bool clear = false) {
         return photograph(S, Look{0, now.view, w, h, true, {now.view, now.w, now.h}, clear}, [&] { at_.view = now.view; compose(S, now, {}, filmFbo_, false); }, rgba);

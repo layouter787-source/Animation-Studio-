@@ -753,6 +753,12 @@ int main(int argc, char** argv) {
         CHECK(F.film(s, 1, Xform{}, W, H, &other) && other != film);
         const int painted = R.fullPaints;
         CHECK(out.shot(R, s) == screen && R.fullPaints == painted);
+        // o conta-gotas lê o que já está no ecrã: a mesma imagem, sem pintar nada de novo nem mexer no que se vê, e sem fantasmas
+        CHECK(R.screen(s, &again) && again == screen && R.fullPaints == painted);
+        s.onion = true;
+        CHECK(R.screen(s, &again) && again == screen);
+        s.onion = false;
+        CHECK(out.shot(R, s) == screen && R.fullPaints == painted);
         s.onion = true;
         CHECK(F.film(s, 1, Xform{}, W, H, &again) && again == other);  // sem fantasmas
         s.onion = false;

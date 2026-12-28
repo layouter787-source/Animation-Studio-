@@ -1,9 +1,11 @@
 // O conta-gotas: com o dedo parado na folha abre-se uma lupa, e a cor debaixo do dedo passa a ser a do pincel. A cor lê-se da folha como
 // ela sai (todas as camadas, com os seus aspetos), sem as sombras dos outros frames, sem guias nem riscos de seleção.
 //
-// A imagem de onde se lê pinta-se uma vez, num fio à parte, enquanto o dedo ainda está a segurar: quando a lupa abre já está pronta.
+// Com a GPU a imagem é a que ela já tem no ecrã, e lê-se ao abrir ([shot]): por pesado que seja o desenho, não se pinta nada. Sem GPU pinta-se
+// uma vez, num fio à parte, enquanto o dedo ainda está a segurar.
 #pragma once
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <thread>
 
@@ -18,6 +20,9 @@ constexpr int kCells = 13;  // píxeis da folha de lado a lado da lupa
 
 class Dropper {
 public:
+    /** Traz o que está no ecrã, só o desenho, do tamanho do ecrã. false = não há de onde o trazer. */
+    std::function<bool(app::Session&, cover::Picture*)> shot;
+
     Dropper() = default;
     Dropper(const Dropper&) = delete;
     Dropper& operator=(const Dropper&) = delete;
@@ -26,7 +31,7 @@ public:
     /** true = há que redesenhar. [used]: a cor acabou de se escolher (a que estava e a nova). */
     template <class Used> bool tick(app::Session& S, Used&& used) {
         const app::Session::Dropper& d = S.dropper();
-        if (d.warm && !job_) begin(S);
+        if (d.warm && !job_ && !(d.on && take(S)) && (d.on || !shot)) begin(S);
         if (!d.warm && !d.on && !d.done) { const bool was = open_; open_ = false; job_ = nullptr; return was; }
         if (!d.on && !d.done) return false;
         const bool ready = job_ && job_->ready.load(std::memory_order_acquire);
@@ -35,9 +40,9 @@ public:
         open_ = d.on;
         before_ = d.before;
         if (ready && news) {
-            float cx, cy;
-            S.view().invert(x_, y_, &cx, &cy);
-            px_ = static_cast<int>(std::floor(cx * job_->scale)); py_ = static_cast<int>(std::floor(cy * job_->scale));
+            float cx = x_, cy = y_;
+            if (!job_->screen) { S.view().invert(x_, y_, &cx, &cy); cx *= job_->scale; cy *= job_->scale; }
+            px_ = static_cast<int>(std::floor(cx)); py_ = static_cast<int>(std::floor(cy));
             if (inside(px_, py_)) S.color = 0xFF000000u | at(px_, py_);
         }
         if (d.done && !ready) return news;  // largou-se antes de a imagem estar pronta: a cor chega logo a seguir
@@ -89,7 +94,7 @@ public:
             }
             if (d < in + 1.f) {
                 const float u = (x + in) / cell, v = (y + in) / cell;
-                const int col = static_cast<int>(std::floor(u)), row = static_cast<int>(std::floor(v)), px = px_ + col - kCells / 2, py = py_ + row - kCells / 2;
+                const int col = static_cast<int>(std::floor(u)), row = static_cast<int>(std::floor(v)), px = px_ + (col - kCells / 2) * job_->step, py = py_ + (row - kCells / 2) * job_->step;
                 float p[3] = {60, 64, 74};  // fora da folha
                 if (inside(px, py)) part(at(px, py), p);
                 const float light = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
@@ -118,7 +123,28 @@ public:
     }
 
 private:
-    struct Job { std::atomic<bool> ready{false}; cover::Picture picture; float scale = 1.f; };
+    struct Job {
+        std::atomic<bool> ready{false};
+        cover::Picture picture;
+        float scale = 1.f;
+        bool screen = false;  // a imagem é a do ecrã, e não a da folha
+        int step = 1;         // píxeis da imagem por quadradinho da lupa
+        Xform view;           // do ecrã: onde está a folha
+        float w = 0.f, h = 0.f;
+    };
+
+    bool take(app::Session& S) {
+        if (!shot) return false;
+        auto job = std::make_shared<Job>();
+        if (!shot(S, &job->picture)) return false;
+        job->screen = true;
+        job->view = S.view();
+        job->step = std::max(1, static_cast<int>(std::lround(job->view.scale)));
+        job->w = static_cast<float>(S.sheetW()); job->h = static_cast<float>(S.sheetH());
+        job->ready.store(true, std::memory_order_release);
+        job_ = job;
+        return true;
+    }
 
     void begin(app::Session& S) {
         if (work_.joinable()) {
@@ -135,7 +161,13 @@ private:
             job->ready.store(true, std::memory_order_release);
         });
     }
-    bool inside(int x, int y) const { return job_ && x >= 0 && y >= 0 && x < job_->picture.w && y < job_->picture.h; }
+    bool inside(int x, int y) const {
+        if (!job_ || x < 0 || y < 0 || x >= job_->picture.w || y >= job_->picture.h) return false;
+        if (!job_->screen) return true;
+        float u, v;
+        job_->view.invert(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, &u, &v);
+        return u >= 0.f && v >= 0.f && u < job_->w && v < job_->h;
+    }
     uint32_t at(int x, int y) const {
         const uint8_t* p = &job_->picture.rgba[(static_cast<size_t>(y) * static_cast<size_t>(job_->picture.w) + static_cast<size_t>(x)) * 4];
         return static_cast<uint32_t>(p[0]) << 16 | static_cast<uint32_t>(p[1]) << 8 | p[2];

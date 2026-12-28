@@ -75,7 +75,7 @@ public:
     static constexpr float kMinSize = 0.3f, kMaxSize = 100.f;
     static constexpr int64_t kLongPressMs = 420, kToastMs = 1600;
     /** Largura (dp) de cada frame na linha do tempo: dois dedos na barra esticam ou comprimem. Não muda o número de frames. */
-    static constexpr float kCellMin = 14.f, kCellDefault = 41.f, kCellMax = 96.f;
+    static constexpr float kCellMin = 14.f, kCellDefault = 34.f, kCellMax = 96.f;
     float frameWidth = kCellDefault;
 
     bool loadFont(const std::string& path) { return font_.load(path); }
@@ -87,6 +87,8 @@ public:
     float bottomReserve() const { return timelineBottom ? insetBottom_ + dp(79) + heard_ : insetBottom_; }
     void fit(app::Session& S) { heard_ = rows_.height(S, false); S.fitView(dp(8), bottomReserve(), topReserve()); }
 
+    /** De onde o conta-gotas lê o ecrã (a GPU); sem isto pinta-o ele. */
+    void readsScreen(std::function<bool(app::Session&, cover::Picture*)> how) { dropper_.shot = std::move(how); }
     Popup popup() const { return popup_; }
     bool popoverOpen() const { return popup_ != Popup::None; }
     bool holding() const { return ptr_ >= 0 || suite_.holding() || ref_.holding() || moves_.holding(); }
@@ -695,7 +697,7 @@ private:
     float cellW() const { return std::round(dp(std::max(kCellMin, std::min(kCellMax, frameWidth)))); }
 
     /** Frames comprimidos: a pega não cabe dentro da célula e assenta logo a seguir, com este espaço no fim da fita. */
-    float gripPad() const { return cellW() < dp(28) ? dp(10) : 0.f; }
+    float gripPad() const { return cellW() < dp(38) ? dp(10) : 0.f; }
     float gripWidth(const app::Session& S) const {
         if (gripPad() > 0 && S.holdEnd() + 1 < S.length()) return dp(6);
         return std::max(dp(10), std::min(dp(14), cellW() * 0.55f));
