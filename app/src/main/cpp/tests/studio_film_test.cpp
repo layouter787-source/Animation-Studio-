@@ -193,6 +193,13 @@ int main() {
         CHECK(r.lanes[1].pieces.size() == 2 && r.lanes[1].pieces[1].start == 2 * s);
         Film b;
         CHECK(decode(encode(r), &b) && encode(b) == encode(r) && pieceOf(b, 9)->turn == 0.7f && pieceOf(b, 9)->tilt == -0.2f);
+        {   // o andar à volta também se guarda, keyframe a keyframe, e só então muda a versão
+            Film m = r;
+            motion::Pose q; q.turn = 1.5f; q.tilt = 0.25f;
+            motion::put(pieceOf(m, 9)->move, 0, {}); motion::put(pieceOf(m, 9)->move, 1000, q);
+            CHECK(encode(r)[0] == 5 && encode(m)[0] == 6 && decode(encode(m), &b) && encode(b) == encode(m));
+            CHECK(pieceOf(b, 9)->move == pieceOf(m, 9)->move && std::fabs(motion::at(pieceOf(b, 9)->move, 500).turn - 0.75f) < 1e-4f);
+        }
         CHECK(behind(r, piece(10, World, 0, s, 0)) && r.lanes[0].pieces.size() == 2);  // o segundo cenário fica na mesma faixa
         remove(r, 9); remove(r, 10);
         CHECK(was[0] == encode(r)[0]);  // sem cenários o filme grava-se como dantes

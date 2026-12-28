@@ -644,17 +644,16 @@ private:
      * movimento, fica no keyframe da agulha; senão, vai o pedaço inteiro, com os keyframes que tiver.
      */
     void shape(app::Session& S) {
-        if (from0_.kind == film::World && !live_ && fingers_.size() == 1) {  // um dedo anda à volta do cenário; dois levam a câmara
-            const Finger& f = fingers_.begin()->second;
-            const float whole = 3.1415927f / (view_.scale * static_cast<float>(S.field().fw));  // de um lado ao outro do filme é meia volta
-            reel_.preview([&](film::Film& m) {
-                film::Piece* q = film::pieceOf(m, from0_.id);
-                if (!q) return false;
-                q->turn = std::remainder(from0_.turn - (f.x - f.x0) * whole, 6.2831853f);
-                q->tilt = std::max(-1.5f, std::min(1.5f, from0_.tilt - (f.y - f.y0) * whole));
-                return true;
-            });
+        if (rounding()) {
             held_ = {};
+            motion::Pose p = live_ ? film::poseAt(from0_, eye_) : motion::Pose{};
+            around(&p);
+            if (live_) mark([&](motion::Motion& q) { motion::put(q, tick_, p); }, middle_[0], middle_[1]);
+            else reel_.preview([&](film::Film& m) {
+                film::Piece* q = film::pieceOf(m, from0_.id);
+                if (q) { q->turn = std::remainder(from0_.turn + p.turn, 6.2831853f); q->tilt = from0_.tilt + p.tilt; }
+                return q != nullptr;
+            });
             return;
         }
         const float cx = static_cast<float>(S.field().fw) * 0.5f, cy = static_cast<float>(S.field().fh) * 0.5f, k = 1.f / view_.scale;
@@ -671,11 +670,20 @@ private:
         if (std::fabs(x - cx) < near) { by.ox += cx - x; held_.x = true; }
         if (std::fabs(y - cy) < near) { by.oy += cy - y; held_.y = true; }
         if (live_) {
-            mark([&](motion::Motion& q) { motion::put(q, tick_, motion::poseOf(within(by, lens).after(motion::xform(was, q.px, q.py)), q.px, q.py, was.angle + turn, was.alpha)); }, cx, cy);
+            mark([&](motion::Motion& q) { motion::Pose p = motion::poseOf(within(by, lens).after(motion::xform(was, q.px, q.py)), q.px, q.py, was.angle + turn, was.alpha); p.turn = was.turn; p.tilt = was.tilt; motion::put(q, tick_, p); }, cx, cy);
             return;
         }
         const std::set<int64_t> all = reel_.picks();
         reel_.preview([&](film::Film& f) { for (const int64_t id : all) if (film::Piece* q = film::pieceOf(f, id); q && q->kind != film::Sound) film::carry(*q, within(by, lensOf(*q, eye_)), turn, cx, cy); return true; });
+    }
+    /** Num cenário 3D um dedo anda à volta dele; dois levam a câmara. */
+    bool rounding() const { return from0_.kind == film::World && fingers_.size() == 1; }
+    /** O que esse dedo andou, por cima de [p]: de um lado ao outro do filme é meia volta. */
+    void around(motion::Pose* p) const {
+        const Finger& f = fingers_.begin()->second;
+        const float whole = 3.1415927f / (view_.scale * middle_[0] * 2.f);
+        p->turn -= (f.x - f.x0) * whole;
+        p->tilt = std::max(-film::kSteep, std::min(film::kSteep, from0_.tilt + p->tilt - (f.y - f.y0) * whole)) - from0_.tilt;
     }
     /** A folha do pedaço vista pela câmara, em [t]. */
     Xform lensOf(const film::Piece& p, int64_t t) const { return p.id == film::kCamera ? Xform{} : film::lensAt(reel_.film(), p.depth, t, middle_[0], middle_[1]); }
@@ -780,7 +788,11 @@ private:
         } else if (at > took_.last) {
             motion::Pose pose = motion::at(took_.before, static_cast<float>(at));
             if (took_.fade) pose.alpha = static_cast<float>(valueAt(fingers_.begin()->second.x)) / 100.f;
-            else {
+            else if (rounding() && (what_ & 1)) {
+                motion::Pose p = took_.was;
+                around(&p);
+                pose.turn = p.turn; pose.tilt = p.tilt;
+            } else {
                 float turn = 0.f;
                 const Xform by = reach(took_.was, took_.pose.angle, false, what_, &turn), lens = lensOf(*p, seen);
                 const motion::Motion& m = took_.before;
@@ -1130,7 +1142,7 @@ private:
             for (int i = 0; i < 4; ++i) { const int j = (i + 1) % 4; g.capsule(q[2 * i], q[2 * i + 1], q[2 * j], q[2 * j + 1], dp(1.5f), theme::kBlue); }
         }
         if (p->kind == film::Sound || eye() < p->start || eye() >= p->end()) { g.unclip(); return; }
-        if (live_ && !onCamera()) path(g, *p, v.after(film::lensAt(reel_.film(), p->depth, eye(), w * 0.5f, h * 0.5f)), w * 0.5f, h * 0.5f);
+        if (live_ && !onCamera() && p->kind != film::World) path(g, *p, v.after(film::lensAt(reel_.film(), p->depth, eye(), w * 0.5f, h * 0.5f)), w * 0.5f, h * 0.5f);
         if (mode_ == Mode::Shape) {
             float ax, ay, bx, by;
             v.apply(0, 0, &ax, &ay); v.apply(w, h, &bx, &by);

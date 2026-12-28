@@ -22,7 +22,8 @@ constexpr const char* kEaseNames[kEases] = {"Suave", "Constante", "Acelera", "Tr
 
 struct Pose {
     float dx = 0.f, dy = 0.f, scale = 1.f, angle = 0.f, alpha = 1.f;
-    bool operator==(const Pose& o) const { return dx == o.dx && dy == o.dy && scale == o.scale && angle == o.angle && alpha == o.alpha; }
+    float turn = 0.f, tilt = 0.f;  // num cenário 3D, quanto se andou à volta dele e por cima; nas folhas é sempre zero
+    bool operator==(const Pose& o) const { return dx == o.dx && dy == o.dy && scale == o.scale && angle == o.angle && alpha == o.alpha && turn == o.turn && tilt == o.tilt; }
     bool operator!=(const Pose& o) const { return !(*this == o); }
     bool still() const { return dx == 0.f && dy == 0.f && scale == 1.f && angle == 0.f; }
 };
@@ -62,12 +63,14 @@ inline Pose sane(Pose p) {
     p.scale = in(p.scale, kLeastScale, kMostScale, 1.f);
     p.angle = in(p.angle, -1e4f, 1e4f, 0.f);
     p.alpha = in(p.alpha, 0.f, 1.f, 1.f);
+    p.turn = in(p.turn, -1e4f, 1e4f, 0.f); p.tilt = in(p.tilt, -4.f, 4.f, 0.f);
     return p;
 }
 
 namespace detail {
-constexpr int kParts = 5;
-inline void split(const Pose& p, float v[kParts]) { v[0] = p.dx; v[1] = p.dy; v[2] = std::log(p.scale); v[3] = p.angle; v[4] = p.alpha; }
+constexpr int kParts = 7;
+inline void split(const Pose& p, float v[kParts]) { v[0] = p.dx; v[1] = p.dy; v[2] = std::log(p.scale); v[3] = p.angle; v[4] = p.alpha; v[5] = p.turn; v[6] = p.tilt; }
+inline Pose join(const float v[kParts]) { return sane({v[0], v[1], std::exp(v[2]), v[3], v[4], v[5], v[6]}); }
 /** A inclinação (por frame) da parte [c] no keyframe [i]: zero nas pontas e onde o movimento volta para trás. */
 inline float slope(const std::vector<Key>& K, size_t i, int c) {
     if (i == 0 || i + 1 >= K.size() || K[i - 1].ease == Cut || K[i].ease == Cut) return 0.f;
@@ -103,7 +106,7 @@ inline Pose at(const Motion& m, float t) {
                         a.ease == Overshoot ? camera::bezierEase(0.34f, 1.56f, 0.64f, 1.f, u) : u;
         for (int c = 0; c < detail::kParts; ++c) v[c] = x[c] + (y[c] - x[c]) * k;
     }
-    return sane({v[0], v[1], std::exp(v[2]), v[3], v[4]});
+    return detail::join(v);
 }
 
 /** Entre duas poses, em linha reta. */
@@ -111,7 +114,7 @@ inline Pose between(const Pose& a, const Pose& b, float u) {
     float x[detail::kParts], y[detail::kParts];
     detail::split(a, x); detail::split(b, y);
     for (int c = 0; c < detail::kParts; ++c) x[c] += (y[c] - x[c]) * u;
-    return sane({x[0], x[1], std::exp(x[2]), x[3], x[4]});
+    return detail::join(x);
 }
 
 /** Uma pose como transformação: roda e cresce à volta de (px, py) e depois anda. */
@@ -127,7 +130,7 @@ inline Xform xformAt(const Motion& m, int64_t frame) { return m.empty() ? Xform{
 inline Pose poseOf(const Xform& x, float px, float py, float turned, float alpha) {
     float qx, qy;
     x.apply(px, py, &qx, &qy);
-    return sane({qx - px, qy - py, x.scale, turned, alpha});
+    return sane({qx - px, qy - py, x.scale, turned, alpha, 0.f, 0.f});
 }
 
 /** Marca [pose] no frame [at]: muda o keyframe que lá está ou põe um novo, que continua como o troço em que entrou. */
@@ -158,7 +161,11 @@ inline int32_t slide(Motion& m, int i, int32_t to) {
 inline void shift(Motion& m, int32_t by) { for (Key& k : m.keys) k.at = std::max(-kLastFrame, std::min(kLastFrame, k.at + by)); }
 /** Muda o ponto à volta do qual roda, sem que nada saia do sítio em nenhum keyframe. */
 inline void repivot(Motion& m, float px, float py) {
-    for (Key& k : m.keys) k.pose = poseOf(xform(k.pose, m.px, m.py), px, py, k.pose.angle, k.pose.alpha);
+    for (Key& k : m.keys) {
+        const Pose was = k.pose;
+        k.pose = poseOf(xform(was, m.px, m.py), px, py, was.angle, was.alpha);
+        k.pose.turn = was.turn; k.pose.tilt = was.tilt;
+    }
     m.px = px; m.py = py;
 }
 /** Os frames que é preciso haver para se chegar ao último keyframe. */

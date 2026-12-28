@@ -673,6 +673,39 @@ int main(int argc, char** argv) {
         CHECK(Z.boxOf(S, Act::Draw).w <= 0 && Z.boxOf(S, Act::Volume).w <= 0 && Z.boxOf(S, Act::Trash).w > 0);
         press(Act::Reset);
         CHECK(me().turn == 0.f && me().tilt == 0.f && me().base.still());
+        {   // andar à volta, marcado: o primeiro keyframe põe-se sozinho, e o tamanho de dois dedos não apaga o lado de onde se vê
+            const auto seen = [&](int64_t at) { return R.scene(S, at, Z.view(S)).parts[0]; };
+            R.seek(0);
+            press(Act::Move);
+            R.seek(K);
+            drag(720, 200, 920, 200);
+            CHECK(me().move.keys.size() == 2 && me().turn == 0.f && me().move.keys[0].pose.turn == 0.f && me().move.keys[1].pose.turn < -0.3f);
+            const float end = seen(K).turn;
+            CHECK(std::fabs(seen(K / 2).turn - end * 0.5f) < 0.02f && seen(0).turn == 0.f && seen(K).place.identity());
+            t += 500; touch(app::Down, 1, 720, 200); t += 10; touch(app::Down, 2, 920, 200);
+            for (int i = 1; i <= 10; ++i) { t += 16; touch(app::Move, 1, 720.f - 5 * i, 200); touch(app::Move, 2, 920.f + 5 * i, 200); }
+            t += 16; touch(app::Up, 1, 670, 200); touch(app::Up, 2, 970, 200);
+            CHECK(me().move.keys.size() == 2 && me().move.keys[1].pose.scale > 1.2f && std::fabs(me().move.keys[1].pose.turn - end) < 1e-4f);
+            look("z3_marcado");
+            press(Act::Done);
+            CHECK(film::encode(R.film())[0] == 6);
+            for (int i = 0; i < 6 && !me().move.empty(); ++i) R.undo(S);
+            CHECK(me().move.empty());
+        }
+        {   // gravar o gesto: o dedo anda à volta enquanto o filme corre
+            R.seek(0);
+            press(Act::Move);
+            press(Act::Record);
+            t += 500; touch(app::Down, 1, 700, 200);
+            for (int i = 1; i <= 70; ++i) { t += 16; touch(app::Move, 1, 700.f + 3 * i, 200.f + 20 * std::sin(i * 0.1f)); U.tick(S, t); S.tick(t); }
+            t += 16; touch(app::Up, 1, 910, 200);
+            const auto& M = me().move;
+            std::printf("à volta: %zu keyframes, %.2f\n", M.keys.size(), M.empty() ? 0. : static_cast<double>(M.keys.back().pose.turn));
+            CHECK(M.keys.size() >= 2 && M.keys.size() < 25 && M.keys.back().pose.turn < -0.4f && M.keys.back().pose.dx == 0.f && M.keys.back().pose.scale == 1.f);
+            press(Act::Done);
+            for (int i = 0; i < 6 && !me().move.empty(); ++i) R.undo(S);
+            CHECK(me().move.empty() && me().kind == film::World);
+        }
         CHECK(S.save());
         {   // gravar e abrir: o ficheiro foi com o projeto
             app::Session O;

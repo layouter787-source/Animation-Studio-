@@ -120,6 +120,7 @@ inline int keyBeside(const Piece& p, int64_t t, int way, int64_t near) {
     }
     return best;
 }
+constexpr float kSteep = 1.5f;  // até onde se vai por cima (ou por baixo) de um cenário 3D
 /** Leva o pedaço inteiro, com o seu movimento, por [by] (que roda [turn]): em todos os instantes fica como estava, levado por [by]. */
 inline void carry(Piece& p, const Xform& by, float turn, float cx, float cy) {
     Xform home = Xform::around(cx, cy, p.base.scale, p.base.angle, p.flip);
@@ -551,12 +552,16 @@ inline std::vector<uint8_t> encode(const Film& f) {
     bool joined = false, deep = !f.camera.move.empty();
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) deep = deep || p.depth || !p.depths.empty();
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) joined = joined || p.group || p.joint != Straight || p.kind == Text;
-    bool solid = false;
-    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) solid = solid || p.kind == World;
+    bool solid = false, round = false;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) {
+        solid = solid || p.kind == World;
+        for (const motion::Key& k : p.move.keys) round = round || k.pose.turn != 0.f || k.pose.tilt != 0.f;
+    }
+    solid = solid || round;
     deep = deep || solid;
     joined = joined || deep;
     const bool filmed = joined || quickest(f) > 0;
-    o.u32(solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
+    o.u32(round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
     o.i32(f.w); o.i32(f.h); o.i32(f.fps);
     o.u32(static_cast<uint32_t>(f.lanes.size()));
     for (const Lane& l : f.lanes) {
@@ -574,6 +579,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
             if (joined) { o.i64(p.group); o.i32(p.joint); o.i64(p.blend); o.u32(p.look.rgb); o.i32(p.look.face); o.i32((p.look.line ? 1 : 0) | (p.look.typed ? 2 : 0)); }
             if (deep) { o.i32(p.depth); o.u32(static_cast<uint32_t>(p.depths.size())); for (const auto& d : p.depths) { o.i64(d.first); o.i32(d.second); } }
             if (solid) { o.f32(p.turn); o.f32(p.tilt); }
+            if (round) for (const motion::Key& k : p.move.keys) { o.f32(k.pose.turn); o.f32(k.pose.tilt); }
         }
     }
     if (deep) pdoc::writeMotion(o, f.camera.move);
@@ -582,7 +588,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
 inline bool decode(const std::vector<uint8_t>& v, Film* f) {
     pdoc::In in(v.data(), v.size());
     const uint32_t version = in.u32();
-    if (version < 1 || version > 5) return false;
+    if (version < 1 || version > 6) return false;
     Film r;
     r.w = in.i32(); r.h = in.i32(); r.fps = in.i32();
     const uint32_t lanes = in.count(16);
@@ -604,6 +610,7 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
             if (version > 2) { p.group = in.i64(); p.joint = in.i32(); p.blend = in.i64(); p.look.rgb = in.u32() & 0xFFFFFFu; p.look.face = in.i32(); const int32_t w = in.i32(); p.look.line = w & 1; p.look.typed = w & 2; }
             if (version > 3) { p.depth = in.i32(); for (uint32_t d = in.count(12); d > 0 && in.ok(); --d) { const int64_t id = in.i64(); p.depths[id] = in.i32(); } }
             if (version > 4) { p.turn = in.f32(); p.tilt = in.f32(); }
+            if (version > 5) for (motion::Key& k : p.move.keys) { k.pose.turn = in.f32(); k.pose.tilt = in.f32(); k.pose = motion::sane(k.pose); }
             l.pieces.push_back(std::move(p));
         }
         r.lanes.push_back(std::move(l));

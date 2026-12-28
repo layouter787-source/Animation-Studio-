@@ -82,7 +82,7 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
         part.whole = place.identity() && part.opacity >= 1.f;
         if (part.opacity <= 0.f) return false;
         if (p->kind == World) {  // a câmara anda lá dentro: o quadro dele é sempre o do filme
-            part.world = p->source; part.us = microseconds(sourceAt(*p, t)); part.turn = p->turn; part.tilt = p->tilt;
+            part.world = p->source; part.us = microseconds(sourceAt(*p, t)); { const motion::Pose way = poseAt(*p, t); part.turn = p->turn + way.turn; part.tilt = std::max(-kSteep, std::min(kSteep, p->tilt + way.tilt)); }
             part.place = seenFrom(cam, cx, cy, p->depth).after(home);
             part.frame = view.after(by);
             part.whole = by.identity() && part.opacity >= 1.f;
