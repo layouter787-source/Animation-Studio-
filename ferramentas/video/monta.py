@@ -18,7 +18,7 @@ for i,(say,see,title,pose,bg) in enumerate(V[N]):
     a,r=sf.read(f'falas/{N}-{i}.wav'); m=int(len(a)*SR/r); a=np.interp(np.arange(m)*r/SR,np.arange(len(a)),a)
     lead=.12 if i else .05; tail=.24 if i<len(V[N])-1 else 1.6
     n=int(round((lead+m/SR+tail)*R)); hop=SR//R
-    e=np.array([np.sqrt(np.mean(a[j*hop:(j+1)*hop]**2)+1e-12) for j in range(m//hop+1)]); e/=np.percentile(e,95)
+    e=np.array([np.sqrt(np.mean(a[j*hop:(j+1)*hop]**2)+1e-12) for j in range(-(-m//hop))]); e/=np.percentile(e,95)
     ph=[MAP[ch] for ch in open(f'falas/{N}-{i}.txt').read() if ch in MAP]; w=np.array([1.7 if p in 'AEOU' else .8 for p in ph]); cw=np.cumsum(w)/w.sum()
     act=np.cumsum(np.where(e>.12,1.,.0)); act/=act[-1]; f0=int(lead*R); mouth=['X']*n; en=[0.]*n
     for j in range(len(e)):
@@ -70,10 +70,12 @@ sound()
 def load(n,w,h,box):
     p=subprocess.run(['ffmpeg','-loglevel','error','-i',f'raw/{n}.mp4','-vf',f'crop={box[2]}:{box[3]}:{box[0]}:{box[1]},scale={w}:{h}:flags=lanczos','-f','rawvideo','-pix_fmt','rgba','-'],capture_output=True).stdout
     return np.frombuffer(p,np.uint8).reshape(-1,h,w,4)
-film=[]
-for i in range(12):
-    a=np.array(subprocess.run(['ffmpeg','-loglevel','error','-i',f'raw/filme{i}.ppm','-vf','scale=2560:1440:flags=lanczos','-f','rawvideo','-pix_fmt','rgba','-'],capture_output=True).stdout and [0]) if False else np.frombuffer(subprocess.run(['ffmpeg','-loglevel','error','-i',f'raw/filme{i}.ppm','-vf','scale=2560:1440:flags=lanczos','-f','rawvideo','-pix_fmt','rgba','-'],capture_output=True).stdout,np.uint8).reshape(1440,2560,4)
-    film.append(skia.Image.fromarray(a.copy(),colorType=skia.kRGBA_8888_ColorType))
+def still(p):
+    q=subprocess.run(['ffmpeg','-loglevel','error','-i',p,'-vf','scale=2560:1440:flags=lanczos','-f','rawvideo','-pix_fmt','rgba','-'],capture_output=True).stdout
+    return skia.Image.fromarray(np.frombuffer(q,np.uint8).reshape(1440,2560,4).copy(),colorType=skia.kRGBA_8888_ColorType)
+sees={q[1] for q in V[N]}
+film=[still(f'raw/filme{i}.ppm') for i in range(12)] if sees&{'filme','pulo'} else []
+voo=[still(f'raw/unicas{i}.ppm') for i in range(24)] if 'voo' in sees else []
 icon=skia.Image.open('icon.img'); SO=skia.SamplingOptions(skia.CubicResampler.Mitchell())
 RR=skia.Rect.MakeXYWH
 def rich(c,s,cx,y,size,f,align='c',maxw=1e9,shade=False):
@@ -99,7 +101,7 @@ def rich(c,s,cx,y,size,f,align='c',maxw=1e9,shade=False):
         y+=size*1.08
     return len(lines)*size*1.08
 def caption(c,s,j):
-    q=s['ch'][s['cap'][j]]; size=54 if UP else 42; ft=skia.Font(BD,size); w=ft.measureText(q); k=s['see'] if isinstance(s['see'],str) else 'clip'; cx=W/2 if UP else {'clip':696,'filme':1240}.get(k,560); y={'kai':820,'pulo':1062,'filme':1390,'fim':1035,'clip':1165}[k] if UP else 1030
+    q=s['ch'][s['cap'][j]]; size=54 if UP else 42; ft=skia.Font(BD,size); w=ft.measureText(q); k=s['see'] if isinstance(s['see'],str) else 'clip'; cx=W/2 if UP else {'clip':696,'filme':1240,'voo':960}.get(k,560); y={'kai':820,'pulo':1062,'filme':1390,'fim':1035,'clip':1165,'voo':1165}[k] if UP else 1030
     if w>W-110: size*=(W-110)/w; ft=skia.Font(BD,size); w=ft.measureText(q)
     c.drawRoundRect(RR(cx-w/2-28,y-size*1.02,w+56,size*1.5),size*.42,size*.42,fill(INK,235)); c.drawString(q,cx-w/2,y,ft,fill(0xFFFFFF))
 def ground(c,s,f,prev,fx,fy):
@@ -149,6 +151,10 @@ for i,s in enumerate(sc):
         elif see=='kai':
             if UP: rich(c,s['title'],W/2,390,118,f,maxw=960); him(c,s,f,W/2,1990,1.22,f,fresh)
             else: rich(c,s['title'],110,430,138,f,'l',maxw=880); him(c,s,f,1390,1130,1.12,f,fresh)
+        elif see=='voo':
+            im=voo[int(f*12/R)%24]
+            if UP: rich(c,s['title'],W/2,330,96,f,maxw=960); him(c,s,f,px,py+60,.92,f,fresh); card(c,im,20,490,1040,585,f)
+            else: c.drawImageRect(im,RR(0,0,W,H),SO); rich(c,s['title'],960,935,104,f,shade=True)
         elif see=='pulo':
             cx,cy,r=(W/2,640,330) if UP else (560,560,370); u=back(f/13); him(c,s,f,*((W/2,1990,1.0) if UP else (1390,1130,1.12)),f,fresh)
             c.save(); c.translate(cx,cy); c.scale(max(.01,u),max(.01,u)); c.drawCircle(8,16,r+14,fill(INK,90)); c.drawCircle(0,0,r+14,fill(INK)); p=skia.Path(); p.addCircle(0,0,r); c.clipPath(p,True)

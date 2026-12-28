@@ -66,10 +66,11 @@ int main(int argc, char** argv) {
         S.snapShapes = false; S.smoothing = 0.3f; S.taper = 0.f;
         std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4);
         FILE* pipe = nullptr; ui::MaskCache masks;
-        float fx = -99, fy = -99, press = 0;
-        const auto begin = [&](const std::string& n) { pipe = popen(("ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba -s " + std::to_string(W) + "x" + std::to_string(H) + " -r 30 -i - -c:v libx264 -preset veryfast -crf 12 -pix_fmt yuv420p " + out + "/" + n + ".mp4").c_str(), "w"); };
-        const auto end = [&] { pclose(pipe); pipe = nullptr; };
+        float fx = -99, fy = -99, press = 0, f2x = -99, f2y = -99;  // o segundo dedo, só na câmara
+        const auto begin = [&](const std::string& n) { if (!only.empty() && n[0] != only[0]) return; pipe = popen(("ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba -s " + std::to_string(W) + "x" + std::to_string(H) + " -r 30 -i - -c:v libx264 -preset veryfast -crf 12 -pix_fmt yuv420p " + out + "/" + n + ".mp4").c_str(), "w"); };
+        const auto end = [&] { if (pipe) pclose(pipe); pipe = nullptr; };
         const auto shot = [&] {
+            if (!pipe) return;
             S.render();
             std::copy(S.screen().begin(), S.screen().end(), px.begin());
             U.draw(px.data(), W * 4, S);
@@ -78,6 +79,7 @@ int main(int argc, char** argv) {
                 g.circle(fx, fy, 30 - 5 * press, 0x505B86FF); g.circle(fx, fy, 17 - 2 * press, press > 0 ? 0xE05B86FF : 0x905B86FF);
                 g.border(ui::Box{fx - 18, fy - 18, 36, 36}, 18, 3, 0xFFFFFFFF);
             }
+            if (f2x > -50) { ui::Painter g(px.data(), W * 4, W, H, &masks); g.circle(f2x, f2y, 25, 0x505B86FF); g.circle(f2x, f2y, 15, 0xE05B86FF); g.border(ui::Box{f2x - 18, f2y - 18, 36, 36}, 18, 3, 0xFFFFFFFF); }
             std::fwrite(px.data(), 1, px.size(), pipe);
         };
         const auto tick = [&](int ms) { t += ms; S.tick(t); U.tick(S, t); };
@@ -88,6 +90,7 @@ int main(int argc, char** argv) {
         };
         const auto glide = [&](float x, float y, int frames) { const float a = fx < -50 ? x : fx, b = fy < -50 ? y + 200 : fy; for (int i = 1; i <= frames; ++i) { const float u = i / float(frames), e = u * u * (3 - 2 * u); fx = mix(a, x, e); fy = mix(b, y, e); wait(1); } };
         const auto press_ = [&](ui::Btn b, int l = -1, int f = -1, int go = 9) { const ui::Box z = U.boxOf(S, b, l, f); if (z.w <= 0) { std::printf("sem botao %d %d %d\n", (int)b, l, f); return; } const float x = z.x + z.w / 2, y = z.y + z.h / 2; glide(x, y, go); press = 1; feed(app::Down, x, y); wait(2); feed(app::Up, x, y); press = 0; wait(1); };
+        const auto drag = [&](float x1, float y1, float x2, float y2, int n) { glide(x1, y1, 10); press = 1; feed(app::Down, fx, fy); for (int i = 1; i <= n; ++i) { const float u = i / float(n), e = u * u * (3 - 2 * u); fx = mix(x1, x2, e); fy = mix(y1, y2, e); feed(app::Move, fx, fy); wait(1); } wait(5); feed(app::Up, fx, fy); press = 0; };
         const auto scr = [&](std::array<float, 2> p) { float x, y; S.view().apply(p[0], p[1], &x, &y); return std::array<float, 2>{x, y}; };
         // um risco: visível em [frames] imagens, ou sem se ver (0)
         const auto draw = [&](const Way& w, uint32_t c, float width, const char* brush, int frames) {
@@ -168,6 +171,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 9; ++i) { static const float q[9][2] = {{180, 130}, {420, 90}, {640, 190}, {860, 80}, {1060, 160}, {1260, 90}, {1330, 330}, {1780, 420}, {90, 470}}; dab(q[i][0], q[i][1], 0xFFFFF0BE, 46, kGlow, 2); }
         wait(10); end(); off();
 
+        if (only.empty()) {
         // 5. a reproduzir, dentro da app
         S.setLayer(S.layerCount() - 1); S.setFrame(0); tick(33);
         begin("5play");
@@ -189,7 +193,6 @@ int main(int argc, char** argv) {
         press_(ui::Btn::Picked, -1, 8, 12); wait(24); end();
         // 9. a biblioteca de pincéis
         S.unpick(); S.tool = app::Tool::Pen; tick(33);
-        const auto drag = [&](float x1, float y1, float x2, float y2, int n) { glide(x1, y1, 10); press = 1; feed(app::Down, fx, fy); for (int i = 1; i <= n; ++i) { const float u = i / float(n), e = u * u * (3 - 2 * u); fx = mix(x1, x2, e); fy = mix(y1, y2, e); feed(app::Move, fx, fy); wait(1); } wait(5); feed(app::Up, fx, fy); press = 0; };
         begin("9pinceis"); wait(6); press_(ui::Btn::Brush); wait(14);
         for (int i = 0; i < 3; ++i) { drag(W * 0.62f, H * 0.72f, W * 0.62f, H * 0.38f, 14); wait(14); }
         wait(10); end(); off();
@@ -206,6 +209,8 @@ int main(int argc, char** argv) {
         // 11. o modo Studio
         S.unpick(); S.undo(); S.setFrame(0); S.tool = app::Tool::Pen; tick(33);
         begin("11studio"); wait(6); press_(ui::Btn::Studio); off(); wait(60); end();
+        }
+#include "rec_unicas.inc"
         S.close();
     }
     std::filesystem::remove_all(root);

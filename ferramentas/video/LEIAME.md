@@ -7,9 +7,18 @@ camiseta. É um personagem do dono (ele pediu a atitude do Satoru Gojo; o Gojo n
 |---|---|
 | `guioes.py` | As falas, o que se vê em cada uma, o título e o gesto. Um vídeo novo é uma lista nova aqui |
 | `rec.cpp` | Conduz a app verdadeira e grava o ecrã, ferramenta a ferramenta |
-| `vozes.py` | Diz as falas (Kokoro, voz `pm_alex`, licença Apache) |
+| `rec_unicas.inc` | As gravações da timeline: loop, vários frames, movimento, câmara ao vivo (`./rec raw letra.ttf u`) |
+| `parte.py` | Corta nas cenas uma narração inteira feita na ElevenLabs: `python parte.py voz.mp3 timeline 1.06` |
+| `vozes.py` | Voz de reserva, sem ligação (Kokoro, voz `pm_alex`, licença Apache) |
 | `kai.py` | O desenho do Kai: bocas, gestos, olhar |
 | `monta.py` | Junta tudo: `python monta.py anuncio` ou `python monta.py anuncio v` (ao alto) |
+
+## A voz do Kai
+
+ElevenLabs (conector do dono), modelo `eleven_v4`, voz da biblioteca "Otto de La Luna" (`ycxdm1PRMs962FxyyuJ0`). O guião vai todo numa só geração
+(1 crédito por letra; ver o preço antes com `estimate_only`; "busy" = não gerou nem gastou). O áudio baixa-se pelo `fallback_download_url`.
+No plano grátis a voz não pode ir em nada comercial (anúncio, canal com ganhos): publicar só com plano pago, ou trocar pela voz de reserva.
+O dono pediu a voz do Satoru Gojo: não se clona nem se usa, é a voz de dubladores reais que não autorizaram. Fica a atitude, com voz autorizada.
 
 ## Preparar numa pasta à parte (não no repositório)
 

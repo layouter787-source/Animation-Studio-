@@ -39,3 +39,19 @@ V['ferramentas']=[
  ("Desenhou um olho direito lindo, e agora tem que fazer o esquerdo igualzinho? Calma, não precisa.",('10virar',0,.46),"Desenha *um olho só*",'think',0xD9573A),
  ("Seleciona, copia, cola e toca em virar. Depois é só levar pro lugar. Dois olhos iguais, com o trabalho de um!",('10virar',.46,1),"Copia, cola e *vira*",'point',0xD9573A),
  ("Qual delas você vai usar primeiro? Me conta nos comentários, e se inscreve pra não perder a próxima dica!",'fim',"",'wave',0x3D55B8)]
+
+V['timeline']=[
+ ("Olha esse passarinho. Ele tem só quatro desenhos, e voa a cena inteira!",'voo',"Só *4 desenhos*",None,0),
+ ("Eu sou o Kai. Hoje eu vou te mostrar a timeline do Animation Studio: as camadas, os loops e os frames.",'kai',"A *timeline* que trabalha por você",'wave',0x3D55B8),
+ ("Primeiro, uma camada nova. Asa em cima, asa no meio, asa embaixo, e no meio de novo. Quatro desenhos, e pronto.",('u1loop',0,1),"Camada *nova*",'pen',0x5A3FA8),
+ ("Agora vem a mágica: toca no nome da camada e liga o loop.",('u2ligar',0,.46),"Liga *o loop*",'point',0x2F8F7A),
+ ("Os quatro desenhos se repetem sozinhos, até o fim da animação. Ou só o número de vezes que você escolher.",('u2ligar',.46,.74),"Repete *sozinho*",'show',0x2F8F7A),
+ ("E repara: cada camada tem o seu próprio tempo. O passarinho tem quatro frames, o bichinho tem doze, e um não mexe no outro.",('u2ligar',.74,1),"Cada camada, *o seu tempo*",'show',0x3D55B8),
+ ("Agora, vários frames de uma vez. Segura o dedo num frame e arrasta. Olha aí: doze escolhidos.",('u3varios',0,1),"*Vários frames* de uma vez",'point',0xD9573A),
+ ("Aí é só puxar pro final, e cai uma cópia inteira. Doze frames viraram vinte e quatro, sem redesenhar nada!",('u4copia',0,.5),"Arrasta e *copia*",'thumb',0xD9573A),
+ ("E o passarinho? Ninguém tocou nele! O loop se esticou sozinho até o novo final.",('u4copia',.5,1),"O loop *acompanha*",'think',0x2F8F7A),
+ ("Quer que ele atravesse a tela? Abre o movimento da camada, marca onde ele começa, e depois onde ele termina.",('u5mover',0,.62),"Começo *e fim*",'point',0x5A3FA8),
+ ("E lá vai ele, batendo as asas sem parar.",('u5mover',.62,1),"O loop *voa*",'show',0x5A3FA8),
+ ("E pra fechar, a câmera ao vivo. Toca no botão vermelho, abre os dois dedos, e ela grava o seu gesto na hora.",('u6camara',0,.64),"Câmera *ao vivo*",'point',0x3D55B8),
+ ("Junta tudo, e olha o resultado: poucos desenhos, e uma cena cheia de vida.",'voo',"*Cheia de vida*",None,0),
+ ("Desenha menos, anima mais. Se inscreve no canal, e me conta: o que você vai colocar em loop primeiro?",'fim',"",'wave',0x3D55B8)]
