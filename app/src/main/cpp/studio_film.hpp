@@ -34,6 +34,8 @@ struct Piece {
     int32_t speed = 1000;
     int32_t volume = 100, opacity = 100;
     int64_t fadeIn = 0, fadeOut = 0;
+    motion::Pose base;                        // onde se arrumou no filme; o movimento soma-se por cima e nunca lhe mexe
+    bool flip = false;                        // virado ao espelho
     motion::Motion move;
     int64_t end() const { return start + length; }
 };
@@ -59,6 +61,12 @@ inline int64_t sourceAt(const Piece& p, int64_t t) {
     return p.total > 0 ? std::max<int64_t>(0, std::min(p.total - 1, s)) : std::max<int64_t>(0, s);
 }
 inline motion::Pose poseAt(const Piece& p, int64_t t) { return motion::at(p.move, static_cast<float>(static_cast<double>(sourceAt(p, t)) / static_cast<double>(kStep))); }
+/** Onde fica o pedaço no instante [t], num filme em que ele nasce com o meio em ([cx], [cy]). */
+inline Xform placeAt(const Piece& p, int64_t t, float cx, float cy) {
+    Xform home = Xform::around(cx, cy, p.base.scale, p.base.angle, p.flip);
+    home.ox += p.base.dx; home.oy += p.base.dy;
+    return p.move.empty() ? home : motion::xform(poseAt(p, t), p.move.px, p.move.py).after(home);
+}
 /** Quanto pode durar, no filme, um pedaço que começa onde este começa na fonte. */
 inline int64_t room(const Piece& p) { return p.total > 0 ? toFilm(p.total - p.from, p.speed) : kLongest; }
 
@@ -251,6 +259,7 @@ inline void tidy(Film& f) {
             p.length = std::max<int64_t>(1, std::min(p.length, std::min(kLongest, room(p))));
             p.start = std::max(t, std::min(kLongest * 10, p.start));
             t = p.end();
+            p.base = motion::sane(p.base);
             p.volume = std::max(0, std::min(200, p.volume));
             p.opacity = std::max(0, std::min(100, p.opacity));
             p.fadeIn = std::max<int64_t>(0, std::min(p.fadeIn, p.length));
@@ -273,6 +282,8 @@ inline std::vector<uint8_t> encode(const Film& f) {
             o.i64(p.id); o.i32(p.kind); o.i64(p.source); o.str(p.name);
             for (const int64_t v : {p.start, p.length, p.from, p.total, p.fadeIn, p.fadeOut}) o.i64(v);
             o.i32(p.speed); o.i32(p.volume); o.i32(p.opacity);
+            for (const float v : {p.base.dx, p.base.dy, p.base.scale, p.base.angle}) o.f32(v);
+            o.i32(p.flip ? 1 : 0);
             pdoc::writeMotion(o, p.move);
         }
     }
@@ -295,6 +306,8 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
             p.id = in.i64(); p.kind = in.i32(); p.source = in.i64(); p.name = in.str();
             for (int64_t* q : {&p.start, &p.length, &p.from, &p.total, &p.fadeIn, &p.fadeOut}) *q = in.i64();
             p.speed = in.i32(); p.volume = in.i32(); p.opacity = in.i32();
+            for (float* q : {&p.base.dx, &p.base.dy, &p.base.scale, &p.base.angle}) *q = in.f32();
+            p.flip = in.i32() != 0;
             p.move = pdoc::readMotion(in);
             l.pieces.push_back(std::move(p));
         }

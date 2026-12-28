@@ -85,6 +85,22 @@ int main() {
     CHECK(main()[0].length == s && main()[1].start == s && sound(f));
     CHECK(snap(f, s + 100, 500, 3 * s) == s && snap(f, 3 * s - 80, 500, 3 * s) == 3 * s && snap(f, 2 * s, 500, 9 * s) == 2 * s);
 
+    // arrumar o pedaço não mexe nos keyframes, e os dois juntam-se
+    Piece q = piece(1, Picture, 0, 4 * s, 0);
+    float x, y;
+    placeAt(q, s, 640.f, 360.f).apply(10.f, 20.f, &x, &y);
+    CHECK(std::fabs(x - 10.f) < 1e-3f && std::fabs(y - 20.f) < 1e-3f);
+    motion::put(q.move, 0, {}); motion::put(q.move, 120, {100.f, 0.f, 1.f, 0.f, 1.f});
+    const motion::Motion kept = q.move;
+    q.base.scale = 2.f; q.base.dy = 30.f; q.flip = true;
+    placeAt(q, 2 * s, 640.f, 360.f).apply(640.f, 360.f, &x, &y);
+    CHECK(std::fabs(x - 740.f) < 1e-2f && std::fabs(y - 390.f) < 1e-2f && q.move == kept);
+    placeAt(q, 0, 640.f, 360.f).apply(650.f, 360.f, &x, &y);
+    CHECK(std::fabs(x - 620.f) < 1e-2f);  // ao espelho e ao dobro
+    Film g; g.lanes.resize(1); g.lanes[0].pieces.push_back(q);
+    Film h;
+    CHECK(decode(encode(g), &h) && h.lanes[0].pieces[0].flip && h.lanes[0].pieces[0].base == q.base && h.lanes[0].pieces[0].move == kept);
+
     // gestos ao acaso: as regras valem sempre, e o que se grava lê-se igual
     std::mt19937 rng(7);
     const auto any = [&](int64_t lo, int64_t hi) { return std::uniform_int_distribution<int64_t>(lo, hi)(rng); };

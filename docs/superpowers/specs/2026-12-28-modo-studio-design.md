@@ -1,23 +1,45 @@
 # Modo Studio
 
 Pedido do dono em 27 e 28/12/2026: faixas como no CapCut, "uma suíte completa", tudo sem sair da app. Se um projeto tem uma ou várias animações,
-o dono deixou à escolha de quem constrói ("depende do que for melhor"): **várias**. O dono tem um PDF, `Modo_Studio_Especificacao_Completa.pdf`, que **não está em nenhum ramo deste repositório** (procurado em 28/12/2026). O que se
-sabe dele vem do resumo no ramo `claude/modo-studio-deteccao` (`docs/MODO_STUDIO.md`). O próprio dono diz que a ideia não está bem estruturada e que é
-preciso estruturá-la: a secção seguinte é a proposta, **à espera do sim dele**.
+o dono deixou à escolha de quem constrói ("depende do que for melhor"): **várias**. Fontes do dono: `docs/STUDIO_MODE_TIMELINE.md` (timeline, palco, pedaços, keyframes, efeitos) e `docs/MODO_STUDIO_E_MOTOR_HIBRIDO.md` (ossos, câmara 3D,
+céu, deteção). Ele próprio diz que a ideia não está bem estruturada. O que se segue arruma as duas; **falta o sim dele** ao que está em "Onde se afasta".
 
-## O que o PDF pedia, arrumado
-A regra: **no Desenho desenha-se; no Studio dá-se vida ao que já está desenhado, sem redesenhar.** O Studio tem três partes, todas na mesma timeline:
+## A regra que arruma tudo
+**No Desenho desenha-se; no Studio dá-se vida ao que já está desenhado, sem redesenhar.** O Studio tem três partes, na mesma timeline:
 
-| Parte | O que faz | Do PDF |
-|---|---|---|
-| Montagem | cenas, vídeo, imagens, som e texto em pedaços | (pedido à parte: CapCut) |
-| Personagem | ossos sobre o desenho, dobrar braços e pernas, malha | ossos, IK, malha, rig direto |
-| Palco | câmara com profundidade (camadas mais perto e mais longe), cenário, céu de dia e de noite | câmara 3D tipo prisma, céu 3D |
+| Parte | O que faz |
+|---|---|
+| Montagem | faixas e pedaços: cenas, vídeo, imagens, texto, som; grupos; efeitos |
+| Personagem | ossos sobre o desenho frame a frame, dobrar braços e pernas, malha |
+| Palco | câmara com profundidade, cenário, céu de dia e de noite, grade |
 
-- **Tradicional, híbrido e com ossos** deixam de ser modos: uma camada pode ter ossos e, em qualquer frame, um desenho novo por cima. Propõe-se não fazer
-  a deteção automática (o limite dos 85 %) nem as três etiquetas de cor: ninguém tem de saber em que "modo" está. Chega um sinal de osso na camada que os tem.
-- **Um motor de keyframes** para tudo (`studio_motion.hpp`).
-- Não é do modo Studio e fica noutra lista: entrar com Google, primeiros passos, zoom até 800 %, partilhar pincéis por QR, grade.
+## Palavras dos documentos e o que são aqui
+Flipbook = animação (`pdoc::Doc`). Clip = pedaço (`film::Piece`). Track = faixa (`film::Lane`). Stage = a folha do filme. Easing = ritmo. Compose = `Piece::base`.
+Perform = gravar o gesto.
+
+## O que já há e o que falta
+| Pedido | Estado |
+|---|---|
+| Desenho frame a frame, fantasmas, frames que duram, camadas | feito (Desenho) |
+| Keyframes, ritmo, primeiro ponto automático, caminho à vista | feito para camadas e câmara; o motor serve o Studio |
+| Som: forma de onda, cortar, aparar, volume, acertar a imagem por ele | feito (Desenho) |
+| Gravação automática, recuperação, desfazer | feito; falta estender ao filme |
+| Aparar, cortar, duplicar, mover, velocidade | motor feito, sem ecrã |
+| Várias animações no projeto, ecrã do Studio, exportar o filme | por fazer |
+| Grupos, escolher vários, texto, vídeo na timeline, gravar o gesto | por fazer |
+| Modos de mistura, máscaras, filtros (desfoque, nitidez, ruído, cor) | por fazer |
+| Ossos, dobrar membros, malha | contas feitas e com testes (`studio_rig`, `studio_skin`, `studio_mesh`), por ligar |
+| Câmara com profundidade, céu, grade | por fazer |
+
+## Onde se afasta dos documentos, e porquê
+- **Sem os modos Compose, Perform e Keyframe.** Três modos são três sítios onde alguém se perde. Escolher um pedaço e arrastar arruma-o; o botão
+  Movimento marca keyframes; dentro dele, um botão vermelho grava o gesto enquanto o filme corre.
+- **Sem as etiquetas Tradicional, Com ossos e Híbrido**, nem o limite dos 85 %: qualquer camada pode ter ossos e um desenho novo em qualquer frame. Um sinal
+  de osso na camada chega. O resultado que o documento quer (misturar sem escolher modo) fica garantido por construção.
+- **Faixa principal que encosta sozinha** (CapCut, pedido do dono), e faixas livres por cima (os documentos).
+- **Tempo em amostras de som** e não em frames inteiros: acerta com o som e com vídeos de outros fps. O que se faz com o dedo agarra-se sempre a um frame.
+- **Tudo em C++**; as partes em Kotlin não se aplicam. Os três dedos ficam para refazer, que já é a regra da app.
+- Fora do Studio, noutra lista: entrar com Google, primeiros passos, zoom até 800 %, pincéis por QR.
 
 ## Para quê
 Montar o filme inteiro (cenas desenhadas, vídeo, imagens, som, texto) e corrigir uma cena sem exportar nem voltar a importar.
@@ -53,11 +75,16 @@ chave de sempre. Um projeto antigo é um projeto com uma animação, e grava-se 
 - Ao exportar volta-se sempre ao original.
 
 ## Ordem
-1. `studio_film.hpp`: o motor da timeline, com testes.
-2. Várias animações no mesmo ficheiro, e o filme gravado.
-3. O ecrã do Studio: ver, correr a fita, escolher, cortar, aparar, mover. Com animações, imagens e som.
-4. Exportar o filme.
-5. Vídeo na timeline. 6. Texto, velocidade, transições. 7. Personagem: ossos e malha. 8. Palco: câmara com profundidade, céu. 9. Efeitos.
+Cada passo compila, tem testes e deixa o Desenho a funcionar como estava. Os testes `TL-xxx` são os do documento da timeline.
+1. Motor da timeline (`studio_film.hpp`). **Feito.** TL-002 a TL-006, no motor.
+2. Várias animações no mesmo ficheiro e o filme gravado. TL-001, TL-016, TL-018.
+3. O ecrã: ver, correr a fita, escolher, cortar, aparar, mover, desfazer; animações, imagens e som. TL-015, TL-017.
+4. Movimento nos pedaços, e exportar o filme. TL-007 a TL-009.
+5. Vídeo na timeline, com o som dele à parte. TL-013.
+6. Texto, transições, grupos, escolher vários. TL-011.
+7. Personagem: ossos, dobrar membros, malha.
+8. Palco: câmara com profundidade, céu, grade.
+9. Gravar o gesto, modos de mistura, máscaras, filtros. TL-010.
 
 ## Caminhos considerados
 1. Várias animações num projeto: permite um filme inteiro. **Escolhido.**
