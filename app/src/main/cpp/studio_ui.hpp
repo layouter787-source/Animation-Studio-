@@ -48,7 +48,7 @@ enum class Btn : int {
     Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, FilmLayer, FilmProject, ExportKind, ExportSide, ExportGuides, ExportClear, ExportGo, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
-    Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop, VoiceGo, VoiceQuit,
+    Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop, VoiceGo, VoiceQuit, Mouth,
     Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode, Loose
 };
 /** As três vistas da biblioteca. */
@@ -102,7 +102,7 @@ public:
     /** A app vai para trás. */
     void rest(app::Session& S, int64_t t) { if (voice_.on()) endVoice(S, t); suite_.rest(S, t); }
     /** Há algo que muda com o tempo (um aviso para apagar). */
-    bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || popup_ == Popup::Voice || opening_; }
+    bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || popup_ == Popup::Voice || ear_.busy() || opening_; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
     const std::string& message() const { return toast_; }
@@ -234,6 +234,8 @@ public:
             case P::SoundVolume: return when(Popup::Sound, Btn::Slider, 6, -1);
             case P::SoundFade: return when(Popup::Sound, Btn::Slider, 7, -1);
             case P::SoundFollow: return when(Popup::Sound, Btn::SoundFollow, -1, -1);
+            case P::SoundMouth: return when(Popup::Sound, Btn::SoundAct, -1, 3);
+            case P::MouthPick: return boxOf(S, Btn::Mouth, -1, S.mouthNow() == mouth::O ? mouth::A : mouth::O);
             case P::SoundSplit: return when(Popup::Sound, Btn::SoundAct, -1, 0);
             case P::SoundTwin: return when(Popup::Sound, Btn::SoundAct, -1, 1);
             case P::SoundErase: return when(Popup::Sound, Btn::SoundAct, -1, 2);
@@ -743,6 +745,7 @@ private:
         drawBar(g, S, L);
         drawPanel(g, S, L);
         drawPicked(g, S, L);
+        drawMouths(g, S, L);
         ref_.draw(g);
         dropper_.draw(g, font_, static_cast<float>(w_), density, insetTop_, S.color);
         if (dragging_ && down_.b == Btn::Hold) drawHoldBubble(g, S, L);
@@ -751,12 +754,12 @@ private:
             g.circle(lx_, ly_ - dp(24), dp(17), theme::kInk);
             g.circle(lx_, ly_ - dp(24), dp(15), S.color | 0xFF000000u);
         }
-        drawToast(g);
+        drawToast(g, timelineBottom ? 0.f : L.mouths.h);  // sem tapar as bocas
     }
-    void drawToast(Painter& g) const {
+    void drawToast(Painter& g, float up = 0.f) const {
         if (!toast_.empty()) {
             const float ts = dp(12), tw = font_.width(toast_, ts) + dp(24);
-            const Box b{(w_ - tw) * 0.5f, h_ - bottomReserve() - dp(48), tw, dp(32)};
+            const Box b{(w_ - tw) * 0.5f, h_ - bottomReserve() - dp(48) - up, tw, dp(32)};
             card(g, b, dp(theme::kPanel));
             g.text(font_, toast_, b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
         }
@@ -770,6 +773,7 @@ private:
             for (const pdoc::Stroke& k : d->second.strokes) ++(k.erase ? n.rubbed : k.fillBlob >= 0 ? n.fills : n.ink);
         n.layers = S.layerCount(); n.frames = S.length(); n.frame = S.frame();
         n.keys = S.moving() != app::Session::Moving::Off ? static_cast<int>(S.motionNow().keys.size()) : 0;
+        n.mouth = S.mouthNow();
         n.voicing = popup_ == Popup::Voice; n.recording = voice_.on() && voiceFrom_ >= 0;
         n.bones = static_cast<int>(S.rig().size()); n.building = S.building();
         n.sounds = static_cast<int>(doc.tracks.size());
@@ -842,6 +846,7 @@ private:
                 for (int k = 1; k < each; ++k) S.holdStep(1);
             }
             if (what == learn::Paper::Tune || what == learn::Paper::Film) melody(S);
+            if (what == learn::Paper::Talk) talk(S);
             S.setFrame(what == learn::Paper::Tune ? S.length() / 2 : 0);
         } else {
             draw(round(w * 0.3f, h * 0.52f, h * 0.18f, 5, 0.55f), 0xFFE8A31Cu, h * 0.045f);
@@ -872,6 +877,33 @@ private:
         if (!h.pcm->begin(S.sound().folder()) || !h.pcm->add(wave.data(), n)) return;
         h.pcm->end(true);
         S.addSound(h, 0);
+    }
+    /** A voz da folha de treino da boca, feita aqui mesmo: um zumbido como o da garganta, com os ecos que a boca faz em cada vogal. */
+    static void talk(app::Session& S) {
+        struct Say { float ms, f1, f2, f3, loud; };
+        static constexpr Say kSay[] = {{200, 300, 1000, 2200, 0.f}, {110, 280, 1000, 2200, .12f}, {230, 750, 1250, 2500, 1.f}, {90, 280, 1000, 2200, .12f}, {230, 780, 1300, 2500, 1.f}, {260, 300, 1000, 2200, 0.f},
+                                       {240, 480, 850, 2400, 1.f}, {90, 280, 900, 2200, .12f}, {240, 330, 2250, 2950, .8f}, {110, 280, 1000, 2200, .12f}, {260, 330, 760, 2300, .9f}, {240, 300, 1000, 2200, 0.f}};
+        std::vector<int16_t> wave;
+        float a1[3] = {}, a2[3] = {}, now[4] = {300, 1000, 2200, 0.f}, turn = 0.f, flow = 0.f;
+        for (const Say& s : kSay) for (int i = 0; i < static_cast<int>(s.ms * sound::kRate / 1000.f); ++i) {
+            const float to[4] = {s.f1, s.f2, s.f3, s.loud};
+            for (int k = 0; k < 4; ++k) now[k] += (to[k] - now[k]) * 0.0012f;  // a boca não salta de uma vogal para a outra
+            turn += (125.f + 12.f * std::sin(static_cast<float>(wave.size()) * 0.00006f)) / sound::kRate;
+            if (turn >= 1.f) turn -= 1.f;
+            const float push = turn < 0.6f ? turn * turn * (0.6f - turn) * 20.f : 0.f;
+            float x = push - flow;
+            flow = push;
+            for (int k = 0; k < 3; ++k) {
+                const float r = std::exp(-3.14159265f * (60.f + 40.f * static_cast<float>(k)) / sound::kRate), c = 2.f * r * std::cos(6.2831853f * now[k] / sound::kRate);
+                const float y = (1.f - c + r * r) * x + c * a1[k] - r * r * a2[k];
+                a2[k] = a1[k]; a1[k] = y; x = y;
+            }
+            wave.push_back(static_cast<int16_t>(std::lround(std::max(-1.f, std::min(1.f, x * now[3] * 9.f)) * 32000.f)));
+        }
+        sound::lift(wave);
+        sound::Heard h;
+        h.name = tr("Voz");
+        if (h.open(S.sound().folder(), [&](std::vector<uint8_t>* f) { *f = sound::wav(wave); return true; })) S.addSound(h, 0);
     }
     /** O cenário 3D das folhas de treino: um chão, uma casa e duas árvores aos blocos, em OBJ com cores. */
     static std::vector<uint8_t> room3d() {
@@ -959,6 +991,8 @@ private:
     bool framed_ = false;
     media::Loader loader_;
     sound::Listener listener_;            // o som que se está a importar
+    lips::Listener ear_;                  // quem ouve a voz para mexer a boca
+    bool mouthing_ = false;               // com a tira das bocas à vista
     sound::Recorder voice_;               // a voz que se está a gravar
     int64_t voiceFrom_ = -1;              // a que horas a animação começou a andar; -1 = o microfone ainda se está a ligar
     tracks::Rows rows_{density, font_};
@@ -985,7 +1019,7 @@ private:
     int unread_ = 0;
     struct Zone { Box box; Hit hit; };
     struct Layout {
-        Box bar, names, strip, panel, barTab, panelTab, expand, popup, picked, loose;
+        Box bar, names, strip, panel, barTab, panelTab, expand, popup, picked, loose, mouths;
         std::vector<Zone> zones;  // por ordem de desenho: a última ganha o toque
         std::vector<float> y;     // onde começa a linha de cada camada (de baixo para cima)
         int rows = 2, frames = 1;
@@ -1216,6 +1250,14 @@ private:
             }
         }
 
+        // as bocas da camada que fala, do lado contrário à timeline
+        if (mouthing(S)) {
+            const float cell = std::min(dp(36), (w_ - dp(24)) / static_cast<float>(kMouthCells)), w = cell * static_cast<float>(kMouthCells) + dp(5);
+            L.mouths = Box{std::round((w_ - w) * 0.5f), timelineBottom ? insetTop_ + dp(6) : h_ - insetBottom_ - cell - dp(11), w, cell + dp(5)};
+            add(L.mouths, Btn::Blank);
+            for (int i = 0; i < kMouthCells; ++i) add(Box{L.mouths.x + dp(4) + static_cast<float>(i) * cell, L.mouths.y + dp(4), cell - dp(3), cell - dp(3)}, Btn::Mouth, -1, i);
+        }
+
         if (popup_ != Popup::None) {
             const Box M = popupBox(S, L);
             L.popup = M;
@@ -1282,7 +1324,7 @@ private:
                 const SoundMenu m = soundMenu(M);
                 for (int i = 0; i < 3; ++i) add(m.slider[i], Btn::Slider, 6 + i);
                 add(m.follow, Btn::SoundFollow);
-                for (int i = 0; i < 3; ++i) add(m.act[i], Btn::SoundAct, -1, i);
+                for (int i = 0; i < 4; ++i) add(m.act[i], Btn::SoundAct, -1, i);
             }
             else if (popup_ == Popup::Sounds) {
                 if (asked_) add(songAsk(M), Btn::SongAsk);
@@ -1993,6 +2035,7 @@ private:
             case Btn::SongAsk: if (photos) photos->askSounds(); break;
             case Btn::SongStop: quitHearing(); break;
             case Btn::VoiceGo: tapVoice(S, t); break;
+            case Btn::Mouth: tapMouth(S, h.frame, t); break;
             case Btn::VoiceQuit: quitVoice(S); break;
             case Btn::Song:
                 if (songs_ && photos && h.frame >= 0 && static_cast<size_t>(h.frame) < songs_->size()) {
@@ -2068,14 +2111,14 @@ private:
 
     // ---------- som ----------
     struct SoundMenu {  // o que se faz a um pedaço de som
-        Box slider[3], follow, act[3];
+        Box slider[3], follow, act[4];
     };
     SoundMenu soundMenu(const Box& M) const {
         SoundMenu m;
         for (int i = 0; i < 3; ++i) m.slider[i] = Box{M.x + dp(8), M.y + dp(22) + static_cast<float>(i) * dp(42), M.w - dp(16), dp(26)};
         m.follow = Box{M.x + dp(6), M.y + dp(144), M.w - dp(12), dp(32)};
-        const float w = (M.w - dp(12)) / 3.f;
-        for (int i = 0; i < 3; ++i) m.act[i] = Box{M.x + dp(6) + static_cast<float>(i) * w, M.y + dp(178), w, dp(36)};
+        const float w = (M.w - dp(12)) / 4.f;
+        for (int i = 0; i < 4; ++i) m.act[i] = Box{M.x + dp(6) + static_cast<float>(i) * w, M.y + dp(178), w, dp(36)};
         return m;
     }
     tracks::View soundView(const app::Session& S, const Layout& L) const {
@@ -2126,6 +2169,7 @@ private:
     }
     void actSound(app::Session& S, int what, int64_t t) {
         const int64_t id = rows_.chosen;
+        if (what == 3) { lipsync(S, id, t); return; }
         if (what == 0) {
             if (!splits(S)) { say(tr("Põe-te num frame a meio do som para o partir"), t); return; }
             S.editTracks([&](sound::Tracks& all) { return sound::split(all, id, sound::atFrame(S.frame(), S.fps()), S.freshId()); });
@@ -2162,8 +2206,8 @@ private:
         g.rrect(Box{x, cy - dp(9), dp(34), dp(18)}, dp(9), on ? theme::kBlue : theme::kOutline);
         g.circle(x + (on ? dp(25) : dp(9)), cy, dp(7), theme::kWhite);
         g.text(font_, tr("Animar até ao fim do som"), x + dp(42), cy + ts * 0.36f, ts, theme::kInk);
-        static constexpr Sign kActs[3] = {Sign::Split, Sign::Copy, Sign::Trash};
-        for (int i = 0; i < 3; ++i) {
+        static constexpr Sign kActs[4] = {Sign::Split, Sign::Copy, Sign::Trash, Sign::Mouth};
+        for (int i = 0; i < 4; ++i) {
             const Hit h{Btn::SoundAct, -1, i};
             if (down_ == h && !dragging_) g.rrect(m.act[i], dp(theme::kKey), theme::kTintOn);
             sign(g, kActs[i], m.act[i], dp(18), i == 0 && !splits(S) ? theme::kDim : theme::kInk);
@@ -2200,6 +2244,51 @@ private:
     }
     /** O vídeo tinha som, mas não se conseguiu tirar ou abrir. */
     bool muted() { return !listener_.good() && (!listener_.heard()->file.empty() || listener_.heard()->late == sound::kUnread); }
+    // ---------- a boca que fala (studio_lips.hpp) ----------
+    static constexpr int kMouthMove = mouth::kShapes, kMouthClose = kMouthMove + 1, kMouthCells = kMouthClose + 1;
+    /** Ouve a faixa do som [clip] e põe uma camada a falar. */
+    void lipsync(app::Session& S, int64_t clip, int64_t t) {
+        popup_ = Popup::None;
+        std::vector<lips::Part> parts = S.voiceParts(clip);
+        if (parts.empty()) { say(tr("O som ainda está a abrir"), t); return; }
+        ear_.start(std::move(parts), S.fps());
+        say(tr("A ouvir a voz…"), t);
+    }
+    bool tickLips(app::Session& S, int64_t t) {
+        std::vector<lips::Said> said;
+        if (!ear_.poll(&said)) return false;
+        const bool fresh = S.speaker() < 0;
+        if (!S.speak(said)) { say(tr("Não se ouviu nenhuma voz neste som"), t); return true; }
+        rows_.leave();
+        mouthing_ = true;
+        announce(fresh ? tr("Já fala! Põe a boca no sítio e desenha por cima, se quiseres") : tr("Já fala!"), t, 4000);
+        return true;
+    }
+    bool mouthing(const app::Session& S) const { return mouthing_ && !S.playing() && popup_ == Popup::None && S.speaks(S.layer()); }
+    void tapMouth(app::Session& S, int what, int64_t t) {
+        if (what == kMouthMove) startMoving(S, app::Session::Moving::Layer, t);
+        else if (what == kMouthClose) mouthing_ = false;
+        else S.setMouth(what);
+    }
+    void drawMouths(Painter& g, const app::Session& S, const Layout& L) const {
+        if (L.mouths.w <= 0.f) return;
+        card(g, L.mouths, dp(theme::kPanel));
+        const int now = S.mouthNow();
+        for (const Zone& z : L.zones) {
+            if (z.hit.b != Btn::Mouth) continue;
+            const Box& b = z.box;
+            if (z.hit.frame == kMouthClose) { sign(g, Sign::Close, b, dp(15), theme::kInk); continue; }
+            if (z.hit.frame == kMouthMove) { sign(g, Sign::Lean, b, dp(16), theme::kInk); continue; }
+            const bool on = z.hit.frame == now;
+            g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
+            if (down_ == z.hit && !dragging_) g.rrect(b, dp(theme::kKey), theme::kPress);
+            const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f, k = b.w * 0.4f;
+            for (const lips::Piece& p : lips::art(z.hit.frame)) {
+                if (p.fill) continue;
+                for (size_t i = 0; i + 3 < p.xy.size(); i += 2) g.line(cx + p.xy[i] * k, cy + p.xy[i + 1] * k, cx + p.xy[i + 2] * k, cy + p.xy[i + 3] * k, dp(1.6f), on ? theme::kDark : theme::kInk);
+            }
+        }
+    }
     // ---------- gravar a voz (studio_voice.hpp) ----------
     Box voiceGo(const Box& M) const { return Box{M.x + dp(4), M.y + dp(4), dp(40), M.h - dp(8)}; }
     Box voiceQuit(const Box& M) const { return Box{M.x + M.w - dp(40), M.y + dp(4), dp(36), M.h - dp(8)}; }
@@ -2267,6 +2356,7 @@ private:
     }
     bool tickSound(app::Session& S, int64_t t) {
         bool redraw = tickVoice(S, t);
+        redraw = tickLips(S, t) || redraw;
         opening_ = S.sound().working();
         if (opening_) redraw = true;  // as ondas aparecem à medida que se abrem
         if (popup_ == Popup::Sound && !rows_.pick(S)) { popup_ = Popup::None; redraw = true; }
@@ -3493,7 +3583,8 @@ private:
         switch (h.b) {
             case Btn::Picked: return tr(kPickedNames[h.frame]);
             case Btn::Loose: return tr("Semelhança");
-            case Btn::SoundAct: { static constexpr const char* kActs[3] = {"Partir aqui", "Duplicar", "Apagar"}; return tr(kActs[h.frame]); }
+            case Btn::Mouth: { static constexpr const char* kNames[kMouthCells] = {"Fechada: M, B, P", "A", "E, I", "O", "U", "F, V", "S, T, D, N, L, R", "Mover", "Fechar"}; return tr(kNames[h.frame]); }
+            case Btn::SoundAct: { static constexpr const char* kActs[4] = {"Partir aqui", "Duplicar", "Apagar", "Boca que fala"}; return tr(kActs[h.frame]); }
             case Btn::Menu: return tr("Menu");
             case Btn::More: return tr("Camadas");
             case Btn::Camera: return tr("Câmara");

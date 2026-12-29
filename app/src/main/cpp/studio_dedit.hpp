@@ -482,6 +482,62 @@ public:
         return lid;
     }
 
+    // ---------- a camada que fala (studio_lips.hpp) ----------
+
+    /** Camada nova na posição [index] com uma boca por desenho, [art]; mostra a primeira. Devolve o id dela. */
+    int64_t addMouths(size_t index, const std::string& name, std::vector<std::vector<pdoc::Stroke>> art) {
+        if (art.size() < 2) return -1;
+        Snap before = snap();
+        pdoc::Layer l;
+        l.id = P_->doc.nextId++;
+        l.name = name;
+        l.tail = pdoc::TailHold;
+        for (std::vector<pdoc::Stroke>& one : art) {
+            pdoc::Drawing d;
+            d.id = P_->doc.nextId++;
+            d.strokes = std::move(one);
+            l.mouths.push_back(d.id);
+            P_->doc.drawings[d.id] = std::move(d);
+        }
+        l.drawingIds = l.mouths;
+        l.frames = {l.mouths[0]};
+        const int64_t id = l.id;
+        const std::vector<int64_t> made = l.mouths;
+        P_->doc.layers.insert(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(std::min(index, P_->doc.layers.size())), std::move(l));
+        finishStructure(std::move(before), made);
+        return id;
+    }
+    /** As bocas [shapes] a partir do frame [at] da camada, que cresce se for preciso. Uma boca apagada volta com [again](qual). */
+    template <class Again> bool say(size_t layer, size_t at, const std::vector<int>& shapes, Again&& again) {
+        if (layer >= P_->doc.layers.size() || shapes.empty() || P_->doc.layers[layer].mouths.empty()) return false;
+        Snap before = snap();
+        std::vector<int64_t> made;
+        pdoc::Layer& l = P_->doc.layers[layer];
+        const std::vector<int64_t> was = l.frames;
+        const auto of = [&](int k) {
+            int64_t& id = l.mouths[static_cast<size_t>(k) < l.mouths.size() ? static_cast<size_t>(k) : 0];
+            if (!P_->doc.drawings.count(id)) {
+                pdoc::Drawing d;
+                d.id = id = P_->doc.nextId++;
+                d.strokes = again(k);
+                P_->doc.drawings[id] = std::move(d);
+                l.drawingIds.push_back(id);
+                made.push_back(id);
+            }
+            return id;
+        };
+        if (l.frames.size() < at) l.frames.resize(at, l.frames.empty() ? of(0) : l.frames.back());
+        if (l.frames.size() < at + shapes.size()) l.frames.resize(at + shapes.size(), -1);
+        for (size_t i = 0; i < shapes.size(); ++i) l.frames[at + i] = of(shapes[i]);
+        if (made.empty() && l.frames == was) return false;
+        // o que a pessoa tinha desenhado só nesses frames deixa de se ver: apaga-se, como ao tirar frames (as bocas ficam sempre)
+        const std::set<int64_t> left(l.frames.begin(), l.frames.end()), keep(l.mouths.begin(), l.mouths.end());
+        for (const int64_t id : std::set<int64_t>(was.begin(), was.end()))
+            if (id >= 0 && !left.count(id) && !keep.count(id)) { discard(before, id); made.push_back(id); l.drawingIds.erase(std::remove(l.drawingIds.begin(), l.drawingIds.end(), id), l.drawingIds.end()); }
+        finishStructure(std::move(before), made);
+        return true;
+    }
+
     bool removeLayer(size_t index) {
         if (index >= P_->doc.layers.size() || P_->doc.layers.size() <= 1) return false;
         Snap before = snap();
@@ -521,6 +577,7 @@ public:
             const auto it = twin.find(f);
             f = it == twin.end() ? -1 : it->second;
         }
+        for (int64_t& m : l.mouths) { const auto it = twin.find(m); m = it == twin.end() ? -1 : it->second; }
         const int64_t id = l.id;
         P_->doc.layers.insert(P_->doc.layers.begin() + static_cast<std::ptrdiff_t>(blank ? index : index + 1), std::move(l));
         finishStructure(std::move(before), made);

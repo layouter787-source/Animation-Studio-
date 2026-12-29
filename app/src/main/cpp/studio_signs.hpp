@@ -11,7 +11,7 @@ namespace studio::ui {
 enum class Sign : int {
     Lasso, Rect, Copy, Paste, All, None_, Lean, Trash,
     Picture, Zip, Out, Arrange, Projects, BarTop, BarBottom, ToolsLeft, ToolsRight, Reset, Close, Check,
-    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many, Guides, Wand, Bucket, Invert, FlipH, FlipV
+    Music, Speaker, Muted, Split, Twice, NewLeft, NewRight, PasteLeft, PasteRight, Many, Guides, Wand, Bucket, Invert, FlipH, FlipV, Mouth
 };
 
 namespace path {  // ícones Material (Apache 2.0)
@@ -79,6 +79,13 @@ inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
             g.rrect(Box{x + s * 0.64f, y + s * 0.26f, s * 0.36f, s * 0.48f}, s * 0.1f, c);
             g.line(x + s * 0.5f, y + s * 0.06f, x + s * 0.5f, y + s * 0.94f, t, c);
             break;
+        case Sign::Mouth: {  // dois lábios abertos
+            std::vector<float> in;
+            for (int i = 0; i <= 32; ++i) { const float a = static_cast<float>(i) * 6.2831853f / 32; in.push_back(x + s * (0.5f + 0.46f * std::cos(a))); in.push_back(y + s * (0.5f + (std::sin(a) < 0 ? 0.24f : 0.32f) * std::sin(a))); }
+            for (size_t i = 0; i + 3 < in.size(); i += 2) g.line(in[i], in[i + 1], in[i + 2], in[i + 3], t, c);
+            g.line(x + s * 0.2f, y + s * 0.44f, x + s * 0.8f, y + s * 0.44f, t, c);
+            break;
+        }
         case Sign::Trash: g.icon(path::kTrash, b, s, c); break;
         case Sign::Picture: g.icon(path::kImage, b, s, c); break;
         case Sign::Out: g.icon(path::kOut, b, s, c); break;

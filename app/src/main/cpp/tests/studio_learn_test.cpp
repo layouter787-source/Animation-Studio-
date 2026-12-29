@@ -168,7 +168,7 @@ int main(int argc, char** argv) {
                 case Show::None: fill(); break;
             }
             run(900);
-            for (int k = 0; k < 100 && id == "voz" && s == 3 && U.coach().step() == s; ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); run(40); }  // a voz abre-se noutro fio
+            for (int k = 0; k < 100 && ((id == "voz" && s == 3) || (id == "boca" && s == 2)) && U.coach().step() == s; ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); run(40); }  // a voz abre-se noutro fio
             if (U.coach().step() == s) { std::printf("%s, passo %d: não se cumpriu\n", id.c_str(), s); break; }
         }
         CHECK(U.coach().finished());

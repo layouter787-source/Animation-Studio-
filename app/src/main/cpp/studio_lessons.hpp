@@ -17,7 +17,7 @@ using ui::Tool;
 
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
-    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
+    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
     Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
@@ -44,7 +44,7 @@ enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull
 enum class Paper : int {
     Blank, Shapes, Ball,
     Walk, Long,        // uma bola a andar em 4 frames; o mesmo, com 6 frames para cada desenho
-    Tune,              // e com uma música
+    Tune, Talk,        // e com uma música; ou com uma voz
     Film, Room         // no Studio, com essa animação; e com um cenário 3D
 };
 
@@ -53,6 +53,7 @@ struct Now {
     int ink = 0, rubbed = 0, fills = 0;  // no desenho do frame atual
     int bones = 0;       // na camada ativa
     bool building = false;  // a pô-los
+    int mouth = -1;         // a boca que se vê na camada que fala
     bool voicing = false, recording = false;  // com a tira da voz aberta; a gravar
     int layers = 0, frames = 0, frame = 0, keys = 0, sounds = 0, pieces = 0, drops = 0;
     size_t picked = 0;
@@ -379,6 +380,13 @@ inline const std::vector<Lesson>& lessons() {
             {"Toca na bola vermelha e fala: a animação anda enquanto gravas.", P::VoiceGo, Tap, {}, [](N, N b) { return b.recording; }},
             {"Toca outra vez para acabar.", P::VoiceGo, Tap, {}, [](N a, N b) { return b.sounds > a.sounds; }},
             {"A tua voz ficou numa faixa. Ouve-a com a animação.", P::Play, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"boca", "Boca que fala", "A boca fala sozinha com a voz", Tool::More, Sign::Mouth, true, Paper::Talk, {
+            {"Esta folha já traz uma voz. Toca nela, na fita.", P::SoundClip, Tap, {}, did},
+            {"Toca outra vez para abrires as opções.", P::SoundClip, Tap, {}, [](N, N b) { return b.soundMenu; }},
+            {"Toca na boca: a app ouve a voz e escolhe a boca de cada frame.", P::SoundMouth, Tap, {}, [](N a, N b) { return b.layers > a.layers; }},
+            {"Se uma não estiver bem, troca-a aqui.", P::MouthPick, Tap, {}, [](N a, N b) { return b.mouth >= 0 && b.mouth != a.mouth; }},
+            {"Vê-a a falar. Podes redesenhar cada boca: muda em todos os frames dela.", P::Play, Tap, {}, [](N, N b) { return b.playing; }},
         }},
         {"editarsom", "Editar o som", "Volume, partir, duplicar", Tool::More, Sign::Music, true, Paper::Tune, {
             {"Aqui já há uma música. Toca nela, na fita.", P::SoundClip, Tap, {}, did},

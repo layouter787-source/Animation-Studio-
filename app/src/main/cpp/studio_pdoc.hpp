@@ -140,6 +140,7 @@ struct Layer {
     bones::Rig bones;          // os ossos, que dobram os desenhos dela (studio_bones.hpp); os keyframes também
     std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
     std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários frames)
+    std::vector<int64_t> mouths;           // numa camada que fala: o desenho de cada boca (mouth::Shape); vazio nas outras
 
     /** Desenho mostrado no instante [t] (índice do frame da animação), ou -1 se a camada não mostra nada. */
     int64_t drawingAt(int64_t t) const {
@@ -375,6 +376,7 @@ constexpr uint32_t kStyleMagic = 0x4C4F4F4Bu;  // "LOOK"
 constexpr uint32_t kKeepMagic = 0x5045454Bu;   // "KEEP"
 constexpr uint32_t kMoveMagic = 0x45564F4Du;   // "MOVE"
 constexpr uint32_t kBonesMagic = 0x454E4F42u;  // "BONE"
+constexpr uint32_t kMouthMagic = 0x5350494Cu;  // "LIPS"
 
 inline void writeMotion(Out& o, const motion::Motion& m) {
     o.f32(m.px); o.f32(m.py);
@@ -445,6 +447,7 @@ inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     if (l.timing != TimeNormal || l.repeats != 1 || l.start != 0) { o.u32(kTimeMagic); o.i32(l.timing); o.i32(l.repeats); o.i32(l.start); }
     if (!l.move.empty()) { o.u32(kMoveMagic); writeMotion(o, l.move); }
     if (!l.bones.empty()) { o.u32(kBonesMagic); writeBones(o, l.bones); }
+    if (l.mouths.size() > 1) { o.u32(kMouthMagic); o.u32(static_cast<uint32_t>(l.mouths.size())); for (const int64_t id : l.mouths) o.i64(id); }
     if (const style::Style& s = l.style; s != style::Style{}) {
         o.u32(kStyleMagic); o.i32(s.mode); o.u8(static_cast<uint8_t>((s.lock ? 1 : 0) | (s.clip ? 2 : 0) | (s.glow ? 4 : 0)));
         o.i32(s.pixel); o.i32(s.size); o.i32(s.solid); o.i32(s.alpha); o.u32(s.color);
@@ -469,6 +472,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     l->timing = TimeNormal; l->repeats = 1; l->start = 0; l->keep = false;
     l->move = {};
     l->bones = {};
+    l->mouths.clear();
     l->style = {};
     while (in.ok() && in.left() >= 16) {
         const uint32_t magic = in.u32();
@@ -479,6 +483,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
             l->start = std::max(0, std::min(kMostStart, in.i32()));
         } else if (magic == kMoveMagic) l->move = readMotion(in);
         else if (magic == kBonesMagic) l->bones = readBones(in);
+        else if (magic == kMouthMagic) { const uint32_t many = in.count(8); for (uint32_t i = 0; i < many && in.ok(); ++i) l->mouths.push_back(in.i64()); }
         else if (magic == kKeepMagic) { l->keep = in.i32() != 0; in.i64(); }
         else if (magic == kStyleMagic) {
             style::Style s;

@@ -336,6 +336,15 @@ Um motor só (`studio_motion.hpp`) para as camadas, a câmara e os ossos. Pedido
 - A autorização do microfone só se pede quando se vai gravar (`media::Source::askVoice`). Sair da app a meio guarda o que se gravou.
 - Está na mesma linha de "Adicionar som", no menu das camadas.
 
+## Boca que fala
+
+`studio_mouth.hpp` (o ouvido: do som à boca de cada frame), `studio_mouthdata.hpp` (os pesos da rede), `studio_lips.hpp` (as bocas prontas e quem ouve noutro fio), `Session::speak`/`setMouth`, a tira `Btn::Mouth`. Abre-se no menu do som.
+
+- A camada que fala tem `Layer::mouths`: um desenho por boca, partilhado por todos os frames dela. Redesenhar uma muda-a em todos.
+- Ouvir outra vez usa a mesma camada e as bocas da pessoa; só mexe nos frames onde há som. Tudo num passo de desfazer.
+- A rede foi ensinada por nós com vozes do conjunto FLEURS (CC BY 4.0; o crédito está em `studio_mouthdata.hpp` e tem de lá ficar). Acerta 77% dos instantes de 10 ms em frases que nunca ouviu (as pessoas podem ser as mesmas). Só lhe interessa a forma do som, não a língua.
+- Mudar as contas de `listen` obriga a ensinar a rede outra vez.
+
 ## Ossos
 
 `studio_bones.hpp` (contas), `studio_flex.hpp` (a malha), `Session::Moving::Bones` (o dedo), a barra do movimento (os botões). Vivem na camada (`Layer::bones`).

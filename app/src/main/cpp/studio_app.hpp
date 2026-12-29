@@ -33,6 +33,7 @@
 #include "studio_dthumb.hpp"
 #include "studio_field.hpp"
 #include "studio_gesture.hpp"
+#include "studio_lips.hpp"
 #include "studio_pstore.hpp"
 #include "studio_rescue.hpp"
 #include "studio_smooth.hpp"
@@ -634,6 +635,68 @@ public:
         if (on) { play(false, nowMs); endTracks(true); playStartMs_ = nowMs; playStartFrame_ = frame_ = std::min(frame_, length() - 1); }
         else frame_ = std::min(playStartFrame_, length() - 1);
         playing_ = dubbing_ = on;
+    }
+
+    // ---------- a boca que fala (studio_lips.hpp) ----------
+    bool speaks(int l) const { return P_ && l >= 0 && l < layerCount() && !P_->doc.layers[static_cast<size_t>(l)].mouths.empty(); }
+    /** A camada que fala: a ativa, se for uma, ou a de cima de todas; -1 = não há. */
+    int speaker() const {
+        if (speaks(layer_)) return layer_;
+        for (int l = layerCount() - 1; l >= 0; --l) if (speaks(l)) return l;
+        return -1;
+    }
+    /** Os pedaços da faixa onde está o som [clip], já abertos. Vazio = ainda não estão. */
+    std::vector<lips::Part> voiceParts(int64_t clip) const {
+        std::vector<lips::Part> out;
+        size_t t, k;
+        if (!P_ || !sound::find(tracks(), clip, &t, &k)) return out;
+        for (const pdoc::Clip& c : tracks()[t].clips) {
+            const auto pcm = stage_.pcm(c.blob);
+            if (!pcm || pcm->state() == sound::Pcm::Opening) return {};
+            if (pcm->ready() > c.from) out.push_back({pcm, c.start, c.from, c.length});
+        }
+        return out;
+    }
+    /** Põe a camada a falar o que se ouviu, num passo; sem nenhuma que fale, faz uma com bocas prontas a usar. Fica a ativa. */
+    bool speak(const std::vector<lips::Said>& said) {
+        if (!idle()) return false;
+        size_t loud = 0;
+        for (const lips::Said& s : said) loud += static_cast<size_t>(std::count_if(s.shapes.begin(), s.shapes.end(), [](int k) { return k != mouth::Closed; }));
+        if (!loud) return false;
+        const auto art = [this](int k) { return mouthArt(k); };
+        ed_->beginGroup();
+        int l = speaker();
+        if (l < 0) {
+            std::vector<std::vector<pdoc::Stroke>> all;
+            for (int k = 0; k < mouth::kShapes; ++k) all.push_back(art(k));
+            l = std::min(layerCount(), layer_ + 1);
+            ed_->addMouths(static_cast<size_t>(l), freeName(tr("Boca")), std::move(all));
+        }
+        const pdoc::Layer& me = P_->doc.layers[static_cast<size_t>(l)];
+        for (const lips::Said& s : said) ed_->say(static_cast<size_t>(l), static_cast<size_t>(std::max(0, s.first)), s.shapes, art);
+        if (me.frames.back() != me.mouths[mouth::Closed]) ed_->say(static_cast<size_t>(l), me.frames.size(), {mouth::Closed}, art);  // depois de falar, cala-se
+        ed_->endGroup();
+        layer_ = l;
+        touched();
+        return true;
+    }
+    /** A boca que a camada ativa mostra no frame atual, ou -1. */
+    int mouthNow() const {
+        if (!speaks(layer_)) return -1;
+        const std::vector<int64_t>& m = P_->doc.layers[static_cast<size_t>(layer_)].mouths;
+        const auto it = std::find(m.begin(), m.end(), drawingShown());
+        return it == m.end() ? -1 : static_cast<int>(it - m.begin());
+    }
+    /** Troca a boca à mão, do frame atual até onde a que lá estava durava. */
+    bool setMouth(int shape) {
+        const int at = localFrame();
+        if (!idle() || !speaks(layer_) || at < 0 || shape < 0 || shape >= mouth::kShapes) return false;
+        const std::vector<int64_t>& f = P_->doc.layers[static_cast<size_t>(layer_)].frames;
+        size_t n = 1;
+        for (size_t i = static_cast<size_t>(at); i + 1 < f.size() && f[i + 1] == f[static_cast<size_t>(at)]; ++i) ++n;
+        if (!ed_->say(static_cast<size_t>(layer_), static_cast<size_t>(at), std::vector<int>(n, shape), [this](int k) { return mouthArt(k); })) return false;
+        touched();
+        return true;
     }
 
     // ---------- som ----------
@@ -2108,6 +2171,13 @@ private:
     }
 
     bool editable(int l) const { return P_ && !strokeActive_ && l >= 0 && l < layerCount(); }
+    std::vector<pdoc::Stroke> mouthArt(int k) {
+        pimport::FillBlob page;
+        page.w = W_; page.h = H_;
+        page.runs = {0, W_ * H_};
+        const float w = static_cast<float>(W_), h = static_cast<float>(H_);
+        return lips::strokes(k, w * 0.5f, h * 0.5f, std::min(w, h) * 0.11f, P_->keepFile(pimport::encodeFill(page)));
+    }
     /** Não se desenha às cegas nem fora do tempo da camada. */
     bool blocked() const { return hidden() || localFrame() < 0; }
     /** O mesmo que [holdEnd], visto de dentro da camada. */
