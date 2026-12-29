@@ -88,7 +88,7 @@ public:
 
     // ---------- projeto ----------
     /** [extra]: mais dados do projeto (id, nome, quando nasceu). */
-    bool create(const std::string& path, int w, int h, int fps, const std::map<std::string, std::string>& extra = {}) {
+    bool create(const std::string& path, int w, int h, int fps, const std::map<std::string, std::string>& extra = {}, bool puppet = false) {
         close();
         P_ = std::make_unique<pstore::Project>();
         if (!P_->create(path)) { err_ = P_->err; P_.reset(); return false; }
@@ -100,6 +100,7 @@ public:
         wire();
         ed_->addLayer(0, tr("Cenário 1"), 1);
         ed_->addLayer(1, tr("Camada 1"), 0);
+        P_->doc.puppet = puppet;
         ed_->clearHistory();
         P_->setScene(0, 0, P_->doc.nextId);
         if (!P_->commit().ok) { err_ = tr("não foi possível gravar"); P_.reset(); ed_.reset(); return false; }
@@ -461,7 +462,7 @@ public:
         motion::shift(move, by);
         p.move = &move;
         bones::Rig rig = y.bones;
-        for (bones::Bone& b : rig) motion::shift(b.move, by);
+        for (bones::Bone& b : rig) { motion::shift(b.move, by); motion::shift(b.goal, by); }
         p.bones = &rig;
         if (!ed_->setLayerProps(static_cast<size_t>(l), p)) return false;
         frame_ = std::min(frame_, length() - 1);
@@ -1223,13 +1224,14 @@ public:
     Moving moving() const { return moving_; }
     bool beginMoving(Moving what) {
         if (!idle() || what == Moving::Off) return false;
-        if (what != Moving::Camera && hidden()) { refused_ = true; return false; }
+        if (what != Moving::Camera && !(what == Moving::Bones && puppet()) && hidden()) { refused_ = true; return false; }
         endMotion(true);
         unpick();
         moving_ = what;
         cameFrom_ = frame_;
         rest_ = {};
         bone_ = -1;
+        tying = false;
         building_ = what == Moving::Bones && rig().empty();  // sem ossos, começa-se por os pôr
         screenInvalid_ = true;
         return true;
@@ -1306,11 +1308,12 @@ public:
         if (!moveHeld_ || !P_) return;
         moveHeld_ = false;
         if (moving_ == Moving::Bones) {
-            bones::Rig& r = P_->doc.layers[static_cast<size_t>(layer_)].bones;
+            bones::Rig& r = ownRig();
             bones::Rig now = std::move(r);
             r = std::move(rigFrom_);
             screenInvalid_ = true;
             if (!keep || now == r) return;
+            if (puppet()) { ed_->setSkeleton(std::move(now)); touched(); return; }
             dedit::Editor::Props p;
             p.bones = &now;
             ed_->setLayerProps(static_cast<size_t>(layer_), p);
@@ -1333,10 +1336,13 @@ public:
 
     // ---------- os ossos (studio_bones.hpp) ----------
     /** Como os ossos dobram a camada [l] no frame [frame]. Em repouso enquanto se desenha nela ([rest]). */
-    bones::Ref skinOf(const pdoc::Layer& l, int64_t frame) const { return l.id == restingLayer() ? nullptr : bones::skinAt(l.bones, static_cast<float>(frame)); }
+    bones::Ref skinOf(const pdoc::Layer& l, int64_t frame) const { const int64_t still = restingLayer(); return l.id == still || still == dpaint::DocRenderer::kAll ? nullptr : P_->doc.skinOf(l, static_cast<float>(frame), posing(l)); }
+    /** Está-se a mexer nos ossos desta camada: vê-se a pose tal como se marca, sem as molas (que se veem a reproduzir). */
+    bool posing(const pdoc::Layer& l) const { return moving_ == Moving::Bones && !playing_ && (l.id == layerId() || puppet()); }
     /** A camada que se vê sem os ossos a dobrarem: a pô-los, ou a desenhar nela neste frame. -1 = nenhuma. */
     int64_t restingLayer() const {
         if (!P_ || playing_ || layer_ < 0 || layer_ >= layerCount()) return -1;
+        if (puppet()) return building() || moving_ != Moving::Bones ? dpaint::DocRenderer::kAll : -1;  // o Boneco desenha-se em repouso e anima-se à parte
         const int64_t id = P_->doc.layers[static_cast<size_t>(layer_)].id;
         return building() || (rest_.layer == id && rest_.frame == frame_) ? id : -1;
     }
@@ -1349,15 +1355,145 @@ public:
     void build(bool on) {
         if (!canMove() || moving_ != Moving::Bones || (!on && rig().empty())) return;
         building_ = on;
-        if (!on) bone_ = -1;
+        tying = false;
+        if (!on && puppet() && std::all_of(P_->doc.layers.begin(), P_->doc.layers.end(), [](const pdoc::Layer& l) { return l.binds.empty(); })) autoTie();  // da primeira vez, sozinho
         screenInvalid_ = true;
     }
-    const bones::Rig& rig() const { static const bones::Rig none; return P_ ? P_->doc.layers[static_cast<size_t>(layer_)].bones : none; }
-    /** O osso escolhido ao pô-los; -1 = nenhum. */
-    int bone() const { return building() && bones::find(rig(), bone_) >= 0 ? bone_ : -1; }
+    const bones::Rig& rig() const { static const bones::Rig none; return !P_ ? none : puppet() ? P_->doc.skeleton : P_->doc.layers[static_cast<size_t>(layer_)].bones; }
+    bones::Rig& ownRig() { return puppet() ? P_->doc.skeleton : P_->doc.layers[static_cast<size_t>(layer_)].bones; }
+
+    // ---------- o modo Boneco: um esqueleto para todas as camadas ----------
+    bool puppet() const { return P_ && P_->doc.puppet; }
+    /** Ao pôr os ossos: tocar neles diz quais mexem a camada escolhida. */
+    bool tying = false;
+    /** O osso [id] mexe a camada escolhida? */
+    bool tied(int id) const { const std::vector<int32_t>& b = P_->doc.layers[static_cast<size_t>(layer_)].binds; return b.empty() || std::find(b.begin(), b.end(), id) != b.end(); }
+    bool loose() const { const std::vector<int32_t>& b = P_->doc.layers[static_cast<size_t>(layer_)].binds; return !b.empty() && b.front() == pdoc::Doc::kLoose; }
+    /** Liga ou desliga o osso [id] à camada; de "todos" passa a ser só esse. */
+    void toggleTie(int id) {
+        if (!canMove() || !puppet() || bones::find(rig(), id) < 0) return;
+        const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
+        std::vector<int32_t> b = loose() ? std::vector<int32_t>{} : l.binds;
+        if (const auto it = std::find(b.begin(), b.end(), id); it != b.end()) b.erase(it); else b.push_back(id);
+        if (b.empty()) b = {pdoc::Doc::kLoose};
+        tie({{l.id, std::move(b)}});
+    }
+    const std::string& layerName() const { return P_->doc.layers[static_cast<size_t>(layer_)].name; }
+    /** Passa à parte do corpo de cima (1) ou de baixo (-1). */
+    void stepPart(int way) { for (int i = layer_ + way; i >= 0 && i < layerCount(); i += way) if (P_->doc.layers[static_cast<size_t>(i)].kind == 0) { setLayer(i); screenInvalid_ = true; return; } }
+    /** Solta a camada do esqueleto, ou volta a segui-lo todo. */
+    void toggleLoose() { if (canMove() && puppet()) tie({{layerId(), loose() ? std::vector<int32_t>{} : std::vector<int32_t>{pdoc::Doc::kLoose}}}); }
+    void tie(const std::map<int64_t, std::vector<int32_t>>& ties) { ed_->setSkeleton(P_->doc.skeleton, ties); touched(); screenInvalid_ = true; }
+    /** As partes do corpo: as camadas de desenho que têm alguma coisa, com a caixa do que têm. */
+    std::vector<std::pair<int, dlasso::Box>> parts() const {
+        std::vector<std::pair<int, dlasso::Box>> out;
+        for (int i = 0; i < layerCount(); ++i) {
+            const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(i)];
+            if (l.kind != 0 || (!puppet() && i != layer_)) continue;
+            const int64_t d = P_->doc.drawingAt(l, frame_);
+            const float x0 = -8.f * W_, y0 = -8.f * H_, x1 = 9.f * W_, y1 = 9.f * H_, all[8] = {x0, y0, x1, y0, x1, y1, x0, y1};
+            dlasso::Box b;
+            if (d >= 0) dlasso::select(*P_, d, all, 4, {}, dlasso::Join::New, false, &b);
+            if (!b.empty()) out.push_back({i, b});
+        }
+        return out;
+    }
+    /** Liga cada parte aos ossos que estão em cima dela; um osso que caiba em várias é da mais pequena. */
+    bool autoTie() {
+        if (!canMove() || !puppet() || rig().empty()) return false;
+        const auto all = parts();
+        if (all.size() < 2) return false;
+        std::map<int64_t, std::vector<int32_t>> ties;
+        const auto id = [&](size_t k) { return P_->doc.layers[static_cast<size_t>(all[k].first)].id; };
+        for (const bones::Bone& b : rig()) {
+            int best = -1;
+            float most = 0.45f, least = 0.f;
+            for (size_t k = 0; k < all.size(); ++k) {
+                const dlasso::Box& x = all[k].second;
+                int in = 0;
+                for (int i = 0; i <= 20; ++i) { const float u = static_cast<float>(i) / 20.f, px = b.x0 + (b.x1 - b.x0) * u, py = b.y0 + (b.y1 - b.y0) * u; in += px >= x.x0 && px <= x.x1 && py >= x.y0 && py <= x.y1; }
+                const float part = static_cast<float>(in) / 21.f, size = (x.x1 - x.x0) * (x.y1 - x.y0);
+                if (part > most + 0.15f || (part > most - 0.15f && part >= 0.45f && (best < 0 || size < least))) { most = std::max(most, part); best = static_cast<int>(k); least = size; }
+            }
+            if (best >= 0) ties[id(static_cast<size_t>(best))].push_back(b.id);
+        }
+        for (size_t k = 0; k < all.size(); ++k) if (!ties.count(id(k))) {  // sem osso em cima: vai com o mais perto
+            const dlasso::Box& x = all[k].second;
+            const float cx = (x.x0 + x.x1) * 0.5f, cy = (x.y0 + x.y1) * 0.5f;
+            float near = 1e30f;
+            for (const bones::Bone& b : rig()) {
+                const float dx = b.x1 - b.x0, dy = b.y1 - b.y0, u = std::max(0.f, std::min(1.f, ((cx - b.x0) * dx + (cy - b.y0) * dy) / std::max(1e-3f, dx * dx + dy * dy)));
+                if (const float d = std::hypot(b.x0 + u * dx - cx, b.y0 + u * dy - cy); d < near) { near = d; ties[id(k)] = {b.id}; }
+            }
+        }
+        tie(ties);
+        return true;
+    }
+    /** Os ossos passam a ser estes. */
+    void adopt(bones::Rig r) { if (canMove() && moving_ == Moving::Bones) keepRig(std::move(r)); }
+    /** Põe um esqueleto de pessoa inteiro, do tamanho do que está desenhado. */
+    bool addPerson() {
+        if (!canMove() || !building() || !rig().empty()) return false;
+        dlasso::Box all;
+        for (const auto& p : parts()) { all.x0 = std::min(all.x0, p.second.x0); all.y0 = std::min(all.y0, p.second.y0); all.x1 = std::max(all.x1, p.second.x1); all.y1 = std::max(all.y1, p.second.y1); }
+        const float w = static_cast<float>(W_), h = static_cast<float>(H_);
+        if (all.empty()) { all.x0 = w * 0.5f - h * 0.2f; all.x1 = w * 0.5f + h * 0.2f; all.y0 = h * 0.12f; all.y1 = h * 0.88f; }
+        keepRig(bones::person(all.x0, all.y0, all.x1, all.y1));
+        jointing = true;
+        building_ = true;
+        return true;
+    }
+    /** O osso escolhido (o id); -1 = nenhum. */
+    int bone() const { return moving_ == Moving::Bones && bones::find(rig(), bone_) >= 0 ? bone_ : -1; }
+    const bones::Bone* chosenBone() const { const int i = bones::find(rig(), bone()); return i < 0 ? nullptr : &rig()[static_cast<size_t>(i)]; }
+    /** O que faz o dedo na ponta de um osso: leva-a com a cadeia toda, roda só esse osso, ou estica-o. */
+    enum class Rigging : int { IK, FK, Stretch };
+    Rigging rigging = Rigging::IK;
+    /** Ao pôr os ossos: o dedo ajusta as juntas que já há, em vez de fazer ossos novos. */
+    bool jointing = false;
+    /** A ponta do osso escolhido está presa à folha neste frame? */
+    bool pinnedHere() const { const bones::Bone* b = chosenBone(); return b && !b->goal.empty() && motion::at(b->goal, static_cast<float>(frame_)).alpha > 0.5f; }
+    /** Prende ou solta a ponta do osso escolhido, deste frame em diante. */
+    bool togglePin() {
+        const int i = bones::find(rig(), bone());
+        if (!canMove() || building() || i < 0) return false;
+        bones::Rig r = started(rig());
+        bones::pin(r, static_cast<size_t>(i), frame_, !pinnedHere());
+        return keepRig(std::move(r));
+    }
+    /** O osso escolhido e os de trás dele dobram para algum lado? */
+    bool canFlip() const { const int i = bones::find(rig(), bone()); return i >= 0 && !building() && bones::chain(rig(), static_cast<size_t>(i)).size() > 1; }
+    /** Muda a pose deste frame com [f], que recebe os ossos e a pose; as pontas presas continuam presas (com [loose], o alvo vai com elas). */
+    template <class F> bool repose(bool loose, const F& f) {
+        if (!canMove() || moving_ != Moving::Bones || building()) return false;
+        bones::Rig r = started(rig());
+        const bones::Stance was = bones::stanceAt(r, static_cast<float>(frame_));
+        bones::Stance now = was;
+        f(r, now.poses);
+        if (loose) {
+            const std::vector<bones::Place> at = bones::places(r, now.poses);
+            for (size_t i = 0; i < r.size(); ++i) { now.goals[i].dx = at[i].x1; now.goals[i].dy = at[i].y1; }
+        } else bones::hold(r, was, now);
+        bones::put(r, frame_, now);
+        return keepRig(std::move(r));
+    }
+    bool flipBend() { if (!canFlip()) return false; const size_t i = static_cast<size_t>(bones::find(rig(), bone())); return repose(false, [&](const bones::Rig& r, std::vector<motion::Pose>& p) { bones::flip(r, p, bones::chain(r, i)); }); }
+    bool copyPose() { if (moving_ != Moving::Bones || building()) return false; poseCopy_ = bones::stanceAt(rig(), static_cast<float>(frame_)).poses; return true; }
+    bool canPastePose() const { return !poseCopy_.empty() && poseCopy_.size() == rig().size(); }
+    bool pastePose() { return canPastePose() && repose(true, [&](const bones::Rig&, std::vector<motion::Pose>& p) { p = poseCopy_; }); }
+    bool swapPose(bool mirror) { return repose(true, [&](const bones::Rig& r, std::vector<motion::Pose>& p) { p = bones::swapped(r, p, mirror); }); }
+    bool restPose() { return repose(true, [&](const bones::Rig& r, std::vector<motion::Pose>& p) { p.assign(r.size(), {}); }); }
+    /** Muda o osso escolhido (força, mola, limites…) com [f]; vê-se logo e só conta como um passo em [endMotion]. */
+    template <class F> void previewBone(const F& f) {
+        const int i = bones::find(rig(), bone());
+        if (!canMove() || i < 0) return;
+        bones::Rig r = rig();
+        f(r[static_cast<size_t>(i)]);
+        previewRig(std::move(r));
+    }
     /** Tira o osso escolhido; os que saíam dele ficam. */
     bool removeBone() {
-        if (!canMove() || bone() < 0) return false;
+        if (!canMove() || !building() || bone() < 0) return false;
         bones::Rig r = rig();
         bones::remove(r, bone_);
         previewRig(std::move(r));
@@ -1462,7 +1598,7 @@ private:
 
     /** Por onde se desenha na camada ativa: a vista e o sítio para onde o movimento a levou neste frame. */
     Xform lens() const {
-        if (!P_ || layer_ < 0 || layer_ >= layerCount()) return view_;
+        if (!P_ || layer_ < 0 || layer_ >= layerCount() || (moving_ == Moving::Bones && puppet())) return view_;
         const motion::Motion& m = P_->doc.layers[static_cast<size_t>(layer_)].move;
         return m.empty() ? view_ : view_.after(motion::xformAt(m, frame_));
     }
@@ -1596,7 +1732,7 @@ private:
     template <class F> void change(const F& f) {
         if (moving_ == Moving::Bones) {
             bones::Rig r = rig();
-            for (bones::Bone& b : r) f(b.move);
+            for (bones::Bone& b : r) { f(b.move); if (!b.goal.empty()) f(b.goal); }
             previewRig(std::move(r));
             return;
         }
@@ -1605,14 +1741,20 @@ private:
         previewMotion(std::move(m));
     }
     void previewRig(bones::Rig r) {
-        bones::Rig& at = P_->doc.layers[static_cast<size_t>(layer_)].bones;
+        bones::Rig& at = ownRig();
         if (!moveHeld_) { moveHeld_ = true; rigFrom_ = at; }
         at = std::move(r);
         screenInvalid_ = true;
     }
+    bool keepRig(bones::Rig r) { previewRig(std::move(r)); endMotion(true); return true; }
+    /** Sem keyframes, o frame de onde se veio fica marcado em repouso: muda-se de frame, mexe-se, e já anda. */
+    bones::Rig started(bones::Rig r) const {
+        if (!r.empty() && r.front().move.empty() && cameFrom_ != frame_) bones::put(r, cameFrom_, std::vector<motion::Pose>(r.size()));
+        return r;
+    }
     /** Onde se vêem os ossos: em repouso a pô-los, na pose do frame a mexê-los. */
-    std::vector<bones::Place> bonesNow() const { const bones::Rig& r = rig(); return building() ? bones::places(r, std::vector<motion::Pose>(r.size())) : bones::placesAt(r, static_cast<float>(frame_)); }
-    enum class Hold : int { None, New, Joint, Turn, Reach, Carry };
+    std::vector<bones::Place> bonesNow() const { const bones::Rig& r = rig(); return building() ? bones::places(r, std::vector<motion::Pose>(r.size())) : bones::placesAt(r, static_cast<float>(frame_), !playing_); }
+    enum class Hold : int { None, New, Joint, Tip, Turn, Reach, Carry };
     static constexpr float kGrab = 20.f;  // dp
     /** O que está debaixo do dedo: a ponta de um osso, onde começa um que não sai de outro, ou o meio dele. */
     struct Grip { int bone = -1; Hold what = Hold::None; };
@@ -1645,9 +1787,11 @@ private:
         const Grip g = gripAt(x, y);
         rigBase_ = rig();
         hold_ = Hold::None;
-        if (building()) {
+        if (building() && tying) {
+            grabbed_ = g.bone < 0 ? -1 : rigBase_[static_cast<size_t>(g.bone)].id;
+        } else if (building()) {
             // da ponta de um osso sai outro, preso a ele; no início de um osso mexe-se a junta; no meio escolhe-se; no vazio começa um solto
-            hold_ = g.what == Hold::Carry ? Hold::Joint : g.what == Hold::Turn ? Hold::None : Hold::New;
+            hold_ = g.what == Hold::Carry ? Hold::Joint : g.what == Hold::Turn ? Hold::None : !jointing ? Hold::New : g.what == Hold::Reach ? Hold::Tip : Hold::None;
             grabbed_ = g.bone < 0 ? -1 : rigBase_[static_cast<size_t>(g.bone)].id;
             toLayer(x, y, &fromX_, &fromY_);
             if (g.what == Hold::Reach) { fromX_ = rigBase_[static_cast<size_t>(g.bone)].x1; fromY_ = rigBase_[static_cast<size_t>(g.bone)].y1; }
@@ -1655,8 +1799,8 @@ private:
             hold_ = g.what;
             grabbed_ = rigBase_[static_cast<size_t>(g.bone)].id;
             bone_ = grabbed_;
-            if (rigBase_.front().move.empty() && cameFrom_ != frame_) bones::put(rigBase_, cameFrom_, std::vector<motion::Pose>(rigBase_.size()));
-            bent_ = bones::posesAt(rigBase_, static_cast<float>(frame_));
+            rigBase_ = started(std::move(rigBase_));
+            bent_ = bones::stanceAt(rigBase_, static_cast<float>(frame_));
             toLayer(x, y, &fromX_, &fromY_);
         }
         used_ = Tool::Move;
@@ -1682,29 +1826,43 @@ private:
             } else if (hold_ == Hold::Joint) {
                 bones::Bone& b = r[static_cast<size_t>(bones::find(r, grabbed_))];
                 if (std::hypot(b.x1 - px, b.y1 - py) >= bones::kShortest) { b.x0 = px; b.y0 = py; }
+                bone_ = grabbed_;
+            } else if (hold_ == Hold::Tip) {  // a junta: a ponta de um e o começo dos que saem dela
+                const size_t i = static_cast<size_t>(bones::find(r, grabbed_));
+                const float ox = r[i].x1, oy = r[i].y1;
+                r[i].x1 = px; r[i].y1 = py;
+                bool fine = r[i].length() >= bones::kShortest;
+                for (bones::Bone& b : r) if (b.parent == grabbed_ && std::hypot(b.x0 - ox, b.y0 - oy) < 0.01f) { b.x0 = px; b.y0 = py; fine = fine && b.length() >= bones::kShortest; }
+                if (!fine) return;
+                bone_ = grabbed_;
             }
             previewRig(std::move(r));
             return;
         }
         if (hold_ == Hold::None) return;
         const size_t i = static_cast<size_t>(bones::find(r, grabbed_));
-        std::vector<motion::Pose> p = bent_;
-        const bones::Place at = bones::places(r, bent_)[i];
-        if (hold_ == Hold::Carry) bones::carry(r, p, i, at.x0 + px - fromX_, at.y0 + py - fromY_);
-        else if (hold_ == Hold::Reach && r[i].parent >= 0) bones::reach(r, p, i, at.x1 + px - fromX_, at.y1 + py - fromY_);
+        bones::Stance now = bent_;
+        const bones::Place at = bones::places(r, bent_.poses)[i];
+        const float tx = at.x1 + px - fromX_, ty = at.y1 + py - fromY_;
+        if (hold_ == Hold::Carry) bones::carry(r, now.poses, i, at.x0 + px - fromX_, at.y0 + py - fromY_);
+        else if (hold_ == Hold::Reach && bones::pinned(bent_, static_cast<int>(i)) > 0.f) { now.goals[i].dx = tx; now.goals[i].dy = ty; }  // presa: leva-se o sítio a que está presa
+        else if (hold_ == Hold::Reach && rigging == Rigging::IK) bones::reach(r, now.poses, i, tx, ty);
+        else if (hold_ == Hold::Reach && rigging == Rigging::Stretch) bones::stretch(r, now.poses, i, tx, ty);
         else {  // roda com o dedo, contando as voltas todas
-            const float now = std::atan2(py - at.y0, px - at.x0) - std::atan2(fromY_ - at.y0, fromX_ - at.x0);
-            turned_ += std::remainder(now - turnedAt_, 6.2831853f);
-            turnedAt_ = now;
-            p[i].angle += turned_;
+            const float to = std::atan2(py - at.y0, px - at.x0) - std::atan2(fromY_ - at.y0, fromX_ - at.x0);
+            turned_ += std::remainder(to - turnedAt_, 6.2831853f);
+            turnedAt_ = to;
+            now.poses[i].angle = bones::held(r[i], now.poses[i].angle + turned_);
         }
-        bones::put(r, frame_, p);
+        bones::hold(r, bent_, now);
+        bones::put(r, frame_, now);
         previewRig(std::move(r));
     }
     void endBone(float x, float y) {
         followBone(x, y);
+        if (building() && tying) { strokeActive_ = false; if (!roamed_ && grabbed_ >= 0) toggleTie(grabbed_); hold_ = Hold::None; return; }
         if (building() && !roamed_) { const Grip g = gripAt(x, y); bone_ = g.bone < 0 || rig()[static_cast<size_t>(g.bone)].id == bone_ ? -1 : rig()[static_cast<size_t>(g.bone)].id; }
-        if (!building()) bone_ = -1;
+        if (!building() && !roamed_ && hold_ == Hold::None) bone_ = -1;  // tocar no vazio larga o osso
         hold_ = Hold::None;
         endMotion(true);
     }
@@ -1724,11 +1882,28 @@ private:
             }
         };
         for (size_t i = 0; i < r.size(); ++i) shape(i, 0.7f * dp, 0xD0101318u);
-        for (size_t i = 0; i < r.size(); ++i) shape(i, 0.f, r[i].id == bone_ ? 0xFFFFFFFFu : 0xFF6E96FFu);
+        for (size_t i = 0; i < r.size(); ++i) shape(i, 0.f, building() && tying ? (tied(r[i].id) ? 0xFFFFC53Du : 0xFF6A6E78u) : r[i].id == bone_ ? 0xFFFFFFFFu : 0xFF6E96FFu);
         for (size_t i = 0; i < r.size(); ++i) {
             float x, y;
             X.apply(at[i].x1, at[i].y1, &x, &y);
             marks::dot(out, x, y, 3.5f * dp, 0.8f * dp);
+            if (!building() && !r[i].goal.empty() && motion::at(r[i].goal, static_cast<float>(frame_)).alpha > 0.5f) {  // presa: um quadrado à volta
+                const float k = 7.f * dp;
+                for (const auto& [w, c] : {std::pair<float, uint32_t>{1.8f * dp, 0xD0101318u}, {1.f * dp, 0xFFFFC53Du}})
+                    for (const auto& [ax, ay, bx, by] : {std::tuple<float, float, float, float>{-k, -k, k, -k}, {k, -k, k, k}, {k, k, -k, k}, {-k, k, -k, -k}}) out.push_back({x + ax, y + ay, x + bx, y + by, w, c});
+            }
+            if (building() && r[i].limited && r[i].id == bone_) {  // até onde roda
+                float jx, jy;
+                X.apply(at[i].x0, at[i].y0, &jx, &jy);
+                const float base = std::atan2(y - jy, x - jx), len = std::min(34.f * dp, std::hypot(x - jx, y - jy));
+                float lx = jx, ly = jy;
+                for (int k = 0; k <= 24; ++k) {
+                    const float a = base + r[i].low + (r[i].high - r[i].low) * static_cast<float>(k) / 24.f, nx = jx + len * std::cos(a), ny = jy + len * std::sin(a);
+                    out.push_back({lx, ly, nx, ny, 0.9f * dp, 0xFFFFC53Du});
+                    lx = nx; ly = ny;
+                }
+                out.push_back({lx, ly, jx, jy, 0.9f * dp, 0xFFFFC53Du});
+            }
             if (r[i].parent >= 0) continue;
             X.apply(at[i].x0, at[i].y0, &x, &y);
             marks::dot(out, x, y, 5.f * dp, 0.8f * dp);
@@ -2204,6 +2379,7 @@ private:
         pdoc::Doc& doc = P_->doc;
         pdoc::Animation a;
         a.number = doc.nextId++;
+        a.puppet = doc.puppet && picture.empty();
         a.title = lang::with(tr("Animação %"), static_cast<long long>(doc.parked.size() + 2));
         const auto layer = [&](const char* name, int32_t kind, std::vector<pdoc::Stroke> strokes) {
             pdoc::Layer l;
@@ -2629,7 +2805,7 @@ private:
         if (!strokeActive_) return;
         if (used_ == Tool::Pen || used_ == Tool::Eraser) dropLive();
         if (used_ == Tool::Lasso) cancelLasso();
-        if (used_ == Tool::Move) { endMotion(false); hold_ = Hold::None; if (moving_ == Moving::Bones) bone_ = -1; }
+        if (used_ == Tool::Move) { endMotion(false); hold_ = Hold::None; }
         strokeActive_ = false;
         liveDirty_ = false;
         cur_ = pdoc::Stroke{};
@@ -2842,7 +3018,8 @@ private:
     int32_t bone_ = -1;      // o osso na mão, ou o escolhido ao pô-los
     Hold hold_ = Hold::None;
     bones::Rig rigFrom_, rigBase_;
-    std::vector<motion::Pose> bent_;  // a pose quando se pegou
+    std::vector<motion::Pose> poseCopy_;  // a pose copiada
+    bones::Stance bent_;  // a pose quando se pegou
     Shoot shoot_ = Shoot::Off;
     std::vector<Finger> shotFingers_;
     std::vector<motion::Key> shot_;  // onde a câmara esteve em cada frame, desde que se começou

@@ -138,6 +138,7 @@ struct Layer {
     style::Style style;        // como se vê: mistura, máscara, quadradinhos, brilho (studio_style.hpp)
     motion::Motion move;       // para onde a camada anda (studio_motion.hpp); os keyframes são frames da animação
     bones::Rig bones;          // os ossos, que dobram os desenhos dela (studio_bones.hpp); os keyframes também
+    std::vector<int32_t> binds;            // no modo Boneco: os ossos que a mexem (vazio = todos; um só = vai presa a ele)
     std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
     std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários frames)
     std::vector<int64_t> mouths;           // numa camada que fala: o desenho de cada boca (mouth::Shape); vazio nas outras
@@ -181,6 +182,17 @@ struct Animation {
     int32_t currentFrame = 0;
     int32_t sceneLength = 0;               // 0 = automático (a camada mais longa)
     motion::Motion camera;                 // onde está o quadro do vídeo sobre a folha
+    bool puppet = false;                   // modo Boneco: um esqueleto só, e cada camada é uma parte do corpo
+    bones::Rig skeleton;
+    static constexpr int32_t kLoose = -1;  // em Layer::binds: a camada não segue o esqueleto
+
+    /** Os ossos que mexem a camada: os do boneco, ou os dela. */
+    const bones::Rig& rigOf(const Layer& l) const { return puppet && l.kind == 0 ? skeleton : l.bones; }
+    /** Como os ossos dobram a camada no frame [t]; vazio = em repouso. */
+    bones::Ref skinOf(const Layer& l, float t, bool still = false) const {
+        if (!puppet || l.kind != 0) return bones::skinAt(l.bones, t, still);
+        return !l.binds.empty() && l.binds.front() == kLoose ? nullptr : bones::skinAt(skeleton, t, still, l.binds);
+    }
 
     // ---------- o tempo de cada camada: é daqui que o ecrã, a reprodução, as miniaturas e a exportação sabem o que se vê ----------
 
@@ -208,7 +220,7 @@ struct Animation {
 
     /** Número de frames da animação: até ao último de qualquer camada, ou ao último keyframe. */
     int32_t length() const {
-        int64_t n = std::max<int64_t>(sceneLength, motion::length(camera));
+        int64_t n = std::max<int64_t>({static_cast<int64_t>(sceneLength), motion::length(camera), puppet ? bones::length(skeleton) : 0});
         for (const Layer& l : layers) n = std::max({n, motion::length(l.move), bones::length(l.bones), loops(l) ? std::max(1, l.repeats) * static_cast<int64_t>(l.frames.size()) : startOf(l) + static_cast<int64_t>(l.frames.size())});
         return static_cast<int32_t>(std::max<int64_t>(n, 1));
     }
@@ -376,6 +388,8 @@ constexpr uint32_t kStyleMagic = 0x4C4F4F4Bu;  // "LOOK"
 constexpr uint32_t kKeepMagic = 0x5045454Bu;   // "KEEP"
 constexpr uint32_t kMoveMagic = 0x45564F4Du;   // "MOVE"
 constexpr uint32_t kBonesMagic = 0x454E4F42u;  // "BONE"
+constexpr uint32_t kJointMagic = 0x544E494Au;  // "JINT": o que os ossos têm além do lugar e do movimento
+constexpr uint32_t kBindMagic = 0x444E4942u;   // "BIND": que ossos do boneco mexem a camada
 constexpr uint32_t kMouthMagic = 0x5350494Cu;  // "LIPS"
 
 inline void writeMotion(Out& o, const motion::Motion& m) {
@@ -416,6 +430,46 @@ inline bones::Rig readBones(In& in) {
     bones::tidy(r);
     return r;
 }
+inline void writeJoints(Out& o, const bones::Rig& r) {
+    o.u32(static_cast<uint32_t>(r.size()));
+    for (const bones::Bone& b : r) {
+        o.i32((b.limited ? 1 : 0) | (b.elastic ? 2 : 0));
+        for (const float v : {b.low, b.high, b.grip, b.spring}) o.f32(v);
+        writeMotion(o, b.goal);
+    }
+}
+inline void readJoints(In& in, bones::Rig& r) {
+    const size_t n = in.count(32);
+    for (size_t i = 0; i < n && in.ok(); ++i) {
+        bones::Bone b;
+        const int32_t is = in.i32();
+        for (float* v : {&b.low, &b.high, &b.grip, &b.spring}) *v = in.f32();
+        b.goal = readMotion(in);
+        if (n != r.size()) continue;
+        r[i].limited = is & 1; r[i].elastic = is & 2;
+        r[i].low = b.low; r[i].high = b.high; r[i].grip = b.grip; r[i].spring = b.spring;
+        r[i].goal = std::move(b.goal);
+    }
+    bones::tidy(r);
+}
+constexpr uint64_t kPuppetKey = 4;         // o registo Extra do modo Boneco
+inline std::vector<uint8_t> encodePuppet(const Animation& d) {
+    Out o;
+    o.u32(1);  // versão
+    o.u8(d.puppet ? 1 : 0);
+    writeBones(o, d.skeleton);
+    writeJoints(o, d.skeleton);
+    return o.b;
+}
+inline bool decodePuppet(const std::vector<uint8_t>& v, Animation* d) {
+    In in(v.data(), v.size());
+    if (in.u32() != 1) return false;
+    const bool puppet = in.u8() != 0;
+    bones::Rig r = readBones(in);
+    readJoints(in, r);
+    if (in.ok()) { d->puppet = puppet; d->skeleton = std::move(r); }
+    return in.ok();
+}
 constexpr uint64_t kCameraKey = 2;         // o registo Extra da câmara
 inline std::vector<uint8_t> encodeCamera(const Animation& d) {
     Out o;
@@ -447,6 +501,8 @@ inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     if (l.timing != TimeNormal || l.repeats != 1 || l.start != 0) { o.u32(kTimeMagic); o.i32(l.timing); o.i32(l.repeats); o.i32(l.start); }
     if (!l.move.empty()) { o.u32(kMoveMagic); writeMotion(o, l.move); }
     if (!l.bones.empty()) { o.u32(kBonesMagic); writeBones(o, l.bones); }
+    if (std::any_of(l.bones.begin(), l.bones.end(), [](const bones::Bone& b) { return !b.plain(); })) { o.u32(kJointMagic); writeJoints(o, l.bones); }
+    if (!l.binds.empty()) { o.u32(kBindMagic); o.i32(1); o.u32(static_cast<uint32_t>(l.binds.size())); for (const int32_t id : l.binds) o.i32(id); }
     if (l.mouths.size() > 1) { o.u32(kMouthMagic); o.u32(static_cast<uint32_t>(l.mouths.size())); for (const int64_t id : l.mouths) o.i64(id); }
     if (const style::Style& s = l.style; s != style::Style{}) {
         o.u32(kStyleMagic); o.i32(s.mode); o.u8(static_cast<uint8_t>((s.lock ? 1 : 0) | (s.clip ? 2 : 0) | (s.glow ? 4 : 0)));
@@ -472,6 +528,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     l->timing = TimeNormal; l->repeats = 1; l->start = 0; l->keep = false;
     l->move = {};
     l->bones = {};
+    l->binds.clear();
     l->mouths.clear();
     l->style = {};
     while (in.ok() && in.left() >= 16) {
@@ -483,6 +540,8 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
             l->start = std::max(0, std::min(kMostStart, in.i32()));
         } else if (magic == kMoveMagic) l->move = readMotion(in);
         else if (magic == kBonesMagic) l->bones = readBones(in);
+        else if (magic == kJointMagic) readJoints(in, l->bones);
+        else if (magic == kBindMagic) { in.i32(); const uint32_t many = in.count(4); for (uint32_t i = 0; i < many && in.ok(); ++i) l->binds.push_back(in.i32()); }
         else if (magic == kMouthMagic) { const uint32_t many = in.count(8); for (uint32_t i = 0; i < many && in.ok(); ++i) l->mouths.push_back(in.i64()); }
         else if (magic == kKeepMagic) { l->keep = in.i32() != 0; in.i64(); }
         else if (magic == kStyleMagic) {
@@ -749,6 +808,7 @@ template <class Get, class GetLayer> bool readAnimation(const Get& get, const Ge
     a->number = number;
     if (get(pfile::Extra, extraKey(number, kSoundKey), &v) && !decodeSound(v, a)) ++*bad;
     if (get(pfile::Extra, extraKey(number, kCameraKey), &v) && !decodeCamera(v, a)) ++*bad;
+    if (get(pfile::Extra, extraKey(number, kPuppetKey), &v) && !decodePuppet(v, a)) ++*bad;
     if (!get(pfile::Frames, static_cast<uint64_t>(number), &v) || !decodeFrames(v, a, nextId, &order)) return false;
     for (const int64_t id : order) { Layer l; if (layer(id, &l)) a->layers.push_back(std::move(l)); else ++*bad; }
     return true;
@@ -784,6 +844,7 @@ inline std::vector<uint8_t> canonical(const Doc& d) {
         add(encodeFrames(*a, d.nextId));
         if (!a->tracks.empty()) add(encodeSound(*a));
         if (!a->camera.empty()) add(encodeCamera(*a));
+        if (a->puppet) add(encodePuppet(*a));
         for (const Layer& l : a->layers) add(encodeLayer(l));
     }
     if (d.parked.size() + d.film.size() > 0) add(encodeFilm(d));
@@ -825,9 +886,10 @@ public:
         std::set<uint64_t> layerIds, drawingIds;
         d.every([&](const Animation& a) {
             stage(pfile::Frames, static_cast<uint64_t>(a.number), encodeFrames(a, d.nextId));
-            const uint64_t sound = extraKey(a.number, kSoundKey), camera = extraKey(a.number, kCameraKey);
+            const uint64_t sound = extraKey(a.number, kSoundKey), camera = extraKey(a.number, kCameraKey), puppet = extraKey(a.number, kPuppetKey);
             if (!a.tracks.empty() || j.has(pfile::Extra, sound)) stage(pfile::Extra, sound, encodeSound(a));
             if (!a.camera.empty() || j.has(pfile::Extra, camera)) stage(pfile::Extra, camera, encodeCamera(a));
+            if (a.puppet || j.has(pfile::Extra, puppet)) stage(pfile::Extra, puppet, encodePuppet(a));
             for (const Layer& l : a.layers) { layerIds.insert(static_cast<uint64_t>(l.id)); stage(pfile::LayerRec, static_cast<uint64_t>(l.id), encodeLayer(l)); }
         });
         if (d.parked.size() + d.film.size() > 0 || j.has(pfile::Extra, kFilmKey)) stage(pfile::Extra, kFilmKey, encodeFilm(d));

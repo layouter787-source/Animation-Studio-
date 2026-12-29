@@ -29,6 +29,7 @@
 #include "studio_library.hpp"
 #include "studio_media.hpp"
 #include "studio_motionbar.hpp"
+#include "studio_rigbar.hpp"
 #include "studio_organize.hpp"
 #include "studio_reference.hpp"
 #include "studio_glyphs.hpp"
@@ -49,7 +50,7 @@ enum class Btn : int {
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
     Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop, VoiceGo, VoiceQuit, Mouth, Between,
-    Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode, Loose
+    Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode, Loose, Rig
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
@@ -94,8 +95,9 @@ public:
     void readsScreen(std::function<bool(app::Session&, cover::Picture*)> how) { dropper_.shot = std::move(how); }
     Popup popup() const { return popup_; }
     bool popoverOpen() const { return popup_ != Popup::None; }
-    bool holding() const { return ptr_ >= 0 || suite_.holding() || ref_.holding() || moves_.holding(); }
+    bool holding() const { return ptr_ >= 0 || suite_.holding() || ref_.holding() || moves_.holding() || rigs_.holding(); }
     const moves::Bar& moves() const { return moves_; }
+    const rigs::Strip& rigs() const { return rigs_; }
     /** O modo Studio. Enquanto está ligado, o ecrã é dele. */
     suite::Suite& studio() { return suite_; }
     const suite::Suite& studio() const { return suite_; }
@@ -150,6 +152,13 @@ public:
             case P::None: return {};
             case P::AddLayer: return when(Popup::LayerMenu, Btn::Item, -1, 0);
             case P::Voice: return when(Popup::LayerMenu, Btn::Item, -1, kLayerVoice);
+            case P::RigGo: return S.moving() == app::Session::Moving::Off ? boxOf(S, Btn::Rig) : Box{};
+            case P::RigFK: return rigs_.boxOf(rigs::Key::FK);
+            case P::RigPin: return rigs_.boxOf(rigs::Key::Pin);
+            case P::RigMirror: return rigs_.boxOf(rigs::Key::Mirror);
+            case P::RigPerson: return rigs_.boxOf(rigs::Key::Person);
+            case P::RigTie: return rigs_.boxOf(rigs::Key::Tie);
+            case P::RigAuto: return rigs_.boxOf(rigs::Key::Auto);
             case P::VoiceGo: return when(Popup::Voice, Btn::VoiceGo, -1, -1);
             case P::AddSound: return when(Popup::LayerMenu, Btn::Item, -1, 2);
             case P::Effects: return when(Popup::LayerProps, Btn::Item, -1, kPropStyle);
@@ -371,7 +380,8 @@ public:
         if (popup_ != Popup::None) { release(); popup_ = Popup::None; return true; }
         if (suite_.on()) { suite_.back(S); serveStudio(S, tickT_); return true; }
         if (S.moving() != app::Session::Moving::Off) {
-            if (moves_.open() != moves::Bar::Open::None) moves_.shut();
+            if (rigs_.open()) rigs_.shut();
+            else if (moves_.open() != moves::Bar::Open::None) moves_.shut();
             else { if (S.playing()) S.play(false, tickT_); S.endMoving(); unframe(S); }
             return true;
         }
@@ -502,6 +512,11 @@ public:
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, tMs - tickT_)));
         tickT_ = tMs;
         tintGlow(S);
+        if (std::exchange(waking_, false) && !suite_.on()) {
+            if (S.rig().empty()) announce(tr("Desenha cada parte do corpo na sua camada e toca em Animar"), tMs, 6000);
+            else startMoving(S, app::Session::Moving::Bones, tMs);
+            redraw = true;
+        }
         if (suite_.on()) {
             std::string name;
             suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
@@ -515,8 +530,9 @@ public:
         }
         if (S.moving() != app::Session::Moving::Off) {
             std::string name;
-            place();
+            place(S);
             redraw = moves_.tick(S, tMs, dt, &name);
+            redraw = rigs_.tick(tMs, &name) || redraw;
             if (!name.empty()) announce(name, tMs, kToastMs);
             if (S.takeRefused()) { announce(S.refusal(), tMs, kToastMs); redraw = true; }
             if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
@@ -604,6 +620,8 @@ public:
     }
 
     /** Mensagem curta em baixo, que desaparece sozinha ao fim de [ms]. */
+    /** Um projeto Boneco abre-se já no esqueleto; sem ele, diz-se por onde se começa. */
+    void wake() { waking_ = true; }
     void announce(const std::string& text, int64_t tMs, int64_t ms) { toast_ = text; toastUntil_ = tMs + ms; }
 
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
@@ -621,7 +639,7 @@ public:
             serveStudio(S, tMs);
             return true;
         }
-        if (S.moving() != app::Session::Moving::Off) { place(); const bool mine = moves_.touch(S, action, id, x, y, tMs); unframe(S); return mine; }
+        if (S.moving() != app::Session::Moving::Off) { place(S); const bool mine = rigs_.touch(S, action, id, x, y, tMs) || moves_.touch(S, action, id, x, y, tMs); unframe(S); return mine; }
         if (S.betweening()) return true;  // os desenhos do meio ainda se estão a pintar
         if (tie(S, action, id, x, y)) return true;
         if ((ref_.holding() || (action == app::Down && popup_ == Popup::None && !loader_.active())) && ref_.touch(action, id, x, y, tMs)) return true;
@@ -719,7 +737,7 @@ public:
         if (!coach_.on() || loader_.active() || popup_ == Popup::Exporting || popup_ == Popup::Hearing) return;
         Painter g(dst, stride, w_, h_, &masks_);
         const learn::Step* const s = coach_.now();
-        coach_.shun(suite_.on() ? suite_.band() : Box{});
+        coach_.shun(suite_.on() ? suite_.band() : S.moving() == app::Session::Moving::Bones ? rigs_.room() : Box{});
         coach_.draw(g, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_ + (toast_.empty() ? 0.f : dp(48)), s ? spotBox(S, s->spot) : Box{}, popup_ == Popup::None ? Box{} : arrange(S).popup, suite_.on() ? suite_.view(S) : S.view(),
                     static_cast<float>(suite_.on() ? S.field().fw : S.sheetW()), static_cast<float>(suite_.on() ? S.field().fh : S.sheetH()), [this](Painter& p, const Box& b, float r) { card(p, b, r); });
     }
@@ -741,9 +759,10 @@ private:
         const Layout L = arrange(S);
         Painter g(dst, stride, w_, h_, &masks_);
         if (S.moving() != app::Session::Moving::Off) {  // a marcar keyframes: só a barra do movimento e a folha
-            place();
+            place(S);
+            rigs_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); });
             moves_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); }, [&](int64_t id) -> const thumbs::Thumb& { return thumb(S, id); });
-            drawToast(g);
+            drawToast(g, timelineBottom ? 0.f : rigs_.room().h);
             return;
         }
         if (loader_.active() || popup_ == Popup::Exporting || popup_ == Popup::Hearing) { drawPopup(g, S, L); return; }  // a importar ou a exportar: só o progresso
@@ -771,7 +790,10 @@ private:
             g.text(font_, toast_, b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
         }
     }
-    void place() { moves_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_, timelineBottom); }
+    void place(const app::Session& S) {
+        moves_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_, timelineBottom);
+        rigs_.layout(S, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_, timelineBottom);
+    }
     /** O que se passa, para a lição saber se a pessoa já fez o que se pediu. */
     learn::Now learnNow(const app::Session& S) const {
         learn::Now n;
@@ -785,6 +807,8 @@ private:
         for (const pdoc::Layer& l : doc.layers) n.drawings += static_cast<int>(l.drawingIds.size());
         n.voicing = popup_ == Popup::Voice; n.recording = voice_.on() && voiceFrom_ >= 0;
         n.bones = static_cast<int>(S.rig().size()); n.building = S.building();
+        n.rigging = static_cast<int>(S.rigging); n.bone = S.bone(); n.pinned = S.pinnedHere(); n.tying = S.building() && S.tying;
+        for (const bones::Bone& b : S.rig()) for (const motion::Key& k : b.move.keys) for (const float v : {k.pose.dx, k.pose.dy, k.pose.angle, k.pose.scale}) n.stance = n.stance * 1000003u + static_cast<uint64_t>(std::lround(v * 1000.f));
         n.sounds = static_cast<int>(doc.tracks.size());
         n.film = suite_.on();
         if (n.film) for (const film::Lane& l : suite_.reel().film().lanes) n.pieces += static_cast<int>(l.pieces.size());
@@ -847,6 +871,21 @@ private:
             }
             return v;
         };
+        if (what == learn::Paper::Puppet || what == learn::Paper::Parts) {  // um boneco de riscos, por cima do esqueleto que vai ter
+            const bones::Rig r = bones::person(w * 0.40625f, h * 0.0972f, w * 0.59375f, h * 0.9028f);
+            const std::vector<std::vector<size_t>> limbs{{4, 5, 6}, {7, 8, 9}, {10, 11, 12}, {13, 14, 15}, {0, 1, 2}, {3}};
+            static constexpr uint32_t kInks[] = {0xFF3B7DE0u, 0xFF3B7DE0u, 0xFF2F3A56u, 0xFF2F3A56u, 0xFFE0563Bu, 0xFFE8A31Cu};
+            for (size_t k = 0; k < limbs.size(); ++k) {
+                if (k && what == learn::Paper::Parts) S.addLayer();
+                if (k == 5) { draw(round(r[3].x1, (r[3].y0 + r[3].y1) * 0.5f, h * 0.05f, 0, 1.f), kInks[k], h * 0.05f); continue; }
+                std::vector<float> way;
+                for (const size_t i : limbs[k]) for (int u = 0; u <= 12; ++u) { const float t = static_cast<float>(k == 4 && i == 0 ? 12 - u : u) / 12.f; way.push_back(r[i].x0 + (r[i].x1 - r[i].x0) * t); way.push_back(r[i].y0 + (r[i].y1 - r[i].y0) * t); }
+                draw(way, kInks[k], h * (k == 4 ? 0.09f : 0.045f));
+            }
+            S.color = color; S.width = width; S.brush = brush; S.stabilizer = steady; S.opacity = opacity; S.penTune = tune;
+            if (what == learn::Paper::Puppet) { S.rigging = app::Session::Rigging::IK; startMoving(S, app::Session::Moving::Bones, tickT_); S.adopt(r); S.build(false); }
+            return;
+        }
         if (what != learn::Paper::Shapes) {
             const int many = what == learn::Paper::Ball ? 1 : 4, each = what >= learn::Paper::Film ? 12 : what >= learn::Paper::Long ? 6 : 1;
             for (int i = 0; i < many; ++i) {
@@ -939,7 +978,8 @@ private:
         if (!S.beginMoving(what)) return;
         release();
         popup_ = Popup::None;
-        place();
+        place(S);
+        rigs_.release();
         moves_.begin(S);
         viewFrom_ = S.view();
         framed_ = what == app::Session::Moving::Camera;
@@ -994,6 +1034,8 @@ private:
         penLists = h.pens; rubberLists = h.rubbers; inks = h.inks; setLook(h.look);
         tab_ = h.tab; colorTab_ = h.colorTab; tuneTab_ = h.tuneTab; exportKind = h.kind;
     }
+    bool waking_ = false;
+    rigs::Strip rigs_{density, font_};    // os botões dos ossos
     moves::Bar moves_{density, font_};    // o movimento por keyframes
     suite::Suite suite_{density, font_};  // o modo Studio
     Xform viewFrom_;
@@ -1275,6 +1317,12 @@ private:
             L.mouths = Box{std::round((w_ - w) * 0.5f), timelineBottom ? insetTop_ + dp(6) : h_ - insetBottom_ - cell - dp(11), w, cell + dp(5)};
             add(L.mouths, Btn::Blank);
             for (int i = 0; i < kBetweenCells; ++i) if (i != kCount) add(Box{L.mouths.x + dp(4) + static_cast<float>(i) * cell, L.mouths.y + dp(4), cell - dp(3), cell - dp(3)}, Btn::Between, -1, i);
+        } else
+        // no Boneco, o botão que leva ao esqueleto
+        if (S.puppet() && !mouthing(S) && !S.playing() && popup_ == Popup::None) {
+            const float w = dp(8 + 34) + font_.width(tr("Animar"), dp(13)) + dp(12), h = dp(38);
+            L.mouths = Box{std::round((w_ - w) * 0.5f), timelineBottom ? insetTop_ + dp(6) : h_ - insetBottom_ - h - dp(6), w, h};
+            add(L.mouths, Btn::Rig);
         } else
         // as bocas da camada que fala, do lado contrário à timeline
         if (mouthing(S)) {
@@ -2061,6 +2109,7 @@ private:
             case Btn::SongAsk: if (photos) photos->askSounds(); break;
             case Btn::SongStop: quitHearing(); break;
             case Btn::VoiceGo: tapVoice(S, t); break;
+            case Btn::Rig: startMoving(S, app::Session::Moving::Bones, t); break;
             case Btn::Mouth: tapMouth(S, h.frame, t); break;
             case Btn::Between: tapBetween(S, h.frame, t); break;
             case Btn::VoiceQuit: quitVoice(S); break;
@@ -2454,6 +2503,14 @@ private:
     }
     void drawMouths(Painter& g, const app::Session& S, const Layout& L) const {
         if (L.mouths.w <= 0.f) return;
+        if (S.puppet() && !mouthing(S)) {
+            const Box& m = L.mouths;
+            g.rrect(m, dp(theme::kPanel), theme::kBlue);
+            if (down_.b == Btn::Rig && !dragging_) g.rrect(m, dp(theme::kPanel), theme::kPress);
+            rigs::Strip::face(g, font_, density, rigs::Key::Person, Box{m.x + dp(6), m.y, dp(30), m.h}, theme::kWhite);
+            g.text(font_, tr("Animar"), m.x + dp(8 + 34), m.y + m.h * 0.5f + dp(4.7f), dp(13), theme::kWhite);
+            return;
+        }
         card(g, L.mouths, dp(theme::kPanel));
         const int now = S.mouthNow();
         for (const Zone& z : L.zones) {
@@ -3679,7 +3736,7 @@ private:
         }
         lay();
         for (size_t i = 0; i < doc.layers.size(); ++i)  // onde o movimento de cada camada está marcado
-            for (const motion::Motion& m : {doc.layers[i].move, bones::timeline(doc.layers[i].bones)}) for (const motion::Key& k : m.keys) {
+            for (const motion::Motion& m : {doc.layers[i].move, bones::timeline(doc.rigOf(doc.layers[i]))}) for (const motion::Key& k : m.keys) {
                 const float x = L.strip.x + (static_cast<float>(k.at) + 0.5f) * cellW() - scroll_, y = L.y[i] + dp(25), r = dp(4);
                 if (k.at < 0 || x < L.strip.x - r || x > L.strip.x + L.strip.w + r) continue;
                 g.polys({4.f, x, y - r - dp(1), x + r + dp(1), y, x, y + r + dp(1), x - r - dp(1), y}, theme::kDark);
@@ -3767,6 +3824,7 @@ private:
         switch (h.b) {
             case Btn::Picked: return tr(kPickedNames[h.frame]);
             case Btn::Loose: return tr("Semelhança");
+            case Btn::Rig: return tr("Ossos");
             case Btn::Between: { static constexpr const char* kNames[kBetweenCells] = {"Menos", "", "Mais", "Começar e acabar devagar", "Fazer", "Fechar"}; return tr(kNames[h.frame]); }
             case Btn::Mouth: { static constexpr const char* kNames[kMouthCells] = {"Fechada: M, B, P", "A", "E, I", "O", "U", "F, V", "S, T, D, N, L, R", "Mover", "Fechar"}; return tr(kNames[h.frame]); }
             case Btn::SoundAct: { static constexpr const char* kActs[4] = {"Partir aqui", "Duplicar", "Apagar", "Boca que fala"}; return tr(kActs[h.frame]); }

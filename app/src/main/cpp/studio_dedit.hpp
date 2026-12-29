@@ -661,6 +661,13 @@ public:
         P_->doc.camera = std::move(m);
         finishStructure(std::move(before), {});
     }
+    /** O esqueleto do boneco passa a ser este; [ties]: e estas camadas passam a seguir estes ossos. */
+    void setSkeleton(bones::Rig r, const std::map<int64_t, std::vector<int32_t>>& ties = {}) {
+        Snap before = snap();
+        P_->doc.skeleton = std::move(r);
+        for (pdoc::Layer& l : P_->doc.layers) if (const auto t = ties.find(l.id); t != ties.end()) l.binds = t->second;
+        finishStructure(std::move(before), {});
+    }
     /** As faixas de som passam a ser estas. */
     void setTracks(std::vector<pdoc::Track> tracks) {
         Change c;
@@ -695,6 +702,7 @@ private:
         std::vector<pdoc::Layer> layers;
         int32_t sceneLength = 0;
         motion::Motion camera;
+        bones::Rig skeleton;
         std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawings;  // só os desenhos que a operação vai tocar
     };
     struct Change {
@@ -710,6 +718,7 @@ private:
         std::vector<pdoc::Layer> layersBefore, layersAfter;
         int32_t sceneBefore = 0, sceneAfter = 0;
         motion::Motion cameraBefore, cameraAfter;
+        bones::Rig skeletonBefore, skeletonAfter;
         std::map<int64_t, std::unique_ptr<pdoc::Drawing>> drawingsBefore, drawingsAfter;  // nulo = não existia
     };
     struct Step {
@@ -723,6 +732,7 @@ private:
         s.layers = P_->doc.layers;
         s.sceneLength = P_->doc.sceneLength;
         s.camera = P_->doc.camera;
+        s.skeleton = P_->doc.skeleton;
         return s;
     }
 
@@ -757,6 +767,8 @@ private:
         c.sceneAfter = P_->doc.sceneLength;
         c.cameraBefore = std::move(before.camera);
         c.cameraAfter = P_->doc.camera;
+        c.skeletonBefore = std::move(before.skeleton);
+        c.skeletonAfter = P_->doc.skeleton;
         // Só guarda o que mudou de facto: desenhos que existiam e já não existem (antes), e os que não existiam e agora existem (depois).
         for (auto& kv : before.drawings)
             if (P_->doc.drawings.find(kv.first) == P_->doc.drawings.end()) c.drawingsBefore[kv.first] = std::move(kv.second);
@@ -845,6 +857,7 @@ private:
         P_->doc.layers = forward ? c.layersAfter : c.layersBefore;
         P_->doc.sceneLength = forward ? c.sceneAfter : c.sceneBefore;
         P_->doc.camera = forward ? c.cameraAfter : c.cameraBefore;
+        P_->doc.skeleton = forward ? c.skeletonAfter : c.skeletonBefore;
         // desenhos: ao ir para a frente, os "depois" aparecem e os que só existiam "antes" desaparecem; ao voltar, o contrário
         for (auto& kv : c.drawingsBefore) {
             const bool existsAfter = c.drawingsAfter.find(kv.first) != c.drawingsAfter.end();

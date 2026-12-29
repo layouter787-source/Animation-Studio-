@@ -141,7 +141,7 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
             }
             if (!clip && host < 0 && !p->depths.empty()) sheet = sheetAt(by.after(seenFrom(cam, cx, cy, depthOf(*p, l.id), &left).after(home)));  // uma camada presa vai com a de baixo
             tied = tied || clip || !l.style.plain();
-            part.sheets.push_back({a->drawingAt(l, frame), static_cast<int>(std::lround(static_cast<float>(pdoc::Doc::opacityAt(l, frame)) * left)), l.move.empty() ? sheet : sheet.after(motion::xformAt(l.move, frame)), l.style, clip, sheet, bones::skinAt(l.bones, static_cast<float>(frame))});
+            part.sheets.push_back({a->drawingAt(l, frame), static_cast<int>(std::lround(static_cast<float>(pdoc::Doc::opacityAt(l, frame)) * left)), l.move.empty() ? sheet : sheet.after(motion::xformAt(l.move, frame)), l.style, clip, sheet, a->skinOf(l, static_cast<float>(frame))});
         });
         if (!tied) part.sheets.erase(std::remove_if(part.sheets.begin(), part.sheets.end(), [](const Sheet& q) { return q.opacity <= 0; }), part.sheets.end());
         s.parts.push_back(std::move(part));

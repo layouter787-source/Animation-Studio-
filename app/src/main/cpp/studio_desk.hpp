@@ -223,7 +223,7 @@ private:
         if (!l) return;
         practice_ = practices_ + "/" + std::to_string(pfile::freshLineage());  // cada uma na sua pasta: a anterior apaga-se quando puder ser
         ::mkdir(practice_.c_str(), 0700);
-        if (!session_.create(practice_ + "/projeto.studio", 1280, 720, 12, shelf::Shelf::birth("", tr("Treino")))) { home_.say(tr("Não foi possível abrir a folha de treino: liberta espaço no telemóvel"), t, 6000); forget(); return; }
+        if (!session_.create(practice_ + "/projeto.studio", 1280, 720, 12, shelf::Shelf::birth("", tr("Treino")), l->paper == learn::Paper::Parts)) { home_.say(tr("Não foi possível abrir a folha de treino: liberta espaço no telemóvel"), t, 6000); forget(); return; }
         enter("");
         lesson_ = lesson;
         ui_.teach(session_, lesson);
@@ -245,7 +245,7 @@ private:
         const field::Field f = field::make(w.w, w.h, w.paper);
         std::map<std::string, std::string> about = shelf::Shelf::birth(id, w.name);
         about.merge(field::toMeta(f));
-        if (id.empty() || !session_.create(shelf_.file(id), f.w, f.h, w.fps, about)) {
+        if (id.empty() || !session_.create(shelf_.file(id), f.w, f.h, w.fps, about, w.puppet)) {
             home_.say(tr("Não foi possível criar o projeto: liberta espaço no telemóvel"), t, 6000);
             return;
         }
@@ -292,6 +292,7 @@ private:
         warnAt_ = 0;
         session_.setOutside(tones::colors(ui_.tone).around);
         ui_.enter(session_);
+        if (lesson_ < 0 && !id.empty() && session_.puppet()) ui_.wake();
     }
 
     app::Session& session_;

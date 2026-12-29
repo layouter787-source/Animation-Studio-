@@ -33,7 +33,7 @@ enum class Spot : int {
     FrameTwice, FrameCopy, FramePaste, FrameNew, FrameErase, FrameMany, Import, ImportZip, Guides, ExportGif, ExportPng, ExportClear,
     SoundClip, SoundMute, SoundVolume, SoundFade, SoundFollow, SoundSplit, SoundTwin, SoundErase,
     // movimento
-    MovePrev, MoveCurve, MoveEase, MoveFade, MoveSlider,
+    MovePrev, MoveCurve, MoveEase, MoveFade, MoveSlider, RigGo, RigFK, RigPin, RigMirror, RigPerson, RigTie, RigAuto,
     // Studio
     FilmRuler, FilmOther, FilmMove, FilmCut, FilmTwice, FilmLift, FilmMany, FilmGroup, FilmTrash, FilmUndo, FilmPrev, FilmEase, FilmRhythm, FilmFade,
     FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat
@@ -45,6 +45,7 @@ enum class Paper : int {
     Blank, Shapes, Ball,
     Walk, Long,        // uma bola a andar em 4 frames; o mesmo, com 6 frames para cada desenho
     Tune, Talk,        // e com uma música; ou com uma voz
+    Puppet, Parts,     // um boneco com ossos, pronto a mexer; e um com cada parte na sua camada, no modo Boneco
     Film, Room         // no Studio, com essa animação; e com um cenário 3D
 };
 
@@ -53,6 +54,9 @@ struct Now {
     int ink = 0, rubbed = 0, fills = 0;  // no desenho do frame atual
     int bones = 0;       // na camada ativa
     bool building = false;  // a pô-los
+    int rigging = 0, bone = -1;            // o que o dedo faz nas pontas; o osso escolhido
+    bool pinned = false, tying = false;    // com a ponta presa; a ligar ossos às camadas
+    uint64_t stance = 0;                   // como estão os ossos
     int between = 0, drawings = 0;  // quantos do meio se vão fazer; os desenhos que há
     int mouth = -1;         // a boca que se vê na camada que fala
     bool voicing = false, recording = false;  // com a tira da voz aberta; a gravar
@@ -365,6 +369,28 @@ inline const std::vector<Lesson>& lessons() {
             {"Desliza a régua até outro frame.", P::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
             {"Puxa a mão para outro lado.", P::None, Show::Draw, {0.62f, 0.34f, 0.7f, 0.6f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
             {"Vê o braço a mexer-se.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"ikfk", "Ossos: IK, FK e pés presos", "Pôr um boneco em pose a sério", Tool::Camera, Sign::Check, false, Paper::Puppet, {
+            {"Isto é o IK: puxa a mão, e o braço inteiro dobra atrás dela.", P::None, Show::Draw, {0.589f, 0.564f, 0.61f, 0.36f}, [](N a, N b) { return !b.touching && b.stance != a.stance; }},
+            {"O FK roda um osso de cada vez. Toca nele.", P::RigFK, Tap, {}, [](N, N b) { return b.rigging == 1; }},
+            {"Puxa o cotovelo: só esse osso roda.", P::None, Show::Draw, {0.435f, 0.407f, 0.41f, 0.32f}, [](N a, N b) { return !b.touching && b.stance != a.stance; }},
+            {"Toca no tornozelo para escolher a perna.", P::None, Show::Press, {0.531f, 0.862f}, [](N a, N b) { return !b.touching && b.bone >= 0 && b.bone != a.bone; }},
+            {"Prende-o à folha: o pé já não sai do sítio.", P::RigPin, Tap, {}, [](N, N b) { return b.pinned; }},
+            {"Baixa a bacia: o joelho dobra sozinho.", P::None, Show::Draw, {0.5f, 0.516f, 0.5f, 0.6f}, [](N a, N b) { return !b.touching && b.stance != a.stance; }},
+            {"Desliza a régua até outro frame.", P::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
+            {"Espelha a pose: o que fez um braço faz agora o outro.", P::RigMirror, Tap, {}, [](N a, N b) { return b.keys > a.keys; }},
+            {"Vê o boneco a mexer-se.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"boneco", "Modo Boneco", "Um esqueleto para o corpo todo", Tool::Camera, Sign::Check, false, Paper::Parts, {
+            {"Cada parte do corpo está na sua camada. Toca em \"Animar\".", P::RigGo, Tap, {}, [](N, N b) { return b.building; }},
+            {"Põe um esqueleto de pessoa inteiro.", P::RigPerson, Tap, {}, [](N, N b) { return b.bones > 5; }},
+            {"Aqui vês que ossos mexem cada camada.", P::RigTie, Tap, {}, [](N, N b) { return b.tying; }},
+            {"Liga tudo sozinho: cada camada fica com os ossos que tem em cima.", P::RigAuto, Tap, {}, did},
+            {"Já está ligado. Toca aqui para o mexeres.", P::MoveFade, Tap, {}, [](N, N b) { return !b.building; }},
+            {"Puxa a mão.", P::None, Show::Draw, {0.589f, 0.564f, 0.61f, 0.36f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Desliza a régua até outro frame.", P::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
+            {"Puxa a outra mão.", P::None, Show::Draw, {0.411f, 0.564f, 0.39f, 0.36f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Vê o boneco a mexer-se.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
         }},
         {"camara2d", "Câmara do desenho", "Mexer o quadro e gravar com o dedo", Tool::Camera, Sign::Check, false, Paper::Long, {
             {"Esta câmara mexe a folha toda. Toca nela.", P::Camera, Tap, {}, [](N, N b) { return b.moving; }},

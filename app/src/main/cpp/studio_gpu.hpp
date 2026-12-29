@@ -542,7 +542,7 @@ private:
         bool styled = false;
         style::visible(doc.layers, shown, [&](const pdoc::Layer& l, bool clip) {
             if (!placed && l.kind == 0) place();
-            list.push_back({doc.drawingAt(l, frame), pdoc::Doc::opacityAt(l, frame), 0, 0, where(l.id), l.style, clip, S.skinOf(l, frame)});
+            list.push_back({doc.drawingAt(l, frame), pdoc::Doc::opacityAt(l, frame), 0, 0, where(l.id), l.style, clip, at_.film ? doc.skinOf(l, static_cast<float>(frame)) : S.skinOf(l, frame)});
             styled = styled || !l.style.plain();
         });
         if (!placed) place();

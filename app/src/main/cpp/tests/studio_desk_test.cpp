@@ -112,18 +112,25 @@ int main(int argc, char** argv) {
     type(h, "9a999");
     CHECK(tap(h, Btn::Height));
     type(h, "3");
-    CHECK(tap(h, Btn::Paper, 1) && tap(h, Btn::Create));
+    // a velocidade que se quiser, de 1 a 60
+    CHECK(tap(h, Btn::OwnRate) && h.typing()->digits);
+    type(h, "999");
+    CHECK(tap(h, Btn::OwnRate));
+    shot(h, "velocidade");
+    type(h, "18");
+    CHECK(tap(h, Btn::Paper, 1) && tap(h, Btn::Mode, 1) && tap(h, Btn::Create));
     {
         const home::Want w = h.take();
-        CHECK(w.w == 4096 && w.h == 64 && w.name == "Dança" && w.paper == field::Guided);
+        CHECK(w.puppet && w.fps == 18 && w.w == 4096 && w.h == 64 && w.name == "Dança" && w.paper == field::Guided);
     }
     CHECK(tap(h, Btn::Height));
     type(h, "");  // vazio não muda nada
     CHECK(tap(h, Btn::Format, 1));
     CHECK(tap(h, Btn::Format, 0) && tap(h, Btn::Paper, 2));
     shot(h, "novo-animacao");
-    CHECK(tap(h, Btn::Format, 1) && tap(h, Btn::Paper, 0));
+    CHECK(tap(h, Btn::Format, 1) && tap(h, Btn::Paper, 0) && tap(h, Btn::Mode, 0));
     shot(h, "novo");
+    CHECK(tap(h, Btn::Rate, 4));
     CHECK(tap(h, Btn::Create));
     run(*D, S, 1);
     CHECK(D->atHome() && !h.busyText().empty());  // primeiro o aviso, depois o trabalho

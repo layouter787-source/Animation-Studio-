@@ -290,7 +290,7 @@ inline Report recover(const std::string& path, const std::map<std::string, std::
     }
     for (const int64_t n : numbers) {
         const pfile::Key frames{pfile::Frames, static_cast<uint64_t>(n)};
-        for (const pfile::Key& k : {frames, pfile::Key{pfile::Extra, pdoc::extraKey(n, pdoc::kSoundKey)}, pfile::Key{pfile::Extra, pdoc::extraKey(n, pdoc::kCameraKey)}}) patch(k);
+        for (const pfile::Key& k : {frames, pfile::Key{pfile::Extra, pdoc::extraKey(n, pdoc::kSoundKey)}, pfile::Key{pfile::Extra, pdoc::extraKey(n, pdoc::kCameraKey)}, pfile::Key{pfile::Extra, pdoc::extraKey(n, pdoc::kPuppetKey)}}) patch(k);
         const auto f = state.find(frames);
         pdoc::Animation t;
         int64_t next = 0;

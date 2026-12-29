@@ -94,7 +94,7 @@ inline std::vector<Take> takesOf(const pdoc::Doc& doc) {
             const pdoc::Layer& l = doc.layers[i];
             const int64_t d = pdoc::Doc::opacityAt(l, f) > 0 ? doc.drawingAt(l, f) : -1;
             const auto it = doc.drawings.find(d);
-            if (d >= 0 && it != doc.drawings.end() && !it->second.strokes.empty()) now.push_back({i, d, motion::at(l.move, static_cast<float>(f)), bones::skinAt(l.bones, static_cast<float>(f))});
+            if (d >= 0 && it != doc.drawings.end() && !it->second.strokes.empty()) now.push_back({i, d, motion::at(l.move, static_cast<float>(f)), doc.skinOf(l, static_cast<float>(f))});
         }
         if (f > 0 && now == last) ++out.back().hold;
         else out.push_back({f, 1});

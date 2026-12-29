@@ -499,7 +499,7 @@ public:
     canvas::Rect render(int64_t frame) {
         // cada camada vê-se de onde está neste frame, e os fantasmas dela também: um desenho pintado noutro sítio pinta-se de novo
         for (const pdoc::Layer& l : P_->doc.layers) {
-            const Seen to{motion::xformAt(l.move, frame), l.id == resting ? nullptr : bones::skinAt(l.bones, static_cast<float>(frame))};
+            const Seen to{motion::xformAt(l.move, frame), l.id == resting || resting == kAll ? nullptr : P_->doc.skinOf(l, static_cast<float>(frame))};
             for (const int64_t id : l.drawingIds) {
                 const auto was = moved_.find(id);
                 if (was == moved_.end() ? to.plain() : was->second == to) continue;
@@ -509,7 +509,8 @@ public:
         }
         return comp_.compose(P_->doc, frame, [this](int64_t id, canvas::Layer& L) { return paint(id, L); });
     }
-    int64_t resting = -1;  // a camada que se vê sem os ossos a dobrarem (está-se a desenhar nela)
+    static constexpr int64_t kAll = -2;
+    int64_t resting = -1;  // a camada que se vê sem os ossos a dobrarem (está-se a desenhar nela); kAll = todas
     /** O desenho foi editado. */
     void drawingChanged(int64_t id) {
         items_.erase(id);

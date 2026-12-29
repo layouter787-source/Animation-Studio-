@@ -364,6 +364,21 @@ Um motor só (`studio_motion.hpp`) para as camadas, a câmara e os ossos. Pedido
   (`Cel::pose`, `film::Sheet::skin`, `export::Seen::skin`).
 - Numa camada dobrada não se desenha: o primeiro toque mostra-a em repouso nesse frame (`rest_`), e daí em diante desenha-se. `S.unrest()` antes de exportar.
 - Abre-se em Ossos, na mesma linha do Movimento no menu da camada (o menu não cresce). O botão do osso troca entre pô-los e mexê-los; a pô-los, o lixo tira o osso escolhido.
+- **IK e FK** (pedido do dono: "ossos de aplicativo profissional"). `bones::pull` resolve cadeias de qualquer tamanho, com limites e elástico; a cadeia pára onde sai mais do que um osso.
+  Uma ponta presa à folha é um segundo canal (`Bone::goal`: lugar e, na transparência, quanto manda o IK); em cada frame a perna volta a resolver-se, por isso o pé não escorrega entre keyframes.
+  O que sai de uma ponta presa guarda o ângulo com a folha: na memória esse ângulo é outro (`loosen`/`settle`), por isso mexe-se sempre numa `Stance` e nunca nos keyframes à mão.
+- As molas (`sway`) saem só do que veio antes, sem estado: cada frame dá o mesmo por qualquer ordem. Ao marcar a pose não se veem; veem-se a reproduzir e no vídeo.
+- `Skin`: cada ponto mistura-se sobretudo com os ossos vizinhos no esqueleto. Sem isso um braço puxava a cabeça.
+- Botões: `studio_rigbar.hpp`, a tira do lado contrário à barra. Todos os ossos têm keyframes nos mesmos frames; ainda não há keyframes só de um osso, nem trocar quem fica à frente a meio.
+
+### Modo Boneco
+
+Escolhe-se em Novo projeto (Modo: Quadro a quadro ou Boneco). `Animation::puppet` e `skeleton`: um esqueleto só, e `Layer::binds` diz que ossos mexem cada camada (vazio = todos, um = vai presa a ele, `kLoose` = nenhum).
+- **`Doc::skinOf` é o único sítio que diz como uma camada se dobra**: ecrã, vídeo e filme perguntam-lhe. Nunca chamar `bones::skinAt` com `l.bones` fora dele.
+- No Desenho vê-se tudo em repouso e desenha-se logo; "Animar" leva ao esqueleto. Um projeto que já tem ossos abre lá.
+- Ao acabar de pôr os ossos pela primeira vez, `autoTie` liga cada parte aos ossos que tem em cima. `bones::person` é o esqueleto pronto.
+- No ficheiro: registo Extra 4 (o 3 é o do filme) e o bloco `BIND`; os ossos profissionais são o bloco `JINT`. Projetos sem isto gravam-se como antes.
+- Teste: `studio_puppet_test`.
 
 ## Som
 

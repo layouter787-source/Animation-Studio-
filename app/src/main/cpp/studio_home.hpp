@@ -41,10 +41,11 @@ constexpr Format kFormats[] = {
     {"À medida", "largura e altura", 0, 0},
 };
 constexpr int kFormatCount = 5, kCustom = 4;
-constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};
+constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};  // e, a seguir, a que a pessoa escrever
+constexpr int kMostRate = 60;
 constexpr int kRateCount = 8;
 
-enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, Name, Width, Height, Create, Paper, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place, Learn, Lesson };
+enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, OwnRate, Name, Width, Height, Create, Paper, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place, Learn, Lesson, Mode };
 enum class Page : int { Projects, Bin, New, Settings, Learn };
 enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip, From, Move, Break };
 
@@ -61,6 +62,7 @@ struct Want {
     int w = 0, h = 0, fps = 0, paper = 0;  // [w] x [h]: o quadro; [paper]: field::Paper
     bool sharing = false;  // abrir já com o painel de exportar
     int lesson = 0;
+    bool puppet = false;   // modo Boneco: um esqueleto para todas as camadas
 };
 
 class Home {
@@ -390,7 +392,7 @@ private:
     Box noBox() const { const Box a = askBox(); return Box{a.x + dp(14), a.y + a.h - dp(50), (a.w - dp(38)) * 0.5f, dp(36)}; }
     Box yesBox() const { const Box n = noBox(); return Box{n.x + n.w + dp(10), n.y, n.w, n.h}; }
 
-    bool digits() const { return writing_ == Btn::Width || writing_ == Btn::Height; }
+    bool digits() const { return writing_ == Btn::Width || writing_ == Btn::Height || writing_ == Btn::OwnRate; }
     /** Encostado em cima: em baixo está o teclado. */
     Box writeBox() const {
         const float w = std::min(w_ - dp(12), dp(digits() ? 260 : 380));
@@ -412,11 +414,12 @@ private:
     Box nameBox() const { return Box{dp(16), below() + dp(18), dp(format_ == kCustom ? 236 : 320), dp(38)}; }
     Box widthBox() const { const Box n = nameBox(); return Box{n.x + n.w + dp(14), n.y, dp(96), n.h}; }
     Box heightBox() const { const Box n = widthBox(); return Box{n.x + n.w + dp(24), n.y, n.w, n.h}; }
-    Box rateBox(int i) const { const float w = std::min(dp(62), (w_ - dp(32) - 7 * dp(8)) / 8.f); return Box{dp(16) + static_cast<float>(i) * (w + dp(8)), nameBox().y + nameBox().h + dp(32), w, dp(36)}; }
+    Box rateBox(int i) const { const float w = std::min(dp(62), (modeBox(0).x - dp(16 + 14) - kRateCount * dp(8)) / static_cast<float>(kRateCount + 1)); return Box{dp(16) + static_cast<float>(i) * (w + dp(8)), nameBox().y + nameBox().h + dp(32), w, dp(36)}; }
     Box paperBox(int i) const {  // à direita, na linha do nome
         const float from = dp(16 + 236 + 14 + 96 + 24 + 96 + 18), gap = dp(8), w = std::min(dp(104), (static_cast<float>(w_) - dp(16) - from - 2 * gap) / 3.f);
         return Box{static_cast<float>(w_) - dp(16) - static_cast<float>(field::kPapers - i) * w - static_cast<float>(field::kPapers - 1 - i) * gap, nameBox().y, w, nameBox().h};
     }
+    Box modeBox(int i) const { const Box p = paperBox(i + 1); return Box{p.x, nameBox().y + nameBox().h + dp(32), p.w, dp(36)}; }  // quadro a quadro ou Boneco, por baixo da folha
     int sheetW() const { return format_ == kCustom ? customW_ : kFormats[format_].w; }
     int sheetH() const { return format_ == kCustom ? customH_ : kFormats[format_].h; }
 
@@ -432,6 +435,8 @@ private:
             if (format_ == kCustom) { add(widthBox(), Btn::Width); add(heightBox(), Btn::Height); }
             for (int i = 0; i < field::kPapers; ++i) add(paperBox(i), Btn::Paper, i);
             for (int i = 0; i < kRateCount; ++i) add(rateBox(i), Btn::Rate, i);
+            add(rateBox(kRateCount), Btn::OwnRate);
+            for (int i = 0; i < 2; ++i) add(modeBox(i), Btn::Mode, i);
         } else if (page_ == Page::Learn) {
             for (int i = 0; i < lessonCount(); ++i) if (const Box b = lessonBox(i); b.y < h_ && b.y + b.h > topBar().h) add(b, Btn::Lesson, i);
             add(topBar(), Btn::Swallow);
@@ -564,7 +569,9 @@ private:
     void finish() {
         sheet_ = Sheet::None;
         const std::string v = field_.value();
-        if (digits()) {
+        if (writing_ == Btn::OwnRate) {
+            if (!v.empty()) rate_ = std::max(1, std::min(kMostRate, std::atoi(v.c_str())));
+        } else if (digits()) {
             const int n = std::max(shelf::kMinSide, std::min(shelf::kMaxSide, std::atoi(v.c_str())));
             if (!v.empty()) (writing_ == Btn::Width ? customW_ : customH_) = n;
         } else if (page_ == Page::New) {
@@ -653,11 +660,14 @@ private:
             case Btn::Format: format_ = h.i; break;
             case Btn::Paper: paper_ = h.i; break;
             case Btn::Rate: rate_ = kRates[h.i]; break;
+            case Btn::Mode: puppet_ = h.i == 1; break;
             case Btn::Name: write(Btn::Name, name_); break;
+            case Btn::OwnRate: write(Btn::OwnRate, std::to_string(rate_)); break;
             case Btn::Width: write(Btn::Width, std::to_string(customW_)); break;
             case Btn::Height: write(Btn::Height, std::to_string(customH_)); break;
             case Btn::Create:
                 want_ = Want{Want::Create, {}, name_, sheetW(), sheetH(), rate_, paper_};
+                want_.puppet = puppet_;
                 break;
             default: break;
         }
@@ -998,12 +1008,23 @@ private:
             const float size = std::min(dp(13), b.w * 0.15f);
             middle(g, tr(field::kNames[i]), b, size, i == paper_ ? theme::kDark : theme::kStrong);
         }
-        title(g, tr("Frames por segundo"), rateBox(0).x + dp(2), rateBox(0).y - dp(8));
-        for (int i = 0; i < kRateCount; ++i) {
-            const Box b = rateBox(i);
-            const bool on = kRates[i] == rate_;
+        title(g, tr("Modo"), modeBox(0).x + dp(2), modeBox(0).y - dp(8));
+        for (int i = 0; i < 2; ++i) {
+            const Box b = modeBox(i);
+            const bool on = puppet_ == (i == 1);
+            const char* name = i ? tr("Boneco (rig)") : tr("Quadro a quadro");
             g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kBar);
-            middle(g, std::to_string(kRates[i]), b, dp(14), on ? theme::kDark : theme::kStrong);
+            const float size = std::min(dp(13), dp(13) * (b.w - dp(8)) / std::max(1.f, font_.width(name, dp(13))));
+            middle(g, name, b, size, on ? theme::kDark : theme::kStrong);
+        }
+        title(g, tr("Frames por segundo"), rateBox(0).x + dp(2), rateBox(0).y - dp(8));
+        const bool own = std::find(std::begin(kRates), std::end(kRates), rate_) == std::end(kRates);
+        for (int i = 0; i <= kRateCount; ++i) {
+            const Box b = rateBox(i);
+            const bool on = i < kRateCount ? kRates[i] == rate_ : own;
+            const std::string name = i < kRateCount ? std::to_string(kRates[i]) : own ? std::to_string(rate_) : tr("Outro");
+            g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kBar);
+            middle(g, name, b, i < kRateCount || own ? dp(14) : std::min(dp(13), dp(13) * (b.w - dp(6)) / std::max(1.f, font_.width(name, dp(13)))), on ? theme::kDark : theme::kStrong);
         }
     }
 
@@ -1053,9 +1074,9 @@ private:
         if (sheet_ == Sheet::Write) {
             const Box m = writeBox();
             panel(g, m);
-            const char* what = writing_ == Btn::Width ? tr("Largura (64 a 4096)") : writing_ == Btn::Height ? tr("Altura (64 a 4096)") : writing_ == Btn::NewFolder || writing_ == Btn::Folder ? tr("Nome da pasta") : tr("Nome do projeto");
+            const char* what = writing_ == Btn::Width ? tr("Largura (64 a 4096)") : writing_ == Btn::OwnRate ? tr("Frames por segundo (1 a 60)") : writing_ == Btn::Height ? tr("Altura (64 a 4096)") : writing_ == Btn::NewFolder || writing_ == Btn::Folder ? tr("Nome da pasta") : tr("Nome do projeto");
             title(g, what, m.x + dp(12), m.y + dp(19));
-            field_.draw(g, font_, fieldBox(), density, digits() ? "1080" : what);
+            field_.draw(g, font_, fieldBox(), density, writing_ == Btn::OwnRate ? "18" : digits() ? "1080" : what);
             button(g, dropBox(), tr("Cancelar"), Btn::No, theme::kCell);
             button(g, keepBox(), tr("OK"), Btn::Yes, theme::kBlue);
             return;
@@ -1087,6 +1108,7 @@ private:
     Want want_;
     // projeto novo
     std::string name_;
+    bool puppet_ = false;
     int format_ = 0, customW_ = 1280, customH_ = 720, rate_ = 12, paper_ = field::Plain;
     album::Album album_{density, font_};  // a galeria, para importar
     settings::Settings settings_{density, font_};
