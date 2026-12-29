@@ -90,7 +90,6 @@ static tune::Ref strong(const library::Brush& b) {
 }
 
 int main(int argc, char** argv) {
-    studio::pro::flag() = true;
     EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     EGLint n = 0;
     EGLConfig cfg{};
