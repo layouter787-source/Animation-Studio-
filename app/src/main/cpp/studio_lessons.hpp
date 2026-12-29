@@ -659,7 +659,7 @@ inline const std::vector<Lesson>& lessons() {
             {"Para mexeres nas arestas, toca aqui.", P::SolidEdges, Tap, {}, [](N, N b) { return b.solid.mode == 2; }},
             {"Escolhe-as todas.", P::SolidAll, Tap, {}, [](N, N b) { return b.solid.picked > 1; }},
             {"Chanfrar corta os cantos. Toca.", P::SolidBevel, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
-            {"Toca no + duas vezes: mais degraus, mais redondo.", P::SolidMore, Tap, {}, [](N a, N b) { return b.solid.revision >= a.solid.revision + 2; }},
+            {"Toca no +: a cada toque fica mais redondo.", P::SolidMore, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
             {"Arrasta para escolheres o tamanho.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
         }},

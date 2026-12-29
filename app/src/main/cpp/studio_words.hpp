@@ -853,7 +853,7 @@ inline constexpr Word kWords[] = {
     {"Para mexeres nas arestas, toca aqui.", "To work on the edges, tap here.", "Para trabajar las aristas, toca aquí."},
     {"Escolhe-as todas.", "Pick them all.", "Elígelas todas."},
     {"Chanfrar corta os cantos. Toca.", "Bevel cuts the corners. Tap it.", "Biselar corta las esquinas. Toca."},
-    {"Toca no + duas vezes: mais degraus, mais redondo.", "Tap + twice: more steps, rounder.", "Toca + dos veces: más pasos, más redondo."},
+    {"Toca no +: a cada toque fica mais redondo.", "Tap +: it gets rounder with every tap.", "Toca +: con cada toque queda más redondo."},
     {"Arrasta para escolheres o tamanho.", "Drag to choose the size.", "Arrastra para elegir el tamaño."},
 };
 
