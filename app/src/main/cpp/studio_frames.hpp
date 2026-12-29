@@ -13,7 +13,7 @@
 namespace studio::ui::frames {
 
 /** O painel dos frames, pela ordem do Kotlin antigo. */
-enum Act : int { PasteLeft, NewLeft, Copy, Many, Twice, Erase, NewRight, PasteRight, kActs };
+enum Act : int { PasteLeft, NewLeft, Copy, Many, Twice, Between, Erase, NewRight, PasteRight, kActs };
 
 struct View {
     Box strip, row;          // [row]: a linha da camada, mesmo que esteja meio fora da lista

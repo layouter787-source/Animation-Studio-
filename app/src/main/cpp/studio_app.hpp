@@ -34,6 +34,7 @@
 #include "studio_field.hpp"
 #include "studio_gesture.hpp"
 #include "studio_lips.hpp"
+#include "studio_midway.hpp"
 #include "studio_pstore.hpp"
 #include "studio_rescue.hpp"
 #include "studio_smooth.hpp"
@@ -152,6 +153,7 @@ public:
     const rescue::Report& rescued() const { return rescued_; }
 
     void close() {
+        endBetween();
         if (P_ && !strokeActive_) save();
         rend_.reset();
         vrend_.reset();
@@ -636,6 +638,61 @@ public:
         else frame_ = std::min(playStartFrame_, length() - 1);
         playing_ = dubbing_ = on;
     }
+
+    // ---------- desenhos do meio (studio_tween.hpp, studio_midway.hpp) ----------
+    static constexpr int kMostBetween = 12;
+    /** Entre que desenhos se está: o deste frame e o que vem a seguir na camada. */
+    bool gap(tween::Gap* g) const { return P_ && layer_ < layerCount() && localFrame() >= 0 && tween::gapAt(P_->doc.layers[static_cast<size_t>(layer_)], localFrame(), g); }
+    tween::Plan tweenPlan(const tween::Gap& g, const tween::Links& links) const {
+        const auto a = P_->doc.drawings.find(g.a), b = P_->doc.drawings.find(g.b);
+        return a == P_->doc.drawings.end() || b == P_->doc.drawings.end() ? tween::Plan{} : tween::plan(a->second, b->second, links);
+    }
+    /**
+     * Faz [n] desenhos entre este e o seguinte. As linhas ficam logo; os baldes pintam-se um desenho de cada vez, em [tickBetween], para a app
+     * nunca parar. É tudo um só passo de desfazer, e até acabar não se mexe em mais nada. [soft]: começa e acaba devagar.
+     */
+    bool startBetween(int n, bool soft, const tween::Links& links) {
+        tween::Gap g;
+        if (!idle() || filling_ || !gap(&g) || n < 1) return false;
+        n = std::min(n, kMostBetween);
+        const tween::Plan plan = tweenPlan(g, links);
+        const pdoc::Drawing &A = P_->doc.drawings.at(g.a), &B = P_->doc.drawings.at(g.b);
+        const tween::Carry carry(plan);
+        const std::vector<tween::Paint> pa = tween::paintsOf(*P_, g.a, W_, H_), pb = tween::paintsOf(*P_, g.b, W_, H_);
+        const std::vector<tween::Bath> baths = tween::match(pa, pb, carry, std::hypot(W_, H_) * 0.5);
+        std::vector<std::vector<pdoc::Stroke>> art;
+        toFill_.clear();
+        for (int k = 1; k <= n; ++k) {
+            const double t = static_cast<double>(k) / (n + 1), u = soft ? t * t * (3. - 2. * t) : t;
+            art.push_back(tween::at(A, B, plan, u));
+            toFill_.push_back({-1, tween::dips(pa, pb, baths, carry, u)});
+        }
+        unpick();
+        ed_->beginGroup();
+        const std::vector<int64_t> made = ed_->putBetween(static_cast<size_t>(layer_), static_cast<size_t>(g.from), static_cast<size_t>(g.to), std::move(art));
+        for (size_t i = 0; i < made.size(); ++i) toFill_[i].drawing = made[i];
+        filling_ = true;
+        unpainted_ = 0;
+        touched();
+        return true;
+    }
+    bool betweening() const { return filling_; }
+    /** Pinta mais um. true = acabou agora; [missed]: os baldes que não se puderam pintar. */
+    bool tickBetween(int* missed = nullptr) {
+        if (!filling_) return false;
+        if (!toFill_.empty()) {
+            unpainted_ += tween::bathe(*ed_, *P_, toFill_.front().drawing, W_, H_, toFill_.front().dips);
+            toFill_.erase(toFill_.begin());
+        }
+        if (toFill_.empty()) { ed_->endGroup(); filling_ = false; }
+        if (missed) *missed = unpainted_;
+        touched();
+        return !filling_;
+    }
+    /** Acaba já (a app vai para trás, ou quer-se sair). */
+    void endBetween() { while (filling_) tickBetween(); }
+    /** Onde o movimento mostra, no ecrã, um ponto da camada ativa. */
+    void layerToScreen(float x, float y, float* sx, float* sy) const { placeOfLayer().apply(x, y, &x, &y); sheetToScreen(x, y, sx, sy); }
 
     // ---------- a boca que fala (studio_lips.hpp) ----------
     bool speaks(int l) const { return P_ && l >= 0 && l < layerCount() && !P_->doc.layers[static_cast<size_t>(l)].mouths.empty(); }
@@ -2213,7 +2270,7 @@ private:
     }
 
     bool step(bool (dedit::Editor::*fn)()) {
-        if (!ed_ || strokeActive_) return false;
+        if (!ed_ || strokeActive_ || filling_) return false;
         endOpacity(true);
         endTracks(true);
         endMotion(true);
@@ -2732,6 +2789,10 @@ private:
     int frame_ = 0, layer_ = 0;
     bool playing_ = false;
     int64_t playStartMs_ = 0;
+    struct ToFill { int64_t drawing; std::vector<tween::Dip> dips; };
+    std::vector<ToFill> toFill_;  // desenhos do meio por pintar
+    bool filling_ = false;
+    int unpainted_ = 0;
     bool dubbing_ = false;  // a gravar a voz por cima
     int playStartFrame_ = 0;
     bool dirty_ = false;

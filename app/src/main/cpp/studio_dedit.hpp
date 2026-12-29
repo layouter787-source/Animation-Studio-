@@ -482,6 +482,34 @@ public:
         return lid;
     }
 
+    /**
+     * Desenhos novos entre o que os frames [from, to) mostram e o de [to], espalhados por igual. Se não couberem todos, o espaço cresce e o
+     * resto da camada chega-se. Devolve os ids deles, pela ordem.
+     */
+    std::vector<int64_t> putBetween(size_t layer, size_t from, size_t to, std::vector<std::vector<pdoc::Stroke>> art) {
+        if (layer >= P_->doc.layers.size() || art.empty() || from >= to || to > P_->doc.layers[layer].frames.size()) return {};
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[layer];
+        const size_t parts = art.size() + 1;
+        if (to - from < parts) {
+            const size_t more = parts - (to - from);
+            l.frames.insert(l.frames.begin() + static_cast<std::ptrdiff_t>(to), more, l.frames[from]);
+            to += more;
+        }
+        std::vector<int64_t> made;
+        for (size_t k = 1; k < parts; ++k) {
+            pdoc::Drawing d;
+            d.id = P_->doc.nextId++;
+            d.strokes = std::move(art[k - 1]);
+            for (size_t i = from + (k * (to - from) + parts / 2) / parts; i < to; ++i) l.frames[i] = d.id;
+            l.drawingIds.push_back(d.id);
+            made.push_back(d.id);
+            P_->doc.drawings[d.id] = std::move(d);
+        }
+        finishStructure(std::move(before), made);
+        return made;
+    }
+
     // ---------- a camada que fala (studio_lips.hpp) ----------
 
     /** Camada nova na posição [index] com uma boca por desenho, [art]; mostra a primeira. Devolve o id dela. */

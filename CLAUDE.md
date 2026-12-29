@@ -345,6 +345,15 @@ Um motor só (`studio_motion.hpp`) para as camadas, a câmara e os ossos. Pedido
 - A rede foi ensinada por nós com vozes do conjunto FLEURS (CC BY 4.0; o crédito está em `studio_mouthdata.hpp` e tem de lá ficar). Acerta 77% dos instantes de 10 ms em frases que nunca ouviu (as pessoas podem ser as mesmas). Só lhe interessa a forma do som, não a língua.
 - Mudar as contas de `listen` obriga a ensinar a rede outra vez.
 
+## Desenhos do meio
+
+`studio_tween.hpp` (que linha vai para onde, e as linhas a caminho), `studio_midway.hpp` (o lugar no tempo e os baldes), `Session::startBetween`/`tickBetween`, a tira `Btn::Between`. Abre-se nas ações dos frames ("Do meio").
+
+- Cada linha acompanha a volta e o tamanho que mudou: um braço roda em arco, não encolhe a meio. Emparelham-se todas de uma vez; o que a pessoa liga com o dedo manda sempre (`Links`).
+- Os baldes não se torcem: pintam-se de novo em cada desenho. Se a tinta fosse sair, não se pinta e diz-se.
+- As linhas ficam logo; os baldes pintam-se um desenho de cada vez, no `tick`. O grupo de desfazer fica aberto até ao fim: enquanto `betweening()`, nada mais mexe no projeto.
+- Linhas recortadas pelo laço e imagens não se torcem.
+
 ## Ossos
 
 `studio_bones.hpp` (contas), `studio_flex.hpp` (a malha), `Session::Moving::Bones` (o dedo), a barra do movimento (os botões). Vivem na camada (`Layer::bones`).

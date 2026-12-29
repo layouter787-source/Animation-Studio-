@@ -17,7 +17,7 @@ using ui::Tool;
 
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
-    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
+    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Between, BetweenMore, BetweenMake, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
     Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
@@ -53,6 +53,7 @@ struct Now {
     int ink = 0, rubbed = 0, fills = 0;  // no desenho do frame atual
     int bones = 0;       // na camada ativa
     bool building = false;  // a pô-los
+    int between = 0, drawings = 0;  // quantos do meio se vão fazer; os desenhos que há
     int mouth = -1;         // a boca que se vê na camada que fala
     bool voicing = false, recording = false;  // com a tira da voz aberta; a gravar
     int layers = 0, frames = 0, frame = 0, keys = 0, sounds = 0, pieces = 0, drops = 0;
@@ -284,6 +285,13 @@ inline const std::vector<Lesson>& lessons() {
             {"Mete um frame vazio a seguir a este.", P::FrameNew, Tap, {}, [](N a, N b) { return b.frames > a.frames; }},
             {"Toca outra vez no frame.", P::Cell, Tap, {}, [](N, N b) { return b.frameMenu; }},
             {"E apaga este.", P::FrameErase, Tap, {}, [](N a, N b) { return b.frames < a.frames; }},
+        }},
+        {"domeio", "Desenhos do meio", "A app desenha os que faltam", Tool::AddFrame, Sign::Between, true, Paper::Walk, {
+            {"Aqui há dois desenhos seguidos. Toca no frame onde estás, na fita.", P::Cell, Tap, {}, [](N, N b) { return b.frameMenu; }},
+            {"Toca em \"Do meio\".", P::Between, Tap, {}, [](N, N b) { return b.between > 0; }},
+            {"As linhas da mesma cor vão uma para a outra. Se um par estiver errado, arrasta de uma para a certa. Aqui escolhes quantos desenhos.", P::BetweenMore, Tap, {}, [](N a, N b) { return b.between > a.between; }},
+            {"E faz.", P::BetweenMake, Tap, {}, [](N a, N b) { return b.drawings > a.drawings; }},
+            {"Vê o movimento.", P::Play, Tap, {}, [](N, N b) { return b.playing; }},
         }},
         {"varios", "Vários frames de uma vez", "Escolher, duplicar e levar", Tool::AddFrame, Sign::Check, false, Paper::Walk, {
             {"Toca no frame onde estás, na fita.", P::Cell, Tap, {}, [](N, N b) { return b.frameMenu; }},

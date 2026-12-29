@@ -560,6 +560,20 @@ inline constexpr Word kWords[] = {
     {"Se uma não estiver bem, troca-a aqui.", "If one is not right, change it here.", "Si una no está bien, cámbiala aquí."},
     {"Vê-a a falar. Podes redesenhar cada boca: muda em todos os frames dela.", "Watch it talk. You can redraw each mouth: it changes in all its frames.", "Mírala hablar. Puedes redibujar cada boca: cambia en todos sus frames."},
     {"Esta folha já traz uma voz. Toca nela, na fita.", "This sheet already has a voice. Tap it, on the strip.", "Esta hoja ya trae una voz. Tócala, en la cinta."},
+    {"Do meio", "Between", "Intermedios"},
+    {"Desenhos do meio", "In-between drawings", "Dibujos intermedios"},
+    {"A app desenha os que faltam", "The app draws the missing ones", "La app dibuja los que faltan"},
+    {"Desenha primeiro o frame seguinte", "Draw the next frame first", "Dibuja primero el fotograma siguiente"},
+    {"Feitos. Alguma cor ficou por pintar: a linha não fecha", "Done. Some colour was not filled: the line is open", "Hechos. Algún color quedó sin pintar: la línea no cierra"},
+    {"Desenhos do meio feitos. Dois dedos desfazem", "In-betweens done. Two fingers undo", "Intermedios hechos. Dos dedos deshacen"},
+    {"Menos", "Fewer", "Menos"},
+    {"Fazer", "Make", "Hacer"},
+    {"Começar e acabar devagar", "Start and end slowly", "Empezar y acabar despacio"},
+    {"Aqui há dois desenhos seguidos. Toca no frame onde estás, na fita.", "Here are two drawings in a row. Tap the frame you are on, in the strip.", "Aquí hay dos dibujos seguidos. Toca el fotograma donde estás, en la tira."},
+    {"Toca em \"Do meio\".", "Tap \"Between\".", "Toca en \"Intermedios\"."},
+    {"As linhas da mesma cor vão uma para a outra. Se um par estiver errado, arrasta de uma para a certa. Aqui escolhes quantos desenhos.", "Lines of the same colour turn into each other. If a pair is wrong, drag from one to the right one. Here you choose how many drawings.", "Las líneas del mismo color van una a la otra. Si un par está mal, arrastra de una a la correcta. Aquí eliges cuántos dibujos."},
+    {"E faz.", "And make them.", "Y hazlos."},
+    {"Vê o movimento.", "Watch the movement.", "Mira el movimiento."},
 };
 
 }  // namespace studio::lang

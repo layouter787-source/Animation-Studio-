@@ -48,7 +48,7 @@ enum class Btn : int {
     Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, FilmLayer, FilmProject, ExportKind, ExportSide, ExportGuides, ExportClear, ExportGo, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
-    Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop, VoiceGo, VoiceQuit, Mouth,
+    Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop, VoiceGo, VoiceQuit, Mouth, Between,
     Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode, Loose
 };
 /** As três vistas da biblioteca. */
@@ -100,9 +100,9 @@ public:
     suite::Suite& studio() { return suite_; }
     const suite::Suite& studio() const { return suite_; }
     /** A app vai para trás. */
-    void rest(app::Session& S, int64_t t) { if (voice_.on()) endVoice(S, t); suite_.rest(S, t); }
+    void rest(app::Session& S, int64_t t) { if (voice_.on()) endVoice(S, t); S.endBetween(); suite_.rest(S, t); }
     /** Há algo que muda com o tempo (um aviso para apagar). */
-    bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || popup_ == Popup::Voice || ear_.busy() || opening_; }
+    bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || popup_ == Popup::Voice || ear_.busy() || filling_ || opening_; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
     const std::string& message() const { return toast_; }
@@ -234,6 +234,9 @@ public:
             case P::SoundVolume: return when(Popup::Sound, Btn::Slider, 6, -1);
             case P::SoundFade: return when(Popup::Sound, Btn::Slider, 7, -1);
             case P::SoundFollow: return when(Popup::Sound, Btn::SoundFollow, -1, -1);
+            case P::Between: return when(Popup::FrameMenu, Btn::Item, -1, frames::Between);
+            case P::BetweenMore: return boxOf(S, Btn::Between, -1, kMore);
+            case P::BetweenMake: return boxOf(S, Btn::Between, -1, kMake);
             case P::SoundMouth: return when(Popup::Sound, Btn::SoundAct, -1, 3);
             case P::MouthPick: return boxOf(S, Btn::Mouth, -1, S.mouthNow() == mouth::O ? mouth::A : mouth::O);
             case P::SoundSplit: return when(Popup::Sound, Btn::SoundAct, -1, 0);
@@ -363,6 +366,8 @@ public:
         if (loader_.active()) { cancelImport(S); return true; }
         if (popup_ == Popup::Hearing) { quitHearing(); return true; }
         if (popup_ == Popup::Voice) { quitVoice(S); return true; }
+        if (S.betweening()) return true;
+        if (between_.on) { between_ = {}; return true; }
         if (popup_ != Popup::None) { release(); popup_ = Popup::None; return true; }
         if (suite_.on()) { suite_.back(S); serveStudio(S, tickT_); return true; }
         if (S.moving() != app::Session::Moving::Off) {
@@ -617,6 +622,8 @@ public:
             return true;
         }
         if (S.moving() != app::Session::Moving::Off) { place(); const bool mine = moves_.touch(S, action, id, x, y, tMs); unframe(S); return mine; }
+        if (S.betweening()) return true;  // os desenhos do meio ainda se estão a pintar
+        if (tie(S, action, id, x, y)) return true;
         if ((ref_.holding() || (action == app::Down && popup_ == Popup::None && !loader_.active())) && ref_.touch(action, id, x, y, tMs)) return true;
         if (action == app::Down) {
             if (ptr_ >= 0) return startPinch(S, id, x, y);
@@ -745,7 +752,7 @@ private:
         drawBar(g, S, L);
         drawPanel(g, S, L);
         drawPicked(g, S, L);
-        drawMouths(g, S, L);
+        if (between_.on || S.betweening()) drawBetween(g, S, L); else drawMouths(g, S, L);
         ref_.draw(g);
         dropper_.draw(g, font_, static_cast<float>(w_), density, insetTop_, S.color);
         if (dragging_ && down_.b == Btn::Hold) drawHoldBubble(g, S, L);
@@ -774,6 +781,8 @@ private:
         n.layers = S.layerCount(); n.frames = S.length(); n.frame = S.frame();
         n.keys = S.moving() != app::Session::Moving::Off ? static_cast<int>(S.motionNow().keys.size()) : 0;
         n.mouth = S.mouthNow();
+        n.between = between_.on ? between_.count : 0;
+        for (const pdoc::Layer& l : doc.layers) n.drawings += static_cast<int>(l.drawingIds.size());
         n.voicing = popup_ == Popup::Voice; n.recording = voice_.on() && voiceFrom_ >= 0;
         n.bones = static_cast<int>(S.rig().size()); n.building = S.building();
         n.sounds = static_cast<int>(doc.tracks.size());
@@ -992,6 +1001,16 @@ private:
     media::Loader loader_;
     sound::Listener listener_;            // o som que se está a importar
     lips::Listener ear_;                  // quem ouve a voz para mexer a boca
+    struct Between {                      // a preparar os desenhos do meio
+        bool on = false, soft = true;
+        int count = 3, held = -1, ptr = -1;  // [held]: o traço que o dedo leva, do primeiro desenho ou ([second]) do outro
+        bool second = false;
+        float x = 0, y = 0;
+        tween::Gap gap;
+        tween::Links links;
+        tween::Plan plan;
+    } between_;
+    bool filling_ = false;                // os do meio ainda se estão a pintar
     bool mouthing_ = false;               // com a tira das bocas à vista
     sound::Recorder voice_;               // a voz que se está a gravar
     int64_t voiceFrom_ = -1;              // a que horas a animação começou a andar; -1 = o microfone ainda se está a ligar
@@ -1250,6 +1269,13 @@ private:
             }
         }
 
+        // os desenhos do meio: quantos, o ritmo, fazer e desistir
+        if (between_.on && popup_ == Popup::None && !S.playing()) {
+            const float cell = dp(36), w = cell * kBetweenCells + dp(5);
+            L.mouths = Box{std::round((w_ - w) * 0.5f), timelineBottom ? insetTop_ + dp(6) : h_ - insetBottom_ - cell - dp(11), w, cell + dp(5)};
+            add(L.mouths, Btn::Blank);
+            for (int i = 0; i < kBetweenCells; ++i) if (i != kCount) add(Box{L.mouths.x + dp(4) + static_cast<float>(i) * cell, L.mouths.y + dp(4), cell - dp(3), cell - dp(3)}, Btn::Between, -1, i);
+        } else
         // as bocas da camada que fala, do lado contrário à timeline
         if (mouthing(S)) {
             const float cell = std::min(dp(36), (w_ - dp(24)) / static_cast<float>(kMouthCells)), w = cell * static_cast<float>(kMouthCells) + dp(5);
@@ -2036,6 +2062,7 @@ private:
             case Btn::SongStop: quitHearing(); break;
             case Btn::VoiceGo: tapVoice(S, t); break;
             case Btn::Mouth: tapMouth(S, h.frame, t); break;
+            case Btn::Between: tapBetween(S, h.frame, t); break;
             case Btn::VoiceQuit: quitVoice(S); break;
             case Btn::Song:
                 if (songs_ && photos && h.frame >= 0 && static_cast<size_t>(h.frame) < songs_->size()) {
@@ -2244,6 +2271,161 @@ private:
     }
     /** O vídeo tinha som, mas não se conseguiu tirar ou abrir. */
     bool muted() { return !listener_.good() && (!listener_.heard()->file.empty() || listener_.heard()->late == sound::kUnread); }
+    // ---------- desenhos do meio (studio_tween.hpp) ----------
+    enum BetweenKey : int { kFewer, kCount, kMore, kSoft, kMake, kLeave, kBetweenCells };
+    /** Mostra as linhas dos dois desenhos, cada par da sua cor, para se ver que linha vai para onde. */
+    void openBetween(app::Session& S, int64_t t) {
+        between_ = {};
+        if (!S.gap(&between_.gap)) { say(tr("Desenha primeiro o frame seguinte"), t); return; }
+        S.unpick();
+        mouthing_ = false;
+        const int held = between_.gap.to - between_.gap.from;
+        between_.count = held > 1 ? std::min(app::Session::kMostBetween, held / 2) : 3;  // os que cabem sem mudar o tempo, a dois frames cada um
+        between_.plan = S.tweenPlan(between_.gap, between_.links);
+        between_.on = true;
+    }
+    void tapBetween(app::Session& S, int what, int64_t t) {
+        if (what == kFewer) between_.count = std::max(1, between_.count - 1);
+        else if (what == kMore) between_.count = std::min(app::Session::kMostBetween, between_.count + 1);
+        else if (what == kSoft) between_.soft = !between_.soft;
+        else if (what == kLeave) between_ = {};
+        else if (what == kMake) {
+            filling_ = S.startBetween(between_.count, between_.soft, between_.links);
+            between_ = {};
+            (void)t;
+        }
+    }
+    bool tickBetween(app::Session& S, int64_t t) {
+        if (filling_) {
+            int missed = 0;
+            if (!S.betweening()) { filling_ = false; return true; }
+            if (!S.tickBetween(&missed)) return true;
+            filling_ = false;
+            say(missed ? tr("Feitos. Alguma cor ficou por pintar: a linha não fecha") : tr("Desenhos do meio feitos. Dois dedos desfazem"), t);
+            return true;
+        }
+        if (!between_.on) return false;
+        tween::Gap g;
+        if (S.playing() || !S.gap(&g)) { between_ = {}; return true; }
+        if (g.a == between_.gap.a && g.b == between_.gap.b) return false;
+        openBetween(S, t);  // mudou de frame ou de camada: outros dois desenhos
+        return true;
+    }
+    /** O traço mais perto do dedo: de que desenho, e qual. */
+    int lineAt(const app::Session& S, float x, float y, int only, bool* second) const {
+        int best = -1;
+        float least = dp(26);
+        for (const int side : {0, 1}) {
+            if (only >= 0 && side != only) continue;
+            const auto d = S.document().drawings.find(side ? between_.gap.b : between_.gap.a);
+            if (d == S.document().drawings.end()) continue;
+            for (size_t i = 0; i < d->second.strokes.size(); ++i) {
+                if (!tween::bendable(d->second.strokes[i])) continue;
+                const tween::Line l = tween::lineOf(d->second.strokes[i], static_cast<int>(i));
+                for (int k = 0; k <= tween::kSteps; ++k) {
+                    const tween::C z = l.point(static_cast<double>(k) / tween::kSteps);
+                    float sx, sy;
+                    S.layerToScreen(static_cast<float>(z.real()), static_cast<float>(z.imag()), &sx, &sy);
+                    const float far = std::hypot(sx - x, sy - y);
+                    if (far < least) { least = far; best = static_cast<int>(i); *second = side != 0; }
+                }
+            }
+        }
+        return best;
+    }
+    /** Arrastar de uma linha para a outra liga-as; largar no vazio separa-as. */
+    bool tie(app::Session& S, int action, int id, float x, float y) {
+        Between& b = between_;
+        if (!b.on || popup_ != Popup::None) return false;
+        if (action == app::Down) {
+            if (b.ptr >= 0) return true;
+            if (ptr_ >= 0 || hitAt(arrange(S), x, y).b != Btn::None) return false;
+            b.ptr = id; b.x = x; b.y = y;
+            b.held = lineAt(S, x, y, -1, &b.second);
+            return true;
+        }
+        if (id != b.ptr) return false;
+        b.x = x; b.y = y;
+        if (action == app::Move) return true;
+        const int from = b.held;
+        const bool second = b.second;
+        b.ptr = b.held = -1;
+        if (action == app::Cancel || from < 0) return true;
+        bool side = false;
+        const int to = lineAt(S, x, y, second ? 0 : 1, &side);
+        // com quem está cada um, visto do lado do dedo ([here]) e do outro
+        const auto mateOf = [&](int stroke, bool here) {
+            const bool inB = here == second;
+            const std::vector<int>& mate = inB ? b.plan.mateB : b.plan.mateA;
+            if (stroke < 0 || stroke >= static_cast<int>(mate.size()) || mate[static_cast<size_t>(stroke)] < 0) return -1;
+            const tween::Pair& p = b.plan.pairs[static_cast<size_t>(mate[static_cast<size_t>(stroke)])];
+            return inB ? p.a.stroke : p.b.stroke;
+        };
+        const int now = mateOf(from, true), other = mateOf(to, false);
+        if (to == now) return true;
+        const auto link = [&](int here, int there) {
+            const std::pair<int, int> k{second ? there : here, second ? here : there};
+            b.links.erase(std::remove_if(b.links.begin(), b.links.end(), [&](const auto& l) { return (k.first >= 0 && l.first == k.first) || (k.second >= 0 && l.second == k.second); }), b.links.end());
+            b.links.push_back(k);
+        };
+        link(from, to);
+        if (now >= 0 && other >= 0) link(other, now);  // os que perderam o par ficam um com o outro
+        b.plan = S.tweenPlan(b.gap, b.links);
+        return true;
+    }
+    void drawBetween(Painter& g, const app::Session& S, const Layout& L) const {
+        if (S.betweening()) return;
+        const Between& b = between_;
+        static constexpr uint32_t kPairs[8] = {0xFFFF5C7Au, 0xFF2EA8FFu, 0xFF22B573u, 0xFFFF9F1Cu, 0xFFA259FFu, 0xFF00B8B0u, 0xFFE040A0u, 0xFF8A9A00u};
+        const auto line = [&](const tween::Line& l, uint32_t c, float thick) {
+            const int n = l.length > 0 ? tween::kSteps : 0;
+            float px = 0, py = 0;
+            for (int i = 0; i <= n; ++i) {
+                const tween::C z = l.point(static_cast<double>(i) / tween::kSteps);
+                float x, y;
+                S.layerToScreen(static_cast<float>(z.real()), static_cast<float>(z.imag()), &x, &y);
+                if (!n) g.circle(x, y, thick * 1.6f, c);
+                if (i) g.line(px, py, x, y, thick, c);
+                px = x; py = y;
+            }
+        };
+        for (const int side : {0, 1}) {
+            const auto d = S.document().drawings.find(side ? b.gap.b : b.gap.a);
+            if (d == S.document().drawings.end()) return;
+            const std::vector<int>& mate = side ? b.plan.mateB : b.plan.mateA;
+            for (size_t i = 0; i < d->second.strokes.size() && i < mate.size(); ++i)
+                if (mate[i] < 0 && tween::bendable(d->second.strokes[i])) line(tween::lineOf(d->second.strokes[i], static_cast<int>(i)), 0xFF9AA0A8u, dp(2.f));  // sozinha
+        }
+        for (size_t i = 0; i < b.plan.pairs.size(); ++i) {
+            const tween::Pair& p = b.plan.pairs[i];
+            const uint32_t c = kPairs[i % 8];
+            line(p.a, c, dp(3.2f)); line(p.b, c, dp(2.f));
+            float x0, y0, x1, y1;
+            const tween::C from = p.a.point(0.5), to = p.b.point(p.way(p.to[tween::kSteps / 2]));
+            S.layerToScreen(static_cast<float>(from.real()), static_cast<float>(from.imag()), &x0, &y0);
+            S.layerToScreen(static_cast<float>(to.real()), static_cast<float>(to.imag()), &x1, &y1);
+            const int dots = static_cast<int>(std::hypot(x1 - x0, y1 - y0) / dp(9));
+            for (int k = 1; k < dots && k < 80; ++k) { const float u = static_cast<float>(k) / static_cast<float>(dots); g.circle(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, dp(1.4f), c); }
+        }
+        if (b.ptr >= 0 && b.held >= 0) { g.circle(b.x, b.y - dp(30), dp(9), theme::kInk); g.circle(b.x, b.y - dp(30), dp(7), theme::kAccent); }
+        if (L.mouths.w <= 0.f) return;
+        card(g, L.mouths, dp(theme::kPanel));
+        for (const Zone& z : L.zones) {
+            if (z.hit.b != Btn::Between) continue;
+            const bool on = (z.hit.frame == kSoft && b.soft) || z.hit.frame == kMake;
+            g.rrect(z.box, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
+            if (down_ == z.hit && !dragging_) g.rrect(z.box, dp(theme::kKey), theme::kPress);
+            const uint32_t c = on ? theme::kDark : theme::kInk;
+            const float cx = z.box.x + z.box.w * 0.5f, cy = z.box.y + z.box.h * 0.5f;
+            if (z.hit.frame == kFewer || z.hit.frame == kMore) {
+                g.line(cx - dp(6), cy, cx + dp(6), cy, dp(2), c);
+                if (z.hit.frame == kMore) g.line(cx, cy - dp(6), cx, cy + dp(6), dp(2), c);
+            } else sign(g, z.hit.frame == kSoft ? Sign::Soft : z.hit.frame == kMake ? Sign::Check : Sign::Close, z.box, dp(17), c);
+        }
+        const std::string n = std::to_string(b.count);
+        g.text(font_, n, L.mouths.x + dp(4 + 36 + 16.5f) - font_.width(n, dp(15)) * 0.5f, L.mouths.y + L.mouths.h * 0.5f + dp(5.4f), dp(15), theme::kInk);
+    }
+
     // ---------- a boca que fala (studio_lips.hpp) ----------
     static constexpr int kMouthMove = mouth::kShapes, kMouthClose = kMouthMove + 1, kMouthCells = kMouthClose + 1;
     /** Ouve a faixa do som [clip] e põe uma camada a falar. */
@@ -2357,6 +2539,7 @@ private:
     bool tickSound(app::Session& S, int64_t t) {
         bool redraw = tickVoice(S, t);
         redraw = tickLips(S, t) || redraw;
+        redraw = tickBetween(S, t) || redraw;
         opening_ = S.sound().working();
         if (opening_) redraw = true;  // as ondas aparecem à medida que se abrem
         if (popup_ == Popup::Sound && !rows_.pick(S)) { popup_ = Popup::None; redraw = true; }
@@ -2464,6 +2647,7 @@ private:
             case frames::NewRight: S.newFrame(b + 1); break;
             case frames::Copy: if (S.keepFrames(a, b)) say(n == 1 ? tr("Frame copiado") : tr("Frames copiados"), t); return true;
             case frames::Many: frames_.arm(S, static_cast<int>(S.document().startOf(S.document().layers[static_cast<size_t>(S.layer())])) + a); say(tr("Arrasta sobre os frames desta camada"), t); return true;
+            case frames::Between: openBetween(S, t); break;
             case frames::Twice: S.copyFrames(a, b, b + 1); if (some) { frames_.choose(b + 1, n); return true; } break;
             case frames::Erase: if (S.removeFrames(a, b)) say(n == 1 ? tr("Frame apagado. Dois dedos desfazem") : tr("Frames apagados. Dois dedos desfazem"), t); break;
             default: break;
@@ -3567,13 +3751,13 @@ private:
     /** O desenho e o nome de cada linha do menu aberto. */
     Sign itemSign(int i) const {
         static constexpr Sign kMain[kMainCount] = {Sign::Picture, Sign::Zip, Sign::Guides, Sign::Out, Sign::Projects};
-        static constexpr Sign kFrames[frames::kActs] = {Sign::PasteLeft, Sign::NewLeft, Sign::Copy, Sign::Many, Sign::Twice, Sign::Trash, Sign::NewRight, Sign::PasteRight};
+        static constexpr Sign kFrames[frames::kActs] = {Sign::PasteLeft, Sign::NewLeft, Sign::Copy, Sign::Many, Sign::Twice, Sign::Between, Sign::Trash, Sign::NewRight, Sign::PasteRight};
         return popup_ == Popup::Main ? kMain[i] : kFrames[i];
     }
     const char* itemName(app::Session& S, int i) const {
         static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
         const char* const kLayer[kLayerCount + 1] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D", "Gravar voz"};
-        static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Apagar", "Novo", "Colar"};
+        static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Do meio", "Apagar", "Novo", "Colar"};
         const char* const props[kPropCount + 1] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos", "Ossos"};
         return tr(popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i]);
     }
@@ -3583,6 +3767,7 @@ private:
         switch (h.b) {
             case Btn::Picked: return tr(kPickedNames[h.frame]);
             case Btn::Loose: return tr("Semelhança");
+            case Btn::Between: { static constexpr const char* kNames[kBetweenCells] = {"Menos", "", "Mais", "Começar e acabar devagar", "Fazer", "Fechar"}; return tr(kNames[h.frame]); }
             case Btn::Mouth: { static constexpr const char* kNames[kMouthCells] = {"Fechada: M, B, P", "A", "E, I", "O", "U", "F, V", "S, T, D, N, L, R", "Mover", "Fechar"}; return tr(kNames[h.frame]); }
             case Btn::SoundAct: { static constexpr const char* kActs[4] = {"Partir aqui", "Duplicar", "Apagar", "Boca que fala"}; return tr(kActs[h.frame]); }
             case Btn::Menu: return tr("Menu");
