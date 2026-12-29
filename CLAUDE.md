@@ -468,6 +468,16 @@ Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e 
 - `studio_solid.hpp` (`solid::`): a malha (faces com qualquer número de cantos), as formas e as operações: extrudar, moldura, chanfrar (com degraus), cortar em anel (vários), dividir, juntar, fechar, virar, suavizar, ponte, dissolver, separar.
   Só contas. Uma operação que não dá devolve falso e deixa a malha como estava.
 - `studio_maker.hpp` (`maker::`): a cena (objetos, tintas), o desfazer (`Bench`: cada gesto é um passo), gravar e ler (`cena.3d`; estragado, abre a cópia anterior) e passar para `world::World`.
+- `studio_key3d.hpp` (`key3d::`): os keyframes da cena 3D (objetos e câmara), só contas. Suave não para nos keyframes do meio nem passa do
+  marcado; cada keyframe guarda as voltas inteiras (`rounds`, `axis`), senão rodar 360° ficava parado. `mark()` acerta-as ao pôr um no meio.
+- `studio_dope.hpp` (`dope::Sheet`): a linha do tempo dessa cena, medidas, toques e desenho. O que cada toque faz está no `Workshop` ("animar").
+  Com keyframes, `Thing::place` é onde o objeto está no frame da agulha (`Bench::pose`, que não conta para desfazer). A animar, mexer marca
+  sozinho; fora disso, mexer leva a animação toda. A reproduzir não se refaz a cena: só mudam os lugares (`places()`).
+- Presos (`Thing::parent`): `place` é sempre no mundo, e `local` (e os keyframes) em relação ao outro. Quem muda um `place` chama `Scene::rework`
+  (leva a animação) ou `sit`, e no fim `follow()`. Apagar é por `Scene::erase`, para ninguém ficar preso ao que já não existe. Quem está preso não
+  se deforma quando o outro estica (`bulk`). `maker::pivot` muda o ponto de apoio andando com a malha ao contrário.
+- Para fora: `maker::animate()` mete no GLB uma medida por frame e a câmara (`glb::write` escreve `animations` e `cameras`); é por aí que o
+  cenário entra a mexer nos projetos.
 - `studio_workshop.hpp` (`Workshop`): o ecrã e os dedos. Não pinta a cena: diz o que se vê (`sight()`, `studio_wire.hpp`), e quem pinta é o `studio_glworld.hpp`, o mesmo do Studio, com as linhas do
   `studio_glwire.hpp` por cima. Cada eixo acaba numa ponta que se vê e se agarra (pedido do dono): seta para mover, cubo para esticar, duas setas no aro para rodar. A cena só se repinta quando muda ou a vista anda. Sem GPU, `drawPlain`.
 - `Desk` abre, guarda (1,5 s depois da última mudança, noutro fio), faz a capa e exporta GLB (`studio_glbout.hpp`). Para a animação vai uma cópia em GLB: +, Cenário 3D.

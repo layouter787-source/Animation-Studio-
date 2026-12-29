@@ -232,6 +232,156 @@ int main(int argc, char** argv) {
         OK(w.bench().scene().things[0].place.at.y > c.y + 0.1f && h.key(Act::Ground) && near(w.bench().scene().things[0].place.at.y, c.y, 0.001f));
         OK(!h.key(Act::Bake) && h.key(Act::Mirror) && h.key(Act::Axis, 0) && h.key(Act::Bake) && w.bench().scene().things[0].mirror == 0 && !h.key(Act::Bake));
     }
+    {   // animar: mexer marca, a agulha mostra, e a câmara do filme faz o mesmo
+        w.open({}, {});
+        OK(h.key(Act::Add) && h.key(Act::Shape, 0) && h.key(Act::Add) && h.key(Act::Shape, 1));
+        OK(h.key(Act::Mode, 5) && w.filming() && w.mode() == Mode::Whole && !h.key(Act::Add));
+        const auto thing = [&](size_t i) -> const Thing& { return w.bench().scene().things[i]; };
+        const auto needle = [&](int f) { const ui::Box r = w.sheet().ruler(); h.tap(w.sheet().x(w.bench().scene(), static_cast<float>(f)), r.y + r.h * 0.5f); };
+        const auto arrow = [&](int axis, float by) {
+            const Vec c = thing(0).place.at;
+            const float r = w.lens().unit(c) * 74.f * density;
+            const auto p = h.at(c + axisOf(axis) * r), q = h.at(c + axisOf(axis) * (r + by));
+            h.drag(p.first, p.second, q.first - p.first, q.second - p.second);
+        };
+        OK(h.key(Act::Label, 2) && w.chosen().count(thing(0).id));  // o cubo é o mais antigo: a última linha
+        const float x0 = thing(0).place.at.x;
+        needle(48);
+        OK(w.sheet().now == 48);
+        arrow(0, 2.f);
+        OK(thing(0).keys.size() == 2 && thing(0).keys[0].at == 0 && thing(0).keys[1].at == 48 && near(thing(0).place.at.x, x0 + 2.f, 0.1f) && thing(1).keys.empty());
+        needle(0);
+        OK(near(thing(0).place.at.x, x0));
+        needle(24);
+        OK(near(thing(0).place.at.x, x0 + 1.f, 0.1f) && thing(0).keys.size() == 2);
+        shot(w, dir, "animar");
+        // desfazer deixa a agulha onde está, e o objeto onde lhe toca
+        h.taps(2);
+        OK(thing(0).keys.empty() && near(thing(0).place.at.x, x0) && w.sheet().now == 24);
+        h.taps(3);
+        OK(thing(0).keys.size() == 2 && near(thing(0).place.at.x, x0 + 1.f, 0.1f));
+        // rodar mais do que uma volta fica com as voltas
+        needle(48);
+        OK(h.key(Act::Tool, 1) && h.key(Act::Look, 1));
+        {
+            const Vec c = thing(0).place.at;
+            const float r = w.lens().unit(c) * 74.f * density, a0 = 0.3f, full = 6.2831853f * 1.25f;
+            const auto on = [&](float a) { return h.at(c + Vec{std::sin(a), 0, std::cos(a)} * r); };
+            auto p = on(a0);
+            w.touch(app::Down, 0, p.first, p.second, h.t += 400);
+            for (int i = 1; i <= 60; ++i) { p = on(a0 + full * static_cast<float>(i) / 60.f); w.touch(app::Move, 0, p.first, p.second, h.t += 16); }
+            w.touch(app::Up, 0, p.first, p.second, h.t += 16);
+            OK(thing(0).keys[1].rounds == 1);
+            needle(24);
+            OK(near(std::fabs(key3d::angle(world::Turn{}, thing(0).place.turn, {0, 1, 0})), 6.2831853f * 0.375f, 0.1f));
+        }
+        OK(h.key(Act::Tool, 0) && h.key(Act::Look, 2));
+        // o ritmo, marcar e tirar, saltar de um para outro
+        OK(h.key(Act::Ease) && w.panel() == Open::Ease);
+        shot(w, dir, "ritmo3d");
+        OK(h.key(Act::Rhythm, motion::Cut) && thing(0).keys[0].ease == motion::Cut && near(thing(0).place.at.x, x0) && h.key(Act::Rhythm, motion::Linear) && w.back());
+        OK(h.key(Act::Mark) && thing(0).keys.size() == 3 && thing(0).keys[1].at == 24 && h.key(Act::Next) && w.sheet().now == 48 && h.key(Act::Prev) && w.sheet().now == 24 && h.key(Act::Mark) && thing(0).keys.size() == 2);
+        // copiar a pose do princípio para o fim: volta a casa
+        needle(0);
+        OK(h.key(Act::Copy));
+        needle(96);
+        OK(h.key(Act::Paste) && thing(0).keys.size() == 3 && thing(0).keys[2].at == 96 && near(thing(0).place.at.x, x0));
+        // arrastar um keyframe na folha
+        {
+            const float y = w.sheet().top(2) + ui::dope::Sheet::kRow * density * 0.5f, from = w.sheet().x(w.bench().scene(), 48), to = w.sheet().x(w.bench().scene(), 60);
+            h.drag(from, y, to - from, 0);
+            OK(thing(0).keys.size() == 3 && thing(0).keys[1].at == 60 && w.sheet().now == 60);
+            h.taps(2);
+            OK(thing(0).keys[1].at == 48);
+        }
+        // reproduzir: anda ao ritmo da cena e volta ao princípio; mexer na régua para
+        needle(0);
+        OK(h.key(Act::Play) && w.playing());
+        h.t += 1000;
+        OK(w.tick(h.t) && w.sheet().now == 24 && !w.tick(h.t + 1));
+        w.tick(h.t += 4100);
+        OK(w.sheet().now == 122 - 121 && w.playing());
+        needle(10);
+        OK(!w.playing() && w.sheet().now == 10);
+        // fora da animação, mexer leva-a toda
+        OK(h.key(Act::Mode, 0) && !w.filming());
+        {
+            const Vec was0 = thing(0).keys[0].place.at, was2 = thing(0).keys[1].place.at;
+            arrow(1, 1.f);
+            const Vec d0 = thing(0).keys[0].place.at - was0, d2 = thing(0).keys[1].place.at - was2;
+            OK(thing(0).keys.size() == 3 && near(d0.y, 1, 0.05f) && near(d2.y, 1, 0.05f) && near(d0.x, 0));
+        }
+        // a câmara: ver por ela, andar à volta noutro frame, e ela vai de um sítio ao outro
+        OK(h.key(Act::Mode, 5));
+        needle(0);
+        const float free = w.eye().turn;
+        OK(h.key(Act::Film) && w.through());
+        needle(72);
+        h.drag(300, 380, 240, 0);
+        OK(w.bench().scene().sights.size() == 2 && w.bench().scene().sights[1].at == 72);
+        const float there = w.eye().turn;
+        shot(w, dir, "camara3d");
+        needle(36);
+        OK(near(w.eye().turn, free + (there - free) * 0.5f, 0.05f));
+        OK(h.key(Act::Film) && !w.through() && near(w.eye().turn, free) && h.key(Act::Fit));
+        shot(w, dir, "camara_fora");
+        // a duração e a cadência
+        OK(h.key(Act::Time) && h.key(Act::Longer) && w.bench().scene().length == 132 && h.key(Act::Shorter) && w.bench().scene().length == 120);
+        shot(w, dir, "duracao3d");
+        for (int i = 0; i < 9; ++i) OK(h.key(Act::Shorter));
+        OK(w.bench().scene().length == 96);  // não corta o que está marcado
+        OK(h.key(Act::Rate, 0) && w.bench().scene().fps == 12 && thing(0).keys[2].at == 48 && w.bench().scene().length == 48 && w.back());
+        // dois dedos aproximam a folha
+        {
+            const ui::Box r = w.sheet().rows();
+            const float cell = w.sheet().cell(w.bench().scene());
+            w.touch(app::Down, 0, 700, r.y + 20, h.t += 400); w.touch(app::Down, 1, 900, r.y + 20, h.t += 5);
+            w.touch(app::Move, 0, 600, r.y + 20, h.t += 16); w.touch(app::Move, 1, 1000, r.y + 20, h.t += 16);
+            w.touch(app::Up, 0, 600, r.y + 20, h.t += 16); w.touch(app::Up, 1, 1000, r.y + 20, h.t += 5);
+            OK(w.sheet().cell(w.bench().scene()) > cell * 1.5f);
+        }
+        // prender: o ponto de apoio em baixo, e a esfera vai com o cubo
+        {
+            w.open({}, {});
+            OK(h.key(Act::Add) && h.key(Act::Shape, 0) && h.key(Act::Add) && h.key(Act::Shape, 1) && h.key(Act::Look, 2));
+            const Vec ball = thing(1).place.at;
+            OK(w.chosen().count(thing(1).id) && !h.key(Act::Free) && h.key(Act::Hook) && w.hooking() && w.back() && !w.hooking() && h.key(Act::Hook));
+            shot(w, dir, "prender");
+            h.tapAt(thing(0).place.at + Vec{-0.3f, 0.3f, 0.5f});
+            OK(!w.hooking() && thing(1).parent == thing(0).id && solid::length(thing(1).place.at - ball) < 1e-4f && w.chosen().count(thing(1).id));
+            // o contrário não pode ser
+            h.tapAt(thing(0).place.at + Vec{-0.3f, 0.3f, 0.5f});
+            OK(w.chosen().count(thing(0).id) && h.key(Act::Hook));
+            h.tapAt(ball);
+            OK(thing(0).parent == 0);
+            // o pivô: em baixo, sem o cubo sair do sítio
+            OK(h.key(Act::Pivot) && w.panel() == Open::Pivot && h.key(Act::Stand, 2) && near(thing(0).place.at.y, 0) && near(mesh(w).at[0].y + thing(0).place.at.y, 0));
+            shot(w, dir, "pivo");
+            const float rise = thing(0).place.at.y;
+            arrow(1, 1.f);
+            OK(w.panel() == Open::Pivot && near(thing(0).place.at.y, rise + 1.f, 0.05f) && near(mesh(w).at[0].y + thing(0).place.at.y, 0) && solid::length(thing(1).place.at - ball) < 1e-3f);
+            OK(h.key(Act::Stand, 0) && h.key(Act::Pivot) && w.panel() == Open::None);
+            arrow(1, 1.f);
+            OK(near(thing(1).place.at.y, ball.y + 1.f, 0.05f) && near(thing(1).place.at.x, ball.x));
+            shot(w, dir, "preso");
+            // a animar o cubo, a esfera acompanha sem ter keyframes; e a cópia dos dois prende-se à cópia
+            OK(h.key(Act::Mode, 5));
+            needle(40);
+            OK(h.key(Act::Fit));
+            arrow(0, -0.8f);
+            OK(thing(1).keys.empty() && near(thing(1).place.at.x, ball.x - 0.8f, 0.1f));
+            needle(0);
+            OK(near(thing(1).place.at.x, ball.x) && h.key(Act::Mode, 0) && h.key(Act::Many) && h.key(Act::List) && h.key(Act::Row, 1) && w.chosen().size() == 2 && w.back() && h.key(Act::Twin));
+            OK(w.bench().scene().things.size() == 4 && thing(3).parent == thing(2).id && near(thing(3).place.at.x, ball.x + 0.2f));
+            OK(h.key(Act::Many) && h.key(Act::List) && h.key(Act::Row, 1) && h.key(Act::Free) && thing(1).parent == 0 && near(thing(1).place.at.x, ball.x));
+            OK(h.key(Act::Mode, 5));
+        }
+        // apagar o objeto apaga a linha; e desfazer com a agulha para lá do fim não rebenta
+        OK(h.key(Act::Mode, 0) && h.key(Act::Trash) && w.bench().scene().things.size() == 3);
+        for (int i = 0; i < 40; ++i) { h.taps(2); w.sight(); }
+        for (int i = 0; i < 40; ++i) { h.taps(3); w.sight(); }
+        w.open({}, {});
+    }
     OK(h.key(Act::Back) && w.takeLeaving() && !w.takeLeaving());
     // um gesto que o sistema corta não deixa nada a meio
     w.touch(app::Down, 0, 800, 300, h.t += 400); w.touch(app::Cancel, 0, 0, 0, h.t += 5);

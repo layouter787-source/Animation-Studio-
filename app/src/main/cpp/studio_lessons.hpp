@@ -41,7 +41,7 @@ enum class Spot : int {
     // o setor 3D
     SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
     SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSideX, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
-    SolidEdges, SolidAll, SolidBevel, SolidMore
+    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
@@ -84,7 +84,7 @@ struct Now {
     int64_t needle = 0;
     uint64_t posed = 0;                // como está o pedaço escolhido do filme
     float cell = 0.f;                  // a largura de um frame na fita
-    struct { int things = 0, mode = 0, picked = 0, panel = 0, brush = 0, even = 0; bool ready = false; float turn = 0, far = 0; uint64_t revision = 0; } solid;  // na cena 3D
+    struct { int things = 0, mode = 0, picked = 0, panel = 0, brush = 0, even = 0; bool ready = false; float turn = 0, far = 0; uint64_t revision = 0; int frame = 0, keys = 0, sights = 0; bool playing = false, through = false; } solid;  // na cena 3D
     bool frameMenu = false, soundMenu = false, naming = false, easing = false, zip = false, writing = false, written = false, bottom = false, right = false;
 };
 
@@ -662,6 +662,16 @@ inline const std::vector<Lesson>& lessons() {
             {"Toca no +: a cada toque fica mais redondo.", P::SolidMore, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
             {"Arrasta para escolheres o tamanho.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
+        }},
+        {"animar3d", "Animar em 3D", "Pôr os objetos e a câmara a mexer", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"Toca em Animar: em baixo abre-se a linha do tempo.", P::SolidFilm, Tap, {}, [](N, N b) { return b.solid.mode == 5; }},
+            {"Puxa a agulha para a frente: é o momento a que o cubo vai chegar.", P::SolidNeedle, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.frame > a.solid.frame + 5; }},
+            {"Agora puxa a seta. O sítio dele fica marcado sozinho.", P::SolidArrow, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.keys > a.solid.keys; }},
+            {"Toca aqui para veres.", P::SolidPlay, Tap, {}, [](N, N b) { return b.solid.playing; }},
+            {"E outra vez, para parar.", P::SolidPlay, Tap, {}, [](N, N b) { return !b.solid.playing; }},
+            {"A câmara também se anima. Toca, e passas a ver por ela.", P::SolidLens, Tap, {}, [](N, N b) { return b.solid.through; }},
+            {"Anda à volta com um dedo: essa vista fica marcada.", P::None, Show::Draw, {0.24f, 0.5f, 0.4f, 0.5f}, [](N a, N b) { return !b.touching && b.solid.sights > a.solid.sights; }},
+            {"Vê o filme pela câmara.", P::SolidPlay, Tap, {}, [](N, N b) { return b.solid.playing; }},
         }},
         {"esculpir", "Esculpir", "Dar forma com pincéis, como em barro", Tool::Fit, Sign::Cube, true, Paper::SolidBall, {
             {"Toca em Esculpir: a esfera passa a ser de barro.", P::SolidSculpt, Tap, {}, [](N, N b) { return b.solid.mode == 4 && b.solid.ready; }},

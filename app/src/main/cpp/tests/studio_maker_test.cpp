@@ -80,6 +80,108 @@ int main() {
     const world::Mesh hard = drawn(solid::cube(), true), ball = drawn(solid::ball(), true);
     for (size_t i = 0; i < hard.parts[0].at.size(); ++i) { const Vec n = hard.parts[0].normal[i]; OK(std::max({std::fabs(n.x), std::fabs(n.y), std::fabs(n.z)}) > 0.999f); }
     for (size_t i = 0; i < ball.parts[0].at.size(); ++i) OK(world::dot(ball.parts[0].normal[i], world::unit(ball.parts[0].at[i])) > 0.99f);
+
+    // a animação: guarda-se, desfaz-se, e sai em GLB a mexer como aqui
+    {
+        Scene m;
+        m.things.push_back(thing(m, solid::cube(), "Cubo"));
+        m.things.push_back(thing(m, solid::ball(), "Bola"));
+        m.things.push_back(thing(m, solid::cube(), "Parado"));
+        m.things[2].hidden = true;
+        m.fps = 24; m.length = 48;
+        OK(!m.animated());
+        { Builder q; world::World w = q.make(m)->world; animate(m, q.who(), &w); OK(w.clips.empty() && q.who().size() == 2); }
+        Place p;
+        key3d::mark(m.things[0].keys, 0, p);
+        p.at = {3, 1, 0}; p.size = {2, 2, 2}; p.turn = key3d::about({0, 1, 0}, key3d::kWhole);
+        key3d::mark(m.things[0].keys, 40, p, {0, 1, 0}, key3d::kWhole);
+        m.things[0].keys[0].ease = motion::SpeedUp;
+        key3d::mark(m.things[1].keys, 0, Place{});
+        p = Place{}; p.at = {0, 5, 0};
+        key3d::mark(m.things[1].keys, 24, p);
+        m.things[1].keys[0].ease = motion::Cut;
+        key3d::put(m.sights, key3d::Sight{0, {0, 1, 0}, 0.2f, 0.3f, 6.f, motion::Smooth});
+        key3d::put(m.sights, key3d::Sight{48, {1, 1, 0}, 1.4f, 0.1f, 9.f, motion::Smooth});
+        OK(m.animated() && m.last() == 48);
+        Scene r;
+        OK(decode(encode(m, {}), &r, nullptr) && encode(r, {}) == encode(m, {}) && r.things[0].keys.size() == 2 && r.things[0].keys[1].rounds == 1 && r.sights.size() == 2 && r.length == 48);
+        Builder q;
+        const auto still = q.make(r);
+        OK(still->reach > 3.f);  // a luz chega a todo o caminho
+        world::World w = still->world;
+        animate(r, q.who(), &w);
+        const scenery::Opened o = scenery::open(glb::write(w));
+        OK(o.ready && std::fabs(o.ready->length - 2.f) < 1e-3f && o.ready->lens >= 0 && o.ready->world.clips.size() == 1);
+        for (int f = 0; f <= 480; ++f) {
+            const float at = static_cast<float>(f) / 10.f;
+            const auto pose = o.ready->world.pose(at / 24.f);
+            for (size_t i = 0; i < 2; ++i) {
+                if (i == 1 && at > 23.f && at < 24.f) continue;  // o salto
+                const Mat want = key3d::at(r.things[i].keys, at).matrix();
+                for (const Vec v : {Vec{0, 0, 0}, Vec{1, 0, 0}, Vec{0, 1, 1}}) OK(solid::length(want.point(v) - pose[i].point(v)) < 0.03f);
+            }
+            const key3d::Sight e = key3d::at(r.sights, at);
+            OK(solid::length(pose[2].point({0, 0, 0}) - seat(e.to, e.turn, e.tilt, e.far).point({0, 0, 0})) < 0.02f);
+        }
+        // outra cadência, no mesmo tempo
+        pace(&r, 12);
+        OK(r.length == 24 && r.things[0].keys[1].at == 20 && r.sights[1].at == 24 && r.fps == 12);
+        // apoiar no chão leva a animação toda
+        Bench t;
+        t.open(r);
+        OK(t.edit([&](Scene& s) { ground(&s, &s.things[1]); return true; }) && std::fabs(t.scene().things[1].keys[1].place.at.y - 5.5f) < 0.01f);
+        t.pose(12);
+        OK(std::fabs(t.scene().things[1].place.at.y - 5.5f) < 0.01f && t.undo() && std::fabs(t.scene().things[1].keys[1].place.at.y - 5.f) < 0.01f);
+        // presos: o antebraço vai com o braço, e nada muda de sítio ao prender nem ao soltar
+        {
+            Scene a = m;
+            a.things.push_back(thing(a, solid::cube(), "Mão"));
+            const int64_t arm = a.things[0].id, fore = a.things[1].id, hand = a.things[3].id;
+            a.things[3].place.at = {1, 6, 2};
+            const auto same = [](const Place& p, const Place& q) { return solid::length(p.at - q.at) < 1e-3f && solid::length(p.size - q.size) < 1e-3f && std::fabs(p.turn.x * q.turn.x + p.turn.y * q.turn.y + p.turn.z * q.turn.z + p.turn.w * q.turn.w) > 0.9999f; };
+            const Scene free = a;
+            OK(a.attach(fore, arm) && a.attach(hand, fore) && !a.attach(arm, hand) && !a.attach(arm, arm) && a.under(a.things[3], arm) && a.moves(a.things[3]));
+            for (const size_t i : {0, 1}) for (const auto& k : free.things[i].keys) OK(same(a.where(a.things[i], static_cast<float>(k.at)), free.where(free.things[i], static_cast<float>(k.at))));
+            a.pose(20);
+            OK(same(a.things[3].place, a.where(a.things[3], 20)) && !same(a.things[3].place, free.things[3].place));
+            Scene c;
+            OK(decode(encode(a, {}), &c, nullptr) && encode(c, {}) != encode(a, {}) && c.things[3].parent == fore);  // abre-se no princípio
+            c.pose(20);
+            OK(same(c.things[3].place, a.things[3].place) && encode(c, {}) == encode(a, {}));
+            // no ficheiro que sai, cada um vai onde aqui se vê
+            c.pose(0);
+            Builder q3;
+            world::World w3 = q3.make(c)->world;
+            animate(c, q3.who(), &w3);
+            const scenery::Opened o3 = scenery::open(glb::write(w3));
+            OK(o3.ready);
+            for (int f = 0; f <= 48; ++f) { const auto pose = o3.ready->world.pose(static_cast<float>(f) / 24.f); for (size_t i = 0; i < q3.who().size(); ++i) OK(solid::length(pose[i].point({1, 1, 0}) - c.where(*c.find(q3.who()[i]), static_cast<float>(f)).matrix().point({1, 1, 0})) < 0.03f); }
+            // mudar o ponto de apoio não mexe em nada do que se vê
+            const auto look = [&](const Scene& s, float f) { std::vector<Vec> v; for (const Thing& t : s.things) for (const Vec& p : t.mesh->at) v.push_back(s.where(t, f).matrix().point(p)); return v; };
+            Scene d = c;
+            pivot(&d, &d.things[1], {0.3f, 0.2f, 0.7f});
+            OK(solid::length(d.things[1].place.at - Vec{0.3f, 0.2f, 0.7f}) < 1e-4f);
+            for (const auto& k : d.things[1].keys) { const auto u = look(c, static_cast<float>(k.at)), v = look(d, static_cast<float>(k.at)); for (size_t i = 0; i < u.size(); ++i) OK(solid::length(u[i] - v[i]) < 2e-3f); }
+            // apagar o do meio: a mão fica onde estava, presa ao braço
+            const Place was = c.things[3].place;
+            c.erase({fore});
+            OK(c.things.size() == 3 && c.things[2].parent == arm && same(c.things[2].place, was) && same(c.where(c.things[2], 0), was));
+            OK(c.attach(hand, 0) && same(c.where(c.things[2], 0), was) && !c.moves(c.things[2]));
+            // unir quem está preso
+            Scene e = a;
+            e.pose(0);
+            OK(unite(&e, {arm, fore}) == arm && e.things.size() == 3 && e.find(hand)->parent == arm && same(e.find(hand)->place, a.where(*a.find(hand), 0)));
+        }
+        const std::vector<uint8_t> whole = encode(m, {});
+        for (size_t n = 20; n < whole.size(); n += 3) {
+            std::vector<uint8_t> bent = whole;
+            bent[n] ^= 0xFF;
+            const uint32_t sum = maker::detail::mark(bent.data() + 20, bent.size() - 20);
+            for (size_t k = 0; k < 4; ++k) bent[16 + k] = static_cast<uint8_t>(sum >> (8 * k));
+            Scene z;
+            if (decode(bent, &z, nullptr)) OK(z.fps >= 1 && z.length >= z.last() && z.length <= key3d::kLongest);
+        }
+    }
     std::filesystem::remove_all(dir);
     std::puts("studio_maker_test OK");
 }

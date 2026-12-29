@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "studio_light.hpp"
+#include "studio_key3d.hpp"
 #include "studio_scenery.hpp"
 #include "studio_solid.hpp"
 #include "studio_world.hpp"
@@ -48,7 +49,22 @@ struct Thing {
     bool round = false;  // luz contínua por cima das faces
     bool hidden = false;
     std::shared_ptr<const std::vector<uint8_t>> mask;  // o que está protegido ao esculpir, por ponto; só vale se forem tantos como os da peça
+    key3d::Keys keys;    // a animação dele; com keyframes, [place] é onde está no instante que se vê
+    int64_t parent = 0;  // a quem está preso: vai com ele. 0 = a ninguém
+    Place local;         // preso: onde está em relação a ele; e é disso que falam os keyframes
 };
+/**
+ * De um lugar contado a partir de [p] para o mundo, e o contrário. Quem está preso anda, roda e cresce com o outro. Se o outro só estica para um
+ * lado, quem lhe está preso acompanha a ponta mas não se deforma: conta a medida do meio das três, que esticar um eixo não muda.
+ */
+inline float bulk(const Place& p) { const float a = std::fabs(p.size.x), b = std::fabs(p.size.y), c = std::fabs(p.size.z); return std::max(1e-6f, std::max(std::min(a, b), std::min(std::max(a, b), c))); }
+inline Place compose(const Place& p, const Place& l) { return {p.at + key3d::way(p.turn, {l.at.x * p.size.x, l.at.y * p.size.y, l.at.z * p.size.z}), key3d::times(p.turn, l.turn), l.size * bulk(p)}; }
+inline world::Turn turned(world::Turn q) { return {-q.x, -q.y, -q.z, q.w}; }
+inline Place relative(const Place& p, const Place& w) {
+    const Vec d = key3d::way(turned(p.turn), w.at - p.at);
+    const auto by = [](float v, float k) { return std::fabs(k) < 1e-6f ? 0.f : v / k; };
+    return {{by(d.x, p.size.x), by(d.y, p.size.y), by(d.z, p.size.z)}, key3d::times(turned(p.turn), w.turn), w.size * (1.f / bulk(p))};
+}
 constexpr int kSoftest = 3;
 /** De onde se olha: à volta de um ponto. */
 struct Eye {
@@ -60,6 +76,75 @@ struct Scene {
     std::vector<Thing> things;
     std::vector<Paint> paints{Paint{}};
     int64_t next = 1;
+    key3d::Sights sights;           // a câmara do filme
+    int fps = 24, length = 120;     // quanto dura, em frames
+    bool animated() const { return !sights.empty() || std::any_of(things.begin(), things.end(), [](const Thing& t) { return !t.keys.empty(); }); }
+    /** O último frame marcado. */
+    int last() const { int n = sights.empty() ? 0 : sights.back().at; for (const Thing& t : things) if (!t.keys.empty()) n = std::max(n, t.keys.back().at); return n; }
+    /** Leva cada objeto para onde está no frame [t]. */
+    void pose(float t) {
+        for (Thing& i : things) if (!i.keys.empty()) (i.parent ? i.local : i.place) = key3d::at(i.keys, t);
+        follow();
+    }
+    /** Os que estão presos vão para onde lhes toca, com aqueles a quem estão presos. */
+    void follow() {
+        std::set<int64_t> done;
+        const std::function<void(Thing&)> sit = [&](Thing& t) {
+            if (!t.parent || !done.insert(t.id).second) return;
+            if (Thing* p = find(t.parent)) { sit(*p); t.place = compose(p->place, t.local); }
+        };
+        for (Thing& t : things) sit(t);
+    }
+    /** O lugar de [t] no mundo foi mudado à mão: acerta-se o que ele guarda. */
+    void sit(Thing* t) const { if (const Thing* p = t->parent ? find(t->parent) : nullptr) t->local = relative(p->place, t->place); }
+    /** Onde [t] está no frame [f], sem mexer em nada. */
+    Place where(const Thing& t, float f) const {
+        const Place l = !t.keys.empty() ? key3d::at(t.keys, f) : t.parent ? t.local : t.place;
+        const Thing* p = t.parent ? find(t.parent) : nullptr;
+        return p ? compose(where(*p, f), l) : l;
+    }
+    bool under(const Thing& t, int64_t who) const { for (const Thing* p = &t; p && p->parent; p = find(p->parent)) if (p->parent == who) return true; return false; }
+    bool under(const Thing& t, const std::set<int64_t>& who) const { for (const Thing* p = &t; p && p->parent; p = find(p->parent)) if (who.count(p->parent)) return true; return false; }
+    /** Mexe-se, ou por si ou com aquele a quem está preso? */
+    bool moves(const Thing& t) const { for (const Thing* p = &t; p; p = p->parent ? find(p->parent) : nullptr) if (!p->keys.empty()) return true; return false; }
+    /** Prende [who] a [to] (0 = solta-o), sem que ele mude de sítio em nenhum keyframe. false = não pode ser. */
+    bool attach(int64_t who, int64_t to) {
+        Thing* t = find(who);
+        const Thing* p = to ? find(to) : nullptr;
+        if (!t || who == to || t->parent == to || (to && (!p || under(*p, who)))) return false;
+        key3d::Keys keys = t->keys;
+        for (key3d::Key& k : keys) {
+            const float f = static_cast<float>(k.at);
+            const Place w = where(*t, f);
+            if (const Thing* old = t->parent ? find(t->parent) : nullptr) k.axis = world::unit(key3d::way(where(*old, f).turn, k.axis));
+            const Place at = p ? where(*p, f) : Place{};
+            k.place = p ? relative(at, w) : w;
+            if (p) k.axis = world::unit(key3d::way(turned(at.turn), k.axis));
+        }
+        t->keys = std::move(keys);
+        t->parent = to;
+        if (p) t->local = relative(p->place, t->place);
+        return true;
+    }
+    /** Muda [t] no mundo com [f], e a animação dele toda com ele. [spin]: quanto isso o roda. */
+    template <class F> void rework(Thing* t, F&& f, world::Turn spin = {}) {
+        const Thing* p = t->parent ? find(t->parent) : nullptr;
+        const Place base = p ? p->place : Place{};
+        f(t->place);
+        if (p) t->local = relative(base, t->place);
+        for (key3d::Key& k : t->keys) {
+            Place w = p ? compose(base, k.place) : k.place;
+            f(w);
+            k.place = p ? relative(base, w) : w;
+            const world::Turn way = p ? key3d::times(turned(base.turn), key3d::times(spin, base.turn)) : spin;
+            k.axis = world::unit(key3d::way(way, k.axis));
+        }
+    }
+    /** Tira estes objetos; quem lhes estava preso fica onde está, preso ao que sobra acima. */
+    void erase(const std::set<int64_t>& gone) {
+        for (Thing& t : things) while (!gone.count(t.id) && t.parent && gone.count(t.parent)) attach(t.id, find(t.parent)->parent);
+        things.erase(std::remove_if(things.begin(), things.end(), [&](const Thing& t) { return gone.count(t.id) != 0; }), things.end());
+    }
     Thing* find(int64_t id) { for (Thing& t : things) if (t.id == id) return &t; return nullptr; }
     const Thing* find(int64_t id) const { return const_cast<Scene*>(this)->find(id); }
     /** O número deste material; se ainda não há, faz-se. */
@@ -71,6 +156,16 @@ struct Scene {
     }
     Paint of(int i) const { return i >= 0 && static_cast<size_t>(i) < paints.size() ? paints[static_cast<size_t>(i)] : Paint{}; }
 };
+constexpr int kFastest = 60, kSlowest = 1;
+/** Muda as imagens por segundo sem mudar o tempo de nada. */
+inline void pace(Scene* scene, int fps) {
+    Scene& s = *scene;
+    const float by = static_cast<float>(fps) / static_cast<float>(s.fps);
+    for (Thing& t : s.things) key3d::stretch(t.keys, by);
+    key3d::stretch(s.sights, by);
+    s.length = std::max(s.last(), std::max(1, std::min(key3d::kLongest, static_cast<int>(std::lround(static_cast<float>(s.length) * by)))));
+    s.fps = fps;
+}
 /** Deita fora os materiais que já ninguém usa. */
 inline void tidy(Scene& s) {
     std::set<int> used;
@@ -105,12 +200,34 @@ inline void bake(Thing* t) {
     t->mask.reset();
 }
 /** Pousa o objeto no chão, sem o rodar. */
-inline void ground(Thing* t) {
+inline void ground(Scene* s, Thing* t) {
     const Mesh m = shown(*t);
     const Mat to = t->place.matrix();
     float low = 1e30f;
     for (const Vec& p : m.at) low = std::min(low, to.point(p).y);
-    if (!m.at.empty()) t->place.at.y -= low;
+    if (!m.at.empty()) s->rework(t, [&](Place& p) { p.at.y -= low; });
+}
+/**
+ * Muda o ponto de apoio de [t] (por onde ele roda e estica) para [at], no mundo. A forma não sai do sítio: anda ela dentro do objeto ao contrário.
+ */
+inline void pivot(Scene* s, Thing* t, Vec at) {
+    const Vec by = world::inverse(t->place.matrix()).point(at);
+    if (dot(by, by) < 1e-12f) return;
+    if (t->mirror) bake(t);  // o espelho é pelo ponto de apoio: passa a ser a forma que já se via
+    Mesh m = *t->mesh;
+    for (Vec& p : m.at) p = p - by;
+    t->mesh = std::make_shared<const Mesh>(std::move(m));
+    const Thing* over = t->parent ? s->find(t->parent) : nullptr;
+    t->place.at = t->place.matrix().point(by);
+    s->sit(t);
+    for (key3d::Key& k : t->keys) {
+        if (!over) { k.place.at = k.place.matrix().point(by); continue; }
+        const Place base = s->where(*over, static_cast<float>(k.at));  // o tamanho dele nesse instante, que pode não ser o de agora
+        Place w = compose(base, k.place);
+        w.at = w.matrix().point(by);
+        k.place = relative(base, w);
+    }
+    for (Thing& o : s->things) if (o.parent == t->id) { o.local.at = o.local.at - by; for (key3d::Key& k : o.keys) k.place.at = k.place.at - by; }
 }
 /** Junta estes objetos no primeiro deles; o ponto de apoio é o dele. Devolve quem ficou, ou 0. */
 inline int64_t unite(Scene* s, const std::set<int64_t>& on) {
@@ -132,7 +249,9 @@ inline int64_t unite(Scene* s, const std::set<int64_t>& on) {
     one->round = round;
     one->mask.reset();
     const int64_t id = one->id;
-    s->things.erase(std::remove_if(s->things.begin(), s->things.end(), [&](const Thing& t) { return gone.count(t.id) != 0; }), s->things.end());
+    s->attach(id, 0);
+    for (Thing& t : s->things) if (!gone.count(t.id) && gone.count(t.parent)) s->attach(t.id, id);
+    s->erase(gone);
     return id;
 }
 /** A partir de quantas faces uma peça é de esculpir: a luz faz-se por ponto, sem procurar esquinas, e não se mostram as linhas todas. */
@@ -215,9 +334,12 @@ public:
         world::World& w = r->world;
         for (const Paint& p : s.paints) w.materials.push_back(material(p));
         std::map<int64_t, Held> now;
+        who_.clear();
+        world::World::Box roam;  // por onde andam os que se mexem: a luz e a sombra têm de chegar lá
         for (const Thing& t : s.things) {
             if (t.hidden) continue;
             if (t.id == live) {
+                who_.push_back(t.id);
                 world::Node n;
                 n.name = t.name; n.mesh = static_cast<int>(w.meshes.size()); n.place = t.place; n.place.size = {1, 1, 1};
                 w.meshes.push_back(std::make_shared<const world::Mesh>());
@@ -230,7 +352,9 @@ public:
             else {
                 world::Mesh m = drawn(shown(t), t.round || t.soft > 0);
                 m.name = t.name;
-                h = {t.mesh, t.soft, t.mirror, t.round, std::make_shared<const world::Mesh>(std::move(m))};
+                world::World::Box b;
+                for (const world::Part& p : m.parts) for (const Vec& v : p.at) grow(&b, v);
+                h = {t.mesh, t.soft, t.mirror, t.round, std::make_shared<const world::Mesh>(std::move(m)), b};
             }
             now[t.id] = h;
             if (h.is->parts.empty()) continue;
@@ -238,6 +362,11 @@ public:
             n.name = t.name; n.mesh = static_cast<int>(w.meshes.size()); n.place = t.place;
             w.meshes.push_back(h.is);
             w.nodes.push_back(std::move(n));
+            who_.push_back(t.id);
+            if (s.moves(t)) for (int k = 0, n = std::min(s.length, 96); k <= n; ++k) {
+                const Mat to = s.where(t, static_cast<float>(s.length) * static_cast<float>(k) / static_cast<float>(n)).matrix();
+                for (int i = 0; i < 8; ++i) grow(&roam, to.point({i & 1 ? h.box.high.x : h.box.low.x, i & 2 ? h.box.high.y : h.box.low.y, i & 4 ? h.box.high.z : h.box.low.z}));
+            }
         }
         held_ = std::move(now);
         const std::vector<Mat> pose = w.pose(0);
@@ -246,14 +375,69 @@ public:
             const Vec p = pose[static_cast<size_t>(*at)].point({i & 1 ? high.x : low.x, i & 2 ? high.y : low.y, i & 4 ? high.z : low.z});
             b.low = {std::min(b.low.x, p.x), std::min(b.low.y, p.y), std::min(b.low.z, p.z)}; b.high = {std::max(b.high.x, p.x), std::max(b.high.y, p.y), std::max(b.high.z, p.z)};
         }
+        if (!roam.empty()) { grow(&b, roam.low); grow(&b, roam.high); }
         if (!b.empty()) { r->middle = (b.low + b.high) * 0.5f; r->reach = std::max(1e-3f, solid::length(b.high - r->middle)); }
         return r;
     }
 
+    /** De que objeto é cada nó do último [make]. */
+    const std::vector<int64_t>& who() const { return who_; }
+
 private:
-    struct Held { std::shared_ptr<const Mesh> from; int soft = 0, mirror = 0; bool round = false; std::shared_ptr<const world::Mesh> is; };
+    static void grow(world::World::Box* b, Vec v) {
+        b->low = {std::min(b->low.x, v.x), std::min(b->low.y, v.y), std::min(b->low.z, v.z)};
+        b->high = {std::max(b->high.x, v.x), std::max(b->high.y, v.y), std::max(b->high.z, v.z)};
+    }
+    struct Held { std::shared_ptr<const Mesh> from; int soft = 0, mirror = 0; bool round = false; std::shared_ptr<const world::Mesh> is; world::World::Box box; };
     std::map<int64_t, Held> held_;
+    std::vector<int64_t> who_;
 };
+
+/** O lugar de uma câmara que olha para [to] de [far], à volta dele. */
+inline Mat seat(Vec to, float turn, float tilt, float far) { return scenery::move(to) * scenery::spin({0, 1, 0}, turn) * scenery::spin({1, 0, 0}, -tilt) * scenery::move({0, 0, far}); }
+constexpr float kFov = 0.75f;  // a abertura da lente, de cima a baixo
+/**
+ * Junta a [w], feito de [s], a animação e a câmara, para sair num ficheiro. Vai uma medida por frame, que é como todas as apps a leem igual, com as curvas e as
+ * voltas tal como aqui se veem. [who]: de que objeto é cada nó.
+ */
+inline void animate(const Scene& s, const std::vector<int64_t>& who, world::World* w) {
+    if (!s.animated()) return;
+    world::Clip c;
+    c.name = "Animation Studio";
+    c.length = static_cast<float>(s.length) / static_cast<float>(s.fps);
+    const auto cuts = [](const auto& keys, std::set<int>* to) { for (size_t i = 0; i + 1 < keys.size(); ++i) if (keys[i].ease == motion::Cut) to->insert(keys[i + 1].at); };
+    const auto add = [&](int node, const std::set<int>& jumps, auto&& of) {
+        world::Track t[3];
+        for (int k = 0; k < 3; ++k) { t[k].node = node; t[k].what = static_cast<world::Track::What>(k); }
+        const auto put = [&](float f, const Place& p) {
+            for (auto& k : t) k.times.push_back(f / static_cast<float>(s.fps));
+            t[0].values.push_back({p.at.x, p.at.y, p.at.z, 0}); t[1].values.push_back({p.turn.x, p.turn.y, p.turn.z, p.turn.w}); t[2].values.push_back({p.size.x, p.size.y, p.size.z, 0});
+        };
+        for (int f = 0; f <= s.length; ++f) {
+            if (jumps.count(f)) put(static_cast<float>(f) - 0.01f, of(static_cast<float>(f) - 0.01f));  // salta: não vai a meio caminho no frame de antes
+            put(static_cast<float>(f), of(static_cast<float>(f)));
+        }
+        for (auto& k : t) c.tracks.push_back(std::move(k));
+    };
+    for (size_t i = 0; i < who.size() && i < w->nodes.size(); ++i) if (const Thing* t = s.find(who[i]); t && s.moves(*t)) {
+        std::set<int> jumps;
+        for (const Thing* p = t; p; p = p->parent ? s.find(p->parent) : nullptr) cuts(p->keys, &jumps);
+        add(static_cast<int>(i), jumps, [&](float f) { return s.where(*t, f); });
+    }
+    if (!s.sights.empty()) {
+        const auto of = [&](float f) { const key3d::Sight e = key3d::at(s.sights, f); Place p = world::placeOf(seat(e.to, e.turn, e.tilt, e.far)); p.size = {1, 1, 1}; return p; };
+        world::Node n;
+        n.name = "Camera"; n.lens = static_cast<int>(w->lenses.size()); n.place = of(0);
+        world::Lens l;
+        l.yfov = kFov; l.near = 0.05f; l.far = 1000.f;
+        w->lenses.push_back(l);
+        w->nodes.push_back(n);
+        std::set<int> jumps;
+        cuts(s.sights, &jumps);
+        add(static_cast<int>(w->nodes.size()) - 1, jumps, of);
+    }
+    w->clips.push_back(std::move(c));
+}
 
 // ---------- o ficheiro ----------
 namespace detail {
@@ -303,11 +487,17 @@ inline std::vector<uint8_t> encode(const Scene& s, const Eye& eye) {
         const bool masked = t.mask && t.mask->size() == t.mesh->at.size();
         q.u32(masked ? 1 : 0);
         if (masked) q.raw(t.mask->data(), t.mask->size());
+        q.u32(static_cast<uint32_t>(t.keys.size()));
+        for (const key3d::Key& k : t.keys) { q.i32(k.at); q.i32(k.ease); q.i32(k.rounds); q.vec(k.axis); q.vec(k.place.at); q.f32(k.place.turn.x); q.f32(k.place.turn.y); q.f32(k.place.turn.z); q.f32(k.place.turn.w); q.vec(k.place.size); }
+        q.i64(t.parent); q.vec(t.local.at); q.f32(t.local.turn.x); q.f32(t.local.turn.y); q.f32(t.local.turn.z); q.f32(t.local.turn.w); q.vec(t.local.size);
         o.u32(static_cast<uint32_t>(q.v.size()));
         o.raw(q.v.data(), q.v.size());
     }
     o.i64(s.next);
     o.vec(eye.to); o.f32(eye.turn); o.f32(eye.tilt); o.f32(eye.far); o.u32(eye.flat);
+    o.i32(s.fps); o.i32(s.length);
+    o.u32(static_cast<uint32_t>(s.sights.size()));
+    for (const key3d::Sight& k : s.sights) { o.i32(k.at); o.i32(k.ease); o.vec(k.to); o.f32(k.turn); o.f32(k.tilt); o.f32(k.far); }
     detail::Out all;
     all.raw(kMark, 8);
     all.u32(1); all.u32(static_cast<uint32_t>(o.v.size())); all.u32(detail::mark(o.v.data(), o.v.size()));
@@ -350,6 +540,20 @@ inline bool decode(const std::vector<uint8_t>& file, Scene* out, Eye* eye) {
             m.faces.push_back(std::move(f));
         }
         if (q.ok && q.n - q.at >= 4 && q.u32() == 1 && q.has(m.at.size())) t.mask = std::make_shared<const std::vector<uint8_t>>(q.p + q.at, q.p + q.at + m.at.size());  // as cenas antigas acabam aqui
+        const auto ease = [](int v) { return v < 0 || v >= motion::kEases ? 0 : v; };
+        if (q.ok && q.n - q.at >= 4) for (size_t n = q.many(64); n-- > 0 && q.ok;) {
+            key3d::Key k;
+            k.at = q.i32(); k.ease = ease(q.i32()); k.rounds = std::max(-1000, std::min(1000, q.i32()));
+            k.axis = world::unit(q.vec()); k.place.at = q.vec();
+            k.place.turn.x = q.f32(); k.place.turn.y = q.f32(); k.place.turn.z = q.f32(); k.place.turn.w = q.f32();
+            k.place.turn = world::unit(k.place.turn); k.place.size = q.vec();
+            if (q.ok && k.at >= 0 && k.at <= key3d::kLongest) key3d::put(t.keys, k);
+        }
+        if (q.ok && q.n - q.at >= 48) {
+            t.parent = q.i64(); t.local.at = q.vec();
+            t.local.turn.x = q.f32(); t.local.turn.y = q.f32(); t.local.turn.z = q.f32(); t.local.turn.w = q.f32();
+            t.local.turn = world::unit(t.local.turn); t.local.size = q.vec();
+        }
         if (!q.ok || t.id <= 0 || s.find(t.id) || !solid::sound(m)) return false;
         s.next = std::max(s.next, t.id + 1);
         t.mesh = std::make_shared<const Mesh>(std::move(m));
@@ -359,6 +563,22 @@ inline bool decode(const std::vector<uint8_t>& file, Scene* out, Eye* eye) {
     Eye e;
     e.to = i.vec(); e.turn = i.f32(); e.tilt = i.f32(); e.far = std::max(1e-3f, i.f32()); e.flat = i.u32() != 0;
     if (!i.ok) return false;
+    if (i.n - i.at >= 12) {  // as cenas antigas não traziam animação
+        s.fps = std::max(kSlowest, std::min(kFastest, i.i32())); s.length = i.i32();
+        for (size_t n = i.many(32); n-- > 0 && i.ok;) {
+            key3d::Sight k;
+            k.at = i.i32(); k.ease = i.i32(); if (k.ease < 0 || k.ease >= motion::kEases) k.ease = 0;
+            k.to = i.vec(); k.turn = i.f32(); k.tilt = i.f32(); k.far = std::max(1e-3f, i.f32());
+            if (i.ok && k.at >= 0 && k.at <= key3d::kLongest) key3d::put(s.sights, k);
+        }
+        if (!i.ok) return false;
+        s.length = std::max(std::max(1, s.last()), std::min(key3d::kLongest, s.length));
+    }
+    for (Thing& t : s.things) {  // preso a quem não existe, ou em roda: solta-se
+        std::set<int64_t> seen{t.id};
+        for (const Thing* p = &t; p && p->parent; p = s.find(p->parent)) if (!s.find(p->parent) || !seen.insert(p->parent).second) { t.parent = 0; break; }
+    }
+    s.pose(0);
     *out = std::move(s);
     if (eye) *eye = e;
     return true;
@@ -396,6 +616,8 @@ public:
     const Scene& scene() const { return now_; }
     uint64_t revision() const { return revision_; }
     void open(Scene s) { now_ = std::move(s); undo_.clear(); redo_.clear(); held_ = false; ++revision_; }
+    /** Anda no tempo: não é uma mudança, nem se desfaz. */
+    void pose(float t) { now_.pose(t); }
     const Scene& before() const { return held_ ? was_ : now_; }
     bool holding() const { return held_; }
     /** Muda a partir de como estava antes do gesto. [f] devolve falso se não há nada a mudar. */

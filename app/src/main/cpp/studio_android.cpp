@@ -612,7 +612,7 @@ void android_main(android_app* a) {
 
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)
-        const bool busy = s.fingers > 0 || s.session.playing() || s.ui.studio().moving();
+        const bool busy = s.fingers > 0 || s.session.playing() || s.ui.studio().moving() || s.desk->workshop().playing();
         const bool drawing = s.session.isOpen();
         const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working() || clip::booth().working());
         int timeout = s.redraw ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :

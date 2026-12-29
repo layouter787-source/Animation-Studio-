@@ -1,5 +1,5 @@
 // Escreve um cenário (studio_world.hpp) num ficheiro GLB, o formato que as outras apps de 3D também leem. É por aqui que uma cena feita na app entra num
-// projeto 2D, e que se exporta. Formas, cores e materiais; o que se modela aqui ainda não traz imagens, ossos nem animação.
+// projeto 2D, e que se exporta. Formas, cores, materiais, câmaras e animação; o que se modela aqui ainda não traz imagens nem ossos.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -38,7 +38,7 @@ inline std::vector<uint8_t> write(const world::World& w) {
         const size_t at = bin.size();
         bin.resize(at + bytes);
         if (bytes) std::memcpy(&bin[at], p, bytes);
-        more(views, "{\"buffer\":0,\"byteOffset\":" + std::to_string(at) + ",\"byteLength\":" + std::to_string(bytes) + ",\"target\":" + std::to_string(target) + "}");
+        more(views, "{\"buffer\":0,\"byteOffset\":" + std::to_string(at) + ",\"byteLength\":" + std::to_string(bytes) + (target ? ",\"target\":" + std::to_string(target) : std::string()) + "}");
         more(access, "{\"bufferView\":" + std::to_string(count) + ",\"componentType\":" + std::to_string(kind) + ",\"count\":" + std::to_string(many) + ",\"type\":\"" + type + "\"" + extra + "}");
         return count++;
     };
@@ -65,12 +65,31 @@ inline std::vector<uint8_t> write(const world::World& w) {
         for (size_t k = 0; k < w.nodes.size(); ++k) if (w.nodes[k].parent == static_cast<int>(i)) more(kids, std::to_string(k));
         const world::Turn t = world::unit(n.place.turn);
         more(nodes, "{\"name\":" + detail::text(n.name) + ",\"translation\":" + detail::list(std::vector<float>{n.place.at.x, n.place.at.y, n.place.at.z}) + ",\"rotation\":" + detail::list(std::vector<float>{t.x, t.y, t.z, t.w}) + ",\"scale\":" +
-                        detail::list(std::vector<float>{n.place.size.x, n.place.size.y, n.place.size.z}) + (n.mesh >= 0 ? ",\"mesh\":" + std::to_string(n.mesh) : "") + (kids.empty() ? "" : ",\"children\":[" + kids + "]") + "}");
+                        detail::list(std::vector<float>{n.place.size.x, n.place.size.y, n.place.size.z}) + (n.mesh >= 0 ? ",\"mesh\":" + std::to_string(n.mesh) : "") + (n.lens >= 0 ? ",\"camera\":" + std::to_string(n.lens) : "") + (kids.empty() ? "" : ",\"children\":[" + kids + "]") + "}");
         if (n.parent < 0) more(roots, std::to_string(i));
+    }
+    std::string lenses, clips;
+    for (const world::Lens& l : w.lenses) more(lenses, "{\"type\":\"perspective\",\"perspective\":{\"yfov\":" + number(l.yfov) + ",\"znear\":" + number(l.near) + (l.far > l.near ? ",\"zfar\":" + number(l.far) : "") + "}}");
+    for (const world::Clip& c : w.clips) {
+        std::string samplers, channels;
+        int n = 0, times = -1;
+        const std::vector<float>* last = nullptr;
+        for (const world::Track& t : c.tracks) {
+            if (t.times.empty() || t.node < 0) continue;
+            if (!last || *last != t.times) times = put(t.times.data(), t.times.size() * 4, t.times.size(), "SCALAR", 5126, 0, ",\"min\":[" + number(t.times.front()) + "],\"max\":[" + number(t.times.back()) + "]");
+            last = &t.times;
+            const size_t each = t.what == world::Track::Turned ? 4 : 3;
+            std::vector<float> v;
+            for (const auto& i : t.values) v.insert(v.end(), i.begin(), i.begin() + static_cast<std::ptrdiff_t>(each));
+            const int to = put(v.data(), v.size() * 4, t.values.size(), each == 4 ? "VEC4" : "VEC3", 5126, 0, "");
+            more(samplers, "{\"input\":" + std::to_string(times) + ",\"output\":" + std::to_string(to) + ",\"interpolation\":\"" + (t.how == world::Track::Step ? "STEP" : t.how == world::Track::Curve ? "CUBICSPLINE" : "LINEAR") + "\"}");
+            more(channels, "{\"sampler\":" + std::to_string(n++) + ",\"target\":{\"node\":" + std::to_string(t.node) + ",\"path\":\"" + (t.what == world::Track::At ? "translation" : t.what == world::Track::Turned ? "rotation" : "scale") + "\"}}");
+        }
+        if (n) more(clips, "{\"name\":" + detail::text(c.name) + ",\"samplers\":[" + samplers + "],\"channels\":[" + channels + "]}");
     }
     std::string json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Animation Studio\"},\"scene\":0,\"scenes\":[{" + (roots.empty() ? std::string() : "\"nodes\":[" + roots + "]") + "}]";
     const auto list = [&](const char* name, const std::string& s) { if (!s.empty()) json += std::string(",\"") + name + "\":[" + s + "]"; };
-    list("nodes", nodes); list("meshes", meshes); list("materials", paints); list("accessors", access); list("bufferViews", views);
+    list("nodes", nodes); list("meshes", meshes); list("materials", paints); list("cameras", lenses); list("animations", clips); list("accessors", access); list("bufferViews", views);
     if (!bin.empty()) json += ",\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}]";
     json += "}";
     while (json.size() % 4) json += ' ';

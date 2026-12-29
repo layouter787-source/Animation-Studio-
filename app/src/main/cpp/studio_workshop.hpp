@@ -15,6 +15,8 @@
 
 #include "studio_app.hpp"
 #include "studio_colors.hpp"
+#include "studio_dope.hpp"
+#include "studio_glyphs.hpp"
 #include "studio_lang.hpp"
 #include "studio_learn.hpp"
 #include "studio_maker.hpp"
@@ -40,11 +42,13 @@ enum class Tool : int { Move, Turn, Size };
 /** Os botões. De [Add] a [All] são os da tira de baixo. */
 enum class Act : int {
     None, Card, Stage, Back, Undo, Redo, Mode, Tool, Many, Magnet, List, Color, Fit, Flat, Look,
-    Add, Twin, Soft, Mirror, Extrude, Inset, Bevel, Cut, Loop, Divide, Join, Fill, Flip, Bridge, Melt, Apart, Unite, Ground, Bake, Trash, All,
+    Add, Twin, Soft, Mirror, Extrude, Inset, Bevel, Cut, Loop, Divide, Join, Fill, Flip, Bridge, Melt, Apart, Unite, Ground, Bake, Pivot, Hook, Free, Trash, All,
     Shape, Row, Eye, Swatch, Square, Hue, Slider, Level, Glow, Axis, Amount, Done,
-    Brush, Wide, Force, Invert, Even, Side, Detail, Many2, Remake, Split, Unmask, Remask, Less, More
+    Brush, Wide, Force, Invert, Even, Side, Detail, Many2, Remake, Split, Unmask, Remask, Less, More,
+    Play, Prev, Mark, Next, Ease, Copy, Paste, Film, Time, Rhythm, Rate, Shorter, Longer, Ruler, Track, Label,  // a linha do tempo
+    Stand  // onde fica o ponto de apoio
 };
-enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask };
+enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask, Ease, Time, Pivot };
 
 struct Shape { const char* name; Mesh (*make)(); float up; };  // [up]: quanto sobe para pousar no chão
 inline const Shape kShapes[] = {
@@ -93,7 +97,7 @@ inline scenery::View viewOf(const maker::Eye& e, const Mat& back, float yfov, fl
 
 class Workshop {
 public:
-    Workshop(const float& density, const font::Font& f) : d_(density), font_(f), coach_(density, f) {}
+    Workshop(const float& density, const font::Font& f) : d_(density), font_(f), coach_(density, f), sheet_(density) {}
 
     bool on() const { return on_; }
     // ---------- os tutoriais ----------
@@ -156,6 +160,10 @@ public:
             case P::SolidAll: return key(Act::All);
             case P::SolidBevel: return key(Act::Bevel);
             case P::SolidMore: return key(Act::More);
+            case P::SolidFilm: return key(Act::Mode, 5);
+            case P::SolidNeedle: { const Box r = sheet_.ruler(); return film_ ? Box{sheet_.x(bench_.scene(), sheet_.now) - dp(13), r.y - dp(4), dp(26), dp(26)} : Box{}; }
+            case P::SolidPlay: return key(Act::Play);
+            case P::SolidLens: return key(Act::Film);
             default: return Box{};
         }
     }
@@ -166,16 +174,24 @@ public:
         mode_ = Mode::Whole; tool_ = Tool::Move; open_ = Open::None; many_ = false;
         chosen_.clear(); pick_.clear(); toast_.clear(); drive_ = {}; work_ = Act::None;
         build_ = {}; is_.reset(); body_.reset(); seen_ = 0;
+        film_ = through_ = playing_ = hooking_ = false; copied_.clear(); sheet_.reset(); bench_.pose(0);
         kneader_.stop();
         release();
         ++look_;
     }
     void close() { on_ = false; coach_.stop(); kneader_.stop(); is_.reset(); body_.reset(); build_ = {}; bench_.open({}); }
-    void layout(int w, int h) { if (w != w_ || h != h_) { w_ = w; h_ = h; ++look_; } }
+    void layout(int w, int h) { if (w != w_ || h != h_) { w_ = w; h_ = h; sheet_.layout(w, h); ++look_; } }
     const maker::Bench& bench() const { return bench_; }
     const maker::Eye& eye() const { return eye_; }
     Mode mode() const { return mode_; }
     Open panel() const { return open_; }
+    /** Está-se a animar? E a ver pela câmara do filme? */
+    bool filming() const { return film_; }
+    bool through() const { return through_; }
+    bool playing() const { return playing_; }
+    /** À espera de que se toque naquele a que se prende o escolhido. */
+    bool hooking() const { return hooking_; }
+    const dope::Sheet& sheet() const { return sheet_; }
     const std::set<int64_t>& chosen() const { return chosen_; }
     const Pick& picked() const { return pick_; }
     bool takeLeaving() { return std::exchange(leaving_, false); }
@@ -183,24 +199,27 @@ public:
     void say(const std::string& s, int64_t t, int64_t ms = 2600) { toast_ = s; until_ = t + ms; }
     /** true = é preciso voltar a desenhar. */
     bool tick(int64_t t) {
+        if (!said_.empty()) say(std::exchange(said_, {}), t);
         const bool gone = !toast_.empty() && t >= until_;
         if (gone) toast_.clear();
-        const bool fresh = knead();
+        const bool fresh = knead() | roll(t);
         if (!coach_.on()) return gone || fresh;
         learn::Now n;
-        n.solid.things = static_cast<int>(bench_.scene().things.size()); n.solid.mode = static_cast<int>(mode_); n.solid.panel = static_cast<int>(open_);
+        n.solid.things = static_cast<int>(bench_.scene().things.size()); n.solid.mode = film_ ? 5 : static_cast<int>(mode_); n.solid.panel = static_cast<int>(open_);
         n.solid.picked = static_cast<int>(pick_.points.size() + pick_.lines.size() + pick_.sides.size());
         n.solid.brush = static_cast<int>(kneader_.tip.brush); n.solid.even = kneader_.tip.mirror; n.solid.ready = kneader_.ready();
         n.solid.turn = eye_.turn; n.solid.far = eye_.far; n.solid.revision = bench_.revision();
+        n.solid.frame = static_cast<int>(sheet_.now); n.solid.playing = playing_; n.solid.through = through_; n.solid.sights = static_cast<int>(bench_.scene().sights.size());
+        for (const Thing& i : bench_.scene().things) n.solid.keys += static_cast<int>(i.keys.size());
         n.touching = !fingers_.empty(); n.pressed = coach_.pressed();
         return coach_.tick(n, t) || gone || fresh;
     }
-    bool waiting() const { return !toast_.empty() || kneader_.busy(); }
+    bool waiting() const { return !toast_.empty() || !said_.empty() || kneader_.busy(); }
     const sculpt::Sculptor& sculptor() const { return kneader_; }
     /** Há dedos no ecrã? (não se grava a meio de um gesto) */
     bool busy() const { return !fingers_.empty() || bench_.holding(); }
     /** Acaba o que estiver a meio (vai-se sair, ou a app vai para trás). */
-    void rest() { endStroke(true); finish(true); release(); }
+    void rest() { stop(); endStroke(true); finish(true); release(); }
 
     // ---------- os dedos ----------
     void touch(int action, int id, float x, float y, int64_t t) {
@@ -208,12 +227,13 @@ public:
             if (coach_.touch(action, id, x, y)) return;
             coach_.watch(action == app::Down ? 0 : action == app::Move ? 1 : action == app::Up ? 2 : 3, id, x, y, action == app::Down && coach_.now() ? spotBox(coach_.now()->spot) : Box{});
         }
-        if (action == app::Cancel) { endStroke(false); if (drag_ != Drag::None) { bench_.end(false); drag_ = Drag::None; } release(); return; }
+        if (action == app::Cancel) { endStroke(false); if (drag_ != Drag::None) { bench_.end(false); drag_ = Drag::None; } release(); settle(); return; }
         if (action == app::Down) {
             fingers_[id] = {x, y, x, y};
             if (fingers_.size() == 1) { press(x, y, t); return; }
             most_ = std::max(most_, fingers_.size());
-            if (drag_ == Drag::Handle || drag_ == Drag::Value) return;  // está-se a mexer numa pega: o outro dedo não conta
+            if (drag_ == Drag::Handle || drag_ == Drag::Value || drag_ == Drag::Needle || drag_ == Drag::Key) return;  // está-se a mexer numa pega: o outro dedo não conta
+            if (act_ == Act::Track) { drag_ = Drag::Zoom; base(); return; }
             if (act_ != Act::Stage) { act_ = Act::None; return; }
             if (drag_ == Drag::Stroke) endStroke(t - down_ > 260);  // o segundo dedo veio logo: era para andar à volta, não para esculpir
             drag_ = Drag::None;
@@ -225,7 +245,7 @@ public:
         if (drag_ == Drag::Stroke && action == app::Move) { it->second.x = x; it->second.y = y; carve(x, y); return; }
         it->second.x = x; it->second.y = y;
         if (action == app::Move) { move(t); return; }
-        const bool last = fingers_.size() == 1, tap = !roamed_ && t - down_ < 350;
+        const bool last = fingers_.size() == 1, roamed = roamed_, tap = !roamed_ && t - down_ < 350;
         const Finger f = it->second;
         fingers_.erase(it);
         if (!last) { base(); return; }
@@ -235,16 +255,23 @@ public:
         const size_t many = most_;
         if (was == Drag::Stroke) { carve(f.x, f.y); if (!kneader_.stroking()) prod(); endStroke(true); release(); return; }
         release();
+        if (was == Drag::Needle || was == Drag::Zoom || was == Drag::Roll) return;
+        if (was == Drag::Key) { bench_.end(true); note_.clear(); settle(); return; }
         if (was == Drag::Value && (act == Act::Wide || act == Act::Force || act == Act::Many2)) { note_.clear(); sizing_ = false; ++look_; return; }
-        if (was == Drag::Handle || was == Drag::Value) { if (!(was == Drag::Value && open_ == Open::Work)) bench_.end(true); note_.clear(); ++look_; return; }
+        if (was == Drag::Handle || was == Drag::Value) { if (!(was == Drag::Value && open_ == Open::Work)) bench_.end(true); note_.clear(); settle(); return; }
+        if (through_ && act == Act::Stage && roamed) { shoot(); return; }
         if (many > 1) { if (tap && act == Act::Stage) { if (many == 2) undo(t); else redo(t); } return; }
         if (act == Act::Stage) { if (tap && mode_ != Mode::Sculpt) choose(f.x, f.y); return; }
+        if (act == Act::Track) { if (tap) pin(f.x, f.y); return; }
         if (!roamed_ && act != Act::None) for (const Zone& z : zones()) if (z.act == act && z.i == i && z.box.has(f.x, f.y)) { press(act, i, t); break; }
     }
     /** O botão de voltar do telemóvel. false = não havia nada para fechar. */
     bool back() {
         if (open_ == Open::Work) { finish(false); open_ = Open::None; return true; }
         if (open_ != Open::None && open_ != Open::Mask) { open_ = Open::None; return true; }
+        if (hooking_) { hooking_ = false; toast_.clear(); return true; }
+        if (through_) { look(false); return true; }
+        if (film_) { leaveFilm(); return true; }
         if (mode_ != Mode::Whole) { endStroke(true); turnTo(Mode::Whole); return true; }
         return false;
     }
@@ -255,8 +282,8 @@ public:
         const float wide = eye_.flat ? kAfar : 1.f, far = eye_.far * wide;
         l.place = scenery::move(eye_.to) * scenery::spin({0, 1, 0}, eye_.turn) * scenery::spin({1, 0, 0}, -eye_.tilt) * scenery::move({0, 0, far});
         l.back = world::inverse(l.place);
-        l.k = static_cast<float>(h_) * 0.5f / std::tan(kFov * 0.5f) * wide;
-        l.cx = static_cast<float>(w_) * 0.5f; l.cy = static_cast<float>(h_) * 0.5f;
+        l.k = stage() * 0.5f / std::tan(kFov * 0.5f) * wide;
+        l.cx = static_cast<float>(w_) * 0.5f; l.cy = stage() * 0.5f;
         l.far = far;
         l.eye = l.place.point({});
         l.ahead = world::unit(l.place.way({0, 0, -1}));
@@ -271,12 +298,13 @@ public:
         sight_.shot = {};
         sight_.shot.fw = static_cast<float>(w_); sight_.shot.fh = static_cast<float>(h_);
         sight_.view = viewOf(eye_, l.back, 2.f * std::atan(static_cast<float>(h_) * 0.5f / l.k), l.far);
-        sight_.view.pose = is_->world.pose(0);
+        sight_.shot.frame.oy = l.cy - static_cast<float>(h_) * 0.5f;
+        sight_.view.pose = places(who_);
         const float ground = 60.f + eye_.far * 4.f;
         sight_.near = eye_.flat ? std::max(l.far * 0.2f, l.far - eye_.far * 6.f - ground) : eye_.far * 0.03f;
         sight_.far = l.far + ground;
         if (!ground_ || groundOf_ != tones()) { ground_ = floor(); groundOf_ = tones(); }
-        if (!body_ || bodyRevision_ != bench_.revision() || bodyPick_ != picks_) { body_ = wires(); bodyRevision_ = bench_.revision(); bodyPick_ = picks_; }
+        if (!body_ || bodyRevision_ != bench_.revision() || bodyPick_ != picks_ || bodyPose_ != posed_) { bodyPose_ = posed_; body_ = wires(); bodyRevision_ = bench_.revision(); bodyPick_ = picks_; }
         sight_.ground = ground_; sight_.body = body_; sight_.tool = handles(l);
         sight_.veil = mode_ == Mode::Whole ? 0.f : 0.16f;
         sight_.clay = moulding() ? &kneader_.clay()->live() : nullptr;
@@ -298,7 +326,7 @@ public:
         chosen_ = mine;
         const Mat place = scenery::move(e.to) * scenery::spin({0, 1, 0}, e.turn) * scenery::spin({1, 0, 0}, -e.tilt) * scenery::move({0, 0, e.far});
         scenery::View v = viewOf(e, world::inverse(place), kFov, e.far);
-        v.pose = all->world.pose(0);
+        v.pose = places(moulding() ? build_.who() : who_);
         return [is = all, s, v, w, h] {
             std::vector<uint8_t> px(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
             if (!is->world.nodes.empty()) px = scenery::paint(*is, s, w, h, {}, &v);
@@ -313,7 +341,7 @@ public:
         const wire::Sight& s = sight();
         const std::shared_ptr<const scenery::Ready> is = moulding() ? build_.make(bench_.scene()) : s.is;
         const int w = std::max(1, w_ / 3), h = std::max(1, h_ / 3);
-        const std::vector<uint8_t> px = is->world.nodes.empty() ? std::vector<uint8_t>(static_cast<size_t>(w) * static_cast<size_t>(h) * 4) : scenery::paint(*is, [&] { scenery::Shot q = s.shot; q.frame.scale = 1.f / 3.f; return q; }(), w, h, {}, &s.view);
+        const std::vector<uint8_t> px = is->world.nodes.empty() ? std::vector<uint8_t>(static_cast<size_t>(w) * static_cast<size_t>(h) * 4) : scenery::paint(*is, [&] { scenery::Shot q = s.shot; q.frame.scale = 1.f / 3.f; q.frame.oy /= 3.f; return q; }(), w, h, {}, &s.view);
         const uint32_t back = theme::kBack;
         for (int y = 0; y < h_; ++y) for (int x = 0; x < w_; ++x) {
             const uint8_t* p = &px[(static_cast<size_t>(std::min(h - 1, y / 3)) * static_cast<size_t>(w) + static_cast<size_t>(std::min(w - 1, x / 3))) * 4];
@@ -345,8 +373,13 @@ public:
         const Scene& s = bench_.scene();
         if (s.things.empty() && open_ == Open::None) {
             const char* say = tr("Toca em Adicionar para pôr a primeira forma");
-            g.text(font_, say, (static_cast<float>(w_) - font_.width(say, dp(14))) * 0.5f, static_cast<float>(h_) * 0.5f - dp(34), dp(14), theme::kSoft);
+            g.text(font_, say, (static_cast<float>(w_) - font_.width(say, dp(14))) * 0.5f, stage() * 0.5f - dp(34), dp(14), theme::kSoft);
         }
+        if (through_) {  // o que a câmara apanha num filme deitado
+            const float H = stage(), side = (static_cast<float>(w_) - H * 16.f / 9.f) * 0.5f;
+            if (side > 0) for (const float x : {0.f, static_cast<float>(w_) - side}) g.rect({x, 0, side, H}, 0x66000000u);
+        }
+        if (film_) sheet_.draw(g, font_, s, chosen_, through_, drag_ == Drag::Key ? hold_ : 0, holdAt_);
         drawPanel(g);
         std::map<Act, Box> group;
         for (const Zone& z : zones()) button(g, z);
@@ -371,8 +404,18 @@ public:
         add({dp(10) + k + gap, dp(8), k, k}, Act::Undo);
         add({dp(10) + 2 * (k + gap), dp(8), k, k}, Act::Redo);
         if (open_ == Open::Work) return z;  // a meio de uma ferramenta só se acerta a medida
-        for (int i = 0; i < 5; ++i) add(modeBox(i), Act::Mode, i);
-        if (mode_ == Mode::Sculpt) {
+        for (int i = 0; i < kModes; ++i) add(modeBox(i), Act::Mode, i);
+        if (film_) {
+            add({W - dp(10) - k, dp(8), k, k}, Act::Many); add({W - dp(10) - 2 * k - gap, dp(8), k, k}, Act::Magnet);
+            for (int i = 0; i < 3; ++i) add(toolBox(i), Act::Tool, i);
+            const float y = sheet_.box().y + dp(4), one = dp(36);
+            const Act left[] = {Act::Play, Act::Prev, Act::Mark, Act::Next, Act::Ease, Act::Copy, Act::Paste};
+            for (int i = 0; i < 7; ++i) add({dp(8) + static_cast<float>(i) * dp(42), y, one, dp(34)}, left[i]);
+            add({W - dp(8 + 100), y, dp(100), dp(34)}, Act::Film); add({W - dp(8 + 100 + 6 + 124), y, dp(124), dp(34)}, Act::Time);
+            add(sheet_.ruler(), Act::Ruler); add(sheet_.rows(), Act::Track);
+            const Box n = sheet_.names();
+            for (size_t i = 0; i < bench_.scene().things.size() + 1; ++i) if (const Box b{0, std::max(n.y, sheet_.top(i)), n.w, std::min(n.y + n.h, sheet_.top(i) + dp(dope::Sheet::kRow)) - std::max(n.y, sheet_.top(i))}; b.h > dp(6)) add(b, Act::Label, static_cast<int>(i));
+        } else if (mode_ == Mode::Sculpt) {
             const Act own[] = {Act::Color, Act::List, Act::Detail, Act::Even, Act::Invert};
             for (int i = 0; i < 5; ++i) add({W - dp(10) - k - static_cast<float>(i) * (k + gap), dp(8), k, k}, own[i]);
             add(wideBox(), Act::Wide); add(forceBox(), Act::Force);
@@ -384,8 +427,9 @@ public:
         for (int i = 0; i < 3; ++i) add(toolBox(i), Act::Tool, i);
         }
         for (int i = 0; i < 6; ++i) { const Box b = lookBox(i); if (b.w > 0) add(b, Act::Look, i); }
-        add({W - dp(10) - k, dp(136), k, k}, Act::Flat);
+        if (!through_) add({W - dp(10) - k, dp(136), k, k}, Act::Flat);
         add({W - dp(10) - k, dp(136) + k + gap, k, k}, Act::Fit);
+        if (film_) return z;
         const std::vector<Act> keys = strip();
         if (keys.empty()) return z;
         const float each = std::min(dp(66), (W - dp(16)) / static_cast<float>(keys.size())), x = std::round((W - each * static_cast<float>(keys.size())) * 0.5f);
@@ -395,8 +439,98 @@ public:
 
 private:
     struct Finger { float x0 = 0, y0 = 0, x = 0, y = 0; };
-    enum class Drag : int { None, Orbit, Hands, Handle, Value, Stroke };
+    enum class Drag : int { None, Orbit, Hands, Handle, Value, Stroke, Needle, Key, Roll, Zoom };
+    static constexpr int kModes = 6;
     float dp(float v) const { return v * d_; }
+    /** Até onde vai a cena, de cima para baixo: a animar, a linha do tempo fica por baixo dela. */
+    float stage() const { return static_cast<float>(h_) - (film_ ? dp(dope::Sheet::kTall) : 0.f); }
+    /** Onde está agora cada nó. */
+    std::vector<Mat> places(const std::vector<int64_t>& who) const { std::vector<Mat> v; for (const int64_t id : who) { const Thing* t = bench_.scene().find(id); v.push_back(t ? t->place.matrix() : Mat{}); } return v; }
+
+    // ---------- animar ----------
+    /** Põe tudo onde está no frame da agulha. */
+    void settle() {
+        bench_.pose(sheet_.now);
+        if (through_ && !bench_.scene().sights.empty()) see(key3d::at(bench_.scene().sights, sheet_.now));
+        ++posed_; ++look_;
+    }
+    void see(const key3d::Sight& k) { eye_.to = k.to; eye_.turn = k.turn; eye_.tilt = k.tilt; eye_.far = k.far; eye_.flat = false; }
+    void go(float f) { const float to = std::max(0.f, std::min(static_cast<float>(bench_.scene().length), f)); if (to == sheet_.now) return; sheet_.now = to; sheet_.follow(bench_.scene()); settle(); }
+    int frame() const { return static_cast<int>(sheet_.now); }
+    void stop() { playing_ = false; ++posed_; ++look_; }
+    /** A reproduzir: mostra os frames ao ritmo da cena, e volta ao princípio. */
+    bool roll(int64_t t) {
+        if (!playing_) return false;
+        const Scene& s = bench_.scene();
+        const int64_t n = (t - played_) * s.fps / 1000 + from_;
+        const float to = static_cast<float>(n % (s.length + 1));
+        if (to == sheet_.now) return false;
+        go(to);
+        return true;
+    }
+    void leaveFilm() { stop(); if (through_) look(false); film_ = false; open_ = Open::None; changed(); }
+    /** Passa a ver pela câmara do filme, ou volta a andar à solta. */
+    void look(bool on) {
+        if (on == through_) return;
+        through_ = on;
+        if (on) free_ = eye_; else eye_ = free_;
+        if (on) eye_.flat = false;
+        settle();
+    }
+    /** O que se vê pela câmara fica marcado no frame da agulha. */
+    void shoot() {
+        const auto here = [](const maker::Eye& e, int at, int ease) { return key3d::Sight{at, e.to, e.turn, e.tilt, e.far, ease}; };
+        bench_.edit([&](Scene& s) {
+            const int b = key3d::before(s.sights, sheet_.now);
+            if (s.sights.empty() && frame() > 0) key3d::put(s.sights, here(eye0_, 0, motion::Smooth));  // a primeira vez: até aqui estava como se via
+            key3d::put(s.sights, here(eye_, frame(), b >= 0 ? s.sights[static_cast<size_t>(b)].ease : static_cast<int>(motion::Smooth)));
+            return true;
+        });
+        settle();
+    }
+    /** Marca [t], que se mexeu no mundo. */
+    void note(Scene& s, Thing* t, Vec axis = {0, 1, 0}, float turned = 0) const {
+        const world::Place was = own(*t);
+        s.sit(t);
+        if (const Thing* p = t->parent ? s.find(t->parent) : nullptr) axis = world::unit(key3d::way(maker::turned(p->place.turn), axis));
+        if (t->keys.empty() && frame() > 0) key3d::mark(t->keys, 0, before_(t->id, was));  // a primeira vez: até aqui estava parado onde se via
+        key3d::mark(t->keys, frame(), own(*t), axis, turned);
+    }
+    /** O lugar de que falam os keyframes de [t]: o dele no mundo ou, se está preso, em relação ao outro. */
+    static const world::Place& own(const Thing& t) { return t.parent ? t.local : t.place; }
+    world::Place before_(int64_t id, const world::Place& other) const { const Thing* t = bench_.before().find(id); return t ? own(*t) : other; }
+    /** Os keyframes de quem se está a animar: a câmara, ou os objetos escolhidos; sem nada escolhido, todos. */
+    std::set<int> keyed() const {
+        std::set<int> v;
+        const auto add = [&](int64_t id) { for (const int f : dope::Sheet::marks(bench_.scene(), id)) v.insert(f); };
+        if (through_) add(dope::kCamera); else for (const Thing& t : bench_.scene().things) if (chosen_.empty() || chosen_.count(t.id)) add(t.id);
+        return v;
+    }
+    bool aimed() const { return through_ || !chosen_.empty(); }
+    /** O troço onde está a agulha: o keyframe que o começa. */
+    template <class K> static int stretchOf(const std::vector<K>& keys, float t) { const int n = static_cast<int>(keys.size()), i = std::max(0, key3d::before(keys, t)); return n < 2 ? n - 1 : std::min(i, n - 2); }
+    int easeNow() const {
+        const Scene& s = bench_.scene();
+        if (through_) return s.sights.empty() ? -1 : s.sights[static_cast<size_t>(stretchOf(s.sights, sheet_.now))].ease;
+        for (const Thing& t : s.things) if (chosen_.count(t.id) && !t.keys.empty()) return t.keys[static_cast<size_t>(stretchOf(t.keys, sheet_.now))].ease;
+        return -1;
+    }
+    /** Um toque na folha: a agulha vai para o keyframe, e escolhe-se de quem ele é; no vazio, só a agulha. */
+    void pin(float x, float y) {
+        int64_t id = 0;
+        int f = 0;
+        const Scene& s = bench_.scene();
+        stop();
+        if (!sheet_.hit(s, x, y, &id, &f)) { go(static_cast<float>(sheet_.at(s, x))); return; }
+        pickRow(id);
+        go(static_cast<float>(f));
+    }
+    void pickRow(int64_t id) {
+        look(id == dope::kCamera);
+        if (id == dope::kCamera) return;
+        if (!many_) chosen_ = {id}; else if (!chosen_.erase(id)) chosen_.insert(id);
+        changed();
+    }
     static uint32_t tones() { return theme::kBack ^ theme::kBlue * 31u ^ theme::kInk * 7u; }
 
     // ---------- quem está escolhido ----------
@@ -404,6 +538,8 @@ private:
     const Thing* one() const { return chosen_.size() == 1 ? bench_.scene().find(*chosen_.begin()) : nullptr; }
     /** Depois de desfazer, o que está escolhido pode já não existir. */
     void check() {
+        if (sheet_.now > static_cast<float>(bench_.scene().length)) sheet_.now = static_cast<float>(bench_.scene().length);
+        settle();
         for (auto it = chosen_.begin(); it != chosen_.end();) if (!bench_.scene().find(*it)) it = chosen_.erase(it); else ++it;
         const Thing* t = one();
         if (t && mode_ == Mode::Sculpt && !kneader_.busy() && sculpt::Sculptor::simple(*t)) turnTo(Mode::Whole);  // desfez-se até antes de se começar a esculpir
@@ -417,7 +553,7 @@ private:
         }
         changed();
     }
-    void changed() { ++picks_; ++look_; }
+    void changed() { if (open_ == Open::Pivot && chosen_.size() != 1) open_ = Open::None; ++picks_; ++look_; }
     void turnTo(Mode m) {
         if (m == mode_) return;
         const Thing* t = one();
@@ -471,6 +607,16 @@ private:
         const float d = wall(l, x, y, nullptr), far = solid::length(p - l.eye);
         return d < 0 || d > far - std::max(eye_.far * 0.012f, l.unit(p) * dp(3));
     }
+    /** Prende o escolhido a [to], sem o tirar do sítio. */
+    void hook(int64_t to) {
+        hooking_ = false; toast_.clear();
+        if (!to || chosen_.count(to)) { changed(); return; }
+        bool some = false;
+        bench_.edit([&](Scene& s) { for (const int64_t id : chosen_) some = s.attach(id, to) || some; return some; });
+        const Thing* t = bench_.scene().find(to);
+        said_ = some ? std::string(tr("Preso a")) + " " + t->name : std::string(tr("Não dá: é ele que está preso a este"));
+        settle(); changed();
+    }
     void choose(float x, float y) {
         refresh();
         const Lens l = lens();
@@ -478,9 +624,11 @@ private:
         if (mode_ == Mode::Whole || !t) {
             int64_t who = 0;
             wall(l, x, y, &who);
+            if (hooking_) { hook(who); return; }
             if (!who) { if (!many_) chosen_.clear(); }
             else if (many_) { if (!chosen_.erase(who)) chosen_.insert(who); }
             else chosen_ = {who};
+            if (film_ && who) { look(false); sheet_.reveal(bench_.scene(), who); }
             changed();
             return;
         }
@@ -526,7 +674,7 @@ private:
     bool grip(Vec* at, Vec axes[3]) const {
         for (int i = 0; i < 3; ++i) axes[i] = axisOf(i);
         const Scene& s = bench_.scene();
-        if (open_ == Open::Work || mode_ == Mode::Sculpt) return false;
+        if (open_ == Open::Work || mode_ == Mode::Sculpt || playing_) return false;
         if (mode_ == Mode::Whole) {
             if (chosen_.empty()) return false;
             Vec c;
@@ -592,7 +740,7 @@ private:
                 for (int k = 0; k < n; ++k) {
                     const float a = 6.2831853f * static_cast<float>(k) / n, b = 6.2831853f * static_cast<float>(k + 1) / n;
                     const Vec p = u * std::cos(a) + v * std::sin(a), q = u * std::cos(b) + v * std::sin(b);
-                    const bool behind = dot(p, to) < -0.05f;  // a metade de trás vê-se menos
+                    const bool behind = back(ax[i], p, to);  // a metade de trás vê-se menos
                     m->line(at + p * r, at + q * r, behind ? (c & 0xFFFFFFu) | 0x38000000u : c, dp(behind ? 1.5f : 3.f));
                 }
                 const Vec flat = to - ax[i] * dot(ax[i], to);  // duas setas no aro, no sítio mais perto de quem olha: é para os dois lados que ele roda
@@ -610,6 +758,8 @@ private:
         if (tool_ != Tool::Turn) { m->dot(at, theme::kNight, dp(17)); m->dot(at, drag_ == Drag::Handle && handle_ == 3 ? 0xFFFFD60A : 0xFFFFFFFF, dp(13)); }
         return m;
     }
+    /** O ponto [p] do aro à volta de [axis] fica do lado de trás? Visto de frente, o aro inteiro está à mão. */
+    static bool back(Vec axis, Vec p, Vec to) { return std::fabs(dot(axis, to)) < 0.8f && dot(p, to) < -0.05f; }
     /** A pega debaixo do dedo: 0 a 2 os eixos, 3 o meio, -1 nenhuma. */
     int grabbed(float x, float y) const {
         Vec at, ax[3];
@@ -634,7 +784,7 @@ private:
             for (int k = 0; k < 48; ++k) {
                 const float a = 6.2831853f * static_cast<float>(k) / 48, b = 6.2831853f * static_cast<float>(k + 1) / 48;
                 const Vec p = u * std::cos(a) + v * std::sin(a);
-                if (dot(p, to) > -0.05f) near(at + p * r, at + (u * std::cos(b) + v * std::sin(b)) * r);
+                if (!back(ax[i], p, to)) near(at + p * r, at + (u * std::cos(b) + v * std::sin(b)) * r);
             }
         }
         return who;
@@ -658,7 +808,7 @@ private:
         const char name[3] = {'X', 'Y', 'Z'};
         Vec by;
         world::Turn turn;
-        float size[3] = {1, 1, 1};
+        float size[3] = {1, 1, 1}, swung = 0;
         float cx, cy;
         l.project(hub_, &cx, &cy);
         if (tool_ == Tool::Move) {
@@ -685,7 +835,7 @@ private:
             }
             turned_ += std::remainder(a - turned_, 6.2831853f);
             const float q = snap(turned_, 0.2617994f, magnet_);
-            turn = about(w, q);
+            turn = about(w, q); swung = q;
             note_ = std::string(1, name[handle_]) + " " + number(q * 57.29578f, 0) + "°";
         } else {
             float k;
@@ -697,15 +847,23 @@ private:
             note_ = (handle_ == 3 ? std::string() : std::string(1, name[handle_]) + " ") + number(k * 100.f, 0) + "%";
         }
         const Vec hub = hub_;
-        if (mode_ == Mode::Whole) bench_.preview([&](Scene& s) {
+        if (open_ == Open::Pivot) bench_.preview([&](Scene& s) { Thing* t = s.find(*chosen_.begin()); if (t) maker::pivot(&s, t, hub + by); s.follow(); return t != nullptr; });
+        else if (mode_ == Mode::Whole) bench_.preview([&](Scene& s) {
             for (const int64_t id : chosen_) {
                 Thing* t = s.find(id);
-                if (!t) continue;
-                world::Place& p = t->place;
-                if (tool_ == Tool::Move) p.at = p.at + by;
-                else if (tool_ == Tool::Turn) { world::Place q; q.turn = turn; p.at = hub + q.matrix().way(p.at - hub); p.turn = times(turn, p.turn); }
-                else { for (int i = 0; i < 3; ++i) { part(p.size, i) *= size[i]; if (chosen_.size() > 1) part(p.at, i) = part(hub_, i) + (part(p.at, i) - part(hub_, i)) * size[i]; } }
+                if (!t || s.under(*t, chosen_)) continue;  // vai com aquele a quem está preso
+                world::Place spin;
+                spin.turn = turn;
+                const Mat round = spin.matrix();
+                const auto go = [&](world::Place& p) {
+                    if (tool_ == Tool::Move) p.at = p.at + by;
+                    else if (tool_ == Tool::Turn) { p.at = hub + round.way(p.at - hub); p.turn = times(turn, p.turn); }
+                    else for (int i = 0; i < 3; ++i) { part(p.size, i) *= size[i]; if (chosen_.size() > 1) part(p.at, i) = part(hub_, i) + (part(p.at, i) - part(hub_, i)) * size[i]; }
+                };
+                if (!film_) s.rework(t, go, turn);  // fora da animação, ela vai toda com o objeto
+                else { go(t->place); if (tool_ == Tool::Turn) note(s, t, axes_[handle_], swung); else note(s, t); }
             }
+            s.follow();
             return true;
         });
         else shape([&](Mesh& m, const Mat& place) {
@@ -743,8 +901,18 @@ private:
         down_ = t; roamed_ = false; most_ = 1; act_ = Act::None; drag_ = Drag::None;
         for (const Zone& z : zones()) if (z.box.has(x, y)) { act_ = z.act; item_ = z.i; break; }
         if (act_ == Act::None && open_ != Open::None && open_ != Open::Work && panelBox().has(x, y)) act_ = Act::Card;
+        if (act_ == Act::None && film_ && sheet_.box().has(x, y)) act_ = Act::Card;
+        if (act_ == Act::Ruler || act_ == Act::Track) {
+            open_ = Open::None;
+            hold_ = 0;
+            if (act_ == Act::Ruler) { stop(); drag_ = Drag::Needle; go(static_cast<float>(sheet_.at(bench_.scene(), x))); }
+            else if (sheet_.hit(bench_.scene(), x, y, &hold_, &holdAt_)) holdWas_ = holdAt_; else hold_ = 0;
+            base();
+            return;
+        }
         if (act_ == Act::None) {
-            if (open_ != Open::None && open_ != Open::Work && open_ != Open::Color && open_ != Open::Mask) open_ = Open::None;  // tocar fora fecha; a cor fica, para se ver
+            if (through_ && playing_) stop();
+            if (open_ != Open::None && open_ != Open::Work && open_ != Open::Color && open_ != Open::Mask && open_ != Open::Pivot) open_ = Open::None;  // tocar fora fecha; a cor fica, para se ver
             act_ = Act::Stage;
             if (mode_ == Mode::Sculpt && touchClay(x, y)) { drag_ = Drag::Stroke; return; }
             if (const int h = grabbed(x, y); h >= 0) {
@@ -761,13 +929,15 @@ private:
         const Finger& a = fingers_.begin()->second;
         for (const auto& f : fingers_) if (std::hypot(f.second.x - f.second.x0, f.second.y - f.second.y0) > dp(7)) roamed_ = true;
         if (drag_ == Drag::Value) { value(a.x, a.y); return; }
+        if (drag_ == Drag::Needle) { go(static_cast<float>(sheet_.at(bench_.scene(), a.x))); return; }
         if (!roamed_) return;
+        if (act_ == Act::Track) { slide(); return; }
         if (drag_ == Drag::Handle) { pull(a.x, a.y); return; }
         if (act_ != Act::Stage) return;
         if (fingers_.size() == 1) {
             if (most_ > 1) return;  // sobrou um dedo de dois: não roda
             if (drag_ != Drag::Orbit) { drag_ = Drag::Orbit; base(); }
-            const float whole = 3.1415927f / static_cast<float>(h_);
+            const float whole = 3.1415927f / stage();
             eye_.turn = std::remainder(eye0_.turn - (a.x - a.x0) * whole, 6.2831853f);
             eye_.tilt = std::max(-1.5707f, std::min(1.5707f, eye0_.tilt + (a.y - a.y0) * whole));
             ++look_;
@@ -777,7 +947,7 @@ private:
             const float was = std::max(dp(20), std::hypot(b.x0 - a.x0, b.y0 - a.y0)), now = std::max(dp(20), std::hypot(b.x - a.x, b.y - a.y));
             eye_ = eye0_;
             const Lens l0 = lens();
-            const float grow = now / was, W = static_cast<float>(w_) * 0.5f, H = static_cast<float>(h_) * 0.5f;
+            const float grow = now / was, W = static_cast<float>(w_) * 0.5f, H = l0.cy;
             eye_.far = std::max(0.05f, std::min(400.f, eye0_.far / grow));
             // o que estava entre os dedos continua entre os dedos
             const float mx = (a.x0 + b.x0) * 0.5f - W, my = (a.y0 + b.y0) * 0.5f - H, nx = (a.x + b.x) * 0.5f - W, ny = (a.y + b.y) * 0.5f - H;
@@ -785,6 +955,28 @@ private:
             eye_.to = eye0_.to + l0.place.way({mx * u0 - nx * u1, -(my * u0 - ny * u1), 0});
             ++look_;
         }
+    }
+    /** Os dedos na folha: um leva o keyframe em que pegou, ou a folha; dois aproximam-na. */
+    void slide() {
+        Finger& a = fingers_.begin()->second;
+        const Scene& s = bench_.scene();
+        if (fingers_.size() == 2) {
+            const Finger& b = std::next(fingers_.begin())->second;
+            const float was = std::max(dp(24), std::fabs(b.x0 - a.x0)), now = std::max(dp(24), std::fabs(b.x - a.x)), mid = (a.x + b.x) * 0.5f;
+            sheet_.zoom(s, now / was, sheet_.under(s, (a.x0 + b.x0) * 0.5f), mid);
+            base(); ++look_;
+            return;
+        }
+        if (most_ > 1) return;
+        if (!hold_) { drag_ = Drag::Roll; sheet_.scroll(s, a.x - a.x0, a.y - a.y0); base(); ++look_; return; }
+        if (drag_ != Drag::Key) { stop(); pickRow(hold_); drag_ = Drag::Key; }
+        const int to = sheet_.at(s, a.x);
+        if (to == holdAt_) return;
+        holdAt_ = to;
+        bench_.preview([&](Scene& n) { if (hold_ == dope::kCamera) return key3d::carry(n.sights, holdWas_, to); Thing* t = n.find(hold_); return t && key3d::carry(t->keys, holdWas_, to); });
+        note_ = std::to_string(to);
+        sheet_.now = static_cast<float>(to);
+        settle();
     }
     void undo(int64_t t) { if (open_ == Open::Work) { back(); check(); return; } if (bench_.undo()) check(); else say(tr("Não há nada para desfazer"), t, 1400); }
     void redo(int64_t t) { if (open_ == Open::Work) return; if (bench_.redo()) check(); else say(tr("Não há nada para refazer"), t, 1400); }
@@ -930,6 +1122,9 @@ private:
             const auto& all = bench_.scene().things;
             if (std::any_of(all.begin(), all.end(), [&](const Thing& o) { return chosen_.count(o.id) && (o.soft || o.mirror); })) k.push_back(Act::Bake);
             if (chosen_.size() > 1) k.push_back(Act::Unite);
+            if (chosen_.size() == 1) k.push_back(Act::Pivot);
+            if (all.size() > chosen_.size()) k.push_back(Act::Hook);
+            if (std::any_of(all.begin(), all.end(), [&](const Thing& o) { return chosen_.count(o.id) && o.parent; })) k.push_back(Act::Free);
             k.push_back(Act::Trash);
         } return k; }
         const bool some = !pick_.empty();
@@ -965,6 +1160,9 @@ private:
             case Act::Unite: return tr("Unir");
             case Act::Ground: return tr("No chão");
             case Act::Bake: return tr("Fixar");
+            case Act::Pivot: return tr("Pivô");
+            case Act::Hook: return tr("Prender");
+            case Act::Free: return tr("Soltar");
             case Act::Trash: return tr("Apagar");
             case Act::All: return tr("Tudo");
             default: return "";
@@ -1022,14 +1220,23 @@ private:
         changed();
     }
     void press(Act a, int i, int64_t t) {
-        if (open_ != Open::None && open_ != Open::Work && a < Act::Shape && a != Act::Color && a != Act::List && a != Act::Add && a != Act::Soft && a != Act::Mirror && a != Act::Undo && a != Act::Redo && a != Act::Even && a != Act::Detail && a != Act::Invert && a != Act::Brush) open_ = Open::None;
+        if (open_ != Open::None && open_ != Open::Work && a < Act::Shape && a != Act::Color && a != Act::List && a != Act::Add && a != Act::Soft && a != Act::Mirror && a != Act::Undo && a != Act::Redo && a != Act::Even && a != Act::Detail && a != Act::Invert && a != Act::Brush && a != Act::Pivot) open_ = Open::None;
+        if (hooking_ && a != Act::Label && a != Act::Row && a != Act::Look && a != Act::Fit && a != Act::Flat && a != Act::List) { hooking_ = false; toast_.clear(); if (a == Act::Hook) return; }
         const auto toggle = [&](Open o) { open_ = open_ == o ? Open::None : o; };
         switch (a) {
             case Act::Back: finish(true); open_ = Open::None; leaving_ = true; break;
             case Act::Undo: undo(t); break;
             case Act::Redo: redo(t); break;
             case Act::Mode:
+                if (i == kModes - 1) {
+                    if (film_) break;
+                    turnTo(Mode::Whole);
+                    open_ = Open::None; film_ = true;
+                    settle(); changed();
+                    break;
+                }
                 if (i && !one()) { say(tr("Escolhe primeiro um objeto"), t); break; }
+                if (film_) leaveFilm();
                 turnTo(static_cast<Mode>(i));
                 break;
             case Act::Brush:
@@ -1047,14 +1254,33 @@ private:
                 else if (!kneader_.busy()) kneader_.make(*one(), sculpt::Sculptor::Make::Divide, 0);
                 break;
             case Act::Unmask: case Act::Remask: if (kneader_.ready()) { kneader_.mask(*one(), a == Act::Remask, [&](const Thing& n) { return keepThing(n); }); ++look_; } break;
+            case Act::Pivot: toggle(Open::Pivot); if (open_ == Open::Pivot) tool_ = Tool::Move; ++look_; break;
+            case Act::Stand:
+                bench_.edit([&](Scene& s) {
+                    Thing* o = s.find(*chosen_.begin());
+                    const Mesh m = maker::shown(*o);
+                    if (m.at.empty()) return false;
+                    Vec lo = m.at[0], hi = lo;
+                    for (const Vec& p : m.at) for (int k = 0; k < 3; ++k) { part(lo, k) = std::min(part(lo, k), part(const_cast<Vec&>(p), k)); part(hi, k) = std::max(part(hi, k), part(const_cast<Vec&>(p), k)); }
+                    Vec to = (lo + hi) * 0.5f;
+                    if (i) to.y = i == 1 ? hi.y : lo.y;
+                    maker::pivot(&s, o, o->place.matrix().point(to));
+                    s.follow();
+                    return true;
+                });
+                settle(); changed();
+                break;
+            case Act::Hook: hooking_ = true; toast_ = tr("Toca naquele a que ele fica preso"); until_ = t + 60000; break;
+            case Act::Free: bench_.edit([&](Scene& s) { for (const int64_t id : chosen_) s.attach(id, 0); return true; }); settle(); changed(); say(tr("Já não está preso a nada"), t, 1600); break;
             case Act::Tool: tool_ = static_cast<Tool>(i); ++look_; break;
             case Act::Many: many_ = !many_; if (many_) say(tr("Cada toque junta ou tira"), t); break;
             case Act::Magnet: magnet_ = !magnet_; if (magnet_) say(tr("Mexe-se aos passos certos"), t); break;
             case Act::List: toggle(Open::List); break;
             case Act::Color: if (chosen_.empty()) say(tr("Escolhe primeiro um objeto"), t); else { toggle(Open::Color); if (open_ == Open::Color) hsv_ = colors::hsv(paintNow().color, hsv_); } break;
-            case Act::Fit: frame(&eye_, static_cast<float>(w_) / static_cast<float>(h_)); ++look_; break;
+            case Act::Fit: eye0_ = eye_; frame(&eye_, static_cast<float>(w_) / static_cast<float>(h_)); ++look_; break;
             case Act::Flat: eye_.flat = !eye_.flat; ++look_; break;
             case Act::Look: {
+                eye0_ = eye_;
                 constexpr float q = 1.5707963f;
                 const std::array<float, 2> to[6] = {{{q, 0}}, {{eye_.turn, q}}, {{0, 0}}, {{-q, 0}}, {{eye_.turn, -q}}, {{2 * q, 0}}};
                 eye_.turn = i % 3 == 1 ? std::round(eye_.turn / q) * q : to[i][0]; eye_.tilt = to[i][1];
@@ -1075,8 +1301,12 @@ private:
                 std::set<int64_t> fresh;
                 bench_.edit([&](Scene& s) {
                     std::vector<Thing> more;
-                    for (const Thing& o : s.things) if (chosen_.count(o.id)) { Thing n = o; n.id = s.next++; n.name = fresh_(s, o.name.substr(0, o.name.find_last_not_of("0123456789 ") + 1), more.size()); n.place.at = n.place.at + Vec{kStep * 2, 0, kStep * 2}; fresh.insert(n.id); more.push_back(std::move(n)); }
+                    const Vec aside{kStep * 2, 0, kStep * 2};
+                    std::map<int64_t, int64_t> twin;
+                    for (const Thing& o : s.things) if (chosen_.count(o.id)) { Thing n = o; if (!s.under(o, chosen_)) s.rework(&n, [&](world::Place& p) { p.at = p.at + aside; }); n.id = s.next++; twin[o.id] = n.id; n.name = fresh_(s, o.name.substr(0, o.name.find_last_not_of("0123456789 ") + 1), more.size()); fresh.insert(n.id); more.push_back(std::move(n)); }
+                    for (Thing& n : more) if (const auto p = twin.find(n.parent); p != twin.end()) n.parent = p->second;  // a cópia do braço prende-se à cópia do corpo
                     s.things.insert(s.things.end(), more.begin(), more.end());
+                    s.follow();
                     return !more.empty();
                 });
                 chosen_ = fresh;
@@ -1090,6 +1320,7 @@ private:
             case Act::Axis: { const bool on = !(first()->mirror >> i & 1); bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) o.mirror = on ? o.mirror | 1 << i : o.mirror & ~(1 << i); return true; }); changed(); break; }
             case Act::Row: if (const auto& all = bench_.scene().things; static_cast<size_t>(i) < all.size()) {
                 const int64_t id = all[static_cast<size_t>(i)].id;
+                if (hooking_) { hook(id); break; }
                 if (mode_ != Mode::Whole) turnTo(Mode::Whole);
                 if (!many_) chosen_ = {id}; else if (!chosen_.erase(id)) chosen_.insert(id);
                 changed();
@@ -1098,8 +1329,8 @@ private:
             case Act::Eye: bench_.edit([&](Scene& s) { Thing& o = s.things[static_cast<size_t>(i)]; o.hidden = !o.hidden; return true; }); check(); break;
             case Act::Swatch: hsv_ = colors::hsv(colors::kPalettes[0].c[i], hsv_); { maker::Paint p = paintNow(); p.color = colors::kPalettes[0].c[i]; cover(p); bench_.end(true); } break;
             case Act::Trash:
-                if (mode_ == Mode::Whole) { bench_.edit([&](Scene& s) { s.things.erase(std::remove_if(s.things.begin(), s.things.end(), [&](const Thing& o) { return chosen_.count(o.id) != 0; }), s.things.end()); return true; }); chosen_.clear(); }
-                else { const int64_t id = *chosen_.begin(); shape([&](Mesh& m, const Mat&) { solid::erase(m, pick_); return true; }); if (const Thing* o = bench_.scene().find(id); o && o->mesh->faces.empty()) bench_.preview([&](Scene& s) { s.things.erase(std::remove_if(s.things.begin(), s.things.end(), [&](const Thing& q) { return q.id == id; }), s.things.end()); return true; }); bench_.end(true); pick_.clear(); }
+                if (mode_ == Mode::Whole) { bench_.edit([&](Scene& s) { s.erase(chosen_); return true; }); chosen_.clear(); }
+                else { const int64_t id = *chosen_.begin(); shape([&](Mesh& m, const Mat&) { solid::erase(m, pick_); return true; }); if (const Thing* o = bench_.scene().find(id); o && o->mesh->faces.empty()) bench_.preview([&](Scene& s) { s.erase({id}); return true; }); bench_.end(true); pick_.clear(); }
                 check();
                 break;
             case Act::All: {
@@ -1190,10 +1421,68 @@ private:
                 changed();
                 break;
             }
-            case Act::Ground: case Act::Bake: bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) { if (a == Act::Ground) maker::ground(&o); else maker::bake(&o); } return true; }); check(); break;
+            case Act::Ground: case Act::Bake: bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) { if (a == Act::Ground) maker::ground(&s, &o); else maker::bake(&o); s.follow(); } return true; }); check(); break;
             case Act::Done: finish(true); break;
+            case Act::Play:
+                open_ = Open::None;
+                if (playing_) { stop(); break; }
+                if (bench_.scene().animated() && frame() >= bench_.scene().last()) go(0);  // já estava no fim: vê-se do princípio
+                playing_ = true; played_ = t; from_ = frame();
+                ++posed_; ++look_;
+                break;
+            case Act::Prev: case Act::Next: {
+                stop();
+                const std::set<int> k = keyed();
+                const auto up = k.upper_bound(frame()), low = k.lower_bound(frame());
+                if (a == Act::Next ? up != k.end() : low != k.begin()) go(static_cast<float>(a == Act::Next ? *up : *std::prev(low)));
+                break;
+            }
+            case Act::Mark: {
+                stop();
+                if (!aimed()) { say(tr("Escolhe primeiro um objeto"), t); break; }
+                if (!keyed().count(frame())) {
+                    if (through_) { eye0_ = eye_; shoot(); break; }
+                    bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) key3d::mark(o.keys, frame(), own(o)); return true; });
+                } else bench_.edit([&](Scene& s) { if (through_) return key3d::take(s.sights, frame()); for (Thing& o : s.things) if (chosen_.count(o.id)) key3d::take(o.keys, frame()); return true; });
+                settle();
+                break;
+            }
+            case Act::Ease: if (easeNow() < 0) say(tr("Primeiro marca um keyframe"), t); else toggle(Open::Ease); break;
+            case Act::Rhythm:
+                bench_.edit([&](Scene& s) {
+                    const auto set = [&](auto& keys) { if (!keys.empty()) keys[static_cast<size_t>(stretchOf(keys, sheet_.now))].ease = i; };
+                    if (through_) set(s.sights); else for (Thing& o : s.things) if (chosen_.count(o.id)) set(o.keys);
+                    return true;
+                });
+                settle();
+                break;
+            case Act::Copy:
+                if (!aimed()) { say(tr("Escolhe primeiro um objeto"), t); break; }
+                copied_.clear();
+                if (through_) seen0_ = key3d::Sight{0, eye_.to, eye_.turn, eye_.tilt, eye_.far}; else for (const int64_t id : chosen_) copied_[id] = own(*bench_.scene().find(id));
+                shot_ = through_;
+                say(tr("Pose copiada"), t, 1400);
+                break;
+            case Act::Paste:
+                stop();
+                if (shot_) { look(true); eye0_ = eye_; see(seen0_); shoot(); break; }
+                if (copied_.empty()) { say(tr("Copia primeiro uma pose"), t); break; }
+                bench_.edit([&](Scene& s) { for (const auto& c : copied_) if (Thing* o = s.find(c.first)) { if (o->keys.empty() && frame() > 0) key3d::mark(o->keys, 0, own(*o)); key3d::mark(o->keys, frame(), c.second); } return true; });
+                settle();
+                break;
+            case Act::Film: stop(); look(!through_); break;
+            case Act::Time: toggle(Open::Time); break;
+            case Act::Rate: bench_.edit([&](Scene& s) { const float at = sheet_.now / static_cast<float>(s.fps); maker::pace(&s, kRates[i]); sheet_.now = std::min(static_cast<float>(s.length), std::round(at * static_cast<float>(s.fps))); return true; }); stop(); settle(); break;
+            case Act::Shorter: case Act::Longer:
+                bench_.edit([&](Scene& s) { const int half = std::max(1, s.fps / 2), to = (a == Act::Longer ? s.length / half + 1 : (s.length + half - 1) / half - 1) * half; s.length = std::max({1, s.last(), std::min(key3d::kLongest, std::max(half, to))}); return true; });
+                stop();
+                if (sheet_.now > static_cast<float>(bench_.scene().length)) go(static_cast<float>(bench_.scene().length));
+                settle();
+                break;
+            case Act::Label: if (hooking_) { hook(std::max<int64_t>(0, dope::Sheet::who(bench_.scene())[static_cast<size_t>(i)])); break; } else { const int64_t id = dope::Sheet::who(bench_.scene())[static_cast<size_t>(i)]; if (id == dope::kCamera) { stop(); look(!through_); } else { look(false); pickRow(id); } break; }
             default: break;
         }
+        if (through_ && (a == Act::Fit || a == Act::Look)) shoot();
     }
     /** Uma forma nova no chão, em [at] ou no primeiro sítio livre ao lado. Devolve quem é. */
     static int64_t put(Scene& s, int shape, Vec at) {
@@ -1287,13 +1576,14 @@ private:
         is_ = form ? build_.make(bench_.scene(), kneader_.id(), &seat_, lo, hi) : build_.make(bench_.scene());
         seen_ = bench_.revision();
         seenForm_ = form;
+        who_ = build_.who();
     }
     /** Mostra tudo, ou o que está escolhido. */
     void frame(maker::Eye* e, float ratio) {
         refresh();
         world::World::Box b;
         size_t n = 0;
-        const auto pose = is_->world.pose(0);
+        const std::vector<Mat> pose = places(who_);
         for (const Thing& t : bench_.scene().things) {
             if (t.hidden || n >= pose.size() || is_->world.nodes[n].name != t.name) continue;
             const size_t me = n++;
@@ -1327,6 +1617,9 @@ private:
         auto m = std::make_shared<wire::Marks>();
         const uint32_t lit = 0xFFFF9F2E, faint = 0xB0101318;
         if (mode_ == Mode::Sculpt) return m;  // a esculpir só se vê a peça
+        if (playing_) return m;             // a ver o filme, só o filme
+        if (film_) paths(m.get());
+        for (const Thing& t : bench_.scene().things) if (const Thing* p = t.parent && !t.hidden && (chosen_.count(t.id) || chosen_.count(t.parent)) && mode_ == Mode::Whole ? bench_.scene().find(t.parent) : nullptr) { m->line(t.place.at, p->place.at, 0xFF35C2B0, dp(1.75f)); m->dot(t.place.at, 0xFF35C2B0, dp(6)); }
         for (const Thing& t : bench_.scene().things) {
             if (t.hidden || !chosen_.count(t.id)) continue;
             const Mesh& k = *t.mesh;
@@ -1357,8 +1650,32 @@ private:
         return m;
     }
 
+    /** Por onde passam os escolhidos, com um ponto em cada keyframe; e a câmara do filme, vista de fora. */
+    void paths(wire::Marks* m) const {
+        const Scene& s = bench_.scene();
+        constexpr uint32_t way = 0xFF3E7BFA, key = 0xFFFFFFFF, lens = 0xFFFFB02E;
+        const auto trail = [&](const auto& keys, uint32_t c, auto&& of) {
+            for (size_t i = 0; i + 1 < keys.size(); ++i) {
+                if (keys[i].ease == motion::Cut) continue;
+                const int a = keys[i].at, n = std::max(1, std::min(24, keys[i + 1].at - a));
+                Vec was = of(static_cast<float>(a));
+                for (int k = 1; k <= n; ++k) { const Vec p = of(static_cast<float>(a) + static_cast<float>((keys[i + 1].at - a) * k) / static_cast<float>(n)); if (solid::length(p - was) > 1e-4f) m->line(was, p, c, dp(1.75f)); was = p; }
+            }
+            if (keys.size() > 1) for (const auto& k : keys) { m->dot(of(static_cast<float>(k.at)), theme::kNight, dp(8)); m->dot(of(static_cast<float>(k.at)), k.at == frame() ? lens : key, dp(6)); }
+        };
+        for (const Thing& t : s.things) if (!t.hidden && chosen_.count(t.id)) trail(t.keys, way, [&](float f) { return s.where(t, f).at; });
+        if (through_ || s.sights.empty()) return;
+        const auto seat = [&](float f) { const key3d::Sight e = key3d::at(s.sights, f); return maker::seat(e.to, e.turn, e.tilt, e.far); };
+        trail(s.sights, (lens & 0xFFFFFFu) | 0x90000000u, [&](float f) { return seat(f).point({}); });
+        const Mat at = seat(sheet_.now);
+        const float z = 0.55f, h = z * std::tan(maker::kFov * 0.5f), w = h * 16.f / 9.f;
+        const Vec c[4] = {at.point({-w, -h, -z}), at.point({w, -h, -z}), at.point({w, h, -z}), at.point({-w, h, -z})}, eye = at.point({});
+        for (int i = 0; i < 4; ++i) { m->line(eye, c[i], lens, dp(1.5f)); m->line(c[i], c[(i + 1) % 4], lens, dp(1.5f)); }
+        m->line(at.point({-w * 0.4f, h * 1.12f, -z}), at.point({0, h * 1.6f, -z}), lens, dp(1.5f)); m->line(at.point({w * 0.4f, h * 1.12f, -z}), at.point({0, h * 1.6f, -z}), lens, dp(1.5f));  // para que lado é cima
+    }
+
     // ---------- os botões ----------
-    Box modeBox(int i) const { const float w = std::min(dp(66), (static_cast<float>(w_) - dp(2 * 236)) / 5), x = std::round((static_cast<float>(w_) - 5 * w) * 0.5f); return {x + static_cast<float>(i) * w, dp(8), w, dp(38)}; }
+    Box modeBox(int i) const { const float w = std::min(dp(66), (static_cast<float>(w_) - dp(2 * 226)) / kModes), x = std::round((static_cast<float>(w_) - kModes * w) * 0.5f); return {x + static_cast<float>(i) * w, dp(8), w, dp(38)}; }
     Box toolBox(int i) const { return {dp(10), dp(70) + static_cast<float>(i) * dp(44), dp(38), dp(38)}; }
     /** As bolas que dizem para que lado se está a olhar; tocar numa olha de lá. 0 a 2: X, Y, Z; 3 a 5: os contrários. */
     Box lookBox(int i) const {
@@ -1368,7 +1685,7 @@ private:
         return {cx + q.x * dp(28) - r, cy - q.y * dp(28) - r, 2 * r, 2 * r};
     }
     Box panelBox() const {
-        const float W = static_cast<float>(w_), bottom = static_cast<float>(h_) - dp(62);
+        const float W = static_cast<float>(w_), bottom = film_ ? stage() - dp(6) : static_cast<float>(h_) - dp(62);
         float w = dp(300), h = dp(60);
         switch (open_) {
             case Open::Add: w = dp(66 * kShapeCount + 8); h = dp(74); break;
@@ -1379,6 +1696,9 @@ private:
             case Open::Detail: w = dp(486); h = dp(50); break;
             case Open::Even: w = dp(300); h = dp(50); break;
             case Open::Mask: w = dp(330); h = dp(50); break;
+            case Open::Pivot: w = dp(66 * 3 + 86); h = dp(50); break;
+            case Open::Ease: w = dp(66 * motion::kEases + 8); h = dp(56); break;
+            case Open::Time: w = dp(452); h = dp(50); break;
             case Open::Work: w = dp(stepped() ? 540 : 430); h = dp(50); return {std::round((W - w) * 0.5f), static_cast<float>(h_) - dp(58), w, h};
             default: break;
         }
@@ -1404,6 +1724,12 @@ private:
         if (open_ == Open::Detail) { add(detailBox().inset(-dp(8)), Act::Many2); add({p.x + p.w - dp(208), p.y + dp(6), dp(98), p.h - dp(12)}, Act::Remake); add({p.x + p.w - dp(104), p.y + dp(6), dp(98), p.h - dp(12)}, Act::Split); }
         if (open_ == Open::Even) for (int i = 0; i < 3; ++i) add({p.x + p.w - dp(6 + 60 * 3) + dp(60) * static_cast<float>(i), p.y + dp(6), dp(56), p.h - dp(12)}, Act::Side, i);
         if (open_ == Open::Mask) { add({p.x + p.w - dp(214), p.y + dp(6), dp(102), p.h - dp(12)}, Act::Unmask); add({p.x + p.w - dp(108), p.y + dp(6), dp(102), p.h - dp(12)}, Act::Remask); }
+        if (open_ == Open::Pivot) for (int i = 0; i < 3; ++i) add({p.x + dp(80) + dp(67) * static_cast<float>(i), p.y + dp(6), dp(63), p.h - dp(12)}, Act::Stand, i);
+        if (open_ == Open::Ease) for (int i = 0; i < motion::kEases; ++i) add(cell(6, 66, i), Act::Rhythm, i);
+        if (open_ == Open::Time) {
+            add({p.x + dp(76), p.y + dp(6), dp(36), p.h - dp(12)}, Act::Shorter); add({p.x + dp(176), p.y + dp(6), dp(36), p.h - dp(12)}, Act::Longer);
+            for (int i = 0; i < kRateCount; ++i) add({p.x + p.w - dp(6 + 44 * kRateCount) + dp(44) * static_cast<float>(i), p.y + dp(6), dp(40), p.h - dp(12)}, Act::Rate, i);
+        }
         if (open_ == Open::Color) {
             add(squareBox(), Act::Square);
             add(hueBox().inset(-dp(5)), Act::Hue);
@@ -1497,7 +1823,7 @@ private:
         if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
     }
     void drawPanel(Painter& g) const {
-        if (open_ != Open::Work) g.rrect({modeBox(0).x, modeBox(0).y, modeBox(0).w * 5, dp(38)}, dp(theme::kKey), theme::kBar);
+        if (open_ != Open::Work) g.rrect({modeBox(0).x, modeBox(0).y, modeBox(0).w * kModes, dp(38)}, dp(theme::kKey), theme::kBar);
         if (open_ == Open::None) return;
         const Box p = panelBox();
         g.rrect(p, dp(theme::kPanel), theme::kBar);
@@ -1514,7 +1840,14 @@ private:
             g.text(font_, n, p.x + p.w - dp(stepped() ? 168 : 58) - font_.width(n, ts), y + ts * 0.36f, ts, theme::kInk);
             if (stepped()) { const std::string s = std::to_string(steps_); g.text(font_, s, p.x + p.w - dp(105) - font_.width(s, ts) * 0.5f, y + ts * 0.36f, ts, theme::kStrong); }
         }
-        if (open_ == Open::Even || open_ == Open::Mask) g.text(font_, open_ == Open::Even ? tr("Simetria") : tr("Máscara"), p.x + dp(16), p.y + p.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
+        if (open_ == Open::Even || open_ == Open::Mask || open_ == Open::Pivot) g.text(font_, open_ == Open::Even ? tr("Simetria") : open_ == Open::Mask ? tr("Máscara") : tr("Pivô"), p.x + dp(16), p.y + p.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
+        if (open_ == Open::Time) {
+            const float y = p.y + p.h * 0.5f + ts * 0.36f;
+            g.text(font_, tr("Duração"), p.x + dp(12), y, std::min(ts, ts * dp(60) / std::max(1.f, font_.width(tr("Duração"), ts))), theme::kStrong);
+            const std::string n = number(static_cast<float>(bench_.scene().length) / static_cast<float>(bench_.scene().fps), 1) + " s";
+            g.text(font_, n, p.x + dp(144) - font_.width(n, ts) * 0.5f, y, ts, theme::kStrong);
+            g.text(font_, "fps", p.x + p.w - dp(14 + 44 * kRateCount) - font_.width("fps", ts), y, ts, theme::kInk);
+        }
         if (open_ == Open::Detail) {
             const Box t = detailBox();
             const float y = t.y + t.h * 0.5f, a = std::log(static_cast<float>(sculpt::Sculptor::kLeast)), z = std::log(static_cast<float>(sculpt::Sculptor::kMost)), at = t.x + t.w * (std::log(static_cast<float>(detail_)) - a) / (z - a);
@@ -1557,10 +1890,10 @@ private:
             case Act::Undo: plain(path::kUndo, false, bench_.canUndo()); break;
             case Act::Redo: plain(path::kRedo, false, bench_.canRedo()); break;
             case Act::Mode: {
-                const bool on = static_cast<int>(mode_) == z.i;
-                const char* const names[5] = {tr("Objeto"), tr("Ponto"), tr("Aresta"), tr("Face"), tr("Esculpir")};
+                const bool on = (film_ ? kModes - 1 : static_cast<int>(mode_)) == z.i;
+                const char* const names[kModes] = {tr("Objeto"), tr("Ponto"), tr("Aresta"), tr("Face"), tr("Esculpir"), tr("Animar")};
                 if (on || down) g.rrect(b.inset(dp(3)), dp(theme::kKey), on ? theme::kAccent : theme::kPress);
-                middle(g, names[z.i], b, cy + ts * 0.36f, ts, on ? theme::kDark : z.i && !one() ? theme::kSoft : theme::kStrong);
+                middle(g, names[z.i], b, cy + ts * 0.36f, ts, on ? theme::kDark : z.i && z.i < kModes - 1 && !one() ? theme::kSoft : theme::kStrong);
                 break;
             }
             case Act::Tool: {
@@ -1617,10 +1950,10 @@ private:
                 middle(g, z.act == Act::Level ? (z.i ? "× " + std::to_string(z.i) : std::string(tr("Nada"))) : z.act == Act::Axis ? std::string(s) : std::string(tr("Liso")), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
                 break;
             }
-            case Act::Less: case Act::More:
+            case Act::Less: case Act::More: case Act::Shorter: case Act::Longer:
                 g.rrect(b, dp(theme::kKey), down ? theme::kPress : theme::kTint);
                 g.capsule(cx - dp(5), cy, cx + dp(5), cy, dp(2), theme::kInk);
-                if (z.act == Act::More) g.capsule(cx, cy - dp(5), cx, cy + dp(5), dp(2), theme::kInk);
+                if (z.act == Act::More || z.act == Act::Longer) g.capsule(cx, cy - dp(5), cx, cy + dp(5), dp(2), theme::kInk);
                 break;
             case Act::Brush: {
                 const bool on = static_cast<int>(kneader_.tip.brush) == z.i;
@@ -1673,15 +2006,73 @@ private:
                 if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
                 g.circle(b.x + dp(16), cy, dp(8), on ? theme::kDark : theme::kOutline);
                 g.circle(b.x + dp(16), cy, dp(7), 0xFF000000u | (t.mesh->faces.empty() ? 0u : bench_.scene().of(t.mesh->faces[0].paint).color));
-                g.text(font_, t.name, b.x + dp(32), cy + ts * 0.36f, ts, on ? theme::kDark : t.hidden ? theme::kSoft : theme::kStrong);
+                g.text(font_, t.name, b.x + dp(32) + dp(t.parent ? 10 : 0), cy + ts * 0.36f, ts, on ? theme::kDark : t.hidden ? theme::kSoft : theme::kStrong);
                 eyeSign(g, {b.x + b.w - dp(36), b.y, dp(36), b.h}, !t.hidden, on ? theme::kDark : theme::kInk);
                 break;
             }
             case Act::Swatch: g.circle(cx, cy, std::min(b.w * 0.5f - dp(1), dp(8)), 0xFF000000u | colors::kPalettes[0].c[z.i]); break;
             case Act::Done: g.rrect(b, dp(theme::kKey), theme::kBlue); sign(g, Sign::Check, b, dp(20), theme::kWhite); break;
+            case Act::Play: if (down) g.rrect(b, dp(theme::kKey), theme::kPress); glyph(g, ui::Tool::Play, b, dp(24), d_, theme::kStrong, playing_); break;
+            case Act::Prev: case Act::Next: {
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                const std::set<int> k = keyed();
+                const float s = z.act == Act::Next ? 1.f : -1.f, u = dp(5);
+                const uint32_t c = !k.empty() && (z.act == Act::Next ? *k.rbegin() > frame() : *k.begin() < frame()) ? theme::kInk : theme::kDim;
+                g.capsule(cx - s * dp(6), cy - u, cx - s * dp(1), cy, dp(2), c); g.capsule(cx - s * dp(6), cy + u, cx - s * dp(1), cy, dp(2), c);
+                moves::Bar::diamond(g, cx + s * dp(6), cy, dp(4.5f), c);
+                break;
+            }
+            case Act::Mark: {
+                const bool here = aimed() && keyed().count(frame());
+                g.rrect(b, dp(theme::kKey), here ? theme::kAccent : theme::kTint);
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                moves::Bar::diamond(g, cx - dp(4), cy, dp(7), here ? 0xFFFFB02Eu : aimed() ? theme::kStrong : theme::kDim);
+                const uint32_t c = here ? theme::kDark : aimed() ? theme::kStrong : theme::kDim;
+                g.capsule(cx + dp(6), cy + dp(5), cx + dp(12), cy + dp(5), dp(1.75f), c);
+                if (!here) g.capsule(cx + dp(9), cy + dp(2), cx + dp(9), cy + dp(8), dp(1.75f), c);
+                break;
+            }
+            case Act::Ease: { const bool on = open_ == Open::Ease; const int e = easeNow(); if (on) g.rrect(b, dp(theme::kKey), theme::kAccent); if (down) g.rrect(b, dp(theme::kKey), theme::kPress); moves::Bar::curve(g, std::max(0, e), b, dp(17), e < 0 ? theme::kDim : on ? theme::kDark : theme::kInk); break; }
+            case Act::Rhythm: {
+                const bool on = easeNow() == z.i;
+                if (on) g.rrect(b, dp(theme::kKey), theme::kAccent);
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                moves::Bar::curve(g, z.i, {b.x, b.y + dp(4), b.w, dp(20)}, dp(17), on ? theme::kDark : theme::kInk);
+                middle(g, tr(motion::kEaseNames[z.i]), b, b.y + b.h - dp(6), dp(11), on ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Copy: case Act::Paste: if (down) g.rrect(b, dp(theme::kKey), theme::kPress); sign(g, z.act == Act::Copy ? Sign::Copy : Sign::Paste, b, dp(19), (z.act == Act::Copy ? aimed() : shot_ || !copied_.empty()) ? theme::kInk : theme::kDim); break;
+            case Act::Film: {
+                g.rrect(b, dp(theme::kKey), through_ ? theme::kAccent : theme::kTint);
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                g.icon(path::kVideocam, {b.x + dp(8), b.y, dp(22), b.h}, dp(18), through_ ? theme::kDark : theme::kInk);
+                middle(g, tr("Câmara"), {b.x + dp(28), b.y, b.w - dp(34), b.h}, cy + ts * 0.36f, ts, through_ ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Time: {
+                const bool on = open_ == Open::Time;
+                if (on) g.rrect(b, dp(theme::kKey), theme::kAccent);
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                const float f = static_cast<float>(bench_.scene().fps);
+                middle(g, number(sheet_.now / f, 1) + " / " + number(static_cast<float>(bench_.scene().length) / f, 1) + " s", b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Stand: {
+                g.rrect(b, dp(theme::kKey), down ? theme::kPress : theme::kTint);
+                middle(g, z.i == 0 ? tr("Centro") : z.i == 1 ? tr("Em cima") : tr("Em baixo"), b, cy + ts * 0.36f, ts, theme::kStrong);
+                break;
+            }
+            case Act::Rate: {
+                const bool on = bench_.scene().fps == kRates[z.i];
+                g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                middle(g, std::to_string(kRates[z.i]), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Ruler: case Act::Track: case Act::Label: break;  // já se pintaram com a folha
             case Act::Eye: case Act::Square: case Act::Hue: case Act::Slider: case Act::Amount: case Act::Many2: break;  // já se pintaram com o painel
             default: {
-                const bool on = (z.act == Act::Add && open_ == Open::Add) || (z.act == Act::Soft && open_ == Open::Soft) || (z.act == Act::Mirror && open_ == Open::Mirror);
+                const bool on = (z.act == Act::Add && open_ == Open::Add) || (z.act == Act::Soft && open_ == Open::Soft) || (z.act == Act::Mirror && open_ == Open::Mirror) || (z.act == Act::Pivot && open_ == Open::Pivot) || (z.act == Act::Hook && hooking_);
                 key(g, b, on, down);
                 const Box pic{b.x, b.y + dp(3), b.w, dp(27)};
                 const uint32_t c = on ? theme::kDark : theme::kInk;
@@ -1721,6 +2112,18 @@ private:
                         g.capsule(x, y - dp(11), x, y - dp(6), dp(1.75f), theme::kBlue); g.capsule(x, y - dp(5.5f), x - dp(3), y - dp(8.5f), dp(1.75f), theme::kBlue); g.capsule(x, y - dp(5.5f), x + dp(3), y - dp(8.5f), dp(1.75f), theme::kBlue);
                         break;
                     }
+                    case Act::Pivot: {
+                        const float y = pic.y + pic.h * 0.5f, x = pic.x + pic.w * 0.5f, q = dp(10);
+                        g.border({x - q * 0.62f, y - q * 0.62f, q * 1.24f, q * 1.24f}, q * 0.62f, dp(1.75f), c);
+                        for (const float s : {-1.f, 1.f}) { g.capsule(x + s * q * 0.62f, y, x + s * q * 1.1f, y, dp(1.75f), c); g.capsule(x, y + s * q * 0.62f, x, y + s * q * 1.1f, dp(1.75f), c); }
+                        g.circle(x, y, dp(2.75f), theme::kBlue);
+                        break;
+                    }
+                    case Act::Hook: case Act::Free: {  // dois elos: juntos, ou afastados
+                        const float y = pic.y + pic.h * 0.5f, x = pic.x + pic.w * 0.5f, far = z.act == Act::Hook ? dp(5) : dp(8.5f);
+                        for (const float s : {-1.f, 1.f}) g.border({x + s * far - dp(7.5f), y - dp(4.5f), dp(15), dp(9)}, dp(4.5f), dp(1.9f), s > 0 ? theme::kBlue : c);
+                        break;
+                    }
                     case Act::Bake: g.icon("M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6z", pic, dp(20), c); break;
                     default: icon(g, z.act, pic, on ? 0xFF7A818Eu : c);
                 }
@@ -1734,10 +2137,21 @@ private:
     }
 
     static constexpr float kStep = 0.1f;
+    static constexpr int kRates[] = {12, 24, 30, 60}, kRateCount = 4;
     const float& d_;
     const font::Font& font_;
     mutable MaskCache cache_;
     learn::Coach coach_;
+    // a animação
+    dope::Sheet sheet_;
+    bool film_ = false, through_ = false, playing_ = false, shot_ = false, hooking_ = false;
+    int64_t played_ = 0, from_ = 0, hold_ = 0;  // quando se carregou em reproduzir, e em que frame; de quem é o keyframe em que se pegou
+    int holdAt_ = 0, holdWas_ = 0;
+    maker::Eye free_;                           // por onde se andava antes de se ver pela câmara
+    std::map<int64_t, world::Place> copied_;
+    key3d::Sight seen0_;
+    std::vector<int64_t> who_;                  // de que objeto é cada nó
+    uint64_t posed_ = 0, bodyPose_ = 0;
     maker::Bench bench_;
     maker::Builder build_;
     maker::Eye eye_, eye0_;
@@ -1784,7 +2198,7 @@ private:
     std::shared_ptr<const Mesh> made_;
     Pick was_, after_;
     colors::Hsv hsv_;
-    std::string note_, toast_;
+    std::string note_, toast_, said_;
     int64_t until_ = 0;
 };
 

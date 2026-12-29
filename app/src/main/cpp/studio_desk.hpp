@@ -262,7 +262,10 @@ private:
         if (!maker::load(path, &s, &e)) return {};
         maker::Builder b;
         const auto is = b.make(s);
-        return is->world.nodes.empty() ? std::vector<uint8_t>() : glb::write(is->world);
+        if (is->world.nodes.empty()) return {};
+        world::World w = is->world;
+        maker::animate(s, b.who(), &w);
+        return glb::write(w);
     }
     void model(const home::Want& w, int64_t t) {
         maker::Scene s;
