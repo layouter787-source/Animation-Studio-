@@ -480,6 +480,10 @@ Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e 
   cenário entra a mexer nos projetos.
 - `studio_workshop.hpp` (`Workshop`): o ecrã e os dedos. Não pinta a cena: diz o que se vê (`sight()`, `studio_wire.hpp`), e quem pinta é o `studio_glworld.hpp`, o mesmo do Studio, com as linhas do
   `studio_glwire.hpp` por cima. Cada eixo acaba numa ponta que se vê e se agarra (pedido do dono): seta para mover, cubo para esticar, duas setas no aro para rodar. A cena só se repinta quando muda ou a vista anda. Sem GPU, `drawPlain`.
+- **Arrumação do ecrã** (pedido do dono: "muita coisa espalhada", "espaço mais amplo"): cada coisa vive num de quatro sítios. Em cima à esquerda, um botão só com o modo (`Act::Desk`: Objeto,
+  Editar, Esculpir, Animar); pontos, arestas e faces só aparecem ao lado dele em Editar. À esquerda, a barra da mão (mover, rodar, tamanho, vários). Em cima à direita, ⋮ (encaixar, sem perspetiva,
+  grelha), lista e cor. Em baixo, uma doca (`strip()`) com o que se usa mais, e uma família (`kin()`) com o resto. Ferramenta nova entra na doca ou na família, nunca num botão solto; `wayTo()` diz por onde se chega lá.
+- A grelha parece não ter fim: vai com quem olha, perde-se ao longe na placa gráfica (`Sight::hub/reach`), e os quadrados crescem cinco vezes de cada vez com a distância. São sempre poucas linhas.
 - `Desk` abre, guarda (1,5 s depois da última mudança, noutro fio), faz a capa e exporta GLB (`studio_glbout.hpp`). Para a animação vai uma cópia em GLB: +, Cenário 3D.
 - **Esculpir** (`Mode::Sculpt`, o quinto modo; precisa de um objeto escolhido). `studio_sculpt.hpp` (`sculpt::Clay`): a peça em barro, com os dez pincéis; só mexe nos pontos debaixo do dedo, e só
   esses blocos vão para a GPU. `studio_remesh.hpp`: refaz a malha em quadrados iguais e funde o que se atravessa. `studio_sculptor.hpp` (`Sculptor`): prepara o barro noutro fio, faz os

@@ -9,7 +9,7 @@ Fazer um cenário simples só com o dedo, num telemóvel de 6,5 polegadas, e us�
 ## Decisões
 - **Entrada**: separadores "Animação | 3D" no topo dos projetos. Cada um tem os seus cartões. "Nova cena" abre logo, sem perguntas.
 - **Motor próprio** de faces com qualquer número de cantos (não só triângulos), que é o que deixa extrudar e cortar em anel sem estragar a forma.
-- **Quatro modos** (Objeto, Ponto, Aresta, Face) e três ferramentas (mover, rodar, tamanho) com setas e aros. Em baixo só aparece o que serve ao que está escolhido.
+- **Quatro modos** num só botão (Objeto, Editar, Esculpir, Animar; em Editar escolhem-se pontos, arestas ou faces) e três ferramentas (mover, rodar, tamanho) com setas e aros. Em baixo só aparece o que serve ao que está escolhido.
 - **Dedos**: um no vazio anda à volta, dois aproximam e levam a vista, toque de dois desfaz, de três refaz. Iguais aos do resto da app.
 - **Suavizar não destrói**: guarda-se a forma simples e o número de vezes.
 - **Imagem igual à do Studio**: o mesmo pintor PBR, por isso o que se modela é o que aparece na animação.

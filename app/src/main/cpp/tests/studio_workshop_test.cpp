@@ -13,7 +13,16 @@ struct Hand {
     Workshop& w;
     int64_t t = 1000;
     void tap(float x, float y) { w.touch(app::Down, 0, x, y, t += 400); w.touch(app::Up, 0, x, y, t += 30); }
-    bool key(Act a, int i = 0, float k = 0.5f) { for (const auto& z : w.zones()) if (z.act == a && z.i == i) { tap(z.box.x + z.box.w * k, z.box.y + z.box.h * 0.5f); return true; } return false; }
+    /** Toca numa ferramenta; se está guardada, abre primeiro o que a guarda. */
+    bool key(Act a, int i = 0, float k = 0.5f) {
+        for (int n = 0; n < 4; ++n) {
+            const auto z = w.wayTo(a, i);
+            if (z.box.w <= 0) return false;
+            tap(z.box.x + z.box.w * k, z.box.y + z.box.h * 0.5f);
+            if (z.act == a && z.i == i) return true;
+        }
+        return false;
+    }
     void drag(float x, float y, float dx, float dy, int n = 8) {
         w.touch(app::Down, 0, x, y, t += 400);
         for (int i = 1; i <= n; ++i) w.touch(app::Move, 0, x + dx * static_cast<float>(i) / static_cast<float>(n), y + dy * static_cast<float>(i) / static_cast<float>(n), t += 16);
@@ -360,7 +369,7 @@ int main(int argc, char** argv) {
             const float rise = thing(0).place.at.y;
             arrow(1, 1.f);
             OK(w.panel() == Open::Pivot && near(thing(0).place.at.y, rise + 1.f, 0.05f) && near(mesh(w).at[0].y + thing(0).place.at.y, 0) && solid::length(thing(1).place.at - ball) < 1e-3f);
-            OK(h.key(Act::Stand, 0) && h.key(Act::Pivot) && w.panel() == Open::None);
+            OK(h.key(Act::Stand, 0) && h.key(Act::Kin) && w.panel() == Open::None);
             arrow(1, 1.f);
             OK(near(thing(1).place.at.y, ball.y + 1.f, 0.05f) && near(thing(1).place.at.x, ball.x));
             shot(w, dir, "preso");

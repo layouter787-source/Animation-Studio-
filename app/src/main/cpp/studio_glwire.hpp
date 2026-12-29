@@ -16,17 +16,18 @@ public:
     bool init() {
         lines_ = link("#version 300 es\nprecision highp float;\n"
                       "layout(location=0) in vec3 a; layout(location=1) in vec3 b; layout(location=2) in vec4 tint; layout(location=3) in float wide;\n"
-                      "uniform mat4 look; uniform vec2 size; uniform float lift; out vec4 c; out vec2 q; flat out float ball;\n"
+                      "uniform mat4 look; uniform vec2 size; uniform float lift; out vec4 c; out vec2 q; out vec3 at; flat out float ball;\n"
                       "void main(){\n"
                       "  vec4 A = look * vec4(a, 1.0), B = look * vec4(b, 1.0); ball = a == b ? 1.0 : 0.0; float e = 1e-4;\n"
                       "  if (A.w < e && B.w < e) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }\n"
-                      "  if (A.w < e) A = mix(A, B, (e - A.w) / (B.w - A.w)); if (B.w < e) B = mix(B, A, (e - B.w) / (A.w - B.w));\n"  // o que passa para trás de quem olha
+                      "  vec3 wa = a, wb = b;\n"
+                      "  if (A.w < e) { float t = (e - A.w) / (B.w - A.w); A = mix(A, B, t); wa = mix(a, b, t); } else if (B.w < e) { float t = (e - B.w) / (A.w - B.w); B = mix(B, A, t); wb = mix(b, a, t); }\n"  // o que passa para trás de quem olha
                       "  vec2 k = vec2(gl_VertexID & 1, gl_VertexID >> 1), pa = A.xy / A.w * size, pb = B.xy / B.w * size, d = pb - pa; float n = length(d);\n"
-                      "  d = n > 1e-4 ? d / n : vec2(1.0, 0.0); vec2 s = vec2(-d.y, d.x); vec4 P = k.x < 0.5 ? A : B;\n"
+                      "  d = n > 1e-4 ? d / n : vec2(1.0, 0.0); vec2 s = vec2(-d.y, d.x); vec4 P = k.x < 0.5 ? A : B; at = k.x < 0.5 ? wa : wb;\n"
                       "  vec2 off = (s * (k.y * 2.0 - 1.0) + d * (k.x * 2.0 - 1.0) * (ball > 0.5 ? 1.0 : 0.35)) * wide;\n"
                       "  q = k * 2.0 - 1.0; c = tint; gl_Position = vec4(P.xy + off / size * P.w, P.z - lift * P.w, P.w); }",
-                      "#version 300 es\nprecision highp float;\nin vec4 c; in vec2 q; flat in float ball; uniform float part; out vec4 o;\n"
-                      "void main(){ float a = c.a * part; if (ball > 0.5) { float r = length(q), w = fwidth(r); a *= clamp((1.0 - r) / w + 0.5, 0.0, 1.0); if (a <= 0.0) discard; } o = vec4(c.rgb * a, a); }");
+                      "#version 300 es\nprecision highp float;\nin vec4 c; in vec2 q; flat in float ball; in vec3 at; uniform float part, reach; uniform vec3 hub; out vec4 o;\n"
+                      "void main(){ float a = c.a * part; if (reach > 0.0) { float f = max(0.0, 1.0 - distance(at, hub) / reach); a *= f * f; } if (ball > 0.5) { float r = length(q), w = fwidth(r); a *= clamp((1.0 - r) / w + 0.5, 0.0, 1.0); if (a <= 0.0) discard; } o = vec4(c.rgb * a, a); }");
         fills_ = link("#version 300 es\nprecision highp float;\nlayout(location=0) in vec3 a; layout(location=2) in vec4 tint; uniform mat4 look; uniform float lift; out vec4 c;\n"
                       "void main(){ c = tint; vec4 p = look * vec4(a, 1.0); p.z -= lift * p.w; gl_Position = p; }",
                       "#version 300 es\nprecision highp float;\nin vec4 c; uniform float part; out vec4 o; void main(){ o = vec4(c.rgb, 1.0) * (c.a * part); }");
@@ -67,7 +68,7 @@ public:
         glDepthMask(GL_FALSE);
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
-        paint(sent_[0], s.ground, look, w, h, 0.f, 1.f);
+        paint(sent_[0], s.ground, look, w, h, 0.f, 1.f, s.reach, s.hub);
         if (s.veil > 0.f) { glDepthFunc(GL_GREATER); paint(sent_[1], s.body, look, w, h, kLift, s.veil); glDepthFunc(GL_LEQUAL); }
         paint(sent_[1], s.body, look, w, h, kLift, 1.f);
         glDisable(GL_DEPTH_TEST);
@@ -93,7 +94,7 @@ private:
         glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(t.size() * sizeof(Corner)), t.data(), GL_DYNAMIC_DRAW);
         s.lines = static_cast<GLsizei>(l.size()); s.corners = static_cast<GLsizei>(t.size());
     }
-    void paint(Sent& s, const std::shared_ptr<const wire::Marks>& m, const world::Mat& look, int w, int h, float lift, float part) {
+    void paint(Sent& s, const std::shared_ptr<const wire::Marks>& m, const world::Mat& look, int w, int h, float lift, float part, float reach = 0.f, world::Vec hub = {}) {
         if (!m) return;
         if (s.is != m) send(s, m);
         for (const bool line : {false, true}) {
@@ -103,7 +104,7 @@ private:
             glUniformMatrix4fv(glGetUniformLocation(p, "look"), 1, GL_FALSE, look.m.data());
             glUniform1f(glGetUniformLocation(p, "lift"), line ? lift * 1.5f : lift);
             glUniform1f(glGetUniformLocation(p, "part"), part);
-            if (line) glUniform2f(glGetUniformLocation(p, "size"), static_cast<float>(w), static_cast<float>(h));
+            if (line) { glUniform2f(glGetUniformLocation(p, "size"), static_cast<float>(w), static_cast<float>(h)); glUniform1f(glGetUniformLocation(p, "reach"), reach); glUniform3f(glGetUniformLocation(p, "hub"), hub.x, hub.y, hub.z); }
             glBindVertexArray(s.vao[line ? 0 : 1]);
             if (line) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, s.lines); else glDrawArrays(GL_TRIANGLES, 0, s.corners);
         }

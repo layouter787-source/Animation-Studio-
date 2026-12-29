@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
     w.layout(W, H);
     int64_t t = 1000;
     const auto tap = [&](float x, float y) { w.touch(app::Down, 0, x, y, t += 400); w.touch(app::Up, 0, x, y, t += 30); };
-    const auto key = [&](Act a, int i = 0) { for (const auto& z : w.zones()) if (z.act == a && z.i == i) { tap(z.box.x + z.box.w * 0.5f, z.box.y + z.box.h * 0.5f); return true; } return false; };
+    const auto key = [&](Act a, int i = 0) { for (int n = 0; n < 4; ++n) { const auto z = w.wayTo(a, i); if (z.box.w <= 0) return false; tap(z.box.x + z.box.w * 0.5f, z.box.y + z.box.h * 0.5f); if (z.act == a && z.i == i) return true; } return false; };
     std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4), ui(px.size());
     const auto paint = [&](const char* name) {
         std::fill(ui.begin(), ui.end(), 0);
@@ -121,7 +121,8 @@ int main(int argc, char** argv) {
         OK(key(Act::Add) && key(Act::Shape, 1));
     }
     const uint64_t was = w.sight().serial;
-    OK(key(Act::List) && paint("g-lista") && w.sight().serial == was);  // abrir um painel não pinta a cena
+    OK(key(Act::List) && paint("g-lista") && key(Act::Desk) && paint("g-modos") && key(Act::Gear) && paint("g-menu") && w.panel() == Open::Gear && w.sight().serial == was);  // abrir um painel não pinta a cena
+    OK(key(Act::Kin) && w.panel() == Open::Kin && paint("g-familia") && key(Act::Grid) && !w.sight().ground && key(Act::Grid) && w.sight().ground);
     OK(key(Act::Flat) && key(Act::Fit) && paint("g-direito"));
     // o tempo de andar à volta
     const auto t0 = std::chrono::steady_clock::now();

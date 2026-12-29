@@ -878,6 +878,17 @@ inline constexpr Word kWords[] = {
     {"Centro", "Centre", "Centro"},
     {"Em cima", "Top", "Arriba"},
     {"Em baixo", "Bottom", "Abajo"},
+    {"Encaixar", "Snap", "Encajar"},
+    {"Sem perspetiva", "No perspective", "Sin perspectiva"},
+    {"Grelha", "Grid", "Cuadrícula"},
+    {"Este botão diz no que estás a mexer. Toca para mudares.", "This button says what you are working on. Tap to change it.", "Este botón dice en qué trabajas. Toca para cambiarlo."},
+    {"Escolhe Editar: passas a mexer nas faces.", "Pick Edit: now you work on the faces.", "Elige Editar: ahora trabajas en las caras."},
+    {"Toca outra vez no botão do modo.", "Tap the mode button again.", "Toca otra vez el botón del modo."},
+    {"E volta ao objeto inteiro.", "And go back to the whole object.", "Y vuelve al objeto entero."},
+    {"Escolhe Editar.", "Pick Edit.", "Elige Editar."},
+    {"Ao lado escolhes pontos, arestas ou faces. Toca nas arestas.", "Next to it you pick points, edges or faces. Tap the edges.", "Al lado eliges puntos, aristas o caras. Toca las aristas."},
+    {"Escolhe Animar: em baixo abre-se a linha do tempo.", "Pick Animate: the timeline opens at the bottom.", "Elige Animar: abajo se abre la línea de tiempo."},
+    {"Escolhe Esculpir: a esfera passa a ser de barro.", "Pick Sculpt: the sphere turns into clay.", "Elige Esculpir: la esfera pasa a ser de barro."},
 };
 
 }  // namespace studio::lang

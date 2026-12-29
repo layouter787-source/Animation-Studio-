@@ -41,7 +41,7 @@ enum class Spot : int {
     // o setor 3D
     SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
     SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSideX, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
-    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens
+    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
@@ -643,20 +643,24 @@ inline const std::vector<Lesson>& lessons() {
             {"Enganaste-te? Toca com 2 dedos ao mesmo tempo para desfazer.", P::None, Show::Two, {0.3f, 0.6f}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
         }},
         {"faces", "Mudar uma forma", "Esticar faces, pintar e suavizar", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
-            {"Para mudares a forma, passa a escolher faces.", P::SolidFaces, Tap, {}, [](N, N b) { return b.solid.mode == 3; }},
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Editar: passas a mexer nas faces.", P::SolidFaces, Tap, {}, [](N, N b) { return b.solid.mode == 3; }},
             {"Toca na face de cima.", P::SolidTop, Tap, {}, [](N, N b) { return b.solid.picked > 0; }},
             {"Extrudar faz a face crescer. Toca.", P::SolidExtrude, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
             {"Arrasta para lhe dares a altura.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
             {"Aqui muda-se a cor do que está escolhido.", P::SolidColor, Tap, {}, [](N, N b) { return b.solid.panel == 2; }},
             {"Escolhe uma. Ao lado está o metal, o brilho e a transparência.", P::SolidInk, Tap, {}, did},
-            {"Volta ao objeto inteiro.", P::SolidWhole, Tap, {}, [](N, N b) { return b.solid.mode == 0; }},
+            {"Toca outra vez no botão do modo.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"E volta ao objeto inteiro.", P::SolidWhole, Tap, {}, [](N, N b) { return b.solid.mode == 0; }},
             {"Suavizar arredonda-o todo.", P::SolidSoft, Tap, {}, [](N, N b) { return b.solid.panel == 4; }},
             {"Escolhe quanto. Dá para voltares atrás quando quiseres.", P::SolidLevel, Tap, {}, did},
             {"A cena guarda-se sozinha. Para a usares numa animação: Studio, +, Cenário 3D.", P::None, Show::None, {}, [](N, N) { return false; }},
         }},
         {"cantos", "Cantos redondos", "Chanfrar as arestas de uma forma", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
-            {"Para mexeres nas arestas, toca aqui.", P::SolidEdges, Tap, {}, [](N, N b) { return b.solid.mode == 2; }},
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Editar.", P::SolidFaces, Tap, {}, [](N, N b) { return b.solid.mode == 3; }},
+            {"Ao lado escolhes pontos, arestas ou faces. Toca nas arestas.", P::SolidEdges, Tap, {}, [](N, N b) { return b.solid.mode == 2; }},
             {"Escolhe-as todas.", P::SolidAll, Tap, {}, [](N, N b) { return b.solid.picked > 1; }},
             {"Chanfrar corta os cantos. Toca.", P::SolidBevel, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
             {"Toca no +: a cada toque fica mais redondo.", P::SolidMore, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
@@ -664,7 +668,8 @@ inline const std::vector<Lesson>& lessons() {
             {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
         }},
         {"animar3d", "Animar em 3D", "Pôr os objetos e a câmara a mexer", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
-            {"Toca em Animar: em baixo abre-se a linha do tempo.", P::SolidFilm, Tap, {}, [](N, N b) { return b.solid.mode == 5; }},
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Animar: em baixo abre-se a linha do tempo.", P::SolidFilm, Tap, {}, [](N, N b) { return b.solid.mode == 5; }},
             {"Puxa a agulha para a frente: é o momento a que o cubo vai chegar.", P::SolidNeedle, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.frame > a.solid.frame + 5; }},
             {"Agora puxa a seta. O sítio dele fica marcado sozinho.", P::SolidArrow, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.keys > a.solid.keys; }},
             {"Toca aqui para veres.", P::SolidPlay, Tap, {}, [](N, N b) { return b.solid.playing; }},
@@ -674,7 +679,8 @@ inline const std::vector<Lesson>& lessons() {
             {"Vê o filme pela câmara.", P::SolidPlay, Tap, {}, [](N, N b) { return b.solid.playing; }},
         }},
         {"esculpir", "Esculpir", "Dar forma com pincéis, como em barro", Tool::Fit, Sign::Cube, true, Paper::SolidBall, {
-            {"Toca em Esculpir: a esfera passa a ser de barro.", P::SolidSculpt, Tap, {}, [](N, N b) { return b.solid.mode == 4 && b.solid.ready; }},
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Esculpir: a esfera passa a ser de barro.", P::SolidSculpt, Tap, {}, [](N, N b) { return b.solid.mode == 4 && b.solid.ready; }},
             {"Arrasta por cima dela para pores mais barro.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"Este botão faz ao contrário: o pincel passa a tirar.", P::SolidInvert, Tap, {}, did},
             {"Toca outra vez, para voltar a pôr.", P::SolidInvert, Tap, {}, did},
