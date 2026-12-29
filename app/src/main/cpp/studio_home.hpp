@@ -64,7 +64,12 @@ struct Want {
     int lesson = 0;
     bool puppet = false;   // modo Boneco: um esqueleto para todas as camadas
     bool solid = false;    // uma cena 3D
+    bool cut = false;      // um vídeo do setor de edição
 };
+
+/** Os setores da app. Cada um tem a sua página, os seus projetos e a sua cor. */
+enum class Sector : int { Motion, Solid, Cut };
+constexpr int kSectors = 3;
 
 class Home {
 public:
@@ -72,7 +77,7 @@ public:
     media::Source* photos = nullptr;  // a galeria do telemóvel
     std::function<settings::Choice()> chosenLook;  // a arrumação e a cor da interface, como estão e como passam a ser
     std::function<void(const settings::Choice&)> chooseLook;
-    static constexpr int64_t kLongPressMs = 420, kToastMs = 2200;
+    static constexpr int64_t kLongPressMs = 420, kToastMs = 2200, kSlideMs = 360;
 
     Home(shelf::Shelf& s, const font::Font& f) : shelf_(s), font_(f) { refresh(); }
 
@@ -88,10 +93,10 @@ public:
             if (folder_.empty()) for (const shelf::Folder& f : all_) {
                 Group g{f, 0, {}};
                 bool other = false;
-                for (const shelf::Card& c : list_) if (c.folder == f.id) { if (c.solid != solid_) other = true; else if (++g.count <= 4) g.first.push_back(c); }
+                for (const shelf::Card& c : list_) if (c.folder == f.id) { if (sectorOf(c) != sector_) other = true; else if (++g.count <= 4) g.first.push_back(c); }
                 if (g.count || !other) folders_.push_back(std::move(g));  // uma pasta só com coisas do outro setor vê-se lá
             }
-            list_.erase(std::remove_if(list_.begin(), list_.end(), [&](const shelf::Card& c) { return c.folder != folder_ || c.solid != solid_; }), list_.end());
+            list_.erase(std::remove_if(list_.begin(), list_.end(), [&](const shelf::Card& c) { return c.folder != folder_ || sectorOf(c) != sector_; }), list_.end());
         }
         binned_ = page_ == Page::Bin ? list_.size() : shelf_.trash().size();
         clampScroll();
@@ -126,8 +131,29 @@ public:
     const std::string& busyText() const { return busy_; }
 
     Page page() const { return page_; }
-    /** Está-se no setor 3D? (senão, no da animação) */
-    bool solid() const { return solid_; }
+    Sector sector() const { return sector_; }
+    static Sector sectorOf(const shelf::Card& c) { return c.solid ? Sector::Solid : c.cut ? Sector::Cut : Sector::Motion; }
+    /** Muda de setor. [smooth]: a página nova desliza por cima da antiga. */
+    void go(Sector to, bool smooth = true) {
+        if (to == sector_ && page_ == Page::Projects) return;
+        const int way = to >= sector_ ? 1 : -1;
+        if (smooth && w_ > 0) { was_.resize(static_cast<size_t>(w_) * h_ * 4); paint(was_.data(), w_ * 4); }
+        from_ = sector_;
+        sector_ = to;
+        folder_.clear();
+        turn(Page::Projects);
+        slide_ = smooth && w_ > 0 ? way : 0;
+        slideAt_ = last_; slideU_ = 0;
+        if (std::FILE* f = sectorFile.empty() ? nullptr : std::fopen(sectorFile.c_str(), "wb")) { std::fprintf(f, "%d\n", static_cast<int>(to)); std::fclose(f); }
+    }
+    /** Onde se guarda o último setor aberto. */
+    std::string sectorFile;
+    void readSector(const std::string& path) {
+        int n = 0;
+        if (std::FILE* f = std::fopen(path.c_str(), "rb")) { if (std::fscanf(f, "%d", &n) != 1) n = 0; std::fclose(f); }
+        if (n > 0 && n < kSectors) go(static_cast<Sector>(n), false);
+        sectorFile = path;
+    }
     Sheet sheet() const { return sheet_; }
     /** Os projetos à vista: os da pasta aberta, ou os que não estão em nenhuma. */
     const std::vector<shelf::Card>& cards() const { return list_; }
@@ -140,7 +166,7 @@ public:
     /** O que se quer importar para um projeto novo; vazio = nada. Lê-se uma vez. */
     media::Finder::Open takeSeek() { return std::exchange(seek_, nullptr); }
     /** O próximo ecrã tem de vir já (a lista a deslizar)? */
-    bool moving() const { return speed_ != 0 || edge() != 0 || (page_ == Page::Settings && settings_.moving()); }
+    bool moving() const { return slide_ != 0 || speed_ != 0 || edge() != 0 || (page_ == Page::Settings && settings_.moving()); }
     bool waiting() const { return (page_ == Page::Settings && settings_.waiting()) || copying_.valid() || album_.waiting() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && (down_.b == Btn::Card || down_.b == Btn::Folder)); }
 
     /** O campo onde se está a escrever, ou nulo: enquanto houver um, o teclado do telemóvel está aberto. */
@@ -165,6 +191,11 @@ public:
         last_ = tMs;
         now_ = static_cast<int64_t>(std::time(nullptr));
         bool redraw = false;
+        if (slide_) {
+            slideU_ = static_cast<float>(tMs - slideAt_) / static_cast<float>(kSlideMs);
+            if (slideU_ >= 1 || slideU_ < 0) settleSlide();
+            redraw = true;
+        }
         if (sheet_ == Sheet::Album || album_.waiting()) {
             const album::Step s = album_.tick(photos, sheet_ == Sheet::Album);
             if (s == album::Step::Close) sheet_ = Sheet::None;
@@ -223,6 +254,7 @@ public:
         }
         if (action == app::Down) {
             if (ptr_ >= 0) return false;
+            if (slide_) settleSlide();
             ptr_ = id; dx_ = lx_ = x; dy_ = ly_ = y; downT_ = lastT_ = t;
             dragging_ = held_ = lifting_ = false;
             stopped_ = speed_ != 0;
@@ -274,12 +306,33 @@ public:
 
     void draw(uint8_t* dst, int stride) {
         if (w_ < 1) return;
+        if (!slide_) { paint(dst, stride); return; }
+        if (come_.empty()) { come_.resize(static_cast<size_t>(w_) * h_ * 4); paint(come_.data(), w_ * 4); }
+        const float u = std::max(0.f, std::min(1.f, slideU_)), k = 1.f - (1.f - u) * (1.f - u) * (1.f - u);
+        // a página nova entra por cima da antiga, que se afasta mais devagar; só se copiam linhas
+        const int left = static_cast<int>(rail()), edge = static_cast<int>(std::lround(static_cast<float>(h_) * (1.f - k))), back = static_cast<int>(std::lround(static_cast<float>(h_) * 0.3f * k)), soft = std::max(1, static_cast<int>(dp(16)));
+        for (int y = 0; y < h_; ++y) {
+            const int line = slide_ > 0 ? y : h_ - 1 - y, gap = edge - line;  // quanto falta para a beira da página nova
+            const bool fresh = gap <= 0;
+            const int at = std::min(h_ - 1, fresh ? -gap : line + back), row = slide_ > 0 ? at : h_ - 1 - at;
+            uint8_t* const to = dst + static_cast<size_t>(y) * stride;
+            std::memcpy(to + left * 4, (fresh ? come_ : was_).data() + (static_cast<size_t>(row) * w_ + left) * 4, static_cast<size_t>(w_ - left) * 4);
+            if (!fresh && gap < soft) {  // a sombra da beira
+                const int dim = 256 - 110 * (soft - gap) / soft;
+                for (int x = left; x < w_; ++x) for (int c = 0; c < 3; ++c) to[x * 4 + c] = static_cast<uint8_t>(to[x * 4 + c] * dim >> 8);
+            }
+        }
+        Painter g(dst, stride, w_, h_, &masks_);
+        drawRail(g, k);
+    }
+    /** A página, parada. */
+    void paint(uint8_t* dst, int stride) {
         fill(dst, stride, w_, h_, theme::kBack);
         Painter g(dst, stride, w_, h_, &masks_);
         if (page_ == Page::New) drawNew(g);
         else if (page_ == Page::Settings) settings_.draw(g);
         else if (page_ == Page::Learn) drawLearn(g);
-        else drawGrid(g, dst, stride);
+        else { drawGrid(g, dst, stride); drawRail(g, 1); }
         drawSheet(g);
         if (!busy_.empty()) {
             shade(g);
@@ -316,18 +369,21 @@ private:
 
     // ---------- medidas ----------
 
-    Box topBar() const { return Box{0, 0, static_cast<float>(w_), dp(54)}; }
-    // à direita, do canto para dentro: as definições, criar, importar e os apagados
-    Box settingsButton() const { return Box{w_ - dp(10 + 36), dp(9), dp(36), dp(36)}; }
-    Box learnButton() const { return Box{settingsButton().x - dp(2 + 36), dp(9), dp(36), dp(36)}; }
-    Box newButton() const { return Box{learnButton().x - dp(10 + 138), dp(10), dp(138), dp(34)}; }
+    /** A coluna dos setores, à esquerda: só nas listas. */
+    float rail() const { return page_ == Page::Projects || page_ == Page::Bin ? dp(84) : 0.f; }
+    Box topBar() const { return Box{rail(), 0, static_cast<float>(w_) - rail(), dp(54)}; }
+    // em baixo na coluna: aprender e as definições
+    Box settingsButton() const { return Box{dp(18), static_cast<float>(h_) - dp(54), dp(48), dp(44)}; }
+    Box learnButton() const { return Box{dp(18), static_cast<float>(h_) - dp(100), dp(48), dp(44)}; }
+    /** Os setores da app, em cima na coluna. */
+    Box sectorBox(int i) const { const float t = std::min(dp(68), (static_cast<float>(h_) - dp(116)) / kSectors); return Box{dp(8), dp(8) + static_cast<float>(i) * t, dp(68), t - dp(4)}; }
+    // à direita, do canto para dentro: criar, importar, uma pasta nova e os apagados
+    Box newButton() const { return Box{w_ - dp(16 + 138), dp(10), dp(138), dp(34)}; }
     Box importButton() const { return Box{newButton().x - dp(10 + 108), dp(10), dp(108), dp(34)}; }
-    Box binButton() const { return Box{(bare() ? learnButton() : solid_ ? newButton() : importButton()).x - dp(8 + 36), dp(9), dp(36), dp(36)}; }
-    Box folderButton() const { return Box{dp(10), dp(9), dp(36), dp(36)}; }
-    /** Os setores da app, em cima à esquerda. */
-    Box sectorBox(int i) const { return Box{dp(54) + static_cast<float>(i) * dp(92), dp(10), dp(i ? 56 : 92), dp(34)}; }
-    int columns() const { return std::max(1, static_cast<int>((w_ - dp(32) + dp(12)) / dp(176 + 12))); }
-    float cardW() const { return std::floor((w_ - dp(32) - static_cast<float>(columns() - 1) * dp(12)) / static_cast<float>(columns())); }
+    Box folderButton() const { return Box{(bare() ? static_cast<float>(w_) - dp(4) : sector_ != Sector::Motion ? newButton().x : importButton().x) - dp(8 + 36), dp(9), dp(36), dp(36)}; }
+    Box binButton() const { const Box f = folderButton(); return Box{folder_.empty() ? f.x - dp(2 + 36) : f.x, f.y, f.w, f.h}; }
+    int columns() const { return std::max(1, static_cast<int>((topBar().w - dp(32) + dp(12)) / dp(176 + 12))); }
+    float cardW() const { return std::floor((topBar().w - dp(32) - static_cast<float>(columns() - 1) * dp(12)) / static_cast<float>(columns())); }
     float coverH() const { return std::floor(cardW() * 9.f / 16.f); }
     float cardH() const { return coverH() + dp(46); }
     Box folderBox(int i) const { return cell(i); }
@@ -335,12 +391,23 @@ private:
     /** O lugar [i] da grelha, já com a lista deslizada. */
     Box cell(int i) const {
         const int c = columns();
-        return Box{std::floor(dp(16) + static_cast<float>(i % c) * (cardW() + dp(12))),
+        return Box{std::floor(rail() + dp(16) + static_cast<float>(i % c) * (cardW() + dp(12))),
                    std::floor(topBar().h + dp(4) + static_cast<float>(i / c) * (cardH() + dp(12)) - scroll_), cardW(), cardH()};
     }
     Box moreBox(const Box& b) const { return Box{b.x + b.w - dp(34), b.y + coverH(), dp(34), dp(46)}; }
     // os tutoriais
-    static int lessonCount() { return static_cast<int>(learn::lessons().size()); }
+    /** As lições do setor onde se está: as do Studio veem-se nos dois que o usam. */
+    std::vector<int> lessons() const {
+        std::vector<int> v;
+        const auto& all = learn::lessons();
+        for (int i = 0; i < static_cast<int>(all.size()); ++i) {
+            const learn::Paper p = all[static_cast<size_t>(i)].paper;
+            const bool solid = p == learn::Paper::Solid || p == learn::Paper::SolidCube, film = p == learn::Paper::Film || p == learn::Paper::Room;
+            if (sector_ == Sector::Solid ? solid : sector_ == Sector::Cut ? film : !solid) v.push_back(i);
+        }
+        return v;
+    }
+    int lessonCount() const { return static_cast<int>(lessons().size()); }
     int lessonColumns() const { return std::max(1, static_cast<int>((w_ - dp(32) + dp(10)) / dp(240 + 10))); }
     Box lessonBox(int i) const {
         const int c = lessonColumns();
@@ -411,22 +478,27 @@ private:
 
     // projeto novo
     Box createButton() const { return Box{w_ - dp(16 + 110), dp(10), dp(110), dp(34)}; }
-    Box backButton() const { return Box{dp(10), dp(9), dp(36), dp(36)}; }
+    Box backButton() const { return Box{rail() + dp(10), dp(9), dp(36), dp(36)}; }
     // à esquerda, a folha tal como vai ficar; à direita, uma linha por escolha: o nome dela e, alinhadas, as opções
     static constexpr float kLabel = 104.f, kLine = 36.f, kShapes = 64.f;
     Box previewBox() const { return Box{dp(16), dp(62), std::floor(static_cast<float>(w_) * 0.33f), lineBox(4).y + dp(kLine) - dp(62)}; }
     /** As linhas: nome, modo, formato, folha, velocidade. */
     Box lineBox(int row) const {
-        const float gap = std::max(dp(4), std::min(dp(18), (static_cast<float>(h_) - dp(62 + 16) - dp(4 * kLine + kShapes)) / 4.f));
+        const int rows = cutting() ? 3 : 5, at = cutting() ? row / 2 : row;
+        const float gap = std::max(dp(4), std::min(dp(cutting() ? 30 : 18), (static_cast<float>(h_) - dp(62 + 16) - dp(static_cast<float>(rows - 1) * kLine + kShapes)) / static_cast<float>(rows - 1)));
         const float x = std::floor(dp(16) + std::floor(static_cast<float>(w_) * 0.33f) + dp(20 + kLabel));
-        return Box{x, std::floor(dp(62) + static_cast<float>(row) * (dp(kLine) + gap) + (row > 2 ? dp(kShapes - kLine) : 0.f)), static_cast<float>(w_) - dp(16) - x, dp(row == 2 ? kShapes : kLine)};
+        return Box{x, std::floor(dp(62) + static_cast<float>(at) * (dp(kLine) + gap) + (row > 2 ? dp(kShapes - kLine) : 0.f)), static_cast<float>(w_) - dp(16) - x, dp(row == 2 ? kShapes : kLine)};
     }
+    /** Um vídeo do setor de edição não tem modo nem folha: só nome, formato e velocidade, de 24 para cima. */
+    bool cutting() const { return sector_ == Sector::Cut; }
+    static constexpr int kFilmRate = 4;
+    bool shows(int row) const { return !cutting() || row % 2 == 0; }
     static Box partOf(const Box& line, int i, int many) { const float w = line.w / static_cast<float>(many); return Box{line.x + static_cast<float>(i) * w, line.y, w, line.h}; }
     Box nameBox() const { return lineBox(0); }
     Box modeBox(int i) const { return partOf(lineBox(1), i, 2); }
     Box formatBox(int i) const { return partOf(lineBox(2), i, kFormatCount); }
     Box paperBox(int i) const { return partOf(lineBox(3), i, field::kPapers); }
-    Box rateBox(int i) const { return partOf(lineBox(4), i, kRateCount + 1); }
+    Box rateBox(int i) const { const int from = cutting() ? kFilmRate : 0; return partOf(lineBox(4), i - from, kRateCount + 1 - from); }
     // à medida: a largura e a altura escrevem-se por baixo da folha
     Box widthBox() const { const Box p = previewBox(); return Box{p.x + p.w * 0.5f - dp(12 + 84), p.y + p.h - dp(46), dp(84), dp(34)}; }
     Box heightBox() const { const Box p = previewBox(); return Box{p.x + p.w * 0.5f + dp(12), p.y + p.h - dp(46), dp(84), dp(34)}; }
@@ -443,12 +515,13 @@ private:
             for (int i = 0; i < kFormatCount; ++i) add(formatBox(i), Btn::Format, i);
             add(nameBox(), Btn::Name);
             if (format_ == kCustom) { add(widthBox(), Btn::Width); add(heightBox(), Btn::Height); }
-            for (int i = 0; i < field::kPapers; ++i) add(paperBox(i), Btn::Paper, i);
-            for (int i = 0; i < kRateCount; ++i) add(rateBox(i), Btn::Rate, i);
+            if (!cutting()) for (int i = 0; i < field::kPapers; ++i) add(paperBox(i), Btn::Paper, i);
+            for (int i = cutting() ? kFilmRate : 0; i < kRateCount; ++i) add(rateBox(i), Btn::Rate, i);
             add(rateBox(kRateCount), Btn::OwnRate);
-            for (int i = 0; i < 2; ++i) add(modeBox(i), Btn::Mode, i);
+            if (!cutting()) for (int i = 0; i < 2; ++i) add(modeBox(i), Btn::Mode, i);
         } else if (page_ == Page::Learn) {
-            for (int i = 0; i < lessonCount(); ++i) if (const Box b = lessonBox(i); b.y < h_ && b.y + b.h > topBar().h) add(b, Btn::Lesson, i);
+            const std::vector<int> these = lessons();
+            for (int i = 0; i < static_cast<int>(these.size()); ++i) if (const Box b = lessonBox(i); b.y < h_ && b.y + b.h > topBar().h) add(b, Btn::Lesson, these[static_cast<size_t>(i)]);
             add(topBar(), Btn::Swallow);
             add(backButton(), Btn::Back);
         } else {
@@ -468,14 +541,15 @@ private:
             if (page_ == Page::Bin || !folder_.empty()) add(backButton(), Btn::Back);
             else add(folderButton(), Btn::NewFolder);
             if (page_ != Page::Bin) {
-                add(settingsButton(), Btn::Settings);
-                add(learnButton(), Btn::Learn);
                 if (!bare()) add(newButton(), Btn::New);
-                if (!solid_) add(bare() ? secondButton() : importButton(), Btn::Import);
-                if (folder_.empty()) for (int i = 0; i < 2; ++i) add(sectorBox(i), Btn::Sector, i);
+                if (sector_ == Sector::Motion) add(bare() ? secondButton() : importButton(), Btn::Import);
                 if (binned_) add(binButton(), Btn::Bin);
                 if (bare()) add(firstButton(), Btn::New);
             }
+            add(Box{0, 0, rail(), static_cast<float>(h_)}, Btn::Swallow);
+            for (int i = 0; i < kSectors; ++i) add(sectorBox(i), Btn::Sector, i);
+            add(settingsButton(), Btn::Settings);
+            add(learnButton(), Btn::Learn);
         }
         if (sheet_ != Sheet::None) {
             add(all, Btn::No);  // tocar fora fecha
@@ -629,14 +703,15 @@ private:
                 if (to == "+") newFolder({id}); else place({id}, to, t);
                 break;
             }
-            case Btn::Sector: if (solid_ != (h.i == 1)) { solid_ = h.i == 1; turn(Page::Projects); } break;
+            case Btn::Sector: go(static_cast<Sector>(h.i)); break;
             case Btn::New:
-                if (solid_) {  // uma cena 3D não tem nada para escolher: abre-se logo
+                if (sector_ == Sector::Solid) {  // uma cena 3D não tem nada para escolher: abre-se logo
                     want_ = Want{Want::Create, {}, shelf_.freeName(tr("Cena 3D")), 0, 0, 0};
                     want_.solid = true;
                     break;
                 }
-                name_ = shelf_.freeName();
+                name_ = sector_ == Sector::Cut ? shelf_.freeName(tr("Vídeo")) : shelf_.freeName();
+                if (cutting()) { rate_ = std::max(rate_, 30); paper_ = field::Plain; }
                 turn(Page::New);
                 break;
             case Btn::Import:
@@ -647,7 +722,7 @@ private:
             case Btn::Photo: if (album_.tap(photos, h.i) == album::Step::Chosen) taken(); break;
             case Btn::Album: part(static_cast<album::Part>(h.i)); break;
             case Btn::Files: photos->browse(); break;
-            case Btn::Learn: turn(Page::Learn); if (solid_) { scroll_ = 1e6f; clampScroll(); } break;  // as do 3D são as últimas
+            case Btn::Learn: turn(Page::Learn); break;
             case Btn::Lesson: want_ = Want{Want::Learn, {}, {}, 0, 0, 0}; want_.lesson = h.i; break;
             case Btn::Bin: turn(Page::Bin); break;
             case Btn::Settings:
@@ -684,7 +759,9 @@ private:
             case Btn::Height: write(Btn::Height, std::to_string(customH_)); break;
             case Btn::Create:
                 want_ = Want{Want::Create, {}, name_, sheetW(), sheetH(), rate_, paper_};
-                want_.puppet = puppet_;
+                want_.puppet = puppet_ && sector_ == Sector::Motion;
+                want_.cut = sector_ == Sector::Cut;
+                if (want_.cut) { want_.paper = field::Plain; }
                 break;
             default: break;
         }
@@ -693,6 +770,7 @@ private:
         const shelf::Card& c = list_[static_cast<size_t>(i)];
         want_ = Want{Want::Open, c.id, c.name, 0, 0, 0};
         want_.solid = c.solid;
+        want_.cut = c.cut;
     }
     /** Um dos botões da galeria. */
     void part(album::Part p) {
@@ -770,7 +848,7 @@ private:
         const bool bin = page_ == Page::Bin;
         const int left = bin ? std::max(0, shelf::kTrashDays - static_cast<int>((now_ - c.deleted) / 86400)) : 0;
         const std::string when = bin ? lang::with(left == 1 ? tr("apaga-se em % dia") : tr("apaga-se em % dias"), left) : shelf::ago(c.touched, now_);
-        const std::string note = lang::with(c.solid ? c.frames == 1 ? tr("% objeto, %") : tr("% objetos, %") : c.frames == 1 ? tr("% frame, %") : tr("% frames, %"), {std::to_string(c.frames), when});
+        const std::string note = c.cut ? when : lang::with(c.solid ? c.frames == 1 ? tr("% objeto, %") : tr("% objetos, %") : c.frames == 1 ? tr("% frame, %") : tr("% frames, %"), {std::to_string(c.frames), when});
         const std::string key = c.name + "|" + note;
         Painted& p = cards_[c.id];
         p.used = ++turn_;
@@ -848,7 +926,7 @@ private:
         }
     }
 
-    Box firstButton() const { return Box{(w_ - (solid_ ? dp(150) : dp(150 + 10 + 130))) * 0.5f, h_ * 0.5f + dp(22), dp(150), dp(42)}; }
+    Box firstButton() const { return Box{rail() + (topBar().w - (sector_ != Sector::Motion ? dp(150) : dp(150 + 10 + 130))) * 0.5f, h_ * 0.5f + dp(48), dp(150), dp(42)}; }
     Box secondButton() const { const Box a = firstButton(); return Box{a.x + a.w + dp(10), a.y, dp(130), a.h}; }
 
     /** Um cartão pintado, no sítio dele; só da linha [from] para baixo. */
@@ -877,7 +955,7 @@ private:
             const Box t = topBar();
             g.rrect(t, 0, over.b == Btn::Back ? theme::kBlue : theme::kBar);
             g.icon(kBackIcon, backButton(), dp(20), theme::kStrong);
-            g.text(font_, tr("Larga aqui para tirar da pasta"), dp(56), t.h * 0.5f + dp(5), dp(14), theme::kStrong);
+            g.text(font_, tr("Larga aqui para tirar da pasta"), rail() + dp(56), t.h * 0.5f + dp(5), dp(14), theme::kStrong);
         }
         paste(card(chosen_), b, dst, stride, 0);
         g.border(b, dp(theme::kKey), dp(2), theme::kAccent);
@@ -913,45 +991,74 @@ private:
         const bool bin = page_ == Page::Bin;
         if (bin) {
             g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
-            g.text(font_, tr("Apagados"), dp(54), dp(33), dp(18), theme::kStrong);
-            g.text(font_, tr("Toca num projeto para o recuperar"), dp(54) + font_.width(tr("Apagados"), dp(18)) + dp(14), dp(33), dp(11), theme::kSoft);
+            g.text(font_, tr("Apagados"), rail() + dp(54), dp(33), dp(18), theme::kStrong);
+            g.text(font_, tr("Toca num projeto para o recuperar"), rail() + dp(54) + font_.width(tr("Apagados"), dp(18)) + dp(14), dp(33), dp(11), theme::kSoft);
         } else {
             const std::string* open = nullptr;
             for (const shelf::Folder& f : all_) if (f.id == folder_) open = &f.name;
-            const float room = (binned_ ? binButton() : bare() ? learnButton() : importButton()).x - dp(54 + 12);
+            const float x = rail() + dp(open ? 56 : 18), room = (binned_ ? binButton() : folderButton()).x - x - dp(12);
             if (open) g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
-            else {
-                const Box b = folderButton();
-                if (pressed(Btn::NewFolder)) g.rrect(b, dp(theme::kKey), theme::kAccent);
-                const uint32_t ink = pressed(Btn::NewFolder) ? theme::kDark : theme::kInk;
-                g.icon(ui::path::kNewFolder, b, dp(21), ink);
-            }
-            if (open) g.text(font_, fitted(*open, dp(18), room), dp(56), dp(33), dp(18), theme::kStrong);
-            else for (int i = 0; i < 2; ++i) {
-                const Box b = sectorBox(i);
-                const bool on = solid_ == (i == 1);
-                if (on || pressed(Btn::Sector, i)) g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kPress);
-                middle(g, i ? tr("3D") : tr("Animação"), b, dp(14), on ? theme::kDark : theme::kInk);
-            }
-            if (!bare()) button(g, newButton(), solid_ ? tr("Nova cena") : tr("Novo projeto"), Btn::New, theme::kBlue, ui::path::kAdd);
-            if (!bare() && !solid_) button(g, importButton(), tr("Importar"), Btn::Import, theme::kCell, ui::path::kImage);
+            const std::string name = fitted(open ? *open : std::string(sectorName(sector_)), dp(20), room);
+            g.text(font_, name, x, dp(34), dp(20), theme::kStrong);
+            if (const int n = static_cast<int>(list_.size()); n && !open) g.text(font_, std::to_string(n), x + font_.width(name, dp(20)) + dp(9), dp(34), dp(13), theme::kSoft);
+            if (!bare()) button(g, newButton(), newName(), Btn::New, tint(sector_), ui::path::kAdd);
+            if (!bare() && sector_ == Sector::Motion) button(g, importButton(), tr("Importar"), Btn::Import, theme::kCell, ui::path::kImage);
             const auto corner = [&](const Box& b, const char* icon, Btn k) {  // só o desenho, sem caixa, como a seta de voltar
                 if (pressed(k)) g.rrect(b, dp(theme::kKey), theme::kAccent);
                 g.icon(icon, b, dp(21), pressed(k) ? theme::kDark : theme::kInk);
             };
-            corner(settingsButton(), kGearIcon, Btn::Settings);
-            corner(learnButton(), kLearnIcon, Btn::Learn);
+            if (!open) corner(folderButton(), ui::path::kNewFolder, Btn::NewFolder);
             if (binned_) corner(binButton(), kBinIcon, Btn::Bin);
         }
         if (lifting_) carry(g, dst, stride, over);
         if (!bare()) return;
-        const Box mid{0, h_ * 0.5f - dp(46), static_cast<float>(w_), dp(30)};
+        const Box mid{rail(), h_ * 0.5f - dp(18), topBar().w, dp(30)};
         if (bin) { middle(g, tr("Não há nada apagado"), mid, dp(15), theme::kSoft); return; }
-        middle(g, folder_.empty() ? solid_ ? tr("Ainda não há cenas 3D") : tr("Ainda não há projetos") : tr("Esta pasta está vazia"), mid, dp(20), theme::kStrong);
-        middle(g, solid_ ? tr("Modela aqui os teus cenários e usa-os nas animações") : folder_.empty() ? tr("Cria o primeiro e começa a desenhar") : tr("Cria aqui um projeto, ou traz um que já tenhas"), Box{0, mid.y + dp(30), mid.w, dp(24)}, dp(12.5f), theme::kSoft);
-        button(g, firstButton(), solid_ ? tr("Nova cena") : tr("Novo projeto"), Btn::New, theme::kBlue, ui::path::kAdd);
-        if (!solid_) button(g, secondButton(), tr("Importar"), Btn::Import, theme::kCell, ui::path::kImage);
+        const float cx = mid.x + mid.w * 0.5f, cy = h_ * 0.5f - dp(62);
+        g.circle(cx, cy, dp(34), (tint(sector_) & 0xFFFFFFu) | 0x2E000000u);
+        g.icon(folder_.empty() ? sectorIcon(sector_) : ui::path::kFolder, Box{cx - dp(20), cy - dp(20), dp(40), dp(40)}, dp(34), tint(sector_));
+        const bool in = !folder_.empty();
+        middle(g, in ? tr("Esta pasta está vazia") : sector_ == Sector::Solid ? tr("Ainda não há cenas 3D") : sector_ == Sector::Cut ? tr("Ainda não há vídeos") : tr("Ainda não há projetos"), mid, dp(20), theme::kStrong);
+        middle(g, sector_ == Sector::Solid ? tr("Modela aqui os teus cenários e usa-os nas animações") : sector_ == Sector::Cut ? tr("Junta vídeos, fotos, textos e música na mesma linha do tempo") : in ? tr("Cria aqui um projeto, ou traz um que já tenhas") : tr("Cria o primeiro e começa a desenhar"),
+               Box{mid.x, mid.y + dp(30), mid.w, dp(24)}, dp(12.5f), theme::kSoft);
+        button(g, firstButton(), newName(), Btn::New, tint(sector_), ui::path::kAdd);
+        if (sector_ == Sector::Motion) button(g, secondButton(), tr("Importar"), Btn::Import, theme::kCell, ui::path::kImage);
     }
+
+    // ---------- os setores ----------
+    static uint32_t tint(Sector s) { return s == Sector::Solid ? 0xFFE0782Cu : s == Sector::Cut ? 0xFF1F9E78u : theme::kBlue; }
+    static const char* sectorName(Sector s) { return s == Sector::Solid ? tr("Modelagem 3D") : s == Sector::Cut ? tr("Edição") : tr("Animação"); }
+    static const char* sectorIcon(Sector s) { return s == Sector::Solid ? ui::path::kCube : s == Sector::Cut ? ui::path::kMovie : ui::path::kBrush; }
+    const char* newName() const { return sector_ == Sector::Solid ? tr("Nova cena") : sector_ == Sector::Cut ? tr("Novo vídeo") : tr("Novo projeto"); }
+    static uint32_t blend(uint32_t a, uint32_t b, float k) {
+        uint32_t c = 0xFF000000u;
+        for (int s = 0; s < 24; s += 8) c |= static_cast<uint32_t>(static_cast<float>(a >> s & 255) + (static_cast<float>(b >> s & 255) - static_cast<float>(a >> s & 255)) * k + 0.5f) << s;
+        return c;
+    }
+    /** A coluna dos setores. [k]: quanto a marca já andou do setor de antes para o de agora. */
+    void drawRail(Painter& g, float k) const {
+        g.rrect(Box{0, 0, rail(), static_cast<float>(h_)}, 0, theme::kPaper);
+        const Box a = sectorBox(static_cast<int>(slide_ ? from_ : sector_)), z = sectorBox(static_cast<int>(sector_));
+        const Box mark{z.x, a.y + (z.y - a.y) * k, z.w, z.h};
+        g.rrect(mark, dp(theme::kPanel), slide_ ? blend(tint(from_), tint(sector_), k) : tint(sector_));
+        for (int i = 0; i < kSectors; ++i) {
+            const Sector s = static_cast<Sector>(i);
+            const Box b = sectorBox(i);
+            if (pressed(Btn::Sector, i) && s != sector_) g.rrect(b, dp(theme::kPanel), theme::kPress);
+            const float on = std::max(0.f, 1.f - std::fabs(mark.y - b.y) / b.h);  // fica branco à medida que a marca chega
+            const uint32_t ink = blend(theme::kInk, theme::kWhite, on);
+            const char* const name = i == 0 ? tr("Animação") : i == 1 ? tr("Modelar") : tr("Editar");
+            g.icon(sectorIcon(s), Box{b.x, b.y + b.h * 0.5f - dp(23), b.w, dp(26)}, dp(24), ink);
+            middle(g, name, Box{b.x, b.y + b.h * 0.5f + dp(5), b.w, dp(16)}, dp(11.5f), ink);
+        }
+        const auto low = [&](const Box& b, const char* icon, Btn h) {
+            if (pressed(h)) g.rrect(b, dp(theme::kPanel), theme::kPress);
+            g.icon(icon, b, dp(22), theme::kInk);
+        };
+        low(learnButton(), kLearnIcon, Btn::Learn);
+        low(settingsButton(), kGearIcon, Btn::Settings);
+    }
+    void settleSlide() { slide_ = 0; slideU_ = 0; was_ = {}; come_ = {}; }
 
     void title(Painter& g, const char* s, float x, float y) const { g.text(font_, s, x, y, dp(11), theme::kSoft); }
     void value(Painter& g, const Box& b, const std::string& s, Btn k) const {
@@ -968,8 +1075,10 @@ private:
         for (const field::Hole& o : holes) g.line(s.x + o.x0 * k - 0.1f, s.y + o.y * k, s.x + o.x1 * k + 0.1f, s.y + o.y * k, std::max(dp(1.6f), 2.f * o.r * k), 0xFF2A2F36u);
     }
     void drawLearn(Painter& g) const {
-        for (int i = 0; i < lessonCount(); ++i) {
-            const Box b = lessonBox(i);
+        const std::vector<int> these = lessons();
+        for (int at = 0; at < static_cast<int>(these.size()); ++at) {
+            const int i = these[static_cast<size_t>(at)];
+            const Box b = lessonBox(at);
             if (b.y > h_ || b.y + b.h < topBar().h) continue;
             const learn::Lesson& l = learn::lessons()[static_cast<size_t>(i)];
             const bool on = pressed(Btn::Lesson, i);
@@ -995,8 +1104,8 @@ private:
     }
     void drawNew(Painter& g) const {
         g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
-        g.text(font_, tr("Novo projeto"), dp(54), dp(33), dp(18), theme::kStrong);
-        button(g, createButton(), tr("Criar"), Btn::Create, theme::kBlue);
+        g.text(font_, newName(), dp(54), dp(33), dp(18), theme::kStrong);
+        button(g, createButton(), tr("Criar"), Btn::Create, tint(sector_));
         const Format& f = kFormats[format_];
         const Box p = previewBox();
         g.rrect(p, dp(theme::kPanel), theme::kBar);
@@ -1017,6 +1126,7 @@ private:
 
         const char* names[5] = {tr("Nome"), tr("Modo"), tr("Formato"), tr("Folha"), tr("Velocidade")};
         for (int i = 0; i < 5; ++i) {
+            if (!shows(i)) continue;
             const Box b = lineBox(i);
             const float x = b.x - dp(kLabel), y = b.y + b.h * 0.5f;
             g.text(font_, names[i], x, y + dp(i == 4 ? -2.f : 13 * 0.36f), dp(13), theme::kInk);
@@ -1024,7 +1134,7 @@ private:
             if (i) g.rrect(b, dp(theme::kKey), theme::kBar);
         }
         value(g, nameBox(), name_, Btn::Name);
-        for (int i = 0; i < 2; ++i) choice(g, modeBox(i), i ? tr("Boneco (rig)") : tr("Quadro a quadro"), puppet_ == (i == 1));
+        if (!cutting()) for (int i = 0; i < 2; ++i) choice(g, modeBox(i), i ? tr("Boneco (rig)") : tr("Quadro a quadro"), puppet_ == (i == 1));
         for (int i = 0; i < kFormatCount; ++i) {  // cada formato com a forma dele
             const Box b = formatBox(i);
             const bool on = i == format_;
@@ -1035,9 +1145,9 @@ private:
             if (i == kCustom) g.icon(ui::path::kAdd, shape, dp(22), ink); else g.border(shape, dp(2), dp(1.75f), ink);
             middle(g, fitted(tr(kFormats[i].brief), dp(11), b.w - dp(8)), Box{b.x, b.y + b.h - dp(24), b.w, dp(14)}, dp(11), on ? theme::kDark : theme::kStrong);
         }
-        for (int i = 0; i < field::kPapers; ++i) choice(g, paperBox(i), tr(field::kNames[i]), i == paper_);
+        if (!cutting()) for (int i = 0; i < field::kPapers; ++i) choice(g, paperBox(i), tr(field::kNames[i]), i == paper_);
         const bool own = std::find(std::begin(kRates), std::end(kRates), rate_) == std::end(kRates);
-        for (int i = 0; i <= kRateCount; ++i) choice(g, rateBox(i), i < kRateCount ? std::to_string(kRates[i]) : own ? std::to_string(rate_) : tr("Outro"), i < kRateCount ? kRates[i] == rate_ : own);
+        for (int i = cutting() ? kFilmRate : 0; i <= kRateCount; ++i) choice(g, rateBox(i), i < kRateCount ? std::to_string(kRates[i]) : own ? std::to_string(rate_) : tr("Outro"), i < kRateCount ? kRates[i] == rate_ : own);
     }
     /** Uma opção dentro da linha dela. */
     void choice(Painter& g, const Box& b, const std::string& name, bool on) const {
@@ -1111,7 +1221,11 @@ private:
     const font::Font& font_;
     int w_ = 0, h_ = 0;
     std::set<std::string> known_;  // as lições já feitas
-    bool solid_ = false;  // o setor 3D
+    Sector sector_ = Sector::Motion, from_ = Sector::Motion;
+    int slide_ = 0;        // a mudar de setor: 1 para baixo na coluna, -1 para cima
+    float slideU_ = 0;
+    int64_t slideAt_ = 0;
+    std::vector<uint8_t> was_, come_;  // a página de antes e a de agora, enquanto uma desliza
     Page page_ = Page::Projects;
     Sheet sheet_ = Sheet::None;
     std::vector<shelf::Card> list_;

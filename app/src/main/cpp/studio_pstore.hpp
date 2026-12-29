@@ -271,7 +271,7 @@ public:
 
     // ---------- identidade (lista de projetos) ----------
 
-    static constexpr const char* kInfoKeys[] = {"id", "name", "fps", "w", "h", "created", "modified", "type", "frames", "paper", "fx", "fy", "fw", "fh", "guides"};
+    static constexpr const char* kInfoKeys[] = {"id", "name", "fps", "w", "h", "created", "modified", "type", "frames", "paper", "fx", "fy", "fw", "fh", "guides", "sector"};
     static std::string infoPath(const std::string& path) { return path + ".info"; }
     static bool readInfo(const std::string& path, std::map<std::string, std::string>* out) {
         FILE* f = std::fopen(infoPath(path).c_str(), "rb");

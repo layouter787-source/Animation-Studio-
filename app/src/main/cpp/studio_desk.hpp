@@ -35,6 +35,7 @@ public:
         };
         u.scene = [this](const std::string& id, const std::string& name) -> media::Finder::Open { return [path = shelf_.scene(id), name] { return bringScene(path, name); }; };
         home_.readLearned(root + "/licoes.txt");
+        home_.readSector(root + "/setor.txt");
         welcomed_ = root + "/bemvindo.txt";
         practices_ = root + "/treinos";
         ::mkdir(practices_.c_str(), 0700);
@@ -93,6 +94,7 @@ public:
             redraw = true;
         }
         if (making()) return tend(t) || redraw;
+        if (!atHome() && ui_.takeQuit()) { leave(t); return true; }
         if (std::shared_ptr<media::Reel> reel; (!atHome() || job_.kind == home::Want::None) && finder_.take(&reel)) {
             redraw = true;
             if (reel && reel->tune() && atHome()) { toHome_ = false; home_.busy(""); home_.say(tr("Abre primeiro o projeto e volta a mandar o som"), t, 5000); return true; }
@@ -169,7 +171,7 @@ public:
             ui_.announce(tr("Não foi possível guardar: liberta espaço no telemóvel"), t, 6000);
             return false;
         }
-        covers_.shoot(session_, shelf_.cover(id_));
+        cover();
         session_.close();
         id_.clear();
         home_.show();
@@ -185,7 +187,7 @@ public:
         if (lesson_ >= 0) return;  // a folha de treino não se guarda
         const bool changed = session_.revision() != shot_;
         session_.save();
-        if (changed) covers_.shoot(session_, shelf_.cover(id_));
+        if (changed) cover();
         shot_ = session_.revision();
     }
     /** O botão de voltar. false = sai-se da app. */
@@ -390,6 +392,23 @@ private:
         id_.clear();
         if (std::exchange(greeting_, false)) home_.show(); else home_.teach();
     }
+    /** A capa de um projeto; a de um vídeo é uma imagem dele, a um quarto do caminho. */
+    void cover() {
+        if (!ui::Ui::cutting(session_)) { covers_.shoot(session_, shelf_.cover(id_)); return; }
+        if (covering_.valid()) covering_.wait();
+        const field::Field f = session_.field();
+        const float k = 480.f / static_cast<float>(std::max(f.fw, f.fh));
+        const int w = std::max(1, static_cast<int>(static_cast<float>(f.fw) * k)), h = std::max(1, static_cast<int>(static_cast<float>(f.fh) * k));
+        const auto& reel = ui_.studio().reel();
+        auto shot = std::make_shared<cover::Shot>(cover::shotOf(session_, reel.scene(session_, reel.length() / 4, Xform::around(0, 0, k, 0)), true));
+        covering_ = std::async(std::launch::async, [shot, w, h, to = shelf_.cover(id_)] {
+            cover::Picture p;
+            p.w = w; p.h = h; p.rgba.assign(static_cast<size_t>(w) * h * 4, 255);
+            for (size_t i = 0; i < p.rgba.size(); ++i) if (i % 4 != 3) p.rgba[i] = 0;
+            cover::paintFilm(*shot, p.rgba.data(), w * 4, w, h);
+            return cover::save(to, p);
+        });
+    }
     void forget() const { safety::keeper().discard(practice_); }
     void create(const home::Want& w, int64_t t) {
         if (w.solid) { model(w, t); return; }
@@ -397,12 +416,14 @@ private:
         const field::Field f = field::make(w.w, w.h, w.paper);
         std::map<std::string, std::string> about = shelf::Shelf::birth(id, w.name);
         about.merge(field::toMeta(f));
+        if (w.cut) about["sector"] = "video";
         if (id.empty() || !session_.create(shelf_.file(id), f.w, f.h, w.fps, about, w.puppet)) {
             home_.say(tr("Não foi possível criar o projeto: liberta espaço no telemóvel"), t, 6000);
             return;
         }
         shelf_.put(id, home_.folder());
         enter(id);
+        if (w.cut) ui_.gather(session_, t);
     }
     /** Um projeto feito para isto: a folha, a velocidade e o nome são os dele. */
     void make(std::shared_ptr<media::Reel> reel, int64_t t) {
@@ -445,6 +466,7 @@ private:
         session_.setOutside(tones::colors(ui_.tone).around);
         ui_.enter(session_);
         if (lesson_ < 0 && !id.empty() && session_.puppet()) ui_.wake();
+        if (ui::Ui::cutting(session_)) ui_.openStudio(session_, 0);  // um vídeo do setor de edição abre logo no Studio
     }
 
     app::Session& session_;

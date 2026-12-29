@@ -398,6 +398,7 @@ public:
             return true;
         }
         if (S.picked()) { S.unpick(); return true; }
+        if (cutting(S) && !coach_.on()) { openStudio(S, tickT_); return true; }
         return false;
     }
     sound::Recorder& voice() { return voice_; }
@@ -2939,6 +2940,13 @@ private:
         if (album_.open(photos, ref) == album::Step::Show) popup_ = Popup::Photos;
     }
     // ---------- modo Studio ----------
+    bool quit_ = false;
+public:
+    /** Um vídeo do setor de edição: vive no Studio, e sair do Studio é sair dele. */
+    static bool cutting(const app::Session& S) { const auto& m = S.document().meta; const auto it = m.find("sector"); return it != m.end() && it->second == "video"; }
+    bool takeQuit() { return std::exchange(quit_, false); }
+    /** Um vídeo novo começa por se ir à galeria. */
+    void gather(app::Session& S, int64_t t) { if (photos) openPhotos(S, t, false); }
     void openStudio(app::Session& S, int64_t t) {
         if (S.playing()) S.play(false, t);
         S.unpick();
@@ -2947,6 +2955,7 @@ private:
         suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
         suite_.enter(S);
     }
+private:
     /** Volta ao Desenho, na animação que está aberta. */
     void closeStudio(app::Session& S) {
         if (!suite_.on()) return;
@@ -2957,7 +2966,7 @@ private:
     /** O que o ecrã do Studio pediu. */
     void serveStudio(app::Session& S, int64_t t) {
         switch (suite_.take()) {
-            case suite::Ask::Leave: closeStudio(S); break;
+            case suite::Ask::Leave: if (cutting(S)) quit_ = true; else closeStudio(S); break;
             case suite::Ask::Draw: {
                 const film::Piece* const p = suite_.reel().picked();
                 const pdoc::Animation* const a = p ? S.document().animation(p->source) : nullptr;

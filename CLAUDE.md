@@ -438,9 +438,16 @@ aumenta-se pelo canto, dois dedos ampliam a imagem, três opacidades. Fica em `r
 - Um projeto exportado é um ZIP com `projeto.studio` lá dentro: volta pelo mesmo caminho das sequências (Partilhar ou Abrir com) e fica
   como um projeto novo (`Desk::adopt`).
 
+## Ecrã inicial: os setores
+
+Pedido do dono: os setores bem separados, com a troca animada. À esquerda uma barra com Animação, Modelar e Editar (`home::Sector`; Aprender e Definições em baixo). Cada setor tem os seus
+projetos, título, cor (`Home::tint`), botão de criar e lições; trocar desliza na vertical (`Home::slide`, 360 ms) e um toque acaba logo o deslize. Fica guardado em que setor se estava (`setor.txt`).
+- **Editar**: um projeto de vídeo é um projeto normal com `sector = video` nos dados (`shelf::Card::cut`): abre direto no Studio, com o filme vazio e a galeria aberta ao criar; sair do Studio volta à lista.
+- Um setor novo é uma linha em `Sector` e nas tabelas do `Home`. O `studio_sector_test` percorre-os todos com os dedos.
+
 ## Setor 3D
 
-Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e leva-se para uma animação. Entra-se pelos separadores "Animação | 3D" no topo dos projetos (`Home::solid_`).
+Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e leva-se para uma animação. Entra-se pela barra dos setores (ver "Ecrã inicial").
 - `studio_solid.hpp` (`solid::`): a malha (faces com qualquer número de cantos), as formas e as operações: extrudar, moldura, chanfrar, cortar em anel, dividir, juntar, fechar, virar, suavizar.
   Só contas. Uma operação que não dá devolve falso e deixa a malha como estava.
 - `studio_maker.hpp` (`maker::`): a cena (objetos, tintas), o desfazer (`Bench`: cada gesto é um passo), gravar e ler (`cena.3d`; estragado, abre a cópia anterior) e passar para `world::World`.

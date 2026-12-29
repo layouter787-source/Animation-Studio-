@@ -69,7 +69,12 @@ int main(int argc, char** argv) {
     run(*D, S);
     OK(S.isOpen() && !D->making() && D->back(t) && D->atHome());
     shot(h, "animacao");
-    OK(h.cards().size() == 1 && tap(h, Btn::Sector, 1) && h.solid() && h.cards().empty());
+    OK(h.cards().size() == 1 && tap(h, Btn::Sector, 1) && h.sector() == home::Sector::Solid && h.cards().empty());
+    h.tick(t += 90);
+    OK(h.moving());
+    shot(h, "desliza");  // a página nova a entrar
+    h.tick(t += 400);
+    OK(!h.moving());
     shot(h, "3d-vazio");
     OK(!tap(h, Btn::Import) && tap(h, Btn::New));
     run(*D, S);
@@ -88,7 +93,7 @@ int main(int argc, char** argv) {
     OK(key(w, Act::Color) && D->back(t) && D->making() && D->back(t) && D->atHome());
     D->finish();
     run(*D, S);
-    OK(h.solid() && h.cards().size() == 1 && h.cards()[0].solid && h.cards()[0].frames == 2 && h.cards()[0].name == "Cena 3D 1");
+    OK(h.sector() == home::Sector::Solid && h.cards().size() == 1 && h.cards()[0].solid && h.cards()[0].frames == 2 && h.cards()[0].name == "Cena 3D 1");
     cover::Picture p;
     OK(cover::load(D->shelf().cover(id), &p) && p.w == 480);
     // mudar o nome e duplicar
@@ -117,12 +122,33 @@ int main(int argc, char** argv) {
     // apagar e recuperar
     OK(tap(h, Btn::More, 0) && tap(h, Btn::Item, 5) && tap(h, Btn::Yes) && h.cards().size() == 1 && tap(h, Btn::Bin) && h.cards().size() == 1);
     OK(tap(h, Btn::Card, 0) && tap(h, Btn::Item, 0));
-    OK(h.solid() && h.cards().size() == 2);
+    OK(h.sector() == home::Sector::Solid && h.cards().size() == 2);
     // no Studio de uma animação, em Cenário 3D, estão as cenas feitas aqui
     OK(tap(h, Btn::Sector, 0) && h.cards().size() == 1 && !h.cards()[0].solid);
     OK(U.scenes().size() == 2);
     auto reel = U.scene(id, "Castelo")();
     OK(reel && reel->space() && reel->name == "Castelo" && static_cast<media::Space&>(*reel).opened.ready->world.nodes.size() == 2);
+    // o setor de edição: um vídeo novo abre logo no Studio, vazio, e sair do Studio é voltar à lista
+    OK(tap(h, Btn::Sector, 2) && h.sector() == home::Sector::Cut && h.cards().empty());
+    h.tick(t += 500);
+    shot(h, "edicao-vazio");
+    OK(tap(h, Btn::New) && h.page() == home::Page::New && h.boxOf(Btn::Mode).w == 0 && h.boxOf(Btn::Paper).w == 0 && h.boxOf(Btn::Rate, 2).w == 0);
+    shot(h, "edicao-novo");
+    OK(tap(h, Btn::Format, 1) && tap(h, Btn::Rate, 4) && tap(h, Btn::Create));
+    run(*D, S);
+    OK(S.isOpen() && U.studio().on() && U.studio().reel().film().empty() && S.fps() == 24);
+    if (!shots.empty()) { std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4); U.studio(); U.draw(px.data(), W * 4, S); ppm(px, "edicao-studio"); }
+    OK(D->back(t));
+    run(*D, S);
+    OK(D->atHome() && h.sector() == home::Sector::Cut && h.cards().size() == 1 && h.cards()[0].cut && h.cards()[0].w == 1080);
+    shot(h, "edicao-lista");
+    OK(tap(h, Btn::Card, 0));
+    run(*D, S);
+    OK(U.studio().on() && D->leave(t) && D->atHome());
+    OK(!D->shelf().duplicate(h.cards()[0].id, "Outro").empty());
+    h.refresh();
+    OK(h.cards().size() == 2 && h.cards()[0].cut && h.cards()[1].cut);
+    h.go(home::Sector::Solid, false);
     // as lições do 3D, passo a passo, como quem as segue
     for (int l = 0; l < static_cast<int>(learn::lessons().size()); ++l) {
         const learn::Lesson& lesson = learn::lessons()[static_cast<size_t>(l)];

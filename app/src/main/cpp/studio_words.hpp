@@ -749,6 +749,13 @@ inline constexpr Word kWords[] = {
     {"Suavizar arredonda-o todo.", "Smooth rounds it all.", "Suavizar lo redondea todo."},
     {"Escolhe quanto. Dá para voltares atrás quando quiseres.", "Choose how much. You can go back whenever you want.", "Elige cuánto. Puedes volver atrás cuando quieras."},
     {"A cena guarda-se sozinha. Para a usares numa animação: Studio, +, Cenário 3D.", "The scene saves itself. To use it in an animation: Studio, +, 3D scene.", "La escena se guarda sola. Para usarla en una animación: Studio, +, Escenario 3D."},
+    {"Modelagem 3D", "3D modelling", "Modelado 3D"},
+    {"Edição", "Editing", "Edición"},
+    {"Modelar", "Model", "Modelar"},
+    {"Editar", "Edit", "Editar"},
+    {"Novo vídeo", "New video", "Nuevo vídeo"},
+    {"Ainda não há vídeos", "No videos yet", "Aún no hay vídeos"},
+    {"Junta vídeos, fotos, textos e música na mesma linha do tempo", "Bring videos, photos, text and music into one timeline", "Junta vídeos, fotos, textos y música en la misma línea de tiempo"},
 };
 
 }  // namespace studio::lang

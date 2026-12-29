@@ -48,7 +48,8 @@ public:
         if (other && (doc.film.empty() || !known)) {
             film_ = {};
             film_.lanes.resize(1);
-            film::insert(film_, 0, pieceFor(S, doc.number, 0));
+            const auto kind = doc.meta.find("sector");
+            if (kind == doc.meta.end() || kind->second != "video") film::insert(film_, 0, pieceFor(S, doc.number, 0));  // um vídeo do setor de edição começa vazio
         }
         cover::shelve(S);
         clip::booth().folder = clip::booth(true).folder = clip::folderOf(S.project()->path());

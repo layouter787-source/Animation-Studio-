@@ -39,6 +39,7 @@ struct Card {
     uint64_t bytes = 0;
     std::string folder;  // a pasta onde está; vazio = nenhuma
     bool solid = false;  // é uma cena 3D; [frames] diz quantos objetos tem
+    bool cut = false;    // é um vídeo do setor de edição: abre logo no Studio
 };
 /** Uma pasta de projetos. */
 struct Folder { std::string id, name; int64_t made = 0; };
@@ -279,6 +280,7 @@ private:
             c.h = number("h", 1080, 1, 1 << 16);
             const field::Field frame = field::fromMeta(m, c.w, c.h);  // numa folha de animação o que conta é o quadro
             c.w = frame.fw; c.h = frame.fh;
+            c.cut = m["sector"] == "video";
             c.fps = number("fps", 12, 1, 240);
             c.frames = number("frames", 1, 1, 1 << 30);
             struct stat st{};
