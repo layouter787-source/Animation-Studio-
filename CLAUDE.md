@@ -442,8 +442,19 @@ aumenta-se pelo canto, dois dedos ampliam a imagem, três opacidades. Fica em `r
 
 Pedido do dono: os setores bem separados, com a troca animada. À esquerda uma barra com Animação, Modelar e Editar (`home::Sector`; Aprender e Definições em baixo). Cada setor tem os seus
 projetos, título, cor (`Home::tint`), botão de criar e lições; trocar desliza na vertical (`Home::slide`, 360 ms) e um toque acaba logo o deslize. Fica guardado em que setor se estava (`setor.txt`).
-- **Editar**: um projeto de vídeo é um projeto normal com `sector = video` nos dados (`shelf::Card::cut`): abre direto no Studio, com o filme vazio e a galeria aberta ao criar; sair do Studio volta à lista.
+- **Editar**: um projeto de vídeo é um projeto normal com `sector = video` nos dados (`shelf::Card::cut`): abre direto no Studio, com as ferramentas de editor; sair volta à lista.
 - Um setor novo é uma linha em `Sector` e nas tabelas do `Home`. O `studio_sector_test` percorre-os todos com os dedos.
+
+## Editor de vídeo
+
+O dono: "Isso não é editor de animação, é editor de vídeo". **Nunca se pergunta formato nem FPS antes de abrir.** "+ Novo vídeo" abre a galeria (`Home::filming_`, `home::Haul`); o projeto só nasce depois de se
+escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se consiga abrir; desistir não deixa nada. `Suite::enter(S, edits)`: com `edits_`, ferramentas com nome (`kTools`) sem nada escolhido e as
+ações do pedaço (`kOrder`, `briefOf`) com ele escolhido; à direita com o ecrã deitado, em baixo com ele ao alto. O Studio de uma animação fica como era, mais a Velocidade.
+- **Formato**: `Film::w/h` (0 = o da folha). `film::screenOf` dá o quadro do filme com o meio da folha: quem desenha um filme usa-o, nunca `S.field()`. `film::reshape` contém sempre a folha inteira, por isso nada muda de tamanho.
+- **Fundo**: `Film::back` (-1 = branco, como dantes); gravado na versão 8 do filme só quando existe. Um vídeo novo começa com preto.
+- **Velocidade**: de 0,1x a 10x, normal ao meio. O som vai atrás (`pdoc::Clip::speed`, `Mix::stretched`), e o tom muda com ela: não há correção do tom.
+- **Exportar**: 480/720/1080 e 24/25/30/60 escolhem-se aí (`exportRate`, 0 = as que o filme pede).
+- Não há ainda filtros, ajustes de imagem nem efeitos. Testes: `studio_editor_test`, de ponta a ponta. **Ainda não visto no telemóvel.**
 
 ## Setor 3D
 

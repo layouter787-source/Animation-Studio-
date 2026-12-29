@@ -101,12 +101,12 @@ public:
             if (reel && reel->space() && atHome()) { toHome_ = false; home_.busy(""); home_.say(tr("Abre primeiro o projeto e volta a mandar o cenário"), t, 5000); return true; }
             if (!atHome() && toHome_) { toHome_ = false; ui_.reading(session_); }  // entretanto abriu-se um projeto: pergunta-se
             if (!atHome()) { if (!ui_.seeking()) ui_.offer(session_, std::move(reel), t); }  // já se quer outro: este não conta
-            else if (toHome_) { home_.busy(""); if (reel) make(std::move(reel), t); else home_.say(tr("Não se conseguiu ler este ficheiro"), t, 5000); }
+            else if (toHome_) { home_.busy(""); const home::Haul haul = std::exchange(haul_, {}); if (reel && !haul.empty()) film(*reel, haul, t); else if (reel) make(std::move(reel), t); else home_.say(tr("Não se conseguiu ler este ficheiro"), t, 5000); }
         }
         if (atHome()) {
             if (covers_.finished()) { home_.recover(); redraw = true; }
             redraw = home_.tick(t) || redraw;
-            if (media::Finder::Open open = home_.takeSeek()) { receive(std::move(open), t); redraw = true; }
+            if (media::Finder::Open open = home_.takeSeek()) { if (!finder_.busy()) haul_ = home_.takeHaul(); receive(std::move(open), t); redraw = true; }
             redraw = serve(t) || redraw;
             return redraw;
         }
@@ -213,11 +213,11 @@ private:
                 std::unique_ptr<out::Sink> to;
                 const auto still = [&](const char* leaf, const char* end) { return std::make_pair(device->room() + leaf, [d = device, path = device->room() + leaf, whole = called + end] { return d->keep(path, whole); }); };
                 if (o == ui::Ui::Out::Film) to = device->film(called);
-                else if (o == ui::Ui::Out::Gif) { const auto at = still("/imagem.gif", ".gif"); to = std::make_unique<stills::Gif>(at.first, ui_.exportClear, at.second); }
-                else { const auto at = still("/frames.zip", ".zip"); to = std::make_unique<stills::Sequence>(at.first, ui_.exportClear, at.second); }
+                else if (o == ui::Ui::Out::Gif) { const auto at = still("/imagem.gif", ".gif"); to = std::make_unique<stills::Gif>(at.first, ui_.clearOut(), at.second); }
+                else { const auto at = still("/frames.zip", ".zip"); to = std::make_unique<stills::Sequence>(at.first, ui_.clearOut(), at.second); }
                 const int side = ui_.exportHeight();
-                if (ui_.studio().on()) exporter_.film(session_, ui_.studio().reel().film(), side, std::move(to), ui_.exportGuides);
-                else exporter_.film(session_, side, std::move(to), ui_.exportGuides);
+                if (ui_.studio().on()) exporter_.film(session_, ui_.studio().reel().film(), side, std::move(to), ui_.guidesOut(), ui_.exportRate);
+                else exporter_.film(session_, side, std::move(to), ui_.guidesOut());
             } else if (!session_.save()) { ui_.exported(tr("Não foi possível guardar: liberta espaço no telemóvel"), t); return true; }
             else exporter_.task([d = device, file = shelf_.file(id_), called] { return d->project(file, called); });
             sent_ = o;
@@ -395,7 +395,7 @@ private:
     void cover() {
         if (!ui::Ui::cutting(session_)) { covers_.shoot(session_, shelf_.cover(id_)); return; }
         if (covering_.valid()) covering_.wait();
-        const field::Field f = session_.field();
+        const field::Field f = ui_.studio().screen(session_);
         const float k = 480.f / static_cast<float>(std::max(f.fw, f.fh));
         const int w = std::max(1, static_cast<int>(static_cast<float>(f.fw) * k)), h = std::max(1, static_cast<int>(static_cast<float>(f.fh) * k));
         const auto& reel = ui_.studio().reel();
@@ -415,14 +415,27 @@ private:
         const field::Field f = field::make(w.w, w.h, w.paper);
         std::map<std::string, std::string> about = shelf::Shelf::birth(id, w.name);
         about.merge(field::toMeta(f));
-        if (w.cut) about["sector"] = "video";
         if (id.empty() || !session_.create(shelf_.file(id), f.w, f.h, w.fps, about, w.puppet)) {
             home_.say(tr("Não foi possível criar o projeto: liberta espaço no telemóvel"), t, 6000);
             return;
         }
         shelf_.put(id, home_.folder());
         enter(id);
-        if (w.cut) ui_.gather(session_, t);
+    }
+    /** Um vídeo novo do setor de edição: o formato é o do primeiro que se escolheu, e tudo o que se escolheu entra na linha do tempo. */
+    void film(const media::Reel& first, home::Haul haul, int64_t t) {
+        const auto sheet = intake::sheetFor(first.w, first.h, 1080, 2560);
+        const std::string name = shelf_.freeName(tr("Vídeo")), id = shelf_.reserve();  // por esta ordem: ver os nomes deita fora as pastas vazias
+        std::map<std::string, std::string> about = shelf::Shelf::birth(id, name);
+        about["sector"] = "video";
+        const int fps = first.video() ? std::max(24, std::min(60, first.fps())) : 30;
+        if (id.empty() || !session_.create(shelf_.file(id), sheet.first, sheet.second, fps, about)) {
+            home_.say(tr("Não foi possível criar o projeto: liberta espaço no telemóvel"), t, 6000);
+            return;
+        }
+        shelf_.put(id, home_.folder());
+        enter(id);
+        ui_.gather(session_, std::move(haul.films), std::move(haul.images));
     }
     /** Um projeto feito para isto: a folha, a velocidade e o nome são os dele. */
     void make(std::shared_ptr<media::Reel> reel, int64_t t) {
@@ -474,6 +487,7 @@ private:
     out::Exporter exporter_;
     ui::Ui::Out sent_ = ui::Ui::Out::None;  // o que se está a exportar
     int64_t told_ = 0;    // quando se disse à interface quanto falta
+    home::Haul haul_;      // o que se escolheu para um vídeo novo
     bool toHome_ = false;  // o que se está a ler é para um projeto novo, pedido na lista
     shelf::Shelf shelf_;
     home::Home home_;

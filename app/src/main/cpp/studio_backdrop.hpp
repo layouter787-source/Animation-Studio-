@@ -25,9 +25,10 @@ public:
         return solid_;
     }
     /** O que se vê por trás da folha no frame [frame], com ela vista por [view]. */
-    Scene at(const pdoc::Doc& doc, const field::Field& field, int fps, int64_t frame, const Xform& view) const {
+    Scene at(const pdoc::Doc& doc, const field::Field& page, int fps, int64_t frame, const Xform& view) const {
         Scene s;
         if (!shown || !any(doc)) return s;
+        const field::Field field = screenOf(film_, page);
         const pdoc::Animation* const a = doc.animation(doc.number);
         if (!a) return s;
         const int64_t frames = grown(doc.number, *a, fps);
@@ -40,7 +41,7 @@ public:
         const bool in = p->seat.on;  // plantado no cenário: desenha-se de frente, como quando lá foi posto, por onde quer que a câmara ande
         const Xform home = placeAt(*p, t, cx, cy), sheet = field::onFrame(in ? home : seenFrom(poseAt(film_.camera, t), cx, cy, p->depth).after(home), field);
         const Xform moved = a->camera.empty() ? sheet : sheet.after(motion::xformAt(a->camera, frame).inverse());
-        s = sceneAt(film_, doc, field, fps, t, view.after(moved.inverse()));
+        s = sceneAt(film_, doc, page, fps, t, view.after(moved.inverse()));
         if (const int host = in ? hostOf(s.parts, film_, p->seat) : -1; host >= 0) {
             Part& q = s.parts[static_cast<size_t>(host)];
             q.turn = p->seat.turn; q.tilt = p->seat.tilt; q.place = p->seat.at;

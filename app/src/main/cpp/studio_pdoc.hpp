@@ -165,6 +165,7 @@ struct Clip {
     int64_t total = 0;                     // o som inteiro
     int64_t fadeIn = 0, fadeOut = 0;
     int32_t volume = 100;
+    int32_t speed = 1000;                  // em milésimos; só no filme do Studio (não se grava aqui)
 };
 struct Track {
     int64_t id = 0;

@@ -1,0 +1,244 @@
+// O editor de vídeo, de ponta a ponta: + Novo vídeo abre a galeria, o projeto nasce com o formato do primeiro vídeo, e lá dentro mudam-se o formato, o
+// fundo e a velocidade, sobrepõe-se, escreve-se e exporta-se. [letra] [pasta das imagens]
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <string>
+#include <thread>
+#include "fake_clip.hpp"
+#include "studio_desk.hpp"
+using namespace studio;
+using home::Btn;
+using Act = ui::suite::Act;
+#define OK(x) do { if (!(x)) { std::printf("falhou na linha %d: %s\n", __LINE__, #x); return 1; } } while (0)
+namespace {
+int W = 1640, H = 720;
+int64_t t = 1000;
+std::string shots;
+ui::Ui U;
+struct Opened : media::Reel { bool load(size_t, media::Loaded*) override { return false; } };
+struct Phone : media::Source {
+    std::vector<media::Entry> chosen;
+    bool nothing = false;
+    int opened = 0;
+    std::pair<int, int> size{1080, 1920};
+    bool allowed() override { return true; }
+    void ask() override {}
+    void browse() override {}
+    bool pick(bool) override { ++opened; return true; }
+    Choice picked(std::vector<media::Entry>* out) override { if (!nothing) *out = chosen; return Choice::Made; }
+    void refresh() override {}
+    media::List list() override { return nullptr; }
+    std::shared_ptr<const media::Thumb> thumb(int64_t) override { return nullptr; }
+    bool news() override { return false; }
+    bool read(int64_t, std::vector<uint8_t>*) override { return false; }
+    std::shared_ptr<media::Reel> video(const media::Entry& e) override {
+        if (e.id == 99) return nullptr;  // um que não se consegue abrir
+        auto r = std::make_shared<Opened>();
+        r->name = e.name; r->w = size.first; r->h = size.second;
+        for (int i = 0; i < 90; ++i) r->times.push_back(i * int64_t{1000000} / 30);
+        return r;
+    }
+    bool fetch(const media::Entry& e, const std::string& path, int64_t, std::atomic<int>* part, const std::atomic<bool>&) override {
+        if (e.id == 99) return false;
+        std::ofstream(path) << "video " << e.id;
+        *part = 1000;
+        return true;
+    }
+};
+struct Book : out::Sink {
+    int *w, *h, *fps, *frames; bool* heard;
+    bool start(int a, int b, int f) override { *w = a; *h = b; *fps = f; return true; }
+    void sound(std::shared_ptr<const sound::Mix> m, int64_t) override { *heard = m != nullptr; }
+    bool frame(const std::vector<uint8_t>&, int hold) override { *frames += hold; return true; }
+    bool finish() override { return true; }
+};
+struct Out : out::Device {
+    int w = 0, h = 0, fps = 0, frames = 0;
+    bool heard = false;
+    bool ready() override { return true; }
+    std::unique_ptr<out::Sink> film(const std::string&) override { frames = 0; auto b = std::make_unique<Book>(); b->w = &w; b->h = &h; b->fps = &fps; b->frames = &frames; b->heard = &heard; return b; }
+    bool project(const std::string&, const std::string&) override { return false; }
+    std::string room() override { return "/tmp"; }
+    bool keep(const std::string&, const std::string&) override { return true; }
+};
+bool tap(home::Home& h, Btn b, int i = -1) {
+    const ui::Box z = h.boxOf(b, i);
+    if (z.w <= 0) return false;
+    h.tick(t += 300);
+    h.touch(app::Down, 1, z.x + z.w * 0.5f, z.y + z.h * 0.4f, t);
+    h.touch(app::Up, 1, z.x + z.w * 0.5f, z.y + z.h * 0.4f, t + 30);
+    return true;
+}
+bool at(app::Session& S, const ui::Box& b, float k = 0.5f) {
+    if (b.w <= 0) return false;
+    const float x = b.x + b.w * k, y = b.y + b.h * 0.5f;
+    U.touch(S, app::Down, 0, x, y, t += 400); U.touch(S, app::Up, 0, x, y, t += 40);
+    return true;
+}
+void picture(app::Session& S, const char* name) {
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4);
+    for (int i = 0; i < 30; ++i) { std::fill(px.begin(), px.end(), 0); U.draw(px.data(), W * 4, S); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    if (shots.empty()) return;
+    std::ofstream f(shots + "/" + name + ".ppm", std::ios::binary);
+    f << "P6\n" << W << " " << H << "\n255\n";
+    for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc > 2) shots = argv[2];
+    char dir[] = "/tmp/editor-XXXXXX";
+    OK(::mkdtemp(dir));
+    clip::opener() = [](const std::string&) { return std::make_shared<FakeClip>(90, 36, 64); };
+    app::Session S;
+    U.density = 2.f;
+    U.loadFont(argc > 1 ? argv[1] : "/system/fonts/Roboto-Regular.ttf");
+    S.setViewport(W, H);
+    U.layout(W, H);
+    auto D = std::make_unique<desk::Desk>(dir, S, U);
+    home::Home& h = D->home();
+    h.layout(W, H);
+    Phone phone;
+    Out out;
+    U.photos = h.photos = &phone;
+    D->device = &out;
+    const auto run = [&](int n = 6) { for (int i = 0; i < n; ++i) { t += 16; S.tick(t); if (S.isOpen()) U.tick(S, t); D->tick(t); } };
+    const auto settle = [&] { for (int i = 0; i < 2000; ++i) { run(1); if (S.isOpen() && !U.waitingImport() && !U.busy() && !D->waiting()) return true; std::this_thread::sleep_for(std::chrono::milliseconds(1)); } return false; };
+    ui::suite::Suite& Z = U.studio();
+    film::Reel& R = Z.reel();
+    const auto main_ = [&]() -> const std::vector<film::Piece>& { return R.film().lanes[0].pieces; };
+    const auto act = [&](Act a, int64_t i = 0) { return at(S, Z.boxOf(S, a, i)); };
+
+    // 1. desistir na galeria não deixa nenhum projeto vazio; e nunca se pergunta o formato nem os FPS
+    OK(tap(h, Btn::Sector, 2) && h.sector() == home::Sector::Cut);
+    phone.nothing = true;
+    OK(tap(h, Btn::New) && phone.opened == 1 && h.page() == home::Page::Projects);
+    run(10);
+    OK(D->atHome() && h.cards().empty());
+    // só um ficheiro estragado: diz-se, e também não fica nada
+    phone.nothing = false;
+    phone.chosen = {{99, "mau.mp4", 5, 3000}};
+    OK(tap(h, Btn::New));
+    for (int i = 0; i < 200; ++i) { run(1); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+    OK(D->atHome() && h.cards().empty());
+
+    // 2. três de uma vez: o primeiro não abre, a medida é a do seguinte, e a linha do tempo começa do princípio
+    phone.chosen = {{99, "mau.mp4", 5, 3000}, {4, "a.mp4", 10, 3000}, {5, "b.mp4", 20, 3000}};
+    OK(tap(h, Btn::New));
+    OK(settle());
+    OK(S.isOpen() && Z.on() && Z.edits() && S.field().fw == 1080 && S.field().fh == 1920 && S.fps() == 30);
+    OK(main_().size() == 2 && main_()[0].name == "a" && main_()[1].name == "b" && R.needle() == 0 && R.chosen == 0);
+    picture(S, "editor_novo");
+    OK(film::ratioOf(R.film()) == 0 && R.film().back == 0);
+    // o fundo está por trás de tudo
+    OK(R.scene(S, 0, {}).parts.size() == 2 && R.scene(S, 0, {}).parts[0].plain && R.scene(S, 0, {}).parts[0].rgb == 0);
+
+    // 3. o formato, lá dentro: o vídeo continua inteiro e com o mesmo tamanho, e desfaz-se
+    OK(act(Act::Format));
+    picture(S, "editor_formato");
+    OK(act(Act::Ratio, 2) && film::ratioOf(R.film()) == 2 && Z.screen(S).fh == 1920 && std::abs(Z.screen(S).fw - 3413) < 3);
+    OK(act(Act::Ratio, 3) && Z.screen(S).fw == 1920 && Z.screen(S).fh == 1920);
+    OK(act(Act::Ratio, 2) && act(Act::Undo) && Z.screen(S).fw == 1920 && act(Act::Redo) && film::ratioOf(R.film()) == 2);
+    OK(act(Act::Done));
+    // 4. o fundo
+    OK(act(Act::Ground));
+    picture(S, "editor_fundo");
+    OK(act(Act::Shade, 9) && R.film().back == 0x2F6FEB && R.scene(S, 0, {}).parts[0].rgb == 0x2F6FEBu);
+    OK(act(Act::Ground) && Z.boxOf(S, Act::Shade, 0).w == 0);  // o mesmo botão fecha
+    picture(S, "editor_16x9");
+
+    // 5. a velocidade: o dobro dura metade, e o som vai atrás
+    const int64_t id = main_()[0].id, whole = main_()[0].length;
+    OK(act(Act::Piece, id) && R.chosen == id && act(Act::Speed));
+    picture(S, "editor_velocidade");
+    {
+        const ui::Box s = Z.boxOf(S, Act::Slider);
+        const float y = s.y + s.h * 0.5f, left = s.x + 32, wide = s.w - 32 - 128;
+        const auto to = [&](float k) { U.touch(S, app::Down, 0, left + wide * 0.5f, y, t += 400); U.touch(S, app::Move, 0, left + wide * k, y, t += 30); U.touch(S, app::Up, 0, left + wide * k, y, t += 30); };
+        to(0.65f);
+        OK(main_()[0].speed == 2000 && std::llabs(main_()[0].length - whole / 2) < 10 && main_()[1].start == main_()[0].end());
+        const sound::Tracks all = film::tracksOf(R.film(), S.document());
+        OK(!all.empty() && !all[0].clips.empty() && all[0].clips[0].speed == 2000 && all[0].clips[0].start + all[0].clips[0].length <= main_()[0].end() + 10);
+        to(0.35f);
+        OK(main_()[0].speed == 500 && std::llabs(main_()[0].length - whole * 2) < 10);
+        to(0.51f);
+        OK(main_()[0].speed == 1000);
+        to(0.65f);
+    }
+    OK(act(Act::Speed) && act(Act::Tape));
+
+    // 6. sobrepor: fica noutra faixa, mais pequeno, sem empurrar ninguém
+    phone.chosen = {{6, "c.mp4", 30, 3000}};
+    const size_t had = main_().size();
+    R.chosen = 0;
+    OK(act(Act::Over) && settle() && main_().size() == had && R.picked() && !R.onMain() && R.picked()->base.scale == 0.5f);
+    picture(S, "editor_sobreposto");
+    R.chosen = 0;
+    OK(act(Act::Add) && settle() && main_().size() == had + 1 && R.onMain() && R.picked()->base.scale == 1.f);
+    R.chosen = 0;
+
+    // 7. escrever: branco, para se ler
+    OK(act(Act::Words) && Z.writing());
+    *Z.typing() = typing::Field{};
+    Z.typing()->set("Olá");
+    Z.typed();
+    Z.endWriting(S);
+    OK(R.picked() && R.picked()->kind == film::Text && R.picked()->look.rgb == 0xFFFFFFu);
+    picture(S, "editor_texto");
+    // o que se marcou com keyframes fica onde estava, a contar do meio, quando o formato muda
+    {
+        film::Film f = R.film();
+        film::Piece* p = film::pieceOf(f, R.chosen);
+        p->move.px = static_cast<float>(f.w) * 0.5f + 100.f; p->move.py = static_cast<float>(f.h) * 0.5f;
+        motion::Pose big; big.scale = 2.f;
+        motion::put(p->move, 0, big);
+        const auto off = [&] { float x, y; film::placeAt(*film::pieceOf(f, R.chosen), p->start, static_cast<float>(f.w) * 0.5f, static_cast<float>(f.h) * 0.5f).apply(static_cast<float>(f.w) * 0.5f, static_cast<float>(f.h) * 0.5f, &x, &y); return x - static_cast<float>(f.w) * 0.5f; };
+        const float was = off();
+        film::reshape(f, 1080, 1920, film::kRatios[3]);
+        OK(std::fabs(off() - was) < 0.01f && std::fabs(was + 100.f) < 0.01f);
+        f.back = 0x123456;
+        film::Film g;
+        OK(film::decode(film::encode(f), &g) && g.back == 0x123456 && g.w == f.w && g.h == f.h && film::encode(g) == film::encode(f));
+    }
+
+    // 8. exportar: a resolução e as imagens por segundo escolhem-se aqui, e o vídeo sai no formato do filme
+    R.chosen = 0;
+    OK(act(Act::Export));
+    U.tick(S, t += 16);
+    picture(S, "editor_exportar");
+    const auto press = [&](ui::Btn b, int i = -1) { return at(S, U.boxOf(S, b, -1, i)); };
+    OK(press(ui::Btn::ExportSide, 0) && U.exportHeight() == 480 && press(ui::Btn::ExportRate, 0) && U.exportRate == 24 && press(ui::Btn::ExportGo));
+    for (int i = 0; i < 60000 && (i < 5 || D->exporting()); ++i) { run(1); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+    OK(!D->exporting());
+    OK(out.fps == 24 && out.h == 480 && out.w == 854 && out.heard);
+    std::printf("%d de %lld\n", out.frames, static_cast<long long>(R.length() * 24 / film::kRate));
+    OK(std::abs(out.frames - static_cast<int>(R.length() * 24 / film::kRate)) <= 1);
+
+    // 9. sair é voltar à lista; e volta-se a encontrar tudo
+    const auto film_ = film::encode(R.film());
+    OK(D->leave(t) && D->atHome());
+    D->finish();
+    run();
+    OK(h.sector() == home::Sector::Cut && h.cards().size() == 1 && h.cards()[0].cut);
+    { std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4); h.draw(px.data(), W * 4); }
+    OK(tap(h, Btn::Card, 0));
+    run();
+    OK(Z.on() && Z.edits() && film::encode(R.film()) == film_);
+
+    // 10. com o ecrã ao alto as ferramentas ficam em baixo, todas à vista e sem taparem nada
+    W = 720; H = 1640;
+    U.layout(W, H);
+    for (const int64_t who : {int64_t{0}, main_()[0].id}) {
+        R.chosen = who;
+        picture(S, who ? "editor_alto_escolhido" : "editor_alto");
+        const ui::Box tape = Z.band();
+        for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Volume, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Format, Act::Ground, Act::New, Act::World, Act::Camera}) {
+            const ui::Box b = Z.boxOf(S, a);
+            OK(b.w > 80 && b.y >= tape.y + tape.h && b.x >= 0 && b.x + b.w <= static_cast<float>(W) && b.y + b.h <= static_cast<float>(H));
+        }
+    }
+    OK(D->leave(t));
+    std::puts("studio_editor_test OK");
+    return 0;
+}

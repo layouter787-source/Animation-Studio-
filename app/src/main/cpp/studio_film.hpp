@@ -81,7 +81,8 @@ constexpr int32_t kLens = 100;                // e a espécie dela: não está e
 /** A câmara do filme: dura o filme todo e os keyframes dela contam-se no tempo dele. */
 inline Piece lens() { Piece p; p.id = kCamera; p.kind = kLens; p.length = 1; return p; }
 struct Film {
-    int32_t w = 0, h = 0, fps = 30;           // a medida do filme (0 = a da primeira animação)
+    int32_t w = 0, h = 0, fps = 30;           // o formato do filme, em píxeis (0 = o da folha)
+    int32_t back = -1;                        // a cor do fundo, 0xRRGGBB; -1 = a folha branca
     Piece camera = lens();
     std::vector<Lane> lanes;                  // [0]: a principal; depois as de cima, de baixo para cima; as de som no fim
     bool empty() const { return std::all_of(lanes.begin(), lanes.end(), [](const Lane& l) { return l.pieces.empty(); }); }
@@ -360,6 +361,35 @@ inline bool setSpeed(Film& f, int64_t id, int32_t speed) {
     settle(f, w.lane);
     return true;
 }
+/** Os formatos de um filme: os lados, um para o outro. O primeiro é o do que se juntou primeiro. */
+struct Ratio { int w, h; };
+constexpr Ratio kRatios[] = {{0, 0}, {9, 16}, {16, 9}, {1, 1}, {4, 5}, {3, 4}, {4, 3}, {21, 9}};
+constexpr int kRatioCount = static_cast<int>(sizeof kRatios / sizeof kRatios[0]);
+/** O filme passa a ter o formato [r]. A folha ([w] x [h]) cabe sempre lá inteira, e tudo fica do mesmo tamanho e à mesma distância do meio. */
+inline void reshape(Film& f, int w, int h, const Ratio& r) {
+    const int wasW = f.w > 0 ? f.w : w, wasH = f.h > 0 ? f.h : h;
+    if (r.w < 1) f.w = f.h = 0;
+    else {
+        const auto as = [](double v, int side) { const int n = static_cast<int>(std::lround(v)); return std::min(8192 - side % 2, n + (n + side) % 2); };  // o meio dos dois calha no mesmo píxel
+        const bool flat = static_cast<int64_t>(w) * r.h >= static_cast<int64_t>(h) * r.w;
+        f.w = flat ? w : as(static_cast<double>(h) * r.w / r.h, w);
+        f.h = flat ? as(static_cast<double>(w) * r.h / r.w, h) : h;
+    }
+    const float x = static_cast<float>((f.w > 0 ? f.w : w) - wasW) * 0.5f, y = static_cast<float>((f.h > 0 ? f.h : h) - wasH) * 0.5f;
+    if (x == 0.f && y == 0.f) return;
+    const auto shift = [&](Piece& p) {  // o que está marcado a contar do canto anda com o meio
+        if (!p.move.empty()) { p.move.px += x; p.move.py += y; }
+        if (p.seat.on) p.seat.at = Xform::shift(x, y).after(p.seat.at).after(Xform::shift(-x, -y));
+    };
+    shift(f.camera);
+    for (Lane& l : f.lanes) for (Piece& p : l.pieces) shift(p);
+}
+/** Qual dos formatos é o do filme; -1 = nenhum deles. */
+inline int ratioOf(const Film& f) {
+    if (f.w < 1 || f.h < 1) return 0;
+    for (int i = 1; i < kRatioCount; ++i) if (std::fabs(static_cast<double>(f.w) * kRatios[i].h / (static_cast<double>(f.h) * kRatios[i].w) - 1.) < 0.01) return i;
+    return -1;
+}
 /** A animação [source] passou a durar [total]: os pedaços dela encolhem se já não houver o que mostravam. */
 inline void refit(Film& f, int32_t kind, int64_t source, int64_t total) {
     total = std::max<int64_t>(1, total);
@@ -570,11 +600,13 @@ inline std::vector<uint8_t> encode(const Film& f) {
         for (const motion::Key& k : p.move.keys) round = round || k.pose.turn != 0.f || k.pose.tilt != 0.f;
     }
     round = round || inside;
+    inside = inside || f.back >= 0;
+    round = round || inside;
     solid = solid || round;
     deep = deep || solid;
     joined = joined || deep;
     const bool filmed = joined || quickest(f) > 0;
-    o.u32(inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
+    o.u32(f.back >= 0 ? 8 : inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
     o.i32(f.w); o.i32(f.h); o.i32(f.fps);
     o.u32(static_cast<uint32_t>(f.lanes.size()));
     for (const Lane& l : f.lanes) {
@@ -597,12 +629,13 @@ inline std::vector<uint8_t> encode(const Film& f) {
         }
     }
     if (deep) pdoc::writeMotion(o, f.camera.move);
+    if (f.back >= 0) o.i32(f.back);
     return o.b;
 }
 inline bool decode(const std::vector<uint8_t>& v, Film* f) {
     pdoc::In in(v.data(), v.size());
     const uint32_t version = in.u32();
-    if (version < 1 || version > 7) return false;
+    if (version < 1 || version > 8) return false;
     Film r;
     r.w = in.i32(); r.h = in.i32(); r.fps = in.i32();
     const uint32_t lanes = in.count(16);
@@ -631,6 +664,7 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
         r.lanes.push_back(std::move(l));
     }
     if (version > 3) r.camera.move = pdoc::readMotion(in);
+    if (version > 7) r.back = in.i32() & 0xFFFFFF;
     if (!in.ok()) return false;
     tidy(r);
     *f = std::move(r);

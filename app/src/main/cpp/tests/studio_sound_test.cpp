@@ -222,6 +222,34 @@ int main() {
         CHECK(q.open(path) && q.doc.tracks.empty());
         clean();
     }
+    // a velocidade: o mesmo som no dobro do tempo ou em metade, sem estalos nem buracos, igual aos bocados e de uma vez
+    {
+        const std::shared_ptr<Pcm> one = opened(wav(48000, 1, 1.0, 400));
+        CHECK(one->state() == Pcm::Open);
+        const auto rate = [&](int32_t speed, int64_t length, int block) {
+            Tracks t(1);
+            Clip c;
+            c.id = 1; c.total = 48000; c.length = length; c.speed = speed; c.start = 100;
+            t[0].clips = {c};
+            const Mix m(t, [&](int64_t) -> std::shared_ptr<const Pcm> { return one; });
+            std::vector<float> out(2 * 110000, 0.f);
+            for (int64_t at = 0; at < 110000; at += block) m.add(at, static_cast<int>(std::min<int64_t>(block, 110000 - at)), &out[static_cast<size_t>(at) * 2]);
+            return out;
+        };
+        for (const int32_t speed : {500, 750, 1500, 2000, 4000}) {
+            const int64_t length = 48000LL * 1000 / speed;
+            const std::vector<float> all = rate(speed, length, 110000), bits = rate(speed, length, 333);
+            CHECK(all == bits);
+            int turns = 0;
+            float most = 0.f, jump = 0.f;
+            for (int64_t i = 101; i < 100 + length; ++i) {
+                const float a = all[static_cast<size_t>(i - 1) * 2], b = all[static_cast<size_t>(i) * 2];
+                turns += a <= 0.f && b > 0.f; most = std::max(most, std::fabs(b)); jump = std::max(jump, std::fabs(b - a));
+            }
+            CHECK(std::abs(turns - 400) <= 3 && most > 0.45f && most < 0.52f && jump < 0.03f * static_cast<float>(speed) / 1000.f + 0.02f);
+            CHECK(all[static_cast<size_t>(100 + length + 5) * 2] == 0.f && all[50] == 0.f);
+        }
+    }
     std::printf(failures ? "%d falhas\n" : "studio_sound_test OK\n", failures);
     return failures ? 1 : 0;
 }

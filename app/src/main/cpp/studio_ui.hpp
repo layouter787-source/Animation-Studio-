@@ -48,7 +48,7 @@ namespace studio::ui {
 enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
-    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, OwnScene, FilmLayer, FilmProject, ExportKind, ExportSide, ExportGuides, ExportClear, ExportGo, ExportStop,
+    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, OwnScene, FilmLayer, FilmProject, ExportKind, ExportSide, ExportRate, ExportGuides, ExportClear, ExportGo, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
     Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop, VoiceGo, VoiceQuit, Mouth, Between,
@@ -360,6 +360,7 @@ public:
         suite_.drop();
         came_.reset();
         films_.clear();
+        fresh_ = false;
         loader_.stop();
         listener_.drop();
         rows_.leave();
@@ -407,11 +408,15 @@ public:
     // ---------- exportar ----------
     enum class Out : int { None, Film, Gif, Images, Project };
     Out exportKind = Out::Film;
-    int exportSide = 1080;  // o tamanho escolhido, 720 ou 1080: o lado menor da imagem
+    int exportSide = 1080;  // o tamanho escolhido, 480, 720 ou 1080: o lado menor da imagem
+    int exportRate = 0;     // no Studio, as imagens por segundo; 0 = as que o filme pede
     bool exportGuides = false, exportClear = false;  // com as guias por cima; sem o papel (só nas imagens)
+    bool guidesOut() const { return exportGuides && !justVideo(); }
+    bool clearOut() const { return exportClear && !justVideo(); }
     /** O lado menor do que se exporta. Um GIF não comprime como um vídeo: os dois tamanhos dele são mais pequenos. */
-    int sideOf(int i) const { return exportKind == Out::Gif ? (i ? 720 : 480) : (i ? 1080 : 720); }
-    int exportHeight() const { return sideOf(exportSide == 1080 ? 1 : 0); }
+    static constexpr int sideOf(int i) { return i == 0 ? 480 : i == 1 ? 720 : 1080; }
+    int sides() const { return exportKind == Out::Gif ? 2 : 3; }  // um GIF não passa dos 720
+    int exportHeight() const { return std::min(exportSide, sideOf(sides() - 1)); }
     /** Mostra o que se pode exportar. */
     void askExport(app::Session& S) { release(); S.unpick(); popup_ = Popup::Export; }
     /** O que se pediu; lê-se uma vez. Quem exporta responde com [exporting] e, no fim, [exported]. */
@@ -757,7 +762,7 @@ public:
         const learn::Step* const s = coach_.now();
         coach_.shun(suite_.on() ? suite_.band() : S.moving() == app::Session::Moving::Bones ? rigs_.room() : nets_.room());
         coach_.draw(g, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_ + (toast_.empty() ? 0.f : dp(48)), s ? spotBox(S, s->spot) : Box{}, popup_ == Popup::None ? Box{} : arrange(S).popup, suite_.on() ? suite_.view(S) : S.view(),
-                    static_cast<float>(suite_.on() ? S.field().fw : S.sheetW()), static_cast<float>(suite_.on() ? S.field().fh : S.sheetH()), [this](Painter& p, const Box& b, float r) { card(p, b, r); });
+                    static_cast<float>(suite_.on() ? suite_.screen(S).fw : S.sheetW()), static_cast<float>(suite_.on() ? suite_.screen(S).fh : S.sheetH()), [this](Painter& p, const Box& b, float r) { card(p, b, r); });
     }
 
 private:
@@ -1118,6 +1123,7 @@ private:
     media::Finder::Open seek_;
     bool tinting_ = false;      // o painel das cores está aberto para o brilho da camada
     uint32_t inkBefore_ = 0;    // a cor do pincel, para a repor
+    bool fresh_ = false;                // é um vídeo novo, a encher-se
     std::vector<media::Entry> films_;   // vídeos que ainda vão entrar no Studio
     static constexpr int kOwn = 8;  // quantas cenas cabem no painel; havendo mais, a última casa passa às seguintes
     std::vector<std::pair<std::string, std::string>> own_;
@@ -1444,8 +1450,10 @@ private:
             else if (popup_ == Popup::Export) {
                 for (int i = 0; i < kOuts; ++i) add(kindBox(M, i), Btn::ExportKind, -1, i);
                 if (exportKind != Out::Project) {
-                    for (int i = 0; i < 2; ++i) add(sideBox(M, i), Btn::ExportSide, -1, i);
-                    if (exportKind == Out::Film) for (int i = 0; i < 2; ++i) add(askBox(M, i), Btn::ExportGuides, -1, i);
+                    for (int i = 0; i < sides(); ++i) add(sideBox(M, i), Btn::ExportSide, -1, i);
+                    if (suite_.on()) for (int i = 0; i < kOutRateCount; ++i) add(outRateBox(M, i), Btn::ExportRate, -1, i);
+                    if (justVideo()) {}  // um vídeo não tem guias, e tem sempre fundo
+                    else if (exportKind == Out::Film) for (int i = 0; i < 2; ++i) add(askBox(M, i), Btn::ExportGuides, -1, i);
                     else { add(guidesBox(M), Btn::ExportGuides, -1, exportGuides ? 0 : 1); add(clearBox(M), Btn::ExportClear); }
                 }
                 add(goBox(M), Btn::ExportGo);
@@ -1708,7 +1716,7 @@ private:
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Export || popup_ == Popup::Exporting) {
-            w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(284)); h = popup_ == Popup::Exporting ? dp(98) : exportKind == Out::Project ? dp(124) : dp(158);
+            w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(284)); h = popup_ == Popup::Exporting ? dp(98) : exportKind == Out::Project ? dp(124) : dp(suite_.on() ? 192 : 158);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Photos) {  // pequeno, ao centro
@@ -2058,7 +2066,8 @@ private:
                 else if (ownAt(h.frame) < own_.size()) { const auto o = own_[ownAt(h.frame)]; seek_ = scene(o.first, o.second); reading(S); }
                 break;
             case Btn::FilmLayer: bring(S, std::move(film_), t, room ? room() : -1); break;
-            case Btn::ExportSide: exportSide = h.frame ? 1080 : 720; break;
+            case Btn::ExportSide: exportSide = sideOf(h.frame); break;
+            case Btn::ExportRate: exportRate = kOutRates[h.frame]; break;
             case Btn::ExportKind: exportKind = static_cast<Out>(h.frame + 1); break;
             case Btn::ExportGuides: exportGuides = h.frame == 1; break;
             case Btn::ExportClear: exportClear = !exportClear; break;
@@ -2945,15 +2954,18 @@ public:
     /** Um vídeo do setor de edição: vive no Studio, e sair do Studio é sair dele. */
     static bool cutting(const app::Session& S) { const auto& m = S.document().meta; const auto it = m.find("sector"); return it != m.end() && it->second == "video"; }
     bool takeQuit() { return std::exchange(quit_, false); }
-    /** Um vídeo novo começa por se ir à galeria. */
-    void gather(app::Session& S, int64_t t) { if (photos) openPhotos(S, t, false); }
+    /** Um vídeo novo: entra tudo o que se escolheu na galeria, e a agulha volta ao princípio. */
+    void gather(app::Session& S, std::vector<media::Entry> films, std::vector<media::Loader::Want> images) {
+        fresh_ = true;
+        haul(S, std::move(films), std::move(images));
+    }
     void openStudio(app::Session& S, int64_t t) {
         if (S.playing()) S.play(false, t);
         S.unpick();
         popup_ = Popup::None;
         frames_.clear();
         suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
-        suite_.enter(S);
+        suite_.enter(S, cutting(S));
     }
 private:
     /** Volta ao Desenho, na animação que está aberta. */
@@ -2993,12 +3005,7 @@ private:
     void taken(app::Session& S, int64_t t) {
         popup_ = Popup::None;
         if (suite_.on()) {
-            films_ = album_.films;
-            suite_.expect();
-            if (album_.chosen.empty()) { nextFilm(S); return; }
-            S.beginImages();
-            loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, album_.chosen);
-            popup_ = Popup::Photos;
+            haul(S, album_.films, album_.chosen);
             return;
         }
         if (forRef_) {
@@ -3014,9 +3021,18 @@ private:
             popup_ = Popup::Photos;
         }
     }
+    /** As imagens e os vídeos escolhidos vão entrando no filme. */
+    void haul(app::Session& S, std::vector<media::Entry> films, std::vector<media::Loader::Want> images) {
+        films_ = std::move(films);
+        suite_.expect();
+        if (images.empty()) { nextFilm(S); return; }
+        S.beginImages();
+        loader_.start([from = photos](int64_t id, media::Loaded* out) { return from->read(id, &out->file) && out->open(); }, std::move(images));
+        popup_ = Popup::Photos;
+    }
     /** O próximo vídeo escolhido vem para o Studio: copia-se inteiro para o lado do projeto e tira-se-lhe o som. */
     void nextFilm(app::Session& S) {
-        if (films_.empty() || !photos) return;
+        if (films_.empty() || !photos) { if (std::exchange(fresh_, false)) suite_.begun(); return; }
         const media::Entry e = films_.front();
         films_.erase(films_.begin());
         came_ = std::make_shared<clip::Came>();
@@ -3102,9 +3118,16 @@ private:
     // exportar: em cima o quê, por baixo como, e o botão
     static constexpr int kOuts = 4;
     Box kindBox(const Box& M, int i) const { const float w = (M.w - dp(16)) / kOuts; return Box{M.x + dp(8) + static_cast<float>(i) * w, M.y + dp(50), w, dp(30)}; }
-    Box sideBox(const Box& M, int i) const { return Box{M.x + dp(8) + static_cast<float>(i) * dp(54), M.y + dp(84), dp(54), dp(30)}; }
+    Box sideBox(const Box& M, int i) const { return Box{M.x + dp(8) + static_cast<float>(i) * sideWide(M), M.y + dp(84), sideWide(M), dp(30)}; }
+    float sideWide(const Box& M) const { return justVideo() ? (M.w - dp(16)) / static_cast<float>(sides()) : dp(44); }
+    /** É o editor de vídeo. */
+    bool justVideo() const { return suite_.on() && suite_.edits(); }
+    static constexpr int kOutRates[] = {24, 25, 30, 60}, kOutRateCount = 4;
+    /** Na linha de baixo, só no Studio: o nome e as imagens por segundo. */
+    Box outRateBox(const Box& M, int i) const { const float x = M.x + dp(8 + 3 * 44 + 6), w = (M.x + M.w - dp(8) - x) / kOutRateCount; return Box{x + static_cast<float>(i) * w, M.y + dp(118), w, dp(30)}; }
+    int outRate(const app::Session& S) const { return !suite_.on() ? S.fps() : exportRate > 0 ? exportRate : film::rate(suite_.reel().film(), S.fps()); }
     Box clearBox(const Box& M) const { return Box{M.x + M.w - dp(8 + 90), M.y + dp(84), dp(90), dp(30)}; }
-    Box guidesBox(const Box& M) const { const float x = M.x + dp(8 + 108 + 6); return Box{x, M.y + dp(84), (exportKind == Out::Film ? M.x + M.w - dp(8) : clearBox(M).x - dp(6)) - x, dp(30)}; }
+    Box guidesBox(const Box& M) const { const float x = M.x + dp(8 + 3 * 44 + 6); return Box{x, M.y + dp(84), (exportKind == Out::Film ? M.x + M.w - dp(8) : clearBox(M).x - dp(6)) - x, dp(30)}; }
     Box askBox(const Box& M, int i) const { const Box b = guidesBox(M); return Box{b.x + static_cast<float>(i) * b.w * 0.5f, b.y, b.w * 0.5f, b.h}; }  // num vídeo pergunta-se
     Box goBox(const Box& M) const { return Box{M.x + dp(8), M.y + M.h - dp(38), M.w - dp(16), dp(30)}; }
     Box stopBox(const Box& M) const { return stopImportBox(M); }
@@ -3127,7 +3150,7 @@ private:
         }
         g.text(font_, tr("Exportar"), M.x + dp(14), M.y + dp(24), dp(theme::kTitle), theme::kInk);
         const bool studio = suite_.on();
-        const int rate = studio ? film::rate(suite_.reel().film(), S.fps()) : S.fps(), many = studio ? static_cast<int>(sound::frameAt(suite_.reel().length() - 1, rate)) + 1 : S.length();
+        const int rate = outRate(S), many = studio ? static_cast<int>(sound::frameAt(suite_.reel().length() - 1, rate)) + 1 : S.length();
         const int tenths = static_cast<int>(std::lround(many * 10.0 / std::max(1, rate)));
         const std::string time = tenths < 600 ? std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s" : std::to_string(tenths / 600) + " min " + std::to_string(tenths % 600 / 10) + " s";
         g.text(font_, lang::with(many == 1 ? tr("% frame a % por segundo") : tr("% frames a % por segundo"), {std::to_string(many), std::to_string(rate)}), M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
@@ -3141,8 +3164,15 @@ private:
         under(kindBox(M, 0), kindBox(M, kOuts - 1));
         for (int i = 0; i < kOuts; ++i) part(tr(kKinds[i]), kindBox(M, i), 13, exportKind == static_cast<Out>(i + 1));
         if (exportKind != Out::Project) {
-            under(sideBox(M, 0), sideBox(M, 1));
-            for (int i = 0; i < 2; ++i) part(std::to_string(sideOf(i)) + "p", sideBox(M, i), 12, (exportSide == 1080) == (i == 1));
+            under(sideBox(M, 0), sideBox(M, sides() - 1));
+            for (int i = 0; i < sides(); ++i) part(std::to_string(sideOf(i)) + "p", sideBox(M, i), 11, exportHeight() == sideOf(i));
+            if (studio) {
+                const Box r = outRateBox(M, 0);
+                g.text(font_, tr("Imagens por segundo"), M.x + dp(14), r.y + r.h * 0.5f + dp(theme::kNote) * 0.36f, dp(theme::kNote), theme::kInk);
+                under(r, outRateBox(M, kOutRateCount - 1));
+                for (int i = 0; i < kOutRateCount; ++i) part(std::to_string(kOutRates[i]), outRateBox(M, i), 12, rate == kOutRates[i]);
+            }
+            if (justVideo()) { button(tr("Exportar"), goBox(M), true); return; }
             const Box b = guidesBox(M), c = clearBox(M);
             under(b, b);
             if (exportKind == Out::Film) for (int i = 0; i < 2; ++i) part(i ? tr("Com guias") : tr("Sem guias"), askBox(M, i), 12, exportGuides == (i == 1));

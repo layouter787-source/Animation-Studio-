@@ -78,12 +78,25 @@ inline int hostOf(const std::vector<Part>& below, const Film& f, const Seat& s) 
     return best;
 }
 
-inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& field, int fps, int64_t t, const Xform& view) {
+/** A folha [sheet] num filme que tem o seu próprio formato: o quadro passa a ser o do filme, com o mesmo meio. */
+inline field::Field screenOf(const Film& f, field::Field sheet) {
+    if (f.w < 1 || f.h < 1) return sheet;
+    sheet.fx += (sheet.fw - f.w) / 2; sheet.fy += (sheet.fh - f.h) / 2;
+    sheet.fw = f.w; sheet.fh = f.h;
+    return sheet;
+}
+inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& page, int fps, int64_t t, const Xform& view) {
+    const field::Field field = screenOf(f, page);
     Scene s;
     s.w = static_cast<float>(field.fw); s.h = static_cast<float>(field.fh);
     s.view = view;
     const float cx = s.w * 0.5f, cy = s.h * 0.5f;
     const motion::Pose cam = poseAt(f.camera, t);
+    if (f.back >= 0) {  // o fundo do filme, por trás de tudo
+        Part all;
+        all.frame = view; all.plain = true; all.rgb = static_cast<uint32_t>(f.back);
+        s.parts.push_back(std::move(all));
+    }
     // [by]: para onde a passagem o leva; [fade]: quanto dele se vê; devolve se ficou alguma coisa
     const auto put = [&](const Piece* p, const Xform& by, float fade, bool mixed) {
         const pdoc::Animation* a = p->kind == Animation || p->kind == Picture ? doc.animation(p->source) : nullptr;
@@ -190,34 +203,36 @@ inline sound::Tracks tracksOf(const Film& f, const pdoc::Doc& doc) {
             if (p.kind == Sound) {
                 pdoc::Clip c;
                 c.id = p.id; c.blob = p.source; c.start = p.start; c.length = p.length; c.from = p.from; c.total = p.total;
-                c.volume = p.volume; c.fadeIn = p.fadeIn; c.fadeOut = p.fadeOut;
+                c.volume = p.volume; c.fadeIn = p.fadeIn; c.fadeOut = p.fadeOut; c.speed = p.speed;
                 t.clips.push_back(c);
                 continue;
             }
             if (p.kind == Video) {  // o som que veio com ele, no mesmo sítio da imagem
-                if (p.video.voice < 0 || p.speed != 1000) continue;
+                if (p.video.voice < 0) continue;
                 pdoc::Clip c;
-                const int64_t from = p.from - p.video.late, skip = std::max<int64_t>(0, -from);
-                c.id = p.id; c.blob = p.video.voice; c.total = p.video.spoken; c.start = p.start + skip; c.from = from + skip;
-                c.length = std::min(p.length - skip, c.total - c.from);
+                const int64_t from = p.from - p.video.late, skip = toFilm(std::max<int64_t>(0, -from), p.speed);
+                c.id = p.id; c.blob = p.video.voice; c.total = p.video.spoken; c.start = p.start + skip; c.from = std::max<int64_t>(0, from); c.speed = p.speed;
+                c.length = std::min(p.length - skip, toFilm(c.total - c.from, p.speed));
                 c.volume = p.volume; c.fadeIn = p.fadeIn; c.fadeOut = p.fadeOut;
                 if (c.length > 0) t.clips.push_back(c);
                 continue;
             }
             const pdoc::Animation* a = p.kind == Animation || p.kind == Picture ? doc.animation(p.source) : nullptr;
-            if (!a || p.speed != 1000) continue;
+            if (!a) continue;
             for (const pdoc::Track& in : a->tracks) {
                 pdoc::Track mine;
                 mine.muted = in.muted || l.muted;
                 mine.volume = in.volume;
                 for (pdoc::Clip c : in.clips) {
-                    const int64_t lo = std::max(c.start, p.from), hi = std::min(c.start + c.length, p.from + p.length);
+                    const int64_t lo = std::max(c.start, p.from), hi = std::min(c.start + c.length, p.from + toSource(p.length, p.speed));
                     if (hi <= lo) continue;
                     if (lo > c.start) c.fadeIn = std::max<int64_t>(0, c.fadeIn - (lo - c.start));
                     if (hi < c.start + c.length) c.fadeOut = std::max<int64_t>(0, c.fadeOut - (c.start + c.length - hi));
                     c.from += lo - c.start;
-                    c.start = p.start + lo - p.from;
-                    c.length = hi - lo;
+                    c.start = p.start + toFilm(lo - p.from, p.speed);
+                    c.length = toFilm(hi - lo, p.speed);
+                    c.fadeIn = std::min(c.length, toFilm(c.fadeIn, p.speed)); c.fadeOut = std::min(c.length - c.fadeIn, toFilm(c.fadeOut, p.speed));
+                    c.speed = p.speed;
                     c.volume = c.volume * p.volume / 100;
                     mine.clips.push_back(c);
                 }

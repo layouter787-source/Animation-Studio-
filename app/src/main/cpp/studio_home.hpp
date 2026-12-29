@@ -66,6 +66,12 @@ struct Want {
     bool solid = false;    // uma cena 3D
     bool cut = false;      // um vídeo do setor de edição
 };
+/** O que se escolheu na galeria para um vídeo novo. */
+struct Haul {
+    std::vector<media::Entry> films;
+    std::vector<media::Loader::Want> images;
+    bool empty() const { return films.empty() && images.empty(); }
+};
 
 /** Os setores da app. Cada um tem a sua página, os seus projetos e a sua cor. */
 enum class Sector : int { Motion, Solid, Cut };
@@ -165,6 +171,7 @@ public:
     Want take() { Want w = std::move(want_); want_ = Want{}; return w; }
     /** O que se quer importar para um projeto novo; vazio = nada. Lê-se uma vez. */
     media::Finder::Open takeSeek() { return std::exchange(seek_, nullptr); }
+    Haul takeHaul() { return std::exchange(haul_, {}); }
     /** O próximo ecrã tem de vir já (a lista a deslizar)? */
     bool moving() const { return slide_ != 0 || speed_ != 0 || edge() != 0 || (page_ == Page::Settings && settings_.moving()); }
     bool waiting() const { return (page_ == Page::Settings && settings_.waiting()) || copying_.valid() || album_.waiting() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && (down_.b == Btn::Card || down_.b == Btn::Folder)); }
@@ -484,21 +491,16 @@ private:
     Box previewBox() const { return Box{dp(16), dp(62), std::floor(static_cast<float>(w_) * 0.33f), lineBox(4).y + dp(kLine) - dp(62)}; }
     /** As linhas: nome, modo, formato, folha, velocidade. */
     Box lineBox(int row) const {
-        const int rows = cutting() ? 3 : 5, at = cutting() ? row / 2 : row;
-        const float gap = std::max(dp(4), std::min(dp(cutting() ? 30 : 18), (static_cast<float>(h_) - dp(62 + 16) - dp(static_cast<float>(rows - 1) * kLine + kShapes)) / static_cast<float>(rows - 1)));
+        const float gap = std::max(dp(4), std::min(dp(18), (static_cast<float>(h_) - dp(62 + 16) - dp(4 * kLine + kShapes)) / 4.f));
         const float x = std::floor(dp(16) + std::floor(static_cast<float>(w_) * 0.33f) + dp(20 + kLabel));
-        return Box{x, std::floor(dp(62) + static_cast<float>(at) * (dp(kLine) + gap) + (row > 2 ? dp(kShapes - kLine) : 0.f)), static_cast<float>(w_) - dp(16) - x, dp(row == 2 ? kShapes : kLine)};
+        return Box{x, std::floor(dp(62) + static_cast<float>(row) * (dp(kLine) + gap) + (row > 2 ? dp(kShapes - kLine) : 0.f)), static_cast<float>(w_) - dp(16) - x, dp(row == 2 ? kShapes : kLine)};
     }
-    /** Um vídeo do setor de edição não tem modo nem folha: só nome, formato e velocidade, de 24 para cima. */
-    bool cutting() const { return sector_ == Sector::Cut; }
-    static constexpr int kFilmRate = 4;
-    bool shows(int row) const { return !cutting() || row % 2 == 0; }
     static Box partOf(const Box& line, int i, int many) { const float w = line.w / static_cast<float>(many); return Box{line.x + static_cast<float>(i) * w, line.y, w, line.h}; }
     Box nameBox() const { return lineBox(0); }
     Box modeBox(int i) const { return partOf(lineBox(1), i, 2); }
     Box formatBox(int i) const { return partOf(lineBox(2), i, kFormatCount); }
     Box paperBox(int i) const { return partOf(lineBox(3), i, field::kPapers); }
-    Box rateBox(int i) const { const int from = cutting() ? kFilmRate : 0; return partOf(lineBox(4), i - from, kRateCount + 1 - from); }
+    Box rateBox(int i) const { return partOf(lineBox(4), i, kRateCount + 1); }
     // à medida: a largura e a altura escrevem-se por baixo da folha
     Box widthBox() const { const Box p = previewBox(); return Box{p.x + p.w * 0.5f - dp(12 + 84), p.y + p.h - dp(46), dp(84), dp(34)}; }
     Box heightBox() const { const Box p = previewBox(); return Box{p.x + p.w * 0.5f + dp(12), p.y + p.h - dp(46), dp(84), dp(34)}; }
@@ -515,10 +517,10 @@ private:
             for (int i = 0; i < kFormatCount; ++i) add(formatBox(i), Btn::Format, i);
             add(nameBox(), Btn::Name);
             if (format_ == kCustom) { add(widthBox(), Btn::Width); add(heightBox(), Btn::Height); }
-            if (!cutting()) for (int i = 0; i < field::kPapers; ++i) add(paperBox(i), Btn::Paper, i);
-            for (int i = cutting() ? kFilmRate : 0; i < kRateCount; ++i) add(rateBox(i), Btn::Rate, i);
+            for (int i = 0; i < field::kPapers; ++i) add(paperBox(i), Btn::Paper, i);
+            for (int i = 0; i < kRateCount; ++i) add(rateBox(i), Btn::Rate, i);
             add(rateBox(kRateCount), Btn::OwnRate);
-            if (!cutting()) for (int i = 0; i < 2; ++i) add(modeBox(i), Btn::Mode, i);
+            for (int i = 0; i < 2; ++i) add(modeBox(i), Btn::Mode, i);
         } else if (page_ == Page::Learn) {
             const std::vector<int> these = lessons();
             for (int i = 0; i < static_cast<int>(these.size()); ++i) if (const Box b = lessonBox(i); b.y < h_ && b.y + b.h > topBar().h) add(b, Btn::Lesson, these[static_cast<size_t>(i)]);
@@ -710,15 +712,20 @@ private:
                     want_.solid = true;
                     break;
                 }
-                name_ = sector_ == Sector::Cut ? shelf_.freeName(tr("Vídeo")) : shelf_.freeName();
-                if (cutting()) { rate_ = std::max(rate_, 30); paper_ = field::Plain; }
+                if (sector_ == Sector::Cut) {  // um vídeo novo começa por se escolherem os vídeos: o resto muda-se lá dentro
+                    if (!photos) { say(tr("Só no telemóvel"), t); break; }
+                    filming_ = true;
+                    if (album_.open(photos) == album::Step::Show) sheet_ = Sheet::Album;
+                    break;
+                }
+                name_ = shelf_.freeName();
                 turn(Page::New);
                 break;
             case Btn::Import:
                 if (!photos) { say(tr("Só no telemóvel"), t); break; }
                 sheet_ = Sheet::From;
                 break;
-            case Btn::From: sheet_ = h.i ? Sheet::Zip : album_.open(photos) == album::Step::Show ? Sheet::Album : Sheet::None; break;
+            case Btn::From: filming_ = false; sheet_ = h.i ? Sheet::Zip : album_.open(photos) == album::Step::Show ? Sheet::Album : Sheet::None; break;
             case Btn::Photo: if (album_.tap(photos, h.i) == album::Step::Chosen) taken(); break;
             case Btn::Album: part(static_cast<album::Part>(h.i)); break;
             case Btn::Files: photos->browse(); break;
@@ -760,8 +767,6 @@ private:
             case Btn::Create:
                 want_ = Want{Want::Create, {}, name_, sheetW(), sheetH(), rate_, paper_};
                 want_.puppet = puppet_ && sector_ == Sector::Motion;
-                want_.cut = sector_ == Sector::Cut;
-                if (want_.cut) { want_.paper = field::Plain; }
                 break;
             default: break;
         }
@@ -783,6 +788,15 @@ private:
     /** Já se escolheu na galeria: vai para um projeto novo. */
     void taken() {
         sheet_ = Sheet::None;
+        if (std::exchange(filming_, false)) {
+            haul_ = {album_.films, album_.chosen};
+            if (haul_.empty()) return;
+            seek_ = [from = photos, h = haul_]() -> std::shared_ptr<media::Reel> {  // a medida é a do primeiro que se consiga abrir
+                for (const media::Entry& e : h.films) if (auto r = from->video(e); r && r->w > 0) return r;
+                return h.images.empty() ? nullptr : album::Picked::open(from, h.images);
+            };
+            return;
+        }
         if (album_.filmed) seek_ = [from = photos, film = album_.film] { return from->video(film); };
         else seek_ = [from = photos, what = album_.chosen] { return album::Picked::open(from, what); };
     }
@@ -1126,7 +1140,6 @@ private:
 
         const char* names[5] = {tr("Nome"), tr("Modo"), tr("Formato"), tr("Folha"), tr("Velocidade")};
         for (int i = 0; i < 5; ++i) {
-            if (!shows(i)) continue;
             const Box b = lineBox(i);
             const float x = b.x - dp(kLabel), y = b.y + b.h * 0.5f;
             g.text(font_, names[i], x, y + dp(i == 4 ? -2.f : 13 * 0.36f), dp(13), theme::kInk);
@@ -1134,7 +1147,7 @@ private:
             if (i) g.rrect(b, dp(theme::kKey), theme::kBar);
         }
         value(g, nameBox(), name_, Btn::Name);
-        if (!cutting()) for (int i = 0; i < 2; ++i) choice(g, modeBox(i), i ? tr("Boneco (rig)") : tr("Quadro a quadro"), puppet_ == (i == 1));
+        for (int i = 0; i < 2; ++i) choice(g, modeBox(i), i ? tr("Boneco (rig)") : tr("Quadro a quadro"), puppet_ == (i == 1));
         for (int i = 0; i < kFormatCount; ++i) {  // cada formato com a forma dele
             const Box b = formatBox(i);
             const bool on = i == format_;
@@ -1145,9 +1158,9 @@ private:
             if (i == kCustom) g.icon(ui::path::kAdd, shape, dp(22), ink); else g.border(shape, dp(2), dp(1.75f), ink);
             middle(g, fitted(tr(kFormats[i].brief), dp(11), b.w - dp(8)), Box{b.x, b.y + b.h - dp(24), b.w, dp(14)}, dp(11), on ? theme::kDark : theme::kStrong);
         }
-        if (!cutting()) for (int i = 0; i < field::kPapers; ++i) choice(g, paperBox(i), tr(field::kNames[i]), i == paper_);
+        for (int i = 0; i < field::kPapers; ++i) choice(g, paperBox(i), tr(field::kNames[i]), i == paper_);
         const bool own = std::find(std::begin(kRates), std::end(kRates), rate_) == std::end(kRates);
-        for (int i = cutting() ? kFilmRate : 0; i <= kRateCount; ++i) choice(g, rateBox(i), i < kRateCount ? std::to_string(kRates[i]) : own ? std::to_string(rate_) : tr("Outro"), i < kRateCount ? kRates[i] == rate_ : own);
+        for (int i = 0; i <= kRateCount; ++i) choice(g, rateBox(i), i < kRateCount ? std::to_string(kRates[i]) : own ? std::to_string(rate_) : tr("Outro"), i < kRateCount ? kRates[i] == rate_ : own);
     }
     /** Uma opção dentro da linha dela. */
     void choice(Painter& g, const Box& b, const std::string& name, bool on) const {
@@ -1245,6 +1258,8 @@ private:
     album::Album album_{density, font_};  // a galeria, para importar
     settings::Settings settings_{density, font_};
     media::Finder::Open seek_;
+    bool filming_ = false;  // o que se está a escolher é para um vídeo novo
+    Haul haul_;
     typing::Field field_;
     Btn writing_ = Btn::None;
     // dedo

@@ -573,7 +573,7 @@ int main(int argc, char** argv) {
     screen("menu-projeto");
     CHECK(press(ui::Btn::Item, 3) && U.popup() == ui::Popup::Export);
     screen("exportar");
-    CHECK(press(ui::Btn::ExportSide, 0) && U.exportSide == 720 && press(ui::Btn::ExportSide, 1) && U.exportSide == 1080);
+    CHECK(press(ui::Btn::ExportSide, 1) && U.exportSide == 720 && press(ui::Btn::ExportSide, 2) && U.exportSide == 1080);
     phone.can = false;
     CHECK(U.exportKind == ui::Ui::Out::Film && !press(ui::Btn::ExportClear) && press(ui::Btn::ExportGo));
     run(*D, S, 1);

@@ -4,6 +4,8 @@ Atualizado a 29/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 ## Agora
 
+- **Editor de vídeo refeito** (29/12; o dono: "Isso não é editor de animação, é editor de vídeo"): galeria primeiro, ferramentas com nome, Formato, Fundo, Velocidade e Sobrepor lá dentro, resolução e FPS ao exportar.
+  A seguir aqui: filtros, ajustes, efeitos e transições novas. **Falta o telemóvel.**
 - **Setor 3D, primeira fase** (29/12; "é mesmo outro compartimento do Animation Studio", e "Depende de ti" sobre qual começar): separadores "Animação | 3D" nos projetos, modelar, guardar, exportar GLB e
   levar para uma animação. Três lições no fim da lista. **Nada disto foi visto no telemóvel.**
 - **Pedido grande de 29/12**: "Faz-me bem o 3D… melhor que o Prisma 3D", e o ecrã inicial por setores. Por ordem: ecrã inicial (feito), escultura com dez pincéis, simetria, máscara e nova malha

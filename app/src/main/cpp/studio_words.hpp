@@ -787,6 +787,23 @@ inline constexpr Word kWords[] = {
     {"Ao lado estão o tamanho e a força. Fora da peça, um dedo anda à volta dela.", "Size and strength are on the side. Off the shape, one finger orbits it.", "Al lado están el tamaño y la fuerza. Fuera de la pieza, un dedo gira alrededor."},
     {"Esticaste muito e faltam pontos? Abre o detalhe.", "Stretched it a lot and it lacks points? Open detail.", "¿La estiraste mucho y faltan puntos? Abre el detalle."},
     {"Nova malha espalha-os outra vez por igual, com o detalhe do cursor.", "New mesh spreads them evenly again, at the slider's detail.", "Malla nueva los reparte otra vez por igual, con el detalle del cursor."},
+    {"Letra", "Font", "Letra"},
+    {"Faixa", "Track", "Pista"},
+    {"Separar som", "Extract audio", "Separar audio"},
+    {"Distância", "Distance", "Distancia"},
+    {"Anterior", "Previous", "Anterior"},
+    {"Marcar", "Mark", "Marcar"},
+    {"Seguinte", "Next", "Siguiente"},
+    {"Gravar", "Record", "Grabar"},
+    {"Lugar", "Position", "Lugar"},
+    {"Rotação", "Rotation", "Rotación"},
+    {"Áudio", "Audio", "Audio"},
+    {"Fundo", "Background", "Fondo"},
+    {"Desenho", "Drawing", "Dibujo"},
+    {"Original", "Original", "Original"},
+    {"Toca em + para juntar vídeos e fotos", "Tap + to add videos and photos", "Toca + para añadir vídeos y fotos"},
+    {"Imagens por segundo", "Frames per second", "Imágenes por segundo"},
+    {"Desenhos", "Drawings", "Dibujos"},
 };
 
 }  // namespace studio::lang

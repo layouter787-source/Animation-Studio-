@@ -49,7 +49,8 @@ public:
             film_ = {};
             film_.lanes.resize(1);
             const auto kind = doc.meta.find("sector");
-            if (kind == doc.meta.end() || kind->second != "video") film::insert(film_, 0, pieceFor(S, doc.number, 0));  // um vídeo do setor de edição começa vazio
+            if (kind == doc.meta.end() || kind->second != "video") film::insert(film_, 0, pieceFor(S, doc.number, 0));
+            else film_.back = 0;  // um vídeo do setor de edição começa vazio, em fundo preto
         }
         cover::shelve(S);
         clip::booth().folder = clip::booth(true).folder = clip::folderOf(S.project()->path());
@@ -123,10 +124,17 @@ public:
         p.length = p.total > 0 ? p.total : kStill;
         return p;
     }
+    static bool enter(Film& f, Piece p, bool over) {
+        if (!over || f.lanes.empty() || f.lanes[0].pieces.empty()) return film::insert(f, 0, p);
+        return film::insert(f, film::laneFor(f, p.kind, p.start, p.length), p);
+    }
+    field::Field screen(const app::Session& S) const { return screenOf(film_, S.field()); }
     /** Entra na faixa principal, junto à agulha, e fica escolhida. */
-    bool add(app::Session& S, int64_t animation) {
-        const Piece p = pieceFor(S, animation, needle_);
-        if (!edit(S, [&](Film& f) { return film::insert(f, 0, p); })) return false;
+    /** [over]: por cima do resto, em vez de na faixa principal, e com o tamanho [size]. */
+    bool add(app::Session& S, int64_t animation, bool over = false, float size = 1.f) {
+        Piece p = pieceFor(S, animation, needle_);
+        p.base.scale = size;
+        if (!edit(S, [&](Film& f) { return enter(f, p, over); })) return false;
         chosen = p.id;
         if (const Piece* q = picked()) seek(q->start);
         return true;
@@ -147,11 +155,12 @@ public:
         return true;
     }
     /** Um vídeo já guardado ao lado do projeto, com o som dele ([h], nulo se não tem). Entra como uma animação: na faixa principal, junto à agulha. */
-    bool add(app::Session& S, const clip::Came& v, sound::Heard* h) {
+    bool add(app::Session& S, const clip::Came& v, sound::Heard* h, bool over = false, float size = 1.f) {
         if (!v.ok || v.us < 1) return false;
         Piece p;
         p.id = S.freshId();
         p.kind = Video;
+        p.base.scale = size;
         p.name = v.name;
         p.source = v.file;
         p.start = needle_;
@@ -163,7 +172,7 @@ public:
             p.video.voice = S.project()->keepFile(std::move(h->file));
             S.sound().put(p.video.voice, h->pcm);
         }
-        if (!edit(S, [&](Film& f) { return film::insert(f, 0, p); })) return false;
+        if (!edit(S, [&](Film& f) { return enter(f, p, over); })) return false;
         chosen = p.id;
         if (const Piece* q = picked()) seek(q->start);
         return true;
@@ -190,10 +199,10 @@ public:
         return edit(S, [&](Film& f) {
             Piece* p = pieceOf(f, chosen);
             if (!p || p->kind != Video || p->video.voice < 0) return false;
-            const int64_t from = p->from - p->video.late, skip = std::max<int64_t>(0, -from);
+            const int64_t from = p->from - p->video.late, skip = toFilm(std::max<int64_t>(0, -from), p->speed);
             Piece q;
             q.id = fresh; q.kind = Sound; q.name = p->name; q.source = p->video.voice; q.total = p->video.spoken; q.speed = p->speed;
-            q.start = p->start + skip; q.from = from + skip; q.length = std::min(p->length - skip, q.total - q.from);
+            q.start = p->start + skip; q.from = std::max<int64_t>(0, from); q.length = std::min(p->length - skip, toFilm(q.total - q.from, q.speed));
             q.volume = p->volume; q.fadeIn = p->fadeIn; q.fadeOut = p->fadeOut;
             p->video.voice = -1;
             return q.length > 0 && film::insert(f, laneFor(f, Sound, q.start, q.length), q);

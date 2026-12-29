@@ -141,14 +141,15 @@ public:
         size_.view = field::onFrame(size_.view, S.field());
         begin(S, S.length(), S.fps(), sound::atFrame(S.length(), S.fps()), std::move(to));
     }
-    /** O filme do modo Studio. O som é o que se ouve nele: está aberto. */
-    void film(app::Session& S, const film::Film& what, int side, std::unique_ptr<Sink> to, bool guides = false) {
+    /** O filme do modo Studio. [rate]: as imagens por segundo; 0 = as que ele pede. O som é o que se ouve nele: está aberto. */
+    void film(app::Session& S, const film::Film& what, int side, std::unique_ptr<Sink> to, bool guides = false, int rate = 0) {
         stop();
-        rate_ = film::rate(what, S.fps());
+        rate_ = rate > 0 ? rate : film::rate(what, S.fps());
         montage_ = true;
         movie_ = what;
         takes_ = takesOf(what, S.project()->doc, S.field(), S.fps(), rate_);
-        size_ = frameFor(S.field().fw, S.field().fh, side);
+        const field::Field now = film::screenOf(what, S.field());
+        size_ = frameFor(now.fw, now.fh, side);
         rule(S, guides);
         int total = 0;
         for (const Take& t : takes_) total += t.hold;
@@ -217,7 +218,8 @@ private:
     /** As guias, já no sítio e na grossura do que se exporta: finas, como no ecrã. */
     void rule(const app::Session& S, bool on) {
         over_.clear();
-        if (on) field::show(over_, S.field(), field::onFrame(size_.view, S.field()), static_cast<float>(std::min(size_.w, size_.h)) / 360.f, static_cast<float>(size_.w), static_cast<float>(size_.h));
+        const field::Field page = montage_ ? film::screenOf(movie_, S.field()) : S.field();
+        if (on) field::show(over_, page, field::onFrame(size_.view, page), static_cast<float>(std::min(size_.w, size_.h)) / 360.f, static_cast<float>(size_.w), static_cast<float>(size_.h));
     }
     void begin(app::Session& S, int total, int fps, int64_t length, std::unique_ptr<Sink> to) {
         total_ = total;

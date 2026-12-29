@@ -27,6 +27,13 @@ inline std::pair<int, int> sheetFor(int w, int h, int most = 3840) {
     return {even(w), even(h)};
 }
 
+/** O mesmo, com [side] no lado menor, seja o original maior ou mais pequeno. */
+inline std::pair<int, int> sheetFor(int w, int h, int side, int most) {
+    const double k = std::min(static_cast<double>(side) / std::max(1, std::min(w, h)), static_cast<double>(most) / std::max(1, std::max(w, h)));
+    const auto even = [&](int v) { return std::max(2, 2 * static_cast<int>(std::lround(v * k / 2))); };
+    return {even(w), even(h)};
+}
+
 /** Quanto dura cada imagem, em geral: a do meio entre todas as distâncias, para uma falha não enganar. 0 = não se sabe. */
 inline double stepUs(const std::vector<int64_t>& times) {
     std::vector<int64_t> d;
