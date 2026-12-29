@@ -23,6 +23,8 @@ window.LOJA = {
     "animation-studio": {
       estado: "dev",                // "dev" = em desenvolvimento, "breve" = em breve, "disponivel"
       apk: { url: "", versao: "", tamanho: "", sha256: "", android: "9" },
+      // Capturas de ecrã: caminhos de imagens (ex.: "img/as-1.webp"). Vazio = mostra "em breve".
+      capturas: [],
       pro: {
         // teste: true mostra o aviso de modo de teste. Põe false quando trocares para os links reais da Polar.
         teste: true,
@@ -35,11 +37,13 @@ window.LOJA = {
     "amatch-studio-code": {
       estado: "dev",
       apk: { url: "", versao: "", tamanho: "", sha256: "", android: "" },
+      capturas: [],
       pro: { planos: [] }
     },
     "civil-calc": {
       estado: "breve",
       apk: { url: "", versao: "", tamanho: "", sha256: "", android: "" },
+      capturas: [],
       pro: { planos: [] }
     }
   }

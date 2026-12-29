@@ -31,92 +31,127 @@
     <g class="fita">${[0, 1, 2, 3, 4, 5, 6, 7].map(i => `<rect x="${12 + i * 35}" y="206" width="29" height="26" rx="5" style="--i:${i}"/>`).join("")}</g>
   </svg>`;
 
-  function cartao(a, i) {
-    const grande = i === 0;
-    return `<a class="card rv ${grande ? "card-xl" : ""}" href="#app-${a.id}" style="--c:${a.cor};--d:${i * 90}ms" data-tilt>
-      <span class="brilho" aria-hidden="true"></span>
-      <div class="card-top"><div class="ico">${a.icone}</div><div class="marcas">${grande ? `<span class="selo">${esc(t("destaque_app"))}</span>` : ""}${etiqueta(a.id)}</div></div>
-      ${grande ? `<div class="card-arte">${BOLA}</div>` : ""}
-      <div class="card-txt"><h3>${esc(a.nome)}</h3><p>${esc(tr(a.resumo))}</p></div>
-      <span class="card-ir">${esc(t("ver"))} <b aria-hidden="true">→</b></span></a>`;
+  let filtro = "todas", busca = "";
+  const cats = ["todas", ...new Set(C.map(a => a.categoria))];
+  const nomeCat = c => t("cat_" + c);
+  const dataSafety = a => (t("privacidade").find(p => p[0] === a.nome) || [])[1] || "";
+
+  function botaoInstalar(a, grande) {
+    const url = linkSeguro((cfg(a.id).apk || {}).url);
+    return url
+      ? `<a class="btn pri ${grande ? "big largo" : "peq"}" href="${esc(url)}" rel="noopener">${esc(t("instalar"))}</a>`
+      : `<span class="btn ${grande ? "big largo" : "peq"} off" aria-disabled="true">${esc(grande ? t("download_breve") : t("estado_" + (cfg(a.id).estado || "breve")))}</span>`;
   }
 
-  function precos(id, comBanner) {
+  function precos(id) {
     const ps = planosDe(id), teste = (cfg(id).pro || {}).teste;
     if (!ps.length) return `<p class="mini">${esc(t("pro_breve"))}</p>`;
-    return `<div class="planos">${ps.map((p, i) => `<a class="plano rv ${i === ps.length - 1 ? "plano-top" : ""}" style="--d:${i * 100}ms" href="${esc(linkSeguro(p.link))}" rel="noopener">
+    return `<div class="planos">${ps.map((p, i) => `<a class="plano ${i === ps.length - 1 ? "plano-top" : ""}" href="${esc(linkSeguro(p.link))}" rel="noopener">
         <span class="plano-n">${esc(nomePlano(p.id))}</span><b>${esc(p.preco)}</b><em>${esc(t("comprar"))} <i aria-hidden="true">→</i></em></a>`).join("")}</div>
-      <p class="mini">${esc(t("pagamento_polar"))}</p>${teste && comBanner !== false ? `<p class="teste">${esc(t("modo_teste"))}</p>` : ""}`;
+      <p class="mini">${esc(t("pagamento_polar"))}</p>${teste ? `<p class="teste">${esc(t("modo_teste"))}</p>` : ""}`;
+  }
+
+  const tile = (a, i) => `<a class="tile rv" style="--c:${a.cor};--d:${i * 70}ms" href="#app-${a.id}">
+      <div class="ico">${a.icone}</div><b>${esc(a.nome)}</b><span>${esc(nomeCat(a.categoria))}</span>${etiqueta(a.id)}</a>`;
+
+  const linha = (a, i) => `<div class="linha rv" style="--c:${a.cor};--d:${i * 60}ms">
+      <a class="linha-l" href="#app-${a.id}"><div class="ico">${a.icone}</div>
+        <div class="linha-t"><b>${esc(a.nome)}</b><span>${esc(tr(a.resumo))}</span><small>${esc(t("programador"))} · ${esc(nomeCat(a.categoria))}</small></div></a>
+      <a class="btn peq" href="#app-${a.id}">${esc(t("obter"))}</a></div>`;
+
+  function listaFiltrada() {
+    const q = busca.trim().toLowerCase();
+    return C.filter(a => (filtro === "todas" || a.categoria === filtro) &&
+      (!q || [a.nome, tr(a.resumo), tr(a.sobre), nomeCat(a.categoria), ...tr(a.funcoes)].join(" ").toLowerCase().includes(q)));
+  }
+
+  function resultados() {
+    const l = listaFiltrada();
+    return l.length ? l.map(linha).join("") : `<p class="vazio">${esc(t("sem_resultados"))}</p>`;
   }
 
   function inicio() {
-    const as = C.find(a => a.id === "animation-studio");
-    const ps = planosDe("animation-studio"), destaquePreco = ps.find(p => p.id === "vitalicio") || ps[0];
-    return `<section class="hero"><div class="aurora" aria-hidden="true"><span></span><span></span><span></span></div>
-      <div class="wrap hero-g">
-        <div class="hero-txt">
-          <span class="pill rv"><i></i>${esc(t("pill"))}</span>
-          <h1 class="rv" style="--d:80ms">${esc(tr(L.slogan))}</h1>
-          <p class="lead rv" style="--d:160ms">${esc(t("hero_sub"))}</p>
-          <div class="btns rv" style="--d:240ms"><a class="btn pri" href="#apps">${esc(t("hero_cta"))} <i aria-hidden="true">→</i></a><a class="btn ghost" href="#instalar">${esc(t("hero_cta2"))}</a></div>
-        </div>
-        <div class="hero-art rv" style="--d:200ms">
-          <div class="tel"><div class="tel-ecra"><div class="tel-bar"><span class="ico">${as.icone}</span><b>${esc(as.nome)}</b></div>${BOLA}<div class="tel-bt">↓ APK</div></div></div>
-          <div class="flut f1">${C[1].icone}<span>${esc(C[1].nome)}</span></div>
-          <div class="flut f2">${C[2].icone}<span>${esc(C[2].nome)}</span></div>
-          ${destaquePreco ? `<div class="flut f3"><b>${esc(destaquePreco.preco)}</b><span>${esc(nomePlano(destaquePreco.id))}</span></div>` : ""}
-        </div>
+    const d = C[0];
+    const ps = planosDe(d.id), dp = ps.find(p => p.id === "vitalicio") || ps[0];
+    return `<section class="loja"><div class="wrap">
+      <div class="chips" role="group" aria-label="${esc(t("info_categoria"))}">${cats.map(c => `<button type="button" class="chip" data-cat="${c}" aria-pressed="${c === filtro}">${esc(nomeCat(c))}</button>`).join("")}</div>
+      <div id="vista-destaque" ${busca || filtro !== "todas" ? "hidden" : ""}>
+        <h2 class="sec rv">${esc(t("em_destaque"))}</h2>
+        <a class="banner rv" style="--c:${d.cor}" href="#app-${d.id}">
+          <div class="aurora so" aria-hidden="true"><span></span><span></span></div>
+          <div class="banner-txt"><div class="ico">${d.icone}</div><h1>${esc(d.nome)}</h1><p>${esc(tr(d.resumo))}</p>
+            <div class="banner-meta">${etiqueta(d.id)}${dp ? `<span class="tag">Pro · ${esc(dp.preco)}</span>` : ""}</div></div>
+          <div class="banner-arte">${BOLA}</div>
+        </a>
+        <h2 class="sec rv">${esc(t("apps_titulo"))}</h2>
+        <div class="tiras">${C.map(tile).join("")}</div>
       </div>
-      <div class="wrap"><div class="faixa">${t("destaques").map((d, i) => `<div class="rv" style="--d:${300 + i * 70}ms"><b>${esc(d[0])}</b><span>${esc(d[1])}</span></div>`).join("")}</div></div>
-    </section>
-    <section class="band" id="apps-sec"><div class="wrap">
-      <div class="cab rv"><h2>${esc(t("apps_titulo"))}</h2><p class="sub">${esc(t("apps_intro"))}</p></div>
-      <div class="bento">${C.map(cartao).join("")}</div>
+      <h2 class="sec rv" id="apps-sec">${esc(t("todas_apps"))}</h2>
+      <div class="lista-apps" id="resultados">${resultados()}</div>
     </div></section>
     <section class="band pro" id="pro-sec"><div class="wrap">
-      <div class="cab rv"><h2>${esc(t("pro_titulo"))}</h2></div>
+      <h2 class="rv">${esc(t("pro_titulo"))}</h2>
       <ol class="passos">${t("pro_passos").map((p, i) => `<li class="rv" style="--d:${i * 120}ms"><span class="n">${i + 1}</span><h3>${esc(p[0])}</h3><p>${esc(p[1])}</p></li>`).join("")}</ol>
       <p class="mini rv">${esc(t("pro_nota"))}</p>
-      ${planosDe("animation-studio").length ? `<div class="precos rv"><div><h3>${esc(t("precos_titulo"))}</h3><p>${esc(t("precos_sub"))}</p></div>${precos("animation-studio")}</div>` : ""}
-    </div></section>
-    <section class="band fim"><div class="wrap fim-g rv">
-      <div class="ico big">${as.icone}</div>
-      <div><h2>${esc(t("cta_final"))}</h2><p class="sub">${esc(t("cta_final_sub"))}</p></div>
-      <a class="btn pri" href="#app-animation-studio">${esc(t("ver"))} <i aria-hidden="true">→</i></a>
     </div></section>`;
   }
 
   function paginaApp(a) {
-    const c = cfg(a.id), apk = c.apk || {};
-    const url = linkSeguro(apk.url);
-    const dl = url
-      ? `<a class="btn pri big" href="${esc(url)}" rel="noopener">↓ ${esc(t("descarregar"))}</a>`
-      : `<span class="btn big off" aria-disabled="true">${esc(t("download_breve"))}</span>`;
-    const factos = [
-      apk.versao && [t("versao"), apk.versao],
-      apk.tamanho && [t("tamanho"), apk.tamanho],
-      apk.android && [t("android"), `${apk.android}+`]
-    ].filter(Boolean);
-    const nota = a.nota ? `<p class="nota rv">${esc(tr(a.nota))}</p>` : "";
+    const c = cfg(a.id), apk = c.apk || {}, caps = (c.capturas || []).filter(x => typeof x === "string" && /^[\w./-]+\.(png|jpe?g|webp)$/i.test(x));
+    const stats = [
+      [t("info_estado"), t("estado_" + (c.estado || "breve"))],
+      [t("tamanho"), apk.tamanho || "—"],
+      [t("versao"), apk.versao || "—"],
+      [t("android"), apk.android ? apk.android + "+" : "—"]
+    ];
+    const capt = caps.length
+      ? caps.map((src, i) => `<figure class="cap"><img src="${esc(src)}" alt="${esc(a.nome)} ${i + 1}" loading="lazy"></figure>`).join("")
+      : [0, 1, 2, 3].map(i => `<figure class="cap vazia" style="--i:${i}"><div class="ico">${a.icone}</div><figcaption>${esc(t("capturas_breve"))}</figcaption></figure>`).join("");
+    const nov = a.novidades ? `<section class="bloco rv"><h2>${esc(t("novidades"))}</h2><p class="mini">${esc(t("novidades_dev"))}</p><ul class="pontos">${tr(a.novidades).map(n => `<li>${esc(n)}</li>`).join("")}</ul></section>` : "";
     const sha = apk.sha256 ? `<div class="sha"><span>${esc(t("sha"))}</span><code id="sha">${esc(apk.sha256)}</code><button type="button" id="copiar">${esc(t("copiar"))}</button><p class="mini">${esc(t("sha_ajuda"))}</p></div>` : "";
-    return `<section class="app-top" style="--c:${a.cor}"><div class="aurora so" aria-hidden="true"><span></span><span></span></div><div class="wrap">
-        <a class="voltar" href="#apps">← ${esc(t("voltar"))}</a>
-        <div class="app-head">
-          <div class="ico huge rv">${a.icone}</div>
-          <div class="rv" style="--d:100ms">${etiqueta(a.id)}<h1>${esc(a.nome)}</h1><p class="lead">${esc(tr(a.resumo))}</p>
-            <div class="acoes">${dl}<a class="lk" href="#instalar">${esc(t("instalar_link"))}</a></div>
-            ${factos.length ? `<dl class="factos">${factos.map(f => `<div><dt>${esc(f[0])}</dt><dd>${esc(f[1])}</dd></div>`).join("")}</dl>` : ""}
-          </div>
-        </div>
+    const temPro = planosDe(a.id).length;
+    return `<section class="ficha" style="--c:${a.cor}"><div class="aurora so" aria-hidden="true"><span></span><span></span></div><div class="wrap estreito">
+        <a class="voltar" href="#inicio">← ${esc(t("voltar"))}</a>
+        <div class="ficha-cab rv"><div class="ico huge">${a.icone}</div>
+          <div><h1>${esc(a.nome)}</h1><a class="dev" href="#contacto">${esc(t("programador"))}</a><p class="mini">${esc(nomeCat(a.categoria))} · ${esc(temPro ? t("info_preco_v") : t("info_preco_g"))}</p></div></div>
+        <dl class="stats rv">${stats.map(s => `<div><dd>${esc(s[1])}</dd><dt>${esc(s[0])}</dt></div>`).join("")}</dl>
+        <div class="ficha-acoes rv">${botaoInstalar(a, true)}${temPro ? `<a class="btn big largo" href="#pro-app">${esc(t("comprar"))}</a>` : ""}</div>
+        <a class="lk rv" href="#instalar">${esc(t("instalar_link"))}</a>
       </div></section>
-      <section class="band" style="--c:${a.cor}"><div class="wrap cols">
-        <div>
-          <p class="sobre rv">${esc(tr(a.sobre))}</p>${nota}
-          <h2 class="rv">${esc(t("funcoes"))}</h2>
-          <div class="feats">${tr(a.funcoes).map((f, i) => `<div class="feat rv" style="--d:${i * 60}ms" data-tilt><span class="fi" aria-hidden="true">${String(i + 1).padStart(2, "0")}</span><p>${esc(f)}</p></div>`).join("")}</div>
-        </div>
-        <aside class="caixa pro-caixa rv"><h2>Pro</h2>${precos(a.id)}${sha}</aside>
-      </div></section>`;
+      <div class="wrap estreito corpo" style="--c:${a.cor}">
+        <section class="bloco rv"><div class="bloco-cab"><h2>${esc(t("capturas"))}</h2>
+          <div class="setas"><button type="button" data-s="-1" aria-label="${esc(t("anterior"))}">←</button><button type="button" data-s="1" aria-label="${esc(t("seguinte"))}">→</button></div></div>
+          <div class="caps" id="caps" tabindex="0">${capt}</div></section>
+        <section class="bloco rv"><h2>${esc(t("acerca"))}</h2><p class="sobre">${esc(tr(a.sobre))}</p>
+          ${a.nota ? `<p class="nota">${esc(tr(a.nota))}</p>` : ""}
+          <ul class="pontos">${tr(a.funcoes).map(f => `<li>${esc(f)}</li>`).join("")}</ul>
+          <div class="chips mini-chips"><span class="chip">${esc(nomeCat(a.categoria))}</span><span class="chip">Android</span></div></section>
+        ${nov}
+        <section class="bloco rv" id="pro-app"><h2>Pro</h2>${precos(a.id)}${sha}</section>
+        <section class="bloco rv"><h2>${esc(t("seguranca"))}</h2><div class="caixa seg"><p>${esc(dataSafety(a))}</p><a href="#privacidade">${esc(t("seguranca_link"))} →</a></div></section>
+        <section class="bloco rv"><h2>${esc(t("info"))}</h2><dl class="info">
+          ${[[t("versao"), apk.versao || t("desconhecido")], [t("tamanho"), apk.tamanho || t("desconhecido")], [t("info_requisitos"), apk.android ? `${apk.android} ${t("android_min")}` : t("desconhecido")], [t("info_linguas"), a.linguas || "—"], [t("info_preco"), temPro ? t("info_preco_v") : t("info_preco_g")], [t("info_categoria"), nomeCat(a.categoria)], [t("info_programador"), t("programador")]].map(r => `<div><dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd></div>`).join("")}
+        </dl></section>
+      </div>`;
+  }
+
+  function ligarLoja() {
+    document.querySelectorAll(".chip[data-cat]").forEach(b => b.addEventListener("click", () => {
+      filtro = b.dataset.cat;
+      document.querySelectorAll(".chip[data-cat]").forEach(x => x.setAttribute("aria-pressed", x === b));
+      atualizarLista();
+    }));
+    const cx = $("#caps");
+    document.querySelectorAll(".setas button").forEach(b => b.addEventListener("click", () => cx && cx.scrollBy({ left: Number(b.dataset.s) * cx.clientWidth * 0.8, behavior: calmo ? "auto" : "smooth" })));
+    if (cx) cx.addEventListener("keydown", e => { if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); cx.scrollBy({ left: (e.key === "ArrowRight" ? 1 : -1) * cx.clientWidth * 0.8, behavior: calmo ? "auto" : "smooth" }); } });
+  }
+
+  function atualizarLista() {
+    const r = $("#resultados"), d = $("#vista-destaque");
+    if (!r) return;
+    r.innerHTML = resultados();
+    r.querySelectorAll(".rv").forEach(e => e.classList.add("in"));
+    if (d) d.hidden = !!busca.trim() || filtro !== "todas";
   }
 
   function instalar() {
@@ -152,13 +187,20 @@
   function cabecalho() {
     $("#topo").innerHTML = `<div class="wrap bar">
       <a class="marca" href="#inicio"><span class="logo" aria-hidden="true"></span>${esc(L.nome)}</a>
-      <nav><a href="#apps">${esc(t("nav_apps"))}</a><a href="#instalar">${esc(t("nav_instalar"))}</a><a href="#pro">${esc(t("nav_pro"))}</a><a href="#contacto">${esc(t("nav_contacto"))}</a></nav>
+      <label class="busca"><span class="lupa" aria-hidden="true"></span><input id="busca" type="search" placeholder="${esc(t("pesquisar"))}" aria-label="${esc(t("pesquisar"))}" value="${esc(busca)}" autocomplete="off"></label>
+      <nav><a href="#inicio">${esc(t("nav_apps"))}</a><a href="#instalar">${esc(t("nav_instalar"))}</a><a href="#pro">${esc(t("nav_pro"))}</a><a href="#contacto">${esc(t("nav_contacto"))}</a></nav>
       <div class="lng" role="group" aria-label="Língua / Language">${["pt", "en"].map(l => `<button type="button" data-l="${l}" aria-pressed="${l === lingua}">${l.toUpperCase()}</button>`).join("")}</div>
     </div>`;
     $("#rodape").innerHTML = `<div class="wrap foot">
       <div class="foot-top"><a class="marca" href="#inicio"><span class="logo" aria-hidden="true"></span>${esc(L.nome)}</a>
       <div class="links"><a href="#apps">${esc(t("nav_apps"))}</a><a href="#instalar">${esc(t("nav_instalar"))}</a><a href="#termos">${esc(t("termos_titulo"))}</a><a href="#privacidade">${esc(t("priv_titulo"))}</a><a href="#contacto">${esc(t("nav_contacto"))}</a></div></div>
       <p class="mini">© ${new Date().getFullYear()} ${esc(L.nome)}. ${esc(t("rodape_polar"))} ${esc(t("rodape_google"))}</p></div>`;
+    const bi = $("#busca");
+    bi.addEventListener("input", () => {
+      busca = bi.value;
+      if ($("#resultados")) atualizarLista();
+      else { location.hash = "#inicio"; }
+    });
     document.querySelectorAll(".lng button").forEach(b => b.addEventListener("click", () => {
       lingua = b.dataset.l;
       try { localStorage.setItem("loja-lingua", lingua); } catch (e) {}
@@ -190,7 +232,9 @@
 
   function mostrar(manterPosicao) {
     document.documentElement.lang = lingua === "pt" ? "pt" : "en";
+    const tinhaFoco = document.activeElement && document.activeElement.id === "busca";
     cabecalho();
+    if (tinhaFoco) { const bi = $("#busca"); bi.focus(); bi.setSelectionRange(bi.value.length, bi.value.length); }
     const h = (location.hash || "#inicio").slice(1);
     let html, alvo = null, titulo = L.nome;
     const app = h.startsWith("app-") && C.find(a => a.id === h.slice(4));
@@ -211,8 +255,9 @@
     if (b) b.addEventListener("click", async () => {
       try { await navigator.clipboard.writeText($("#sha").textContent); b.textContent = t("copiado"); } catch (e) {}
     });
-    revelar(); inclinar();
+    revelar(); inclinar(); ligarLoja();
     if (manterPosicao) return;
+    if (tinhaFoco) return;
     if (alvo) document.getElementById(alvo)?.scrollIntoView({ behavior: calmo ? "auto" : "smooth" }); else window.scrollTo(0, 0);
   }
 

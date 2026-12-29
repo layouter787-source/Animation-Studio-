@@ -1,6 +1,16 @@
 /* Textos fixos do site em português (pt) e inglês (en). */
 window.TEXTOS = {
   pt: {
+    pesquisar: "Pesquisar apps", sem_resultados: "Nenhuma app encontrada.",
+    cat_todas: "Todas", cat_criatividade: "Criatividade", cat_programacao: "Programação", cat_produtividade: "Produtividade",
+    em_destaque: "Em destaque", todas_apps: "Todas as apps", programador: "AMATCH",
+    instalar: "Instalar", obter: "Ver",
+    capturas: "Capturas de ecrã", capturas_breve: "Capturas em breve",
+    acerca: "Acerca desta app", novidades: "Novidades", novidades_dev: "Últimas mudanças em desenvolvimento",
+    info: "Informações da app", info_preco: "Preço", info_preco_v: "Grátis, com Pro opcional", info_preco_g: "Grátis",
+    info_linguas: "Línguas", info_requisitos: "Requer Android", info_categoria: "Categoria", info_estado: "Estado", info_programador: "Programador",
+    seguranca: "Segurança dos dados", seguranca_link: "Ver a política de privacidade",
+    anterior: "Anterior", seguinte: "Seguinte", desconhecido: "A definir",
     pill: "3 apps · download direto · sem conta",
     destaques: [["Sem conta", "Descarregas e usas logo."], ["Download direto", "O APK vem de quem fez a app."], ["Pagamento seguro", "Checkout da Polar, recibo por email."], ["PT e EN", "Apps e site em duas línguas."]],
     destaque_app: "Destaque",
@@ -77,6 +87,16 @@ window.TEXTOS = {
     ]
   },
   en: {
+    pesquisar: "Search apps", sem_resultados: "No apps found.",
+    cat_todas: "All", cat_criatividade: "Creativity", cat_programacao: "Developer tools", cat_produtividade: "Productivity",
+    em_destaque: "Featured", todas_apps: "All apps", programador: "AMATCH",
+    instalar: "Install", obter: "View",
+    capturas: "Screenshots", capturas_breve: "Screenshots coming soon",
+    acerca: "About this app", novidades: "What's new", novidades_dev: "Latest changes in development",
+    info: "App info", info_preco: "Price", info_preco_v: "Free, with optional Pro", info_preco_g: "Free",
+    info_linguas: "Languages", info_requisitos: "Requires Android", info_categoria: "Category", info_estado: "Status", info_programador: "Developer",
+    seguranca: "Data safety", seguranca_link: "See the privacy policy",
+    anterior: "Previous", seguinte: "Next", desconhecido: "To be set",
     pill: "3 apps · direct download · no account",
     destaques: [["No account", "Download and start right away."], ["Direct download", "The APK comes from the person who made the app."], ["Secure payment", "Polar checkout, receipt by email."], ["PT and EN", "Apps and site in two languages."]],
     destaque_app: "Featured",
