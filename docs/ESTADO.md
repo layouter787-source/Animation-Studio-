@@ -5,7 +5,9 @@ Atualizado a 29/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 ## Agora
 
 - **Setor 3D, primeira fase** (29/12; "é mesmo outro compartimento do Animation Studio", e "Depende de ti" sobre qual começar): separadores "Animação | 3D" nos projetos, modelar, guardar, exportar GLB e
-  levar para uma animação. Duas lições no fim da lista. **Nada disto foi visto no telemóvel.** A seguir: animar em 3D, texturas, abrir um GLB para o modificar; depois o setor de vídeo e foto.
+  levar para uma animação. Três lições no fim da lista. **Nada disto foi visto no telemóvel.**
+- **Pedido grande de 29/12**: "Faz-me bem o 3D… melhor que o Prisma 3D", e o ecrã inicial por setores. Por ordem: ecrã inicial (feito), escultura com dez pincéis, simetria, máscara e nova malha
+  (feito; medido só no computador), mais ferramentas de modelar (chanfro com degraus, faca, ponte, repetir, encostar, grupos, texturas, abrir um GLB para o modificar), animação 3D com keyframes; depois as fotos no setor de edição.
 - **Efeito de Brilho travava a app** (o dono, com a versão instalada). Refazia-se em cada imagem, no ecrã inteiro. Agora guarda-se e só
   se refaz quando algo muda: no computador, parado, de 65 para 6 ms por imagem. **Falta ele confirmar no telemóvel.**
 - **Conta-gotas lento, sem lupa** (o dono, no telemóvel). Pintava a folha toda no processador antes de abrir. Agora lê a cor do ecrã que a GPU já tem

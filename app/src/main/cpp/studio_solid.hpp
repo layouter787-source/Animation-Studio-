@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 #include <vector>
@@ -25,9 +27,39 @@ inline float length(Vec v) { return std::sqrt(dot(v, v)); }
 inline Vec way(Vec v) { const float n = length(v); return n > 1e-12f ? v * (1.f / n) : Vec{}; }
 
 struct Face { std::vector<int> v; int paint = 0; bool operator==(const Face& o) const { return v == o.v && paint == o.paint; } };
+/**
+ * As faces de uma peça. Copiar uma peça não as copia: ficam as mesmas até alguém lhes mexer. Assim cada traço de escultura, que só muda os pontos,
+ * guarda-se para desfazer sem repetir centenas de milhares de faces.
+ */
+class Faces {
+public:
+    using List = std::vector<Face>;
+    using value_type = Face;
+    Faces() = default;
+    Faces(std::initializer_list<Face> l) : v_(std::make_shared<List>(l)) {}
+    Faces(List l) : v_(std::make_shared<List>(std::move(l))) {}
+    size_t size() const { return v_ ? v_->size() : 0; }
+    bool empty() const { return size() == 0; }
+    const Face& operator[](size_t i) const { return (*v_)[i]; }
+    Face& operator[](size_t i) { return own()[i]; }
+    List::const_iterator begin() const { return all().begin(); }
+    List::const_iterator end() const { return all().end(); }
+    List::iterator begin() { return own().begin(); }
+    List::iterator end() { return own().end(); }
+    void push_back(Face f) { own().push_back(std::move(f)); }
+    void reserve(size_t n) { own().reserve(n); }
+    template <class I> void insert(List::iterator at, I from, I to) { own().insert(at, from, to); }
+    const List& all() const { static const List none; return v_ ? *v_ : none; }
+    /** São as mesmas, sem olhar para dentro delas? */
+    bool same(const Faces& o) const { return v_ == o.v_; }
+
+private:
+    List& own() { if (!v_) v_ = std::make_shared<List>(); else if (v_.use_count() > 1) v_ = std::make_shared<List>(*v_); return *v_; }
+    std::shared_ptr<List> v_;
+};
 struct Mesh {
     std::vector<Vec> at;
-    std::vector<Face> faces;
+    Faces faces;
     const Vec& p(int i) const { return at[static_cast<size_t>(i)]; }
     Vec& p(int i) { return at[static_cast<size_t>(i)]; }
     int add(Vec v) { at.push_back(v); return static_cast<int>(at.size()) - 1; }
@@ -71,23 +103,69 @@ inline Vec normal(const Mesh& m, const Face& f, float* area = nullptr) {
 }
 inline Vec middle(const Mesh& m, const Face& f) { Vec c; for (const int i : f.v) c = c + m.p(i); return f.v.empty() ? c : c * (1.f / static_cast<float>(f.v.size())); }
 
+/** Uns números seguidos, que são de outro. */
+struct Few {
+    const int* p = nullptr;
+    size_t n = 0;
+    const int* begin() const { return p; }
+    const int* end() const { return p + n; }
+    size_t size() const { return n; }
+    bool empty() const { return n == 0; }
+    int front() const { return *p; }
+    int operator[](size_t i) const { return p[i]; }
+};
 /** Quem está ao lado de quem. */
 struct Web {
-    std::map<Edge, std::vector<int>> sides;   // as faces de cada aresta
-    std::vector<std::vector<int>> round;      // as faces de cada ponto
+    struct Side { Edge first; Few second; int id = 0; };  // uma aresta, as faces dela, e o número dela
+    std::vector<Side> sides;                              // por ordem
+    std::vector<Few> round;                               // as faces de cada ponto
     explicit Web(const Mesh& m) : round(m.at.size()) {
+        struct One { Edge e; int f; };
+        size_t all = 0;
+        for (const Face& f : m.faces) all += f.v.size();
+        const size_t n = m.at.size();
+        std::vector<uint32_t> start(n + 1, 0), about(n + 1, 0);
+        for (const Face& f : m.faces) for (size_t i = 0; i < f.v.size(); ++i) { ++start[static_cast<size_t>(std::min(f.v[i], f.v[(i + 1) % f.v.size()])) + 1]; ++about[static_cast<size_t>(f.v[i]) + 1]; }
+        for (size_t i = 0; i < n; ++i) { start[i + 1] += start[i]; about[i + 1] += about[i]; }
+        std::vector<One> list(all);
+        round_.resize(all); of_.resize(all);
+        std::vector<uint32_t> a(start.begin(), start.end()), b(about.begin(), about.end());
         for (size_t f = 0; f < m.faces.size(); ++f) {
             const std::vector<int>& v = m.faces[f].v;
-            for (size_t i = 0; i < v.size(); ++i) { sides[edge(v[i], v[(i + 1) % v.size()])].push_back(static_cast<int>(f)); round[static_cast<size_t>(v[i])].push_back(static_cast<int>(f)); }
+            for (size_t i = 0; i < v.size(); ++i) { const Edge e = edge(v[i], v[(i + 1) % v.size()]); list[a[static_cast<size_t>(e.first)]++] = {e, static_cast<int>(f)}; round_[b[static_cast<size_t>(v[i])]++] = static_cast<int>(f); }
         }
+        first_.assign(n + 1, 0);
+        for (size_t p = 0; p < n; ++p) {
+            round[p] = {round_.data() + about[p], about[p + 1] - about[p]};
+            first_[p] = static_cast<uint32_t>(sides.size());
+            std::stable_sort(list.begin() + start[p], list.begin() + start[p + 1], [](const One& x, const One& y) { return x.e.second < y.e.second; });
+            for (uint32_t i = start[p]; i < start[p + 1]; ++i) {
+                of_[i] = list[i].f;
+                if (i > start[p] && list[i].e == list[i - 1].e) ++sides.back().second.n; else sides.push_back({list[i].e, {of_.data() + i, 1}, static_cast<int>(sides.size())});
+            }
+        }
+        first_[n] = static_cast<uint32_t>(sides.size());
     }
-    const std::vector<int>& of(Edge e) const { static const std::vector<int> none; const auto it = sides.find(e); return it == sides.end() ? none : it->second; }
+    Web(const Web&) = delete;
+    Web& operator=(const Web&) = delete;
+    const Side* find(Edge e) const {
+        if (e.first < 0 || static_cast<size_t>(e.first) + 1 >= first_.size()) return nullptr;
+        for (uint32_t i = first_[static_cast<size_t>(e.first)]; i < first_[static_cast<size_t>(e.first) + 1]; ++i) if (sides[i].first.second == e.second) return &sides[i];
+        return nullptr;
+    }
+    Few of(Edge e) const { const Side* s = find(e); return s ? s->second : Few{}; }
+
+private:
+    std::vector<int> of_, round_;
+    std::vector<uint32_t> first_;
 };
 
 /** Está tudo no sítio? (os testes, e o que se lê de um ficheiro) */
 inline bool sound(const Mesh& m) {
     for (const Face& f : m.faces) {
-        if (f.v.size() < 3 || std::set<int>(f.v.begin(), f.v.end()).size() != f.v.size()) return false;
+        if (f.v.size() < 3) return false;
+        if (f.v.size() == 4) { if (f.v[0] == f.v[1] || f.v[0] == f.v[2] || f.v[0] == f.v[3] || f.v[1] == f.v[2] || f.v[1] == f.v[3] || f.v[2] == f.v[3]) return false; }
+        else if (std::set<int>(f.v.begin(), f.v.end()).size() != f.v.size()) return false;
         for (const int i : f.v) if (i < 0 || static_cast<size_t>(i) >= m.at.size()) return false;
     }
     for (const Vec& p : m.at) if (!std::isfinite(p.x + p.y + p.z)) return false;
@@ -188,7 +266,7 @@ inline std::vector<std::pair<int, int>> rim(const Mesh& m, const Web& web, const
         const std::vector<int>& v = m.faces[static_cast<size_t>(f)].v;
         for (size_t i = 0; i < v.size(); ++i) {
             const int a = v[i], b = v[(i + 1) % v.size()];
-            const std::vector<int>& by = web.of(edge(a, b));
+            const Few by = web.of(edge(a, b));
             if (std::count_if(by.begin(), by.end(), [&](int g) { return sides.count(g) != 0; }) < 2) out.push_back({a, b});
         }
     }
@@ -266,7 +344,7 @@ inline Drive extrude(Mesh& m, const std::set<Edge>& lines, std::set<Edge>* out) 
     std::vector<std::array<int, 3>> open;  // na volta da face que lá está
     std::set<int> all;
     for (const Edge& e : lines) {
-        const std::vector<int>& by = web.of(e);
+        const Few by = web.of(e);
         if (by.size() != 1) continue;
         const Face& f = m.faces[static_cast<size_t>(by[0])];
         for (size_t i = 0; i < f.v.size(); ++i) {
@@ -335,7 +413,7 @@ inline Drive bevel(Mesh& m, const std::set<Edge>& lines, std::set<int>* out = nu
     const auto fresh = [&](int v, Vec w) { const int i = m.add(m.p(v)); d.hold(m, i, w); from[i] = v; return i; };
     const auto sine = [&](Vec a, Vec b) { return std::max(0.2f, length(cross(a, b))); };
     // as arestas por onde se desliza são as que estão numa face ao lado de uma cortada
-    const std::vector<Face> was = m.faces;
+    const std::vector<Face> was = m.faces.all();
     for (const Face& f : was) for (size_t i = 0; i < f.v.size(); ++i) {
         const int v = f.v[i], a = f.v[(i + f.v.size() - 1) % f.v.size()], b = f.v[(i + 1) % f.v.size()];
         const bool ca = cut.count(edge(v, a)) != 0, cb = cut.count(edge(v, b)) != 0;
@@ -429,7 +507,7 @@ inline std::vector<std::pair<int, int>> across(const Mesh& m, const Web& web, Ed
         }
         return false;
     };
-    const std::vector<int>& by = web.of(e);
+    const Few by = web.of(e);
     if (by.empty()) return out;
     *round = walk(by[0], out[0], &out);
     if (!*round && by.size() > 1) {
@@ -561,7 +639,7 @@ inline int fill(Mesh& m, const Pick& s) {
     int same = 0, against = 0;
     for (size_t i = 0; i < f.v.size(); ++i) {
         const int a = f.v[i], b = f.v[(i + 1) % f.v.size()];
-        const std::vector<int>& by = web.of(edge(a, b));
+        const Few by = web.of(edge(a, b));
         if (by.size() > 1) return -1;  // já lá há duas
         for (const int g : by) { const std::vector<int>& v = m.faces[static_cast<size_t>(g)].v; f.paint = m.faces[static_cast<size_t>(g)].paint; for (size_t k = 0; k < v.size(); ++k) { same += v[k] == a && v[(k + 1) % v.size()] == b; against += v[k] == b && v[(k + 1) % v.size()] == a; } }
     }
@@ -579,7 +657,7 @@ inline std::set<Edge> loopOf(const Mesh& m, Edge e) {
     for (const bool back : {false, true}) {
         int from = back ? e.second : e.first, at = back ? e.first : e.second;
         while (true) {
-            const std::vector<int>& near = web.round[static_cast<size_t>(at)];
+            const Few near = web.round[static_cast<size_t>(at)];
             if (near.size() != 4) break;
             std::set<int> busy;  // os pontos das faces que tocam na aresta por onde se veio
             for (const int f : web.of(edge(from, at))) busy.insert(m.faces[static_cast<size_t>(f)].v.begin(), m.faces[static_cast<size_t>(f)].v.end());
@@ -619,24 +697,26 @@ inline Mesh mirrored(const Mesh& m, int axis) {
     o.faces = std::move(both);
     return o;
 }
-/** A superfície lisa que passa por esta forma (Catmull-Clark), uma vez. */
-inline Mesh smoothed(const Mesh& m) {
+/** A superfície lisa que passa por esta forma (Catmull-Clark), uma vez; [flat]: parte as faces e deixa a forma como está. */
+inline Mesh smoothed(const Mesh& m, bool flat = false) {
     const Web web(m);
     Mesh o;
     o.at.resize(m.at.size());
     std::vector<Vec> mid(m.faces.size());
     for (size_t f = 0; f < m.faces.size(); ++f) mid[f] = middle(m, m.faces[f]);
-    std::map<Edge, int> half;
+    const int half = static_cast<int>(o.at.size());  // o meio da aresta k é o ponto half + k
+    const auto mean = [&](int a, int b) { return half + web.find(edge(a, b))->id; };
     std::vector<Vec> sum(m.at.size()), rimSum(m.at.size());
     std::vector<int> many(m.at.size()), rims(m.at.size());
     for (const auto& e : web.sides) {
         const size_t a = static_cast<size_t>(e.first.first), b = static_cast<size_t>(e.first.second);
         const Vec c = (m.at[a] + m.at[b]) * 0.5f;
-        const bool open = e.second.size() != 2;
-        half[e.first] = o.add(open ? c : (c * 2.f + mid[static_cast<size_t>(e.second[0])] + mid[static_cast<size_t>(e.second[1])]) * 0.25f);
+        const bool open = flat || e.second.size() != 2;
+        o.add(open ? c : (c * 2.f + mid[static_cast<size_t>(e.second[0])] + mid[static_cast<size_t>(e.second[1])]) * 0.25f);
         for (const size_t i : {a, b}) { sum[i] = sum[i] + c; ++many[i]; if (open) { rimSum[i] = rimSum[i] + c; ++rims[i]; } }
     }
-    for (size_t i = 0; i < m.at.size(); ++i) {
+    if (flat) o.at = [&] { std::vector<Vec> v = m.at; v.insert(v.end(), o.at.begin() + half, o.at.end()); return v; }();
+    else for (size_t i = 0; i < m.at.size(); ++i) {
         if (rims[i]) { o.at[i] = rims[i] == 2 ? rimSum[i] * 0.25f + m.at[i] * 0.5f : m.at[i]; continue; }
         const float n = static_cast<float>(many[i]);
         if (n < 3) { o.at[i] = m.at[i]; continue; }
@@ -648,7 +728,50 @@ inline Mesh smoothed(const Mesh& m) {
         const Face& s = m.faces[f];
         const size_t n = s.v.size();
         const int c = o.add(mid[f]);
-        for (size_t i = 0; i < n; ++i) o.faces.push_back({{s.v[i], half[edge(s.v[i], s.v[(i + 1) % n])], c, half[edge(s.v[(i + n - 1) % n], s.v[i])]}, s.paint});
+        for (size_t i = 0; i < n; ++i) o.faces.push_back({{s.v[i], mean(s.v[i], s.v[(i + 1) % n]), c, mean(s.v[(i + n - 1) % n], s.v[i])}, s.paint});
+    }
+    return o;
+}
+
+/** A partir de que ângulo uma esquina é viva (uns 44 graus, em cosseno): a luz não passa, e a forma não se arredonda. */
+constexpr float kSharp = 0.72f;
+/**
+ * A forma redonda que a luz já fazia parecer: parte cada face e leva os pontos novos para a curva que passa pelas normais. Uma bola de poucas faces fica
+ * uma bola; as esquinas vivas ficam vivas, e a beira de um cilindro fica um círculo.
+ */
+inline Mesh rounded(const Mesh& m) {
+    const Web web(m);
+    std::vector<Vec> n(m.faces.size());
+    std::vector<float> area(m.faces.size());
+    for (size_t f = 0; f < m.faces.size(); ++f) n[f] = normal(m, m.faces[f], &area[f]);
+    // a normal deste canto, só com as faces que fazem curva com esta
+    const auto corner = [&](size_t f, int i) { Vec w; for (const int g : web.round[static_cast<size_t>(i)]) if (dot(n[static_cast<size_t>(g)], n[f]) > kSharp) w = w + n[static_cast<size_t>(g)] * area[static_cast<size_t>(g)]; return way(w); };
+    const int half = static_cast<int>(m.at.size());
+    std::vector<Vec> bulge(web.sides.size());
+    Mesh o;
+    o.at = m.at;
+    o.at.resize(m.at.size() + web.sides.size());
+    std::vector<Vec> mid(m.faces.size());
+    for (size_t f = 0; f < m.faces.size(); ++f) {
+        const std::vector<int>& v = m.faces[f].v;
+        std::vector<Vec> own;
+        for (const int i : v) own.push_back(corner(f, i));
+        Vec sum;
+        for (size_t i = 0; i < v.size(); ++i) {
+            const size_t j = (i + 1) % v.size();
+            const Vec d = m.p(v[j]) - m.p(v[i]), b = (own[j] * dot(d, own[j]) - own[i] * dot(d, own[i])) * 0.125f;
+            sum = sum + b;
+            Vec& most = bulge[static_cast<size_t>(web.find(edge(v[i], v[j]))->id)];
+            if (dot(b, b) > dot(most, most)) most = b;
+        }
+        mid[f] = middle(m, m.faces[f]) + sum * ((v.size() == 3 ? 4.f / 3.f : 2.f) / static_cast<float>(v.size()));
+    }
+    for (const auto& e : web.sides) o.p(half + e.id) = (m.p(e.first.first) + m.p(e.first.second)) * 0.5f + bulge[static_cast<size_t>(e.id)];
+    for (size_t f = 0; f < m.faces.size(); ++f) {
+        const std::vector<int>& v = m.faces[f].v;
+        const size_t k = v.size();
+        const int c = o.add(mid[f]);
+        for (size_t i = 0; i < k; ++i) o.faces.push_back({{v[i], half + web.find(edge(v[i], v[(i + 1) % k]))->id, c, half + web.find(edge(v[(i + k - 1) % k], v[i]))->id}, m.faces[f].paint});
     }
     return o;
 }

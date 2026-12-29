@@ -55,7 +55,7 @@ int main() {
                 const json::Value& all = now[o.name.c_str()];
                 std::vector<Vec> want, have;
                 for (size_t i = 0; i < all.size(); ++i) want.push_back({all.at(i).at(0).real(), all.at(i).at(1).real(), all.at(i).at(2).real()});
-                for (const world::Part& p : w.meshes[static_cast<size_t>(o.mesh)].parts) { const std::vector<Vec> v = w.points(o, p, pose); have.insert(have.end(), v.begin(), v.end()); }
+                for (const world::Part& p : w.meshes[static_cast<size_t>(o.mesh)]->parts) { const std::vector<Vec> v = w.points(o, p, pose); have.insert(have.end(), v.begin(), v.end()); }
                 CHECK(!want.empty() && !have.empty());
                 const auto nearest = [](Vec a, const std::vector<Vec>& in) { float n = 1e9f; for (const Vec b : in) n = std::min(n, far(a, b)); return n; };
                 for (const Vec v : have) worst = std::max(worst, nearest(v, want));
@@ -80,7 +80,7 @@ int main() {
         // as faces ficam viradas para fora, mesmo com escalas desiguais
         for (const world::Node& o : w.nodes) if (o.name == "Pai") {
             const world::Mat m = w.pose(first)[static_cast<size_t>(&o - w.nodes.data())];
-            for (const world::Part& p : w.meshes[static_cast<size_t>(o.mesh)].parts) for (size_t i = 0; i < p.index.size(); i += 3) {
+            for (const world::Part& p : w.meshes[static_cast<size_t>(o.mesh)]->parts) for (size_t i = 0; i < p.index.size(); i += 3) {
                 const Vec q = m.point(p.at[p.index[i]]), r = m.point(p.at[p.index[i + 1]]), s = m.point(p.at[p.index[i + 2]]);
                 CHECK(world::dot(world::unit(world::cross(r - q, s - q)), m.face(p.normal[p.index[i]])) > 0.999f);
             }
@@ -120,7 +120,7 @@ int main() {
         CHECK(strip.world && fan.world && strip.world->triangles() == 2 && fan.world->triangles() == 2);
         if (strip.world) {
             const world::World& s = *strip.world;
-            const world::Part& p = s.meshes[0].parts[0];
+            const world::Part& p = s.meshes[0]->parts[0];
             CHECK(p.normal.size() == 6 && p.normal[0].z > 0.99f && p.normal[5].z > 0.99f && p.tint[1][1] == 1 && p.tint[0][0] == 1);
             const size_t me = s.nodes[0].mesh >= 0 ? 0 : 1;
             CHECK(far(s.pose(0)[me].point({2, 2, 0}), {9, 4, 0}) < 1e-5f && far(s.pose(0.5f)[me].point({0, 0, 0}), {7, 0, 0}) < 1e-5f && far(s.pose(9)[me].point({0, 0, 0}), {9, 0, 0}) < 1e-5f);

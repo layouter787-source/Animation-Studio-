@@ -183,7 +183,7 @@ public:
             benchW_ = w; benchH_ = h; benchOf_ = 0;
         }
         if (benchOf_ != s.serial) {
-            if (worlds_.draw(-7, s.is, s.shot, s.view, s.near, s.far, bench_, w, h, {}, [&](const world::Mat& look) { wires_.draw(s, look, w, h); })) benchOf_ = s.serial;
+            if (worlds_.draw(-7, s.is, s.shot, s.view, s.near, s.far, bench_, w, h, {}, [&](const world::Mat& look) { wires_.draw(s, look, w, h); }, s.clay, s.seat)) benchOf_ = s.serial;
             worlds_.trim();
         }
         glBindFramebuffer(GL_FRAMEBUFFER, out);

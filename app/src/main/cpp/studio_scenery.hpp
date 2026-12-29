@@ -143,6 +143,15 @@ struct Pin {
     const uint8_t* px = nullptr; // ou aqui, [w] x [h], já multiplicada pela transparência
     int w = 0, h = 0;
 };
+/** Uma peça que está a ser mexida agora (esculpir): vai inteira para a GPU a cada imagem, no lugar da peça [node], que no cenário fica sem pontos. */
+struct Live {
+    struct Dot { float at[3]; uint32_t normal; uint8_t tint = 255, more[3] = {0, 0, 0}; };  // a normal em 10 bits por eixo; [tint]: quanto se escurece
+    struct Run { int material; size_t first, count; };
+    std::vector<Dot> dots;
+    std::vector<uint32_t> index;
+    std::vector<Run> runs;           // uma por material
+    uint64_t form = 0, stir = 0;     // muda quando mudam os triângulos; quando muda algum ponto
+};
 inline Mat move(Vec v) { Mat m; m.m[12] = v.x; m.m[13] = v.y; m.m[14] = v.z; return m; }
 inline Mat spin(Vec axis, float a) { world::Place p; const float s = std::sin(a * 0.5f); p.turn = {axis.x * s, axis.y * s, axis.z * s, std::cos(a * 0.5f)}; return p.matrix(); }
 
@@ -327,7 +336,7 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
     const Mat sun = light::fromSun(r.middle, r.reach);
     constexpr int D = light::kDark;
     std::vector<float> dark(static_cast<size_t>(D) * static_cast<size_t>(D), 1.f);
-    for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)].parts) {
+    for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)]->parts) {
         static const world::Material none;
         const world::Material& m = p.material >= 0 ? r.world.materials[static_cast<size_t>(p.material)] : none;
         if (m.glass) continue;
@@ -492,7 +501,7 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
     };
     struct Thin { const world::Node* node; const world::Part* part; const Pin* pin; };
     std::vector<std::pair<float, Thin>> clear;
-    for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)].parts) {
+    for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)]->parts) {
         if (p.material < 0 || !r.world.materials[static_cast<size_t>(p.material)].glass) { draw(o, p); continue; }
         Vec low = p.at[0], high = low;
         for (const Vec e : p.at) { low = {std::min(low.x, e.x), std::min(low.y, e.y), std::min(low.z, e.z)}; high = {std::max(high.x, e.x), std::max(high.y, e.y), std::max(high.z, e.z)}; }

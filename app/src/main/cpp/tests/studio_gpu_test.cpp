@@ -1395,7 +1395,7 @@ int main(int argc, char** argv) {
                     if (i == 14) { m.glass = true; m.color = {0.6f, 0.8f, 1.f, 0.4f}; }
                     r->world.materials.push_back(m);
                     ball.material = i;
-                    r->world.meshes.push_back({"bola", {ball}});
+                    r->world.meshes.push_back(std::make_shared<const world::Mesh>(world::Mesh{"bola", {ball}}));
                     world::Node o; o.mesh = i; o.place.at = {static_cast<float>(i % 5) - 2.f, 1.f - static_cast<float>(i / 5), 0};
                     r->world.nodes.push_back(o);
                 }

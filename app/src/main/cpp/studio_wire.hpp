@@ -29,6 +29,8 @@ struct Sight {
     float near = 0.05f, far = 100.f;
     std::shared_ptr<const Marks> ground, body, tool;  // o chão; a peça, tapada pelo que está à frente; as pegas, sempre à vista
     float veil = 0.f;                                  // quanto se vê, das linhas da peça, o que está tapado
+    const scenery::Live* clay = nullptr;               // a peça que se está a esculpir, no lugar do nó [seat]
+    int seat = -1;
     uint64_t serial = 0;
 };
 

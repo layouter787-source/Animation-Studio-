@@ -65,7 +65,7 @@ int main() {
     // para fora e de volta
     Builder make;
     const auto ready = make.make(s);
-    OK(ready->world.nodes.size() == 2 && ready->world.meshes[0].parts.size() == 2);
+    OK(ready->world.nodes.size() == 2 && ready->world.meshes[0]->parts.size() == 2);
     const scenery::Opened back = scenery::open(glb::write(ready->world));
     OK(back.ready && back.ready->world.triangles() == ready->world.triangles() && back.ready->world.materials.size() == 2);
     const world::Material& red = back.ready->world.materials[1];

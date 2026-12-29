@@ -159,13 +159,13 @@ struct Clip { std::string name; std::vector<Track> tracks; float length = 0; };
 struct World {
     std::vector<Picture> pictures;
     std::vector<Material> materials;
-    std::vector<Mesh> meshes;
+    std::vector<std::shared_ptr<const Mesh>> meshes;  // partilhadas: a mesma peça noutra cena não se copia
     std::vector<Bones> bones;
     std::vector<Lens> lenses;
     std::vector<Node> nodes;                 // só os que se veem; quem contém vem sempre antes
     std::vector<Clip> clips;
 
-    size_t triangles() const { size_t n = 0; for (const Node& o : nodes) if (o.mesh >= 0) for (const Part& p : meshes[static_cast<size_t>(o.mesh)].parts) n += p.index.size() / 3; return n; }
+    size_t triangles() const { size_t n = 0; for (const Node& o : nodes) if (o.mesh >= 0) for (const Part& p : meshes[static_cast<size_t>(o.mesh)]->parts) n += p.index.size() / 3; return n; }
     /**
      * As animações que tocam juntas. Há programas que fazem uma por objeto (são todas a mesma cena) e outros várias para o mesmo boneco (andar, correr):
      * juntam-se as que não mexem no que outra já mexe, a começar em [first].
@@ -213,7 +213,7 @@ struct World {
     struct Box { Vec low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f}; bool empty() const { return low.x > high.x; } };
     Box box(const std::vector<Mat>& pose) const {
         Box b;
-        for (const Node& o : nodes) if (o.mesh >= 0) for (const Part& p : meshes[static_cast<size_t>(o.mesh)].parts) for (const Vec v : points(o, p, pose)) {
+        for (const Node& o : nodes) if (o.mesh >= 0) for (const Part& p : meshes[static_cast<size_t>(o.mesh)]->parts) for (const Vec v : points(o, p, pose)) {
             b.low = {std::min(b.low.x, v.x), std::min(b.low.y, v.y), std::min(b.low.z, v.z)};
             b.high = {std::max(b.high.x, v.x), std::max(b.high.y, v.y), std::max(b.high.z, v.z)};
         }

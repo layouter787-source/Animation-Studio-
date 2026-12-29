@@ -27,13 +27,13 @@ public:
             "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D;\n"
             "layout(location=0) in vec3 at; layout(location=1) in vec3 normal; layout(location=2) in vec2 uv; layout(location=3) in vec4 tint;\n"
             "layout(location=4) in uvec4 bone; layout(location=5) in vec4 weight;\n"
-            "uniform mat4 place, look; uniform mat3 faces; uniform sampler2D bones; uniform int bent;\n"
+            "uniform mat4 place, look; uniform int masked; uniform mat3 faces; uniform sampler2D bones; uniform int bent;\n"
             "out vec3 n, p; out vec2 t; out vec4 c;\n"
             "mat4 one(uint i){ int r = int(i); return mat4(texelFetch(bones, ivec2(0,r), 0), texelFetch(bones, ivec2(1,r), 0), texelFetch(bones, ivec2(2,r), 0), texelFetch(bones, ivec2(3,r), 0)); }\n"
             "void main(){\n"
             "  vec4 q; if (bent == 1) { mat4 m = one(bone.x)*weight.x + one(bone.y)*weight.y + one(bone.z)*weight.z + one(bone.w)*weight.w; q = m * vec4(at, 1.0); n = mat3(m) * normal; }\n"
             "  else { q = place * vec4(at, 1.0); n = faces * normal; }\n"
-            "  p = q.xyz; t = uv; c = tint; gl_Position = look * vec4(q.xyz, 1.0); }";
+            "  p = q.xyz; t = uv; c = tint; if (masked == 1) { c.rgb *= uv.x * uv.x; t = vec2(0); } gl_Position = look * vec4(q.xyz, 1.0); }";
         // a cor conta-se em luz (studio_light.hpp) e só no fim passa a cor de ecrã
         const std::string fragment = std::string("#version 300 es\nprecision highp float;\n") + light::kGlsl +
             "in vec3 n, p; in vec2 t; in vec4 c; uniform sampler2D image, finish, bump, corner, lamp; uniform highp sampler2DShadow dark; uniform mat4 sun; uniform float reach; uniform vec4 color, how; uniform vec3 glow, eye; uniform float cut; uniform int flat_, glass, raise; out vec4 o;\n"
@@ -67,7 +67,7 @@ public:
         glUniform1i(u("image"), 0);
         glUniform1i(u("bones"), 1);
         glUniform1i(u("dark"), 6);
-        sun_ = u("sun"); reach_ = u("reach"); how_ = u("how"); raise_ = u("raise");
+        sun_ = u("sun"); reach_ = u("reach"); how_ = u("how"); masked_ = u("masked"); raise_ = u("raise");
         for (GLint i = 0; i < 4; ++i) glUniform1i(u(std::array<const char*, 4>{"finish", "bump", "corner", "lamp"}[static_cast<size_t>(i)]), 2 + i);
         glGenTextures(1, &white_);
         glActiveTexture(GL_TEXTURE0);
@@ -96,6 +96,7 @@ public:
         if (white_) glDeleteTextures(1, &white_);
         if (bones_) glDeleteTextures(1, &bones_);
         prog_ = white_ = bones_ = 0;
+        if (clayVao_) { glDeleteVertexArrays(1, &clayVao_); const GLuint b[2] = {clayDots_, clayIndex_}; glDeleteBuffers(2, b); clayVao_ = 0; }
     }
     /**
      * Pinta [r] (que se conhece por [id]) em [out], uma textura RGBA8 de [width] x [height] com a primeira linha em cima.
@@ -106,10 +107,12 @@ public:
     }
     /** Com a vista já feita ([v]); [closest], [farthest]: o que tem de caber, além das peças; [over]: o que se pinta ainda com a profundidade delas. */
     bool draw(int64_t id, const std::shared_ptr<const scenery::Ready>& r, const scenery::Shot& s, const scenery::View& v, float closest, float farthest, GLuint out, int width, int height, const std::vector<scenery::Pin>& pins,
-              const std::function<void(const world::Mat&)>& over = {}) {
+              const std::function<void(const world::Mat&)>& over = {}, const scenery::Live* live = nullptr, int seat = -1) {
         if (!r || width < 1 || height < 1 || !size(width, height)) return false;
         const world::World* const w = &r->world;
         Held& h = send(id, r);
+        clay_ = nullptr;
+        if (live && seat >= 0 && !live->dots.empty()) { clay_ = live; claySeat_ = static_cast<size_t>(seat); knead(*live); }
         const std::vector<world::Mat>& pose = v.pose;
         const world::Mat& back = v.back;
         mirrored_ = v.mirrored;
@@ -149,6 +152,7 @@ public:
         // primeiro o que tapa; depois o que se vê através, do mais longe para o mais perto
         struct Thin { const Piece* piece; const scenery::Pin* pin; };
         std::vector<std::pair<float, Thin>> clear;
+        if (clay_) paintClay(*w, pose);
         for (const Piece& p : h.pieces) if (glassy(*w, p)) clear.push_back({back.point(pose[p.node].point(p.middle)).z, {&p, nullptr}}); else paint(*w, h, p, pose);
         for (const scenery::Pin& p : pins) if (p.tex && p.opacity > 0.f) clear.push_back({-p.deep * v.plane, {nullptr, &p}});
         std::stable_sort(clear.begin(), clear.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -185,18 +189,19 @@ public:
     void trim() { for (auto it = held_.begin(); it != held_.end();) if (it->second.used) { it->second.used = false; ++it; } else { drop(it->second); it = held_.erase(it); } if (held_.empty()) unsize(); }
 
 private:
-    struct Piece { size_t node = 0; const world::Part* part = nullptr; GLuint vao = 0; int count = 0; world::Vec middle; float reach = 0; };
+    struct Piece { size_t node = 0; const world::Part* part = nullptr; GLuint vao = 0, buffers[2] = {0, 0}; int count = 0; world::Vec middle; float reach = 0; };
     struct Held {
         std::shared_ptr<const scenery::Ready> is;
         std::vector<Piece> pieces;
-        std::vector<GLuint> vaos, buffers, pictures;
+        std::map<std::shared_ptr<const world::Mesh>, std::vector<Piece>> sent;  // cada peça envia-se uma vez, mesmo em vários sítios
+        std::vector<GLuint> pictures;
         bool used = false;
     };
     static world::Vec col(const world::Mat& m, size_t c) { return {m.m[c * 4], m.m[c * 4 + 1], m.m[c * 4 + 2]}; }
     static bool glassy(const world::World& w, const Piece& p) { return p.part->material >= 0 && w.materials[static_cast<size_t>(p.part->material)].glass; }
+    static void drop(const Piece& p) { glDeleteVertexArrays(1, &p.vao); glDeleteBuffers(2, p.buffers); }
     static void drop(Held& h) {
-        glDeleteVertexArrays(static_cast<GLsizei>(h.vaos.size()), h.vaos.data());
-        glDeleteBuffers(static_cast<GLsizei>(h.buffers.size()), h.buffers.data());
+        for (const auto& o : h.sent) for (const Piece& p : o.second) drop(p);
         for (const GLuint t : h.pictures) if (t) glDeleteTextures(1, &t);
     }
     /** Uma folha dentro do cenário; [dark]: a sombra dela. */
@@ -222,29 +227,80 @@ private:
         const world::Node& o = w.nodes[p.node];
         const world::Mat& m = pose[p.node];
         const bool bent = o.bones >= 0 && !p.part->bone.empty();
-        if (bent) {
+        if (!bent) { standAt(m, to); return true; }
+        {
             const std::vector<world::Mat> by = w.bend(w.bones[static_cast<size_t>(o.bones)], pose);
             if (by.empty() || static_cast<int>(by.size()) > most_) return false;
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, bones_);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 4, static_cast<GLsizei>(by.size()), 0, GL_RGBA, GL_FLOAT, by[0].m.data());
-        } else {
+        }
+        glUniform1i(to.bent, 1);
+        return true;
+    }
+    static void standAt(const world::Mat& m, const Stand& to) {
+        {
             const world::Vec x = col(m, 0), y = col(m, 1), z = col(m, 2), r0 = world::cross(y, z), r1 = world::cross(z, x), r2 = world::cross(x, y);
             const float s = world::dot(world::cross(x, y), z) < 0 ? -1.f : 1.f;
             const float n[9] = {r0.x * s, r0.y * s, r0.z * s, r1.x * s, r1.y * s, r1.z * s, r2.x * s, r2.y * s, r2.z * s};
             glUniformMatrix3fv(to.faces, 1, GL_FALSE, n);
             glUniformMatrix4fv(to.place, 1, GL_FALSE, m.m.data());
         }
-        glUniform1i(to.bent, bent);
-        return true;
+        glUniform1i(to.bent, 0);
+    }
+    // ---------- o barro ----------
+    /** Manda o que se está a esculpir. Os pontos vão todos para um sítio novo de cada vez: esperar que a GPU largasse os velhos custava mais. */
+    void knead(const scenery::Live& c) {
+        if (!clayVao_) { glGenVertexArrays(1, &clayVao_); GLuint b[2]; glGenBuffers(2, b); clayDots_ = b[0]; clayIndex_ = b[1]; clayForm_ = clayStir_ = 0; }
+        glBindVertexArray(clayVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, clayDots_);
+        using Dot = scenery::Live::Dot;
+        if (clayForm_ != c.form) {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, clayIndex_);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(c.index.size() * 4), c.index.data(), GL_STATIC_DRAW);
+            const auto from = [](size_t o) { return reinterpret_cast<const void*>(o); };
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Dot), from(offsetof(Dot, at)));
+            glVertexAttribPointer(1, 4, GL_INT_2_10_10_10_REV, GL_TRUE, sizeof(Dot), from(offsetof(Dot, normal)));
+            glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+            glVertexAttribPointer(2, 1, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Dot), from(offsetof(Dot, tint)));
+            glEnableVertexAttribArray(2);
+            clayForm_ = c.form; clayStir_ = 0;
+        }
+        if (clayStir_ != c.stir) { glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(c.dots.size() * sizeof(Dot)), c.dots.data(), GL_STREAM_DRAW); clayStir_ = c.stir; }
+        glBindVertexArray(0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+    void paintClay(const world::World& w, const std::vector<world::Mat>& pose) {
+        static const world::Material plain;
+        standAt(pose[claySeat_], day_);
+        for (GLuint i = 0; i < 5; ++i) { glActiveTexture(i < 4 ? GL_TEXTURE2 + i : GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, white_); }
+        glUniform1i(raise_, 0);
+        glUniform1i(masked_, 1);
+        glDisable(GL_CULL_FACE);
+        glFrontFace(mirrored_ ? GL_CCW : GL_CW);
+        glVertexAttribI4ui(4, 0, 0, 0, 0);
+        glVertexAttrib4f(3, 1, 1, 1, 1);
+        glBindVertexArray(clayVao_);
+        for (const scenery::Live::Run& r : clay_->runs) {
+            const world::Material& k = r.material >= 0 ? w.materials[static_cast<size_t>(r.material)] : plain;
+            glUniform4f(color_, k.color[0], k.color[1], k.color[2], 1.f);  // a esculpir vê-se sempre inteira, mesmo que seja de vidro
+            glUniform3fv(glow_, 1, k.glow.data());
+            glUniform1f(cut_, k.cut);
+            glUniform1i(flat_, k.flat);
+            glUniform1i(glass_, 0);
+            glUniform4f(how_, k.metal, k.rough, k.bumpy, k.corners);
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(r.count), GL_UNSIGNED_INT, reinterpret_cast<const void*>(r.first * 4));
+        }
+        glUniform1i(masked_, 0);
     }
     /** O cenário visto do sol, para as sombras; devolve por onde ele o vê. Vidros não fazem sombra. */
     world::Mat shade(const world::World& w, const Held& h, const std::vector<world::Mat>& pose, float time, const std::vector<scenery::Pin>& pins) {
         const world::Mat sun = light::fromSun(h.is->middle, h.is->reach);
-        if (dark_ && darkOf_.lock() == h.is && darkAt_ == time) return sun;  // andar à volta não mexe nas sombras
+        const uint64_t stir = clay_ ? clay_->stir : 0;
+        if (dark_ && darkOf_.lock() == h.is && darkAt_ == time && darkStir_ == stir) return sun;  // andar à volta não mexe nas sombras
         if (pins.empty()) darkOf_ = h.is; else darkOf_.reset();  // um desenho muda de imagem para imagem, e a sombra dele também
-        darkAt_ = time;
+        darkAt_ = time; darkStir_ = stir;
         if (!dark_) {
             glGenTextures(1, &dark_);
             glActiveTexture(GL_TEXTURE0);
@@ -287,6 +343,12 @@ private:
             glBindVertexArray(p.vao);
             glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_INT, nullptr);
         }
+        if (clay_) {
+            glUniform1f(darkCut_, 0);
+            glBindVertexArray(clayVao_);
+            standAt(pose[claySeat_], shadow_);
+            for (const scenery::Live::Run& r : clay_->runs) if (r.material < 0 || !w.materials[static_cast<size_t>(r.material)].glass) glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(r.count), GL_UNSIGNED_INT, reinterpret_cast<const void*>(r.first * 4));
+        }
         for (const scenery::Pin& p : pins) if (p.tex && p.opacity > 0.f) card(p, sun, true);
         return sun;
     }
@@ -321,26 +383,30 @@ private:
         Held& h = held_[id];
         h.used = true;
         if (h.is == r) return h;
-        drop(h);
-        h = {};
-        h.used = true;
+        // o que já lá está e continua a ser preciso fica: mudar um objeto de lugar não volta a enviar a cena
+        std::map<std::shared_ptr<const world::Mesh>, std::vector<Piece>> had = std::move(h.sent);
+        if (h.is && (!h.is->images.empty() || !r->images.empty())) { for (const GLuint t : h.pictures) if (t) glDeleteTextures(1, &t); h.pictures.clear(); }
+        h.sent.clear(); h.pieces.clear();
         h.is = r;
         const world::World* const w = &r->world;
-        std::map<const world::Part*, Piece> sent;  // a mesma peça em vários sítios envia-se uma vez
         glBindVertexArray(0);
         for (size_t n = 0; n < w->nodes.size(); ++n) {
             if (w->nodes[n].mesh < 0) continue;
-            for (const world::Part& p : w->meshes[static_cast<size_t>(w->nodes[n].mesh)].parts) {
-                Piece& q = sent[&p];
-                if (!q.part) q = put(h, p);
-                q.node = n;
-                h.pieces.push_back(q);
+            const std::shared_ptr<const world::Mesh>& mesh = w->meshes[static_cast<size_t>(w->nodes[n].mesh)];
+            auto it = h.sent.find(mesh);
+            if (it == h.sent.end()) {
+                std::vector<Piece> all;
+                if (const auto old = had.find(mesh); old != had.end()) { all = std::move(old->second); had.erase(old); }
+                else for (const world::Part& p : mesh->parts) if (!p.at.empty()) all.push_back(put(p));
+                it = h.sent.emplace(mesh, std::move(all)).first;
             }
+            for (Piece q : it->second) { q.node = n; h.pieces.push_back(q); }
         }
+        for (const auto& o : had) for (const Piece& p : o.second) drop(p);
         for (size_t i = 0; i < r->images.size(); ++i) h.pictures.push_back(r->images[i].w > 0 ? texture(r->images[i], w->pictures[i]) : 0);
         return h;
     }
-    static Piece put(Held& h, const world::Part& p) {
+    static Piece put(const world::Part& p) {
         Piece q;
         q.part = &p;
         q.count = static_cast<int>(p.index.size());
@@ -357,11 +423,9 @@ private:
         }
         q.middle = (low + high) * 0.5f;
         q.reach = std::sqrt(world::dot(high - q.middle, high - q.middle));
-        GLuint b[2];
         glGenVertexArrays(1, &q.vao);
-        glGenBuffers(2, b);
-        h.vaos.push_back(q.vao);
-        h.buffers.insert(h.buffers.end(), b, b + 2);
+        glGenBuffers(2, q.buffers);
+        const GLuint* const b = q.buffers;
         glBindVertexArray(q.vao);
         glBindBuffer(GL_ARRAY_BUFFER, b[0]);
         glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(v.size() * sizeof(Vertex)), v.data(), GL_STATIC_DRAW);
@@ -433,7 +497,12 @@ private:
     Stand day_, shadow_;
     std::weak_ptr<const scenery::Ready> darkOf_;  // de quem são as sombras que lá estão, e de que instante
     float darkAt_ = 0.f;
-    GLint darkCut_ = -1, darkAlpha_ = -1, sun_ = -1, reach_ = -1, color_ = -1, glow_ = -1, eye_ = -1, cut_ = -1, flat_ = -1, glass_ = -1, how_ = -1, raise_ = -1, most_ = 0;
+    uint64_t darkStir_ = 0;
+    const scenery::Live* clay_ = nullptr;  // só durante uma pintura
+    size_t claySeat_ = 0;
+    GLuint clayVao_ = 0, clayDots_ = 0, clayIndex_ = 0;
+    uint64_t clayForm_ = 0, clayStir_ = 0;
+    GLint darkCut_ = -1, darkAlpha_ = -1, sun_ = -1, reach_ = -1, color_ = -1, glow_ = -1, eye_ = -1, cut_ = -1, flat_ = -1, glass_ = -1, how_ = -1, raise_ = -1, masked_ = -1, most_ = 0;
     int w_ = 0, h_ = 0;
     bool mirrored_ = false;
     std::map<int64_t, Held> held_;

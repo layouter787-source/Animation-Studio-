@@ -39,7 +39,8 @@ enum class Spot : int {
     FilmRuler, FilmOther, FilmMove, FilmCut, FilmTwice, FilmLift, FilmMany, FilmGroup, FilmTrash, FilmUndo, FilmPrev, FilmEase, FilmRhythm, FilmFade,
     FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat,
     // o setor 3D
-    SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit
+    SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
+    SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSideX, SolidSmooth, SolidMould, SolidDetail, SolidRemake
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
@@ -51,7 +52,7 @@ enum class Paper : int {
     Face,              // uma cara
     Puppet, Parts,     // um boneco com ossos, pronto a mexer; e um com cada parte na sua camada, no modo Boneco
     Film, Room,        // no Studio, com essa animação; e com um cenário 3D
-    Solid, SolidCube   // uma cena 3D vazia; e com um cubo, já escolhido
+    Solid, SolidCube, SolidBall   // uma cena 3D vazia; e com um cubo, ou uma esfera, já escolhidos
 };
 
 /** O que se passa na app, num instante. */
@@ -81,9 +82,12 @@ struct Now {
     int64_t needle = 0;
     uint64_t posed = 0;                // como está o pedaço escolhido do filme
     float cell = 0.f;                  // a largura de um frame na fita
-    struct { int things = 0, mode = 0, picked = 0, panel = 0; float turn = 0, far = 0; uint64_t revision = 0; } solid;  // na cena 3D
+    struct { int things = 0, mode = 0, picked = 0, panel = 0, brush = 0, even = 0; bool ready = false; float turn = 0, far = 0; uint64_t revision = 0; } solid;  // na cena 3D
     bool frameMenu = false, soundMenu = false, naming = false, easing = false, zip = false, writing = false, written = false, bottom = false, right = false;
 };
+
+/** É uma lição do setor de modelar? */
+inline bool solid(Paper p) { return p == Paper::Solid || p == Paper::SolidCube || p == Paper::SolidBall; }
 
 struct Step {
     const char* text;
@@ -639,6 +643,20 @@ inline const std::vector<Lesson>& lessons() {
             {"Suavizar arredonda-o todo.", P::SolidSoft, Tap, {}, [](N, N b) { return b.solid.panel == 4; }},
             {"Escolhe quanto. Dá para voltares atrás quando quiseres.", P::SolidLevel, Tap, {}, did},
             {"A cena guarda-se sozinha. Para a usares numa animação: Studio, +, Cenário 3D.", P::None, Show::None, {}, [](N, N) { return false; }},
+        }},
+        {"esculpir", "Esculpir", "Dar forma com pincéis, como em barro", Tool::Fit, Sign::Cube, true, Paper::SolidBall, {
+            {"Toca em Esculpir: a esfera passa a ser de barro.", P::SolidSculpt, Tap, {}, [](N, N b) { return b.solid.mode == 4 && b.solid.ready; }},
+            {"Arrasta por cima dela para pores mais barro.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Este botão faz ao contrário: o pincel passa a tirar.", P::SolidInvert, Tap, {}, did},
+            {"Toca outra vez, para voltar a pôr.", P::SolidInvert, Tap, {}, did},
+            {"Para fazeres os dois lados ao mesmo tempo, abre a simetria.", P::SolidEven, Tap, {}, [](N, N b) { return b.solid.panel == 8; }},
+            {"E liga o X.", P::SolidSideX, Tap, {}, [](N, N b) { return (b.solid.even & 1) != 0; }},
+            {"Escolhe Agarrar, que puxa a peça inteira.", P::SolidMould, Tap, {}, [](N, N b) { return b.solid.brush == 7; }},
+            {"Puxa: o outro lado faz o mesmo.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Se ficar áspero, usa Alisar.", P::SolidSmooth, Tap, {}, [](N, N b) { return b.solid.brush == 6; }},
+            {"Ao lado estão o tamanho e a força. Fora da peça, um dedo anda à volta dela.", P::None, Show::Draw, {0.24f, 0.72f, 0.4f, 0.72f}, [](N a, N b) { return !b.touching && std::fabs(b.solid.turn - a.solid.turn) > 0.1f; }},
+            {"Esticaste muito e faltam pontos? Abre o detalhe.", P::SolidDetail, Tap, {}, [](N, N b) { return b.solid.panel == 7; }},
+            {"Nova malha espalha-os outra vez por igual, com o detalhe do cursor.", P::SolidRemake, Tap, {}, [](N a, N b) { return b.solid.ready && b.solid.revision != a.solid.revision; }},
         }},
     };
     return all;

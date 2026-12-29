@@ -140,7 +140,7 @@ int main() {
             r.world.materials.resize(2);
             r.world.materials[1].glass = glass;
             r.world.materials[1].color = {1, 0, 0, glass ? 0.3f : 1.f};
-            r.world.meshes = {{"chao", {ground}}, {"tampa", {lid}}};
+            r.world.meshes = {std::make_shared<const world::Mesh>(world::Mesh{"chao", {ground}}), std::make_shared<const world::Mesh>(world::Mesh{"tampa", {lid}})};
             r.world.nodes.resize(box ? 2 : 1);
             for (size_t i = 0; i < r.world.nodes.size(); ++i) r.world.nodes[i].mesh = static_cast<int>(i);
             r.middle = {0, 0.3f, 0}; r.reach = 4.3f;

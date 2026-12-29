@@ -65,7 +65,7 @@ private:
 inline Loaded alone(std::shared_ptr<World> w, Mesh mesh, const Place& place = {}) {
     mesh.parts.erase(std::remove_if(mesh.parts.begin(), mesh.parts.end(), [](const Part& p) { return p.index.empty(); }), mesh.parts.end());
     for (Part& p : mesh.parts) facet(p);
-    w->meshes.push_back(std::move(mesh));
+    w->meshes.push_back(std::make_shared<const world::Mesh>(std::move(mesh)));
     Node o;
     o.mesh = 0;
     o.place = place;

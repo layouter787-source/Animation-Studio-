@@ -296,13 +296,12 @@ private:
     bool keep(bool now) {
         if (saving_.valid()) { if (!saving_.get()) kept_ = 0; }
         if (!stale() && !now) return true;
-        std::vector<uint8_t> file = maker::encode(workshop_.bench().scene(), workshop_.eye());
         const uint64_t r = workshop_.bench().revision();
         note({}, workshop_.bench().scene().things.size());
         const std::string to = shelf_.scene(id_);
-        if (now) { if (!maker::writeSafe(to, file)) return false; kept_ = r; return true; }
+        if (now) { if (!maker::writeSafe(to, maker::encode(workshop_.bench().scene(), workshop_.eye()))) return false; kept_ = r; return true; }
         kept_ = r;
-        saving_ = std::async(std::launch::async, [to, file = std::move(file)] { return maker::writeSafe(to, file); });
+        saving_ = std::async(std::launch::async, [to, s = workshop_.bench().scene(), e = workshop_.eye()] { return maker::writeSafe(to, maker::encode(s, e)); });
         return true;
     }
     void shoot() {
@@ -359,7 +358,7 @@ private:
     void teach(int lesson, int64_t t) {
         const learn::Lesson* l = learn::find(lesson);
         if (!l) return;
-        if (l->paper == learn::Paper::Solid || l->paper == learn::Paper::SolidCube) {
+        if (learn::solid(l->paper)) {
             home_.settle();
             id_.clear();
             lesson_ = lesson;

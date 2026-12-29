@@ -2,7 +2,9 @@
 // volta a pintar. [letra] [pasta das imagens]
 #include <EGL/egl.h>
 #include <chrono>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include "studio_gpu.hpp"
 #include "studio_workshop.hpp"
 using namespace studio;
@@ -45,8 +47,8 @@ int main(int argc, char** argv) {
     w.open({}, {});
     OK(paint("g-vazio"));
     OK(key(Act::Add) && key(Act::Shape, 0) && paint("g-cubo"));
-    OK(orange(at({0.5f, 0.25f, 0.5f})));    // a aresta da frente vê-se
-    OK(!orange(at({-0.5f, 0.35f, -0.5f})));  // a de trás está tapada pelo cubo
+    OK(orange(at({-0.5f, 0.25f, 0.5f})));    // a aresta da frente vê-se
+    OK(!orange(at({0.5f, 0.35f, -0.5f})));  // a de trás está tapada pelo cubo
     const uint8_t* arrow = at(Vec{0, 0.5f, 0} + Vec{w.lens().unit({0, 0.5f, 0}) * 100.f, 0, 0});
     OK(arrow[0] > 180 && arrow[1] < 120);    // e a pega vê-se sempre
     OK(key(Act::Mode, 1) && paint("g-pontos") && key(Act::Mode, 3));
@@ -57,6 +59,43 @@ int main(int argc, char** argv) {
     w.back();
     tap(1200, 560);
     OK(w.chosen().empty() && key(Act::Add) && key(Act::Shape, 1) && key(Act::Tool, 1) && paint("g-rodar") && key(Act::Soft) && key(Act::Level, 1) && paint("g-liso"));
+    {   // esculpir: a peça que está na mão pinta-se igual à que fica na cena
+        const auto ready = [&] { for (int i = 0; i < 4000 && w.sculptor().busy(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); w.tick(t += 5); } w.tick(t += 5); return w.sculptor().ready(); };
+        const auto drag = [&](float x, float y, float dx, float dy) { w.touch(app::Down, 0, x, y, t += 400); for (int i = 1; i <= 24; ++i) w.touch(app::Move, 0, x + dx * static_cast<float>(i) / 24.f, y + dy * static_cast<float>(i) / 24.f, t += 16); };
+        const auto up = [&](float x, float y) { w.touch(app::Up, 0, x, y, t += 16); };
+        w.open({}, {});
+        OK(key(Act::Add) && key(Act::Shape, 1) && key(Act::Mode, 4) && ready() && key(Act::Fit) && paint("g-esculpir"));
+        OK(key(Act::Even) && key(Act::Side, 0) && paint("g-simetria") && key(Act::Look, 2));
+        drag(900, 300, 60, 10); OK(paint("g-traco")); up(960, 310);
+        OK(key(Act::Brush, 3)); drag(860, 440, -80, 20); up(780, 460);
+        OK(key(Act::Brush, 7)); drag(960, 230, 60, -90); up(1020, 140);
+        OK(key(Act::Brush, 8)); drag(822, 380, 0, 40); up(822, 420);
+        OK(key(Act::Brush, 9)); drag(700, 560, 240, 0); up(940, 560);
+        OK(paint("g-mascara") && key(Act::Detail) && paint("g-detalhe") && key(Act::Detail));
+        OK(key(Act::Brush, 9) && key(Act::Unmask) && key(Act::Brush, 0));
+        // sem sombras nem tinta por cima: o barro e a peça acabada dão a mesma imagem
+        const auto photo = [&] { R.drawBench(w.sight(), W, H, ui::theme::kBack, fbo, false); glBindFramebuffer(GL_FRAMEBUFFER, fbo); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px.data()); return px; };
+        const std::vector<uint8_t> live = photo();
+        OK(w.back());
+        tap(1300, 600);
+        const std::vector<uint8_t> done = photo();
+        size_t apart = 0;
+        for (size_t i = 0; i < live.size(); i += 4) apart += std::abs(live[i] - done[i]) + std::abs(live[i + 1] - done[i + 1]) + std::abs(live[i + 2] - done[i + 2]) > 24;
+        std::printf("barro e peça acabada: %zu pontos diferentes\n", apart);
+        OK(apart < live.size() / 4 / 200);
+        OK(paint("g-acabada") && key(Act::List) && key(Act::Row, 0) && paint("g-fina"));
+        // um objeto fino anda de um lado para o outro sem voltar a enviar os pontos
+        const auto from = std::chrono::steady_clock::now();
+        const std::pair<float, float> c = [&] { float x, y; w.lens().project(w.bench().scene().things[0].place.at, &x, &y); return std::make_pair(x, y); }();
+        w.touch(app::Down, 0, c.first, c.second, t += 400);
+        for (int i = 1; i <= 20; ++i) { w.touch(app::Move, 0, c.first + static_cast<float>(i) * 6, c.second, t += 16); w.sight(); }
+        w.touch(app::Up, 0, c.first + 120, c.second, t += 16);
+        const double each = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count() / 20;
+        std::printf("levar uma peça fina: %.2f ms por imagem, sem a GPU\n", each);
+        OK(each < 12);
+        w.open({}, {});
+        OK(key(Act::Add) && key(Act::Shape, 1));
+    }
     const uint64_t was = w.sight().serial;
     OK(key(Act::List) && paint("g-lista") && w.sight().serial == was);  // abrir um painel não pinta a cena
     OK(key(Act::Flat) && key(Act::Fit) && paint("g-direito"));

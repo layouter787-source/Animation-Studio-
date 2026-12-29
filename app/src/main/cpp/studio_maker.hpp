@@ -47,6 +47,7 @@ struct Thing {
     int mirror = 0;      // os eixos com espelho, um por bit (1 x, 2 y, 4 z)
     bool round = false;  // luz contínua por cima das faces
     bool hidden = false;
+    std::shared_ptr<const std::vector<uint8_t>> mask;  // o que está protegido ao esculpir, por ponto; só vale se forem tantos como os da peça
 };
 constexpr int kSoftest = 3;
 /** De onde se olha: à volta de um ponto. */
@@ -73,7 +74,7 @@ struct Scene {
 /** Deita fora os materiais que já ninguém usa. */
 inline void tidy(Scene& s) {
     std::set<int> used;
-    for (const Thing& t : s.things) for (const solid::Face& f : t.mesh->faces) used.insert(f.paint);
+    for (const Thing& t : s.things) { int last = -1; for (const solid::Face& f : t.mesh->faces) if (f.paint != last) used.insert(last = f.paint); }
     if (used.size() == s.paints.size() || used.empty()) return;
     std::map<int, int> to;
     std::vector<Paint> now;
@@ -95,8 +96,38 @@ inline Mesh shown(const Thing& t) {
     for (int i = 0; i < t.soft && m.faces.size() < 120000; ++i) m = solid::smoothed(m);
     return m;
 }
+/** A partir de quantas faces uma peça é de esculpir: a luz faz-se por ponto, sem procurar esquinas, e não se mostram as linhas todas. */
+constexpr size_t kFine = 6000;
+/** O mesmo que [drawn] para uma peça fina e lisa: cada ponto vai uma vez só. */
+inline world::Mesh fine(const Mesh& m) {
+    std::vector<Vec> n(m.at.size());
+    for (const solid::Face& f : m.faces) {
+        Vec w;
+        for (size_t i = 0; i < f.v.size(); ++i) w = w + cross(m.p(f.v[i]), m.p(f.v[(i + 1) % f.v.size()]));
+        for (const int i : f.v) n[static_cast<size_t>(i)] = n[static_cast<size_t>(i)] + w;
+    }
+    for (Vec& v : n) v = world::unit(v);
+    struct Made { world::Part part; std::vector<int> at; };
+    std::map<int, Made> parts;
+    std::vector<std::array<int, 3>> tri;
+    for (const solid::Face& f : m.faces) {
+        Made& p = parts[f.paint];
+        if (p.at.empty()) { p.at.assign(m.at.size(), -1); p.part.material = f.paint; }
+        tri.clear();
+        solid::triangles(m, f, &tri);
+        for (const auto& t : tri) for (const int i : t) {
+            int& k = p.at[static_cast<size_t>(i)];
+            if (k < 0) { k = static_cast<int>(p.part.at.size()); p.part.at.push_back(m.p(i)); p.part.normal.push_back(n[static_cast<size_t>(i)]); }
+            p.part.index.push_back(static_cast<uint32_t>(k));
+        }
+    }
+    world::Mesh o;
+    for (auto& p : parts) o.parts.push_back(std::move(p.second.part));
+    return o;
+}
 /** Em triângulos, uma parte por material. [round]: a luz passa de face em face, menos nas esquinas vivas. */
 inline world::Mesh drawn(const Mesh& m, bool round) {
+    if (round && m.faces.size() >= kFine) return fine(m);
     std::vector<Vec> n(m.faces.size());
     std::vector<float> area(m.faces.size());
     std::vector<std::vector<int>> by(round ? m.at.size() : 0);
@@ -104,7 +135,6 @@ inline world::Mesh drawn(const Mesh& m, bool round) {
         n[f] = solid::normal(m, m.faces[f], &area[f]);
         if (round) for (const int i : m.faces[f].v) by[static_cast<size_t>(i)].push_back(static_cast<int>(f));
     }
-    constexpr float kSharp = 0.72f;  // uma esquina de mais de uns 44 graus fica viva
     std::map<int, world::Part> parts;
     std::vector<std::array<int, 3>> tri;
     std::map<int, uint32_t> corner;
@@ -114,7 +144,7 @@ inline world::Mesh drawn(const Mesh& m, bool round) {
         corner.clear();
         for (const int i : m.faces[f].v) {
             Vec w = n[f];
-            if (round) { w = {}; for (const int g : by[static_cast<size_t>(i)]) if (dot(n[static_cast<size_t>(g)], n[f]) > kSharp) w = w + n[static_cast<size_t>(g)] * area[static_cast<size_t>(g)]; w = world::unit(w); }
+            if (round) { w = {}; for (const int g : by[static_cast<size_t>(i)]) if (dot(n[static_cast<size_t>(g)], n[f]) > solid::kSharp) w = w + n[static_cast<size_t>(g)] * area[static_cast<size_t>(g)]; w = world::unit(w); }
             corner[i] = static_cast<uint32_t>(p.at.size());
             p.at.push_back(m.p(i));
             p.normal.push_back(w);
@@ -140,26 +170,43 @@ inline world::Material material(const Paint& p) {
 /** Faz de uma cena o que se pinta, e guarda as peças que não mudaram desde a última vez. */
 class Builder {
 public:
-    std::shared_ptr<const scenery::Ready> make(const Scene& s) {
+    /** [live]: o objeto que se está a esculpir; o lugar dele fica marcado, sem pontos e sem tamanho, para quem o tem na mão. [at]: que nó é; [low], [high]: a caixa dele. */
+    std::shared_ptr<const scenery::Ready> make(const Scene& s, int64_t live = 0, int* at = nullptr, Vec low = {}, Vec high = {}) {
         auto r = std::make_shared<scenery::Ready>();
         world::World& w = r->world;
         for (const Paint& p : s.paints) w.materials.push_back(material(p));
         std::map<int64_t, Held> now;
         for (const Thing& t : s.things) {
             if (t.hidden) continue;
+            if (t.id == live) {
+                world::Node n;
+                n.name = t.name; n.mesh = static_cast<int>(w.meshes.size()); n.place = t.place; n.place.size = {1, 1, 1};
+                w.meshes.push_back(std::make_shared<const world::Mesh>());
+                if (at) *at = static_cast<int>(w.nodes.size());
+                w.nodes.push_back(std::move(n));
+                continue;
+            }
             Held h;
-            if (const auto it = held_.find(t.id); it != held_.end() && it->second.from == t.mesh && it->second.soft == t.soft && it->second.mirror == t.mirror && it->second.round == t.round) h = it->second;
-            else h = {t.mesh, t.soft, t.mirror, t.round, std::make_shared<const world::Mesh>(drawn(shown(t), t.round || t.soft > 0))};
+            if (const auto it = held_.find(t.id); it != held_.end() && it->second.from == t.mesh && it->second.soft == t.soft && it->second.mirror == t.mirror && it->second.round == t.round && it->second.is->name == t.name) h = it->second;
+            else {
+                world::Mesh m = drawn(shown(t), t.round || t.soft > 0);
+                m.name = t.name;
+                h = {t.mesh, t.soft, t.mirror, t.round, std::make_shared<const world::Mesh>(std::move(m))};
+            }
             now[t.id] = h;
             if (h.is->parts.empty()) continue;
             world::Node n;
             n.name = t.name; n.mesh = static_cast<int>(w.meshes.size()); n.place = t.place;
-            w.meshes.push_back(*h.is);
-            w.meshes.back().name = t.name;
+            w.meshes.push_back(h.is);
             w.nodes.push_back(std::move(n));
         }
         held_ = std::move(now);
-        const world::World::Box b = w.box(w.pose(0));
+        const std::vector<Mat> pose = w.pose(0);
+        world::World::Box b = w.box(pose);
+        if (at && *at >= 0) for (int i = 0; i < 8; ++i) {
+            const Vec p = pose[static_cast<size_t>(*at)].point({i & 1 ? high.x : low.x, i & 2 ? high.y : low.y, i & 4 ? high.z : low.z});
+            b.low = {std::min(b.low.x, p.x), std::min(b.low.y, p.y), std::min(b.low.z, p.z)}; b.high = {std::max(b.high.x, p.x), std::max(b.high.y, p.y), std::max(b.high.z, p.z)};
+        }
         if (!b.empty()) { r->middle = (b.low + b.high) * 0.5f; r->reach = std::max(1e-3f, solid::length(b.high - r->middle)); }
         return r;
     }
@@ -214,6 +261,9 @@ inline std::vector<uint8_t> encode(const Scene& s, const Eye& eye) {
         for (const Vec& p : t.mesh->at) q.vec(p);
         q.u32(static_cast<uint32_t>(t.mesh->faces.size()));
         for (const solid::Face& f : t.mesh->faces) { q.i32(f.paint); q.u32(static_cast<uint32_t>(f.v.size())); for (const int i : f.v) q.i32(i); }
+        const bool masked = t.mask && t.mask->size() == t.mesh->at.size();
+        q.u32(masked ? 1 : 0);
+        if (masked) q.raw(t.mask->data(), t.mask->size());
         o.u32(static_cast<uint32_t>(q.v.size()));
         o.raw(q.v.data(), q.v.size());
     }
@@ -260,6 +310,7 @@ inline bool decode(const std::vector<uint8_t>& file, Scene* out, Eye* eye) {
             for (size_t c = q.many(4); c-- > 0;) f.v.push_back(q.i32());
             m.faces.push_back(std::move(f));
         }
+        if (q.ok && q.n - q.at >= 4 && q.u32() == 1 && q.has(m.at.size())) t.mask = std::make_shared<const std::vector<uint8_t>>(q.p + q.at, q.p + q.at + m.at.size());  // as cenas antigas acabam aqui
         if (!q.ok || t.id <= 0 || s.find(t.id) || !solid::sound(m)) return false;
         s.next = std::max(s.next, t.id + 1);
         t.mesh = std::make_shared<const Mesh>(std::move(m));
@@ -323,7 +374,12 @@ public:
         if (!keep) { now_ = std::move(was_); ++revision_; return; }
         tidy(now_);
         undo_.push_back(std::move(was_));
-        if (undo_.size() > kSteps) undo_.pop_front();
+        size_t all = 0;
+        // os passos mais antigos saem quando são muitos, ou quando já pesam: uma peça esculpida guarda os pontos todos em cada traço
+        for (size_t i = undo_.size(); i-- > 0;) {
+            all += weight(undo_[i], i + 1 < undo_.size() ? undo_[i + 1] : now_);
+            if (undo_.size() - i > kSteps || (all > kMost && i + 1 < undo_.size())) { undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(i) + 1); break; }
+        }
         redo_.clear();
         ++revision_;
     }
@@ -349,7 +405,18 @@ public:
     }
 
 private:
-    static constexpr size_t kSteps = 200;
+    static constexpr size_t kSteps = 200, kMost = 160u << 20;
+    /** Quanto ocupa [a] que não esteja também em [b]. */
+    static size_t weight(const Scene& a, const Scene& b) {
+        size_t n = 0;
+        for (const Thing& t : a.things) {
+            const Thing* o = b.find(t.id);
+            if (o && o->mesh == t.mesh) continue;
+            n += t.mesh->at.size() * sizeof(Vec);
+            if (!o || !o->mesh->faces.same(t.mesh->faces)) n += t.mesh->faces.size() * 80;
+        }
+        return n;
+    }
     Scene now_, was_;
     std::deque<Scene> undo_, redo_;
     bool held_ = false;

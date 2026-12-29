@@ -454,7 +454,14 @@ Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e 
 - `studio_workshop.hpp` (`Workshop`): o ecrã e os dedos. Não pinta a cena: diz o que se vê (`sight()`, `studio_wire.hpp`), e quem pinta é o `studio_glworld.hpp`, o mesmo do Studio, com as linhas do
   `studio_glwire.hpp` por cima. A cena só se repinta quando muda ou a vista anda. Sem GPU, `drawPlain`.
 - `Desk` abre, guarda (1,5 s depois da última mudança, noutro fio), faz a capa e exporta GLB (`studio_glbout.hpp`). Para a animação vai uma cópia em GLB: +, Cenário 3D.
-- As lições dele (`Paper::Solid`, `SolidCube`) correm dentro do `Workshop`, com o mesmo `Coach`, e fazem-se no `studio_sector_test`. `studio_workgl_test` (GPU) corre à mão, fora do CI.
+- **Esculpir** (`Mode::Sculpt`, o quinto modo; precisa de um objeto escolhido). `studio_sculpt.hpp` (`sculpt::Clay`): a peça em barro, com os dez pincéis; só mexe nos pontos debaixo do dedo, e só
+  esses blocos vão para a GPU. `studio_remesh.hpp`: refaz a malha em quadrados iguais e funde o que se atravessa. `studio_sculptor.hpp` (`Sculptor`): prepara o barro noutro fio, faz os
+  traços a partir da linha de vista e acompanha o desfazer. Os dedos, os botões e o aro estão no `studio_workshop.hpp`.
+  Ao entrar, uma peça simples ganha uns 24 mil quadrados (`solid::rounded` primeiro, para o que parecia redondo passar a sê-lo): é um passo de desfazer. Um traço é um passo só.
+  Enquanto se esculpe, o objeto não está em `sight_.is` mas em `sight_.clay` (nó `seat`); a capa, `drawPlain` e exportar levam a peça que está na cena. O barro e a peça acabada têm de
+  dar a mesma imagem (studio_workgl_test mede-o). O segundo dedo que chega logo (260 ms) desfaz o traço: era para andar à volta.
+- As faces (`solid::Faces`) e as malhas do `world::World` são partilhadas entre cópias: mexer numa peça não copia as outras, e a GPU guarda os pontos pela malha.
+- As lições dele (`Paper::Solid`, `SolidCube`, `SolidBall`) correm dentro do `Workshop`, com o mesmo `Coach`, e fazem-se no `studio_sector_test`. `studio_workgl_test` (GPU) corre à mão, fora do CI.
 
 ## Modo Studio
 

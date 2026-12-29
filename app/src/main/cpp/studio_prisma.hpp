@@ -173,7 +173,7 @@ inline world::Loaded read(zip::Archive& zip) {
         }
         if (mesh.parts.empty()) continue;
         n.mesh = static_cast<int>(w->meshes.size());
-        w->meshes.push_back(std::move(mesh));
+        w->meshes.push_back(std::make_shared<const world::Mesh>(std::move(mesh)));
         w->nodes.push_back(n);
     }
     if (!w->triangles()) return {nullptr, Trouble::Empty};

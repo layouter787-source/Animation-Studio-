@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
     // as lições do 3D, passo a passo, como quem as segue
     for (int l = 0; l < static_cast<int>(learn::lessons().size()); ++l) {
         const learn::Lesson& lesson = learn::lessons()[static_cast<size_t>(l)];
-        if (lesson.paper != learn::Paper::Solid && lesson.paper != learn::Paper::SolidCube) continue;
+        if (!learn::solid(lesson.paper)) continue;
         const size_t before = D->shelf().list().size();
         h.teach();
         ui::Box b = h.boxOf(Btn::Lesson, l);
@@ -192,6 +192,7 @@ int main(int argc, char** argv) {
                 if (far > 0) { go(0, wx - 50, wy, wx - 50 - far, wy); go(1, wx + 50, wy, wx + 50 + far, wy); }
                 w.touch(app::Up, 0, wx - 50 - far, wy, t += 20); w.touch(app::Up, 1, wx + 50 + far, wy, t += 5);
             } else { const ui::Box k = w.coach().keyBox(1); w.touch(app::Down, 0, k.x + 20, k.y + 20, t); w.touch(app::Up, 0, k.x + 20, k.y + 20, t += 20); }
+            for (int i = 0; i < 1000 && w.sculptor().busy(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); w.tick(t += 1); }
             run(*D, S, 20, 60);
         }
         OK(w.coach().finished() && w.coach().learned());

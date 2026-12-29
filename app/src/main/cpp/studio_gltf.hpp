@@ -281,7 +281,7 @@ private:
                 if (triangles > world::kMostTriangles || vertices > world::kMostVertices) return stop(world::Trouble::Huge);
                 if (!o.index.empty()) mesh.parts.push_back(std::move(o));
             }
-            w_->meshes.push_back(std::move(mesh));
+            w_->meshes.push_back(std::make_shared<const world::Mesh>(std::move(mesh)));
         }
         return true;
     }
@@ -355,7 +355,7 @@ private:
             }
             if (o.mesh >= 0 && o.bones >= 0) {
                 const size_t many = w_->bones[static_cast<size_t>(o.bones)].nodes.size();
-                for (const world::Part& p : w_->meshes[static_cast<size_t>(o.mesh)].parts) for (const auto& b : p.bone) for (const uint16_t k : b) if (k >= many) return false;
+                for (const world::Part& p : w_->meshes[static_cast<size_t>(o.mesh)]->parts) for (const auto& b : p.bone) for (const uint16_t k : b) if (k >= many) return false;
             }
             w_->nodes.push_back(std::move(o));
         }

@@ -46,7 +46,8 @@ inline std::vector<uint8_t> write(const world::World& w) {
         more(paints, std::string("{\"pbrMetallicRoughness\":{\"baseColorFactor\":") + detail::list(m.color) + ",\"metallicFactor\":" + number(m.metal) + ",\"roughnessFactor\":" + number(m.rough) + "},\"emissiveFactor\":" + detail::list(m.glow) +
                          (m.glass ? ",\"alphaMode\":\"BLEND\"" : "") + (m.bothSides ? ",\"doubleSided\":true" : "") + "}");
     }
-    for (const world::Mesh& mesh : w.meshes) {
+    for (const auto& one : w.meshes) {
+        const world::Mesh& mesh = *one;
         std::string parts;
         for (const world::Part& p : mesh.parts) {
             world::Vec lo = p.at[0], hi = lo;
