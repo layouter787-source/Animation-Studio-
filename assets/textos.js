@@ -1,6 +1,14 @@
 /* Textos fixos do site em português (pt) e inglês (en). */
 window.TEXTOS = {
   pt: {
+    pill: "3 apps · download direto · sem conta",
+    destaques: [["Sem conta", "Descarregas e usas logo."], ["Download direto", "O APK vem de quem fez a app."], ["Pagamento seguro", "Checkout da Polar, recibo por email."], ["PT e EN", "Apps e site em duas línguas."]],
+    destaque_app: "Destaque",
+    precos_titulo: "Animation Studio Pro",
+    precos_sub: "Escolhe como queres pagar. A chave chega por email e funciona em até 3 aparelhos.",
+    ver_planos: "Ver planos",
+    cta_final: "Pronto para animar no telemóvel?",
+    cta_final_sub: "Começa pelo Animation Studio. É grátis para experimentar.",
     nav_apps: "Apps", nav_instalar: "Como instalar", nav_pro: "Pro", nav_contacto: "Contacto",
     hero_sub: "Descarrega grátis, sem criar conta. Se quiseres mais, desbloqueias o Pro com um pagamento seguro.",
     hero_cta: "Ver as apps", hero_cta2: "Como instalar um APK",
@@ -69,6 +77,14 @@ window.TEXTOS = {
     ]
   },
   en: {
+    pill: "3 apps · direct download · no account",
+    destaques: [["No account", "Download and start right away."], ["Direct download", "The APK comes from the person who made the app."], ["Secure payment", "Polar checkout, receipt by email."], ["PT and EN", "Apps and site in two languages."]],
+    destaque_app: "Featured",
+    precos_titulo: "Animation Studio Pro",
+    precos_sub: "Choose how you want to pay. The key arrives by email and works on up to 3 devices.",
+    ver_planos: "See plans",
+    cta_final: "Ready to animate on your phone?",
+    cta_final_sub: "Start with Animation Studio. It's free to try.",
     nav_apps: "Apps", nav_instalar: "How to install", nav_pro: "Pro", nav_contacto: "Contact",
     hero_sub: "Download for free, no account needed. Want more? Unlock Pro with a secure payment.",
     hero_cta: "See the apps", hero_cta2: "How to install an APK",
