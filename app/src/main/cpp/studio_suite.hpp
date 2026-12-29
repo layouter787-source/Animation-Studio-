@@ -489,7 +489,8 @@ private:
     bool many() const { size_t n = 0; for (const film::Lane& l : reel_.film().lanes) n += l.pieces.size(); return n > 1; }
     bool choosing() const { return choosing_ && reel_.chosen; }
     static const char* nameOf(Act a) {
-        static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Escrever", "Aspeto do texto", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Escolher vários", "Agrupar", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Gravar o lugar", "Gravar o tamanho", "Gravar a rotação", "Ritmo", "Transparência", "Filtros e ajustes", "Ajustes de cor", "Efeitos", "Distância à câmara", "Volume", "Velocidade", "Separar o som", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
+        static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Escrever", "Aspeto do texto", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Escolher vários", "Agrupar", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Gravar o lugar", "Gravar o tamanho", "Gravar a rotação", "Ritmo", "Transparência", "Filtros e ajustes", "Ajustes de cor", "Efeitos", "Animações", "Distância à câmara", "Volume", "Velocidade", "Separar o som", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
+        static_assert(kNames[kKeys - 1] != nullptr, "falta um nome");
         return tr(kNames[static_cast<int>(a)]);
     }
     /** O mesmo numa palavra, para caber por baixo do botão. */

@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
     OK(orange(at({-0.5f, 0.25f, 0.5f})));    // a aresta da frente vê-se
     OK(!orange(at({0.5f, 0.35f, -0.5f})));  // a de trás está tapada pelo cubo
     const uint8_t* arrow = at(Vec{0, 0.5f, 0} + Vec{w.lens().unit({0, 0.5f, 0}) * 100.f, 0, 0});
-    OK(arrow[0] > 180 && arrow[1] < 120);    // e a pega vê-se sempre
+    OK(arrow[1] > arrow[0] + 50 && arrow[1] > arrow[2] + 40);  // e a pega vê-se sempre: este lado é o Y, que é verde
     OK(key(Act::Mode, 1) && paint("g-pontos") && key(Act::Mode, 3));
     { float x, y; w.lens().project({0, 1, 0}, &x, &y); tap(x, y); }
     OK(w.picked().sides.size() == 1 && paint("g-face"));
