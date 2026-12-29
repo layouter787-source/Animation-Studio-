@@ -1231,7 +1231,7 @@ int main(int argc, char** argv) {
             const int64_t cut = P[1].start, last = P[1].id;
             for (int j = 1; j < film::kJoints; ++j) {
                 two.edit(s, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, last); p->joint = j; p->blend = film::kRate; return true; });
-                same(two.scene(s, cut - film::kRate / 5, view), film::kJointNames[j]);
+                same(two.scene(s, cut - film::kRate / 5, view), film::kJointList[j].name);
             }
             {   // a câmara andada, e cada camada à sua distância
                 two.edit(s, [&](film::Film& f) {
@@ -1281,6 +1281,10 @@ int main(int argc, char** argv) {
                 CHECK(d.parts.size() == 2 && d.parts[1].mixed);
                 d.parts[0].grade.look = 5; d.parts[1].grade.v[grade::Warm] = 70;
                 same(d, "cor a dissolver");
+                for (film::Part& p : d.parts) p.effects = fx::liveOf({fx::fresh(0), fx::fresh(13), fx::fresh(20)}, 0.7, 0.f);  // a cor e três efeitos em fila
+                same(d, "efeitos a dissolver");
+                for (film::Part& p : c.parts) { p.grade = {}; p.effects = fx::liveOf({fx::fresh(30)}, 0.7, 0.f); }
+                same(c, "um efeito");
             }
             {   // um cenário 3D: por trás dos desenhos, visto de lado, com a câmara e com transparência
                 std::vector<uint8_t> glb;

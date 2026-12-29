@@ -177,6 +177,7 @@ inline grade::Where whereOf(const film::Part& p, const film::Scene& c) {
     at.seed = p.seed;
     return at;
 }
+inline fx::Where fxOf(const film::Part& p, const film::Scene& c) { return {whereOf(p, c), p.file >= 0 || p.world >= 0, p.opacity}; }
 /** De onde se leem os cenários: do projeto aberto. */
 inline void shelve(app::Session& S) {
     scenery::cabinet().project = S.projectSerial();
@@ -251,10 +252,11 @@ inline void paintFilm(const Shot& given, uint8_t* out, int stride, int w, int h)
         if (pinned) continue;
         struct Dye {  // um pedaço com cor pinta-se sozinho, e só depois se junta
             std::vector<float>&sum, under; const film::Part& p; const film::Scene& c; const float keep; const int x, y, w, h;
-            Dye(std::vector<float>& s, const film::Part& part, const film::Scene& scene, float k, int x0, int y0, int x1, int y1) : sum(s), p(part), c(scene), keep(k), x(x0), y(y0), w(x1 - x0), h(y1 - y0) { if (!p.grade.still()) { under.assign(sum.size(), 0.f); under.swap(sum); } }
+            Dye(std::vector<float>& s, const film::Part& part, const film::Scene& scene, float k, int x0, int y0, int x1, int y1) : sum(s), p(part), c(scene), keep(k), x(x0), y(y0), w(x1 - x0), h(y1 - y0) { if (p.dyed()) { under.assign(sum.size(), 0.f); under.swap(sum); } }
             ~Dye() {
                 if (under.empty()) return;
                 grade::apply(p.grade, whereOf(p, c), sum, x, y, w, h, 255.f);
+                fx::apply(p.effects, fxOf(p, c), sum, x, y, w, h, 255.f);
                 for (size_t i = 0; i < sum.size(); i += 4) { const float a = std::min(1.f, sum[i + 3] / 255.f) * keep; for (size_t k = 0; k < 4; ++k) sum[i + k] += under[i + k] * (1.f - a); }
             }
         } dye(sum, p, c, keep, x0, y0, x1, y1);

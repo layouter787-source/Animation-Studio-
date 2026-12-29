@@ -19,7 +19,7 @@ using ui::Tool;
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
     None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Between, BetweenMore, BetweenMake, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
-    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone,
+    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
     // pincéis e cores
@@ -77,7 +77,9 @@ struct Now {
     bool pen = false, eraser = false, lasso = false, wand = false, area = false, playing = false, moving = false, film = false, touching = false, styled = false;
     bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
     bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
-    int tinting = 0, look = 0, strength = 100, light = 0;  // a dar cor (1 filtros, 2 ajustes), e a do pedaço escolhido
+    int tinting = 0, look = 0, strength = 100, light = 0;  // a dar cor (1 filtros, 2 ajustes, 3 efeitos), e a do pedaço escolhido
+    int come = 0, go = 0;                                   // como ele entra e sai
+    int worn = 0, force = 0, stamps = 0;                    // quantos efeitos ele tem, a força do primeiro e os keyframes dele
     int depth = 0;
     int pressed = 0, carried = 0;      // quantas vezes se tocou no botão marcado; e se largaram frames levados na mão
     int layer = 0, clips = 0, chosen = 0, lanes = 0;  // a camada ativa, os pedaços de som, os frames escolhidos, as faixas do filme
@@ -573,6 +575,26 @@ inline const std::vector<Lesson>& lessons() {
             {"Aqui passas para os ajustes à mão.", P::FilmSwap, Tap, {}, [](N, N b) { return b.tinting == 2; }},
             {"Dá-lhe mais ou menos brilho.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.light != a.light; }},
             {"Pronto. A segurar no filme vês como era.", P::FilmDone, Tap, {}, [](N, N b) { return !b.tinting; }},
+        }},
+        {"efeitos-video", "Efeitos no filme", "Glitch, tremer, luz… e mudá-los com o tempo", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"A estrela abre os efeitos.", P::FilmEffects, Tap, {}, [](N, N b) { return b.tinting == 3; }},
+            {"Estão arrumados por famílias. Abre o Glitch.", P::FilmShelf, Tap, {}, did},
+            {"Escolhe um: vê-se logo no filme. Podes juntar até seis.", P::FilmLook, Tap, {}, [](N, N b) { return b.worn > 0; }},
+            {"Aqui dás-lhe mais ou menos força.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.force != a.force; }},
+            {"O losango marca a força que tem neste momento.", P::FilmStamp, Tap, {}, [](N, N b) { return b.stamps == 1; }},
+            {"Arrasta para outro momento do pedaço.", P::FilmRun, Show::Pull, {}, [](N a, N b) { return !b.touching && b.needle != a.needle; }},
+            {"Muda a força aqui: o efeito vai de uma à outra sozinho.", P::FilmSlider, Show::Back, {}, [](N, N b) { return !b.touching && b.stamps > 1; }},
+            {"Vê o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"animar-video", "Entrar e sair", "Dar vida a uma imagem, a um vídeo ou a um texto", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Este botão dá-lhe vida.", P::FilmEnliven, Tap, {}, [](N, N b) { return b.tinting == 4; }},
+            {"Escolhe como ele entra. Vês logo no filme.", P::FilmLook, Tap, {}, [](N, N b) { return b.come > 0; }},
+            {"Aqui dizes quanto tempo demora.", P::FilmSlider, Show::Pull, {}, did},
+            {"Passa para o Sair.", P::FilmLeave, Tap, {}, did},
+            {"E escolhe como ele se vai embora.", P::FilmLook, Tap, {}, [](N, N b) { return b.go > 0; }},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
         }},
         {"camara", "Câmara com profundidade", "Gravar uma viagem com o dedo", Tool::Camera, Sign::Check, false, Paper::Ball, {
             {"A câmara do filme mora no Studio. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},

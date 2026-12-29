@@ -217,6 +217,72 @@ int main(int argc, char** argv) {
         OK(act(Act::Adjust) && Z.tinting() == 0);
     }
 
+    // 5b. efeitos: por famílias, com dois cursores, keyframes e a fila toda
+    {
+        const int64_t id = main_()[0].id;
+        const int64_t needle = R.needle();
+        R.chosen = id;
+        const auto worn = [&] { return main_()[0].effects; };
+        const auto pull = [&](Act a, float k) { const ui::Box b = Z.boxOf(S, a); const float y = b.y + b.h * 0.5f; U.touch(S, app::Down, 0, b.x + b.w * 0.5f, y, t += 400); U.touch(S, app::Move, 0, b.x + b.w * 0.55f, y, t += 16); U.touch(S, app::Move, 0, b.x + b.w * k, y, t += 16); U.touch(S, app::Up, 0, b.x + b.w * k, y, t += 16); };
+        const auto still = [&] { if (R.playing()) { R.play(S, false, t); } };
+        OK(act(Act::Effects) && Z.tinting() == 3 && worn().empty() && Z.boxOf(S, Act::Slider).w == 0 && Z.boxOf(S, Act::Stamp).w == 0);
+        picture(S, "editor_efeitos");
+        OK(act(Act::Tab, 1 + fx::Glitches) && act(Act::Pick, 0) && worn().size() == 1 && worn()[0].kind == fx::inGroup(fx::Glitches)[0]);
+        still();
+        OK(act(Act::Pick, 0) && worn().size() == 1);  // tocar outra vez é só voltar a ele
+        still();
+        const int before = worn()[0].force;
+        pull(Act::Slider, 0.8f);
+        OK(worn()[0].force != before && worn()[0].knots.empty());
+        pull(Act::Run, 0.1f);
+        OK(act(Act::Stamp) && worn()[0].knots.size() == 1);
+        pull(Act::Run, 0.7f); pull(Act::Slider, 0.45f);
+        OK(worn()[0].knots.size() == 2 && worn()[0].knots[0].force != worn()[0].knots[1].force && worn()[0].knots[0].at < worn()[0].knots[1].at);
+        picture(S, "editor_efeitos_keyframes");
+        OK(act(Act::Stamp) && worn()[0].knots.size() == 1);
+        for (int i = 1; i < 8; ++i) { act(Act::Pick, i); still(); }
+        OK(worn().size() == fx::kMost);
+        const auto shown = [&] { for (const film::Part& p : Z.scene(S).parts) if (p.piece == id) return p.effects.size(); return size_t{99}; };
+        OK(shown() > 0);
+        const ui::Box film = Z.boxOf(S, Act::Stage);
+        U.touch(S, app::Down, 0, film.x + film.w * 0.5f, film.y + film.h * 0.5f, t += 400); U.tick(S, t += 500);
+        OK(shown() == 0);
+        U.touch(S, app::Up, 0, film.x + film.w * 0.5f, film.y + film.h * 0.5f, t += 30);
+        OK(act(Act::Tab, 0) && Z.boxOf(S, Act::Pick, 5).w >= 0);
+        OK(act(Act::All) && main_()[1].effects == worn() && act(Act::Undo) && main_()[1].effects.empty());
+        { film::Film g; OK(film::decode(film::encode(R.film()), &g) && g.lanes[0].pieces[0].effects == worn() && film::encode(g) == film::encode(R.film())); }
+        for (int i = 0; i < 6; ++i) OK(act(Act::Swap));
+        OK(worn().empty() && film::encode(R.film())[4] != 10);
+        OK(act(Act::Done) && Z.tinting() == 0 && R.chosen == id);
+        R.seek(needle);
+    }
+
+    // 5c. entrar, sair e mexer sem parar
+    {
+        const int64_t id = main_()[0].id, needle = R.needle();
+        R.chosen = id;
+        const auto now = [&]() -> const film::Lively& { return R.piece(id)->lively; };
+        const auto still = [&] { if (R.playing()) R.play(S, false, t); };
+        OK(act(Act::Enliven) && Z.tinting() == 4 && now().still() && Z.boxOf(S, Act::Slider).w == 0);
+        OK(act(Act::Pick, film::Pop) && now().come == film::Pop && Z.boxOf(S, Act::Slider).w > 0 && Z.boxOf(S, Act::Dial).w == 0 && R.playing());
+        still();
+        picture(S, "editor_animar");
+        OK(act(Act::Tab, 1) && act(Act::Pick, 1) && now().go == film::Fade);
+        still();
+        const ui::Box s = Z.boxOf(S, Act::Slider);
+        const int64_t was = now().goFor;
+        U.touch(S, app::Down, 0, s.x + s.w * 0.5f, s.y + s.h * 0.5f, t += 400); U.touch(S, app::Move, 0, s.x + s.w * 0.75f, s.y + s.h * 0.5f, t += 30); U.touch(S, app::Up, 0, s.x + s.w * 0.75f, s.y + s.h * 0.5f, t += 30);
+        still();
+        OK(now().goFor > was && now().comeFor == film::kUsualCome);
+        OK(act(Act::Tab, 2) && act(Act::Pick, 1) && now().loop == film::Float && act(Act::Dial));
+        still();
+        OK(act(Act::All) && main_()[1].lively == now() && act(Act::Undo) && main_()[1].lively.still());
+        OK(act(Act::Swap) && !now().loop && now().come && now().go);
+        OK(act(Act::Tab, 0) && act(Act::Swap) && act(Act::Tab, 1) && act(Act::Swap) && now().still());
+        OK(act(Act::Done) && Z.tinting() == 0 && R.chosen == id);
+        R.seek(needle);
+    }
+
     // 6. sobrepor: fica noutra faixa, mais pequeno, sem empurrar ninguém
     phone.chosen = {{6, "c.mp4", 30, 3000}};
     const size_t had = main_().size();
@@ -282,7 +348,7 @@ int main(int argc, char** argv) {
         R.chosen = who;
         picture(S, who ? "editor_alto_escolhido" : "editor_alto");
         const ui::Box tape = Z.band();
-        for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Sounds, Act::Tints, Act::Motions, Act::Others, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Canvas, Act::Kinds}) OK(Z.boxOf(S, a).w > 80);
+        for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Sounds, Act::Tints, Act::Effects, Act::Motions, Act::Others, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Canvas, Act::Kinds}) OK(Z.boxOf(S, a).w > 80);
         for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Filter, Act::Adjust, Act::Volume, Act::Voice, Act::Move, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Format, Act::Ground, Act::New, Act::World, Act::Camera}) {
             reach(a);
             const ui::Box b = Z.boxOf(S, a);

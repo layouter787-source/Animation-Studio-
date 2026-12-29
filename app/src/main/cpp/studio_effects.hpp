@@ -320,8 +320,27 @@ STUDIO_FX(Orbs, { vec3 l = vec3(0.0); for (int i = 0; i < 4; ++i) { float z = 1.
 STUDIO_FX(Confetti, { vec4 c = pix(p); for (int i = 0; i < 5; ++i) { float z = 4.0 + float(i) * 1.5; vec2 q = p * z + vec2(sin(T * 0.8 + float(i) * 2.1) * 0.3, 0.0 - T * (1.6 + 0.3 * float(i))); vec2 g = floor(q); vec2 o = vec2(rnd(g, 1.0 + float(i)), rnd(g, 11.0 + float(i))) * 0.4 + 0.3; float a = T * (2.0 + 4.0 * rnd(g, 21.0)) + 6.2832 * rnd(g, 22.0); vec2 f = turn(fract(q) - o, a * 0.4); float s = cos(a); float w = step(abs(f.x), 0.11) * step(abs(f.y), 0.07 * abs(s) + 0.008); w *= step(1.0 - 0.7 * F, rnd(g, 41.0 + float(i))); vec3 v = hue(rnd(g, 51.0)) * (0.7 + 0.3 * s); c = mix(c, dye(v, c.a), w); } return c; })
 STUDIO_FX(Hearts, { vec4 c = pix(p); for (int i = 0; i < 4; ++i) { float z = 2.6 + float(i) * 1.1; vec2 q = p * z + vec2(sin(T * 0.9 + p.y * 2.0 + float(i) * 2.1) * 0.14, T * (0.7 + 0.2 * float(i))); vec2 g = floor(q); vec2 o = vec2(rnd(g, 1.0 + float(i)), rnd(g, 11.0 + float(i))) * 0.4 + 0.3; float r = 0.09 + 0.1 * rnd(g, 21.0); vec2 f = (fract(q) - o) / r; f.y = 0.0 - f.y; f.y -= 0.72 * sqrt(abs(f.x)) - 0.25; float w = (1.0 - smoothstep(0.85, 1.0, length(f))) * step(1.0 - 0.6 * F, rnd(g, 41.0 + float(i))); c = mix(c, dye(mix(vec3(1.0, 0.16, 0.34), vec3(1.0, 0.5, 0.66), rnd(g, 31.0)), c.a), w * 0.92); } return c; })
 
+// ---------- aparecer aos poucos ----------
+// [d]: a que altura (0 a 1) cada ponto se destapa; F: até onde já se foi; T: que forma; D: 0 o que entra, 1 o que sai (somados dão sempre a imagem inteira)
+STUDIO_FX(Reveal, {
+    vec2 u = p / H; float d = 0.0; float s = 0.05; float x = u.x * 0.5 + 0.5; float y = u.y * 0.5 + 0.5;
+    if (T < 0.5) d = x; else if (T < 1.5) d = 1.0 - x; else if (T < 2.5) d = 1.0 - y; else if (T < 3.5) d = y; else if (T < 4.5) d = (x + y) * 0.5;
+    else if (T < 5.5) d = length(p) / length(H); else if (T < 6.5) d = (abs(p.x) + abs(p.y)) / (H.x + H.y);
+    else if (T < 7.5) { d = fract(atan(p.x, 0.0 - p.y) / 6.2832); s = 0.02; }
+    else if (T < 8.5) d = abs(u.x); else if (T < 9.5) d = fract(y * 7.0); else if (T < 10.5) { vec2 g = floor(p * 9.0 + 0.5); d = rnd(g, 3.0); s = 0.25; }
+    else if (T < 11.5) { d = clamp((cloud(p * 3.2 + 5.0, 1.0) - 0.22) / 0.56, 0.0, 1.0); s = 0.1; }
+    else if (T < 12.5) d = mod(floor(y * 8.0), 2.0) < 1.0 ? x : 1.0 - x;
+    else if (T < 13.5) { float a = fract(atan(p.x, 0.0 - p.y) / 1.25664); float k = abs(a - 0.5) * 2.0; d = length(p) / length(H) * mix(1.0, 0.42, k); }
+    else if (T < 14.5) { vec2 g = fract(p * 7.0) - 0.5; d = length(g) * 0.92 + x * 0.35; }
+    else if (T < 15.5) d = x * 0.8 + 0.1 + 0.1 * sin(u.y * 9.0);
+    else { d = clamp((cloud(p * 3.6 + 9.0, 5.0) - 0.22) / 0.56, 0.0, 1.0); s = 0.12; }
+    float m = clamp((F * (1.0 + s) - d) / s, 0.0, 1.0); vec4 c = pix(p); float w = D < 0.5 ? m : 1.0 - m;
+    if (T > 15.5) { float e = 4.0 * m * (1.0 - m); c = lit(c, vec3(1.0, 0.42, 0.08) * e * 1.3); }
+    return c * w;
+})
+
 // ---------- a lista ----------
-enum Group : int { Motion, Glitches, Blurs, Bends, Lights, Retro, Style, Air, kGroups };
+enum Group : int { Motion, Glitches, Blurs, Bends, Lights, Retro, Style, Air, kGroups, Hidden };  // [Hidden]: só as passagens e as animações os usam
 constexpr const char* kGroupNames[kGroups] = {"Movimento", "Glitch", "Desfoque", "Distorção", "Luz", "Retro", "Estilo", "Ambiente"};
 struct Entry {
     const char* name; int group; const Recipe* is;
@@ -331,6 +350,7 @@ struct Entry {
     float softF = 0.f, soft0 = 0.f;    // quanto se esbate a imagem que ele lê, em partes do lado menor: por força, e sempre; 0 = não lê nenhuma
     const Recipe* pre = nullptr;       // o que se faz à imagem antes de a esbater
     bool free = false;        // sai para fora da imagem do pedaço
+    bool wide = false;        // conta-se pelo quadro do filme, e não pelo do pedaço
 };
 /** Gravam-se pelo número: um novo entra no fim, e o painel é que os arruma por grupos. */
 constexpr Entry kEntries[] = {
@@ -414,8 +434,15 @@ constexpr Entry kEntries[] = {
     {"Luzes", Air, &kOrbs, "Tamanho", true, 65, 50},
     {"Confetes", Air, &kConfetti, nullptr, true, 60, 50},
     {"Corações", Air, &kHearts, nullptr, true, 60, 50},
+    {"Destapar no filme", Hidden, &kReveal, nullptr, false, 50, 0, 0.f, 0.f, nullptr, true, true},
+    {"Destapar", Hidden, &kReveal, nullptr, false, 50, 0, 0.f, 0.f, nullptr, true},
 };
 constexpr int kKinds = static_cast<int>(sizeof(kEntries) / sizeof(kEntries[0]));
+/** O número de um efeito, pelo nome. */
+constexpr int named(const char* name) {
+    for (int i = 0; i < kKinds; ++i) { const char *a = kEntries[i].name, *b = name; while (*a && *a == *b) { ++a; ++b; } if (*a == *b) return i; }
+    return -1;
+}
 inline std::vector<int> inGroup(int group) { std::vector<int> v; for (int i = 0; i < kKinds; ++i) if (kEntries[i].group == group) v.push_back(i); return v; }
 
 // ---------- o que um pedaço guarda ----------
@@ -461,7 +488,7 @@ inline void unmark(Effect& e, size_t i) {
 }
 inline List tidy(List v) {
     const auto in = [](int32_t k) { return std::max(0, std::min(100, k)); };
-    v.erase(std::remove_if(v.begin(), v.end(), [](const Effect& e) { return e.kind < 0 || e.kind >= kKinds; }), v.end());
+    v.erase(std::remove_if(v.begin(), v.end(), [](const Effect& e) { return e.kind < 0 || e.kind >= kKinds || kEntries[e.kind].group >= kGroups; }), v.end());
     if (v.size() > kMost) v.resize(kMost);
     for (Effect& e : v) {
         e.force = in(e.force); e.size = in(e.size); e.speed = in(e.speed);
@@ -491,8 +518,9 @@ inline std::vector<Live> liveOf(const List& v, double seconds, float at) {
 struct Where { grade::Where in; bool fill = false; float opacity = 1.f; };
 /** As contas de um efeito que não dependem do ponto. [x0], [y0]: o canto da imagem w x h no alvo. */
 struct Setup { sl::Base base; Rows rows{}; float spread = 0.f; };
-inline Setup setup(const Live& l, const Where& at, int x0, int y0, int w, int h) {
+inline Setup setup(const Live& l, Where at, int x0, int y0, int w, int h) {
     const Entry& e = kEntries[l.kind];
+    if (e.wide) { at.in.piece = at.in.film; at.in.x = at.in.y = 0.f; at.in.iw = at.in.w; at.in.ih = at.in.h; }
     Setup s;
     const float side = std::max(1e-3f, std::min(at.in.iw, at.in.ih)), cx = at.in.x + at.in.iw * 0.5f, cy = at.in.y + at.in.ih * 0.5f, X0 = static_cast<float>(x0), Y0 = static_cast<float>(y0);
     s.base.F = l.force; s.base.D = l.size; s.base.T = l.time;

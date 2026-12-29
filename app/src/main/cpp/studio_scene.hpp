@@ -48,9 +48,11 @@ struct Part {
     bool loose = false;     // e o quadro dele não anda com a folha
     grade::Grade grade;     // a cor dele, e o grão deste instante
     uint32_t seed = 0;
+    std::vector<fx::Live> effects;  // e os efeitos, com as contas deste instante
+    bool dyed() const { return !grade.still() || !effects.empty(); }
     bool blank() const { return sheets.empty() && file < 0 && world < 0 && !plain && !written; }
     /** Pinta-se igual? (de que pedaço é não interessa) */
-    bool operator==(const Part& o) const { return host == o.host && depth == o.depth && seat == o.seat && loose == o.loose && world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters && grade == o.grade && seed == o.seed; }
+    bool operator==(const Part& o) const { return host == o.host && depth == o.depth && seat == o.seat && loose == o.loose && world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters && grade == o.grade && seed == o.seed && effects == o.effects; }
 };
 struct Scene {
     float w = 0.f, h = 0.f;  // o filme
@@ -100,21 +102,37 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
         s.parts.push_back(std::move(all));
     }
     // [by]: para onde a passagem o leva; [fade]: quanto dele se vê; devolve se ficou alguma coisa
-    const auto put = [&](const Piece* p, const Xform& by, float fade, bool mixed) {
+    const auto put = [&](const Piece* p, const Side& way, bool mixed) {
         const pdoc::Animation* a = p->kind == Animation || p->kind == Picture ? doc.animation(p->source) : nullptr;
         if (!a && p->kind != Video && p->kind != Text && p->kind != World) return false;
         Part part;
         part.piece = p->id;
         part.grade = p->grade;
         if (grade::whole(p->grade, grade::Grain) > 0.f) part.seed = static_cast<uint32_t>(std::max<int64_t>(0, t) * grade::kGrainRate / kRate);
+        if (!p->effects.empty()) part.effects = fx::liveOf(p->effects, static_cast<double>(t - p->start + toFilm(p->from, p->speed)) / static_cast<double>(kRate), static_cast<float>(static_cast<double>(sourceAt(*p, t)) / static_cast<double>(kStep)));
         part.mixed = mixed;
         float seen = 1.f;
         const int host = hostOf(s.parts, f, p->seat);
-        const Xform home = placeAt(*p, t, cx, cy), place = by.after(seenFrom(cam, cx, cy, host < 0 ? p->depth : 0, &seen).after(home));
+        Xform home = placeAt(*p, t, cx, cy);
+        Side own;
+        if (!p->lively.still()) {
+            float mx, my;
+            home.apply(cx, cy, &mx, &my);
+            const double at = static_cast<double>(t - p->start) / static_cast<double>(kRate);
+            const Lively& l = p->lively;
+            loopAt(l, static_cast<float>(std::max(0., std::min(1., static_cast<double>(t - p->start) / static_cast<double>(std::max<int64_t>(1, p->length))))), at, mx, my, s.w, s.h, own);
+            const int64_t in = l.come ? std::min(l.comeFor, l.go ? p->length * l.comeFor / (l.comeFor + l.goFor) : p->length) : 0, out = l.go ? std::min(l.goFor, p->length - std::min(in, p->length)) : 0;  // num pedaço curto dividem o tempo
+            if (in > 0 && t < p->start + in) comeAt(l.come, static_cast<float>(static_cast<double>(std::max<int64_t>(0, t - p->start)) / static_cast<double>(in)), static_cast<float>(at), mx, my, s.w, s.h, own);
+            if (out > 0 && t >= p->end() - out) comeAt(l.go, static_cast<float>(static_cast<double>(std::max<int64_t>(0, p->end() - 1 - t)) / static_cast<double>(out)), static_cast<float>(at), mx, my, s.w, s.h, own);
+            part.effects.insert(part.effects.end(), own.fx.begin(), own.fx.end());
+        }
+        part.effects.insert(part.effects.end(), way.fx.begin(), way.fx.end());
+        if (p->kind != World) home = own.by.after(home);  // um cenário enche sempre o filme: o que anda é o quadro dele
+        const Xform by = p->kind == World ? way.by.after(own.by) : way.by, place = by.after(seenFrom(cam, cx, cy, host < 0 ? p->depth : 0, &seen).after(home));
         if (host >= 0) { part.host = host; part.seat = p->seat; part.depth = p->depth; part.place = view.after(seenFrom(cam, cx, cy, 0)); }
         if (!p->depths.empty()) seen = 1.f;  // cada camada tem a sua
         part.frame = view.after(place);
-        part.opacity = static_cast<float>(p->opacity) / 100.f * std::max(0.f, std::min(1.f, poseAt(*p, t).alpha)) * fade * seen;
+        part.opacity = static_cast<float>(p->opacity) / 100.f * std::max(0.f, std::min(1.f, poseAt(*p, t).alpha)) * way.fade * own.fade * seen;
         part.whole = place.identity() && part.opacity >= 1.f;
         if (part.opacity <= 0.f) return false;
         if (p->kind == World) {  // a câmara anda lá dentro: o quadro dele é sempre o do filme
@@ -169,29 +187,21 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
         float u = 0.f;
         const int i = joinAt(l, t, &u);
         if (i < 0) {
-            if (const Piece* p = pieceAt(l, t)) put(p, {}, 1.f, false);
+            if (const Piece* p = pieceAt(l, t)) put(p, {}, false);
             continue;
         }
         // os dois vêem-se ao mesmo tempo: o que sai continua para lá do corte e o que entra começa antes dele, com o que houver aparado
         const Piece *a = &l.pieces[static_cast<size_t>(i) - 1], *b = &l.pieces[static_cast<size_t>(i)];
-        const float v = u * u * (3.f - 2.f * u);
-        switch (b->joint) {
-            case Dark: case Flash: {
-                put(u < 0.5f ? a : b, {}, 1.f, false);
-                Part all;
-                all.piece = b->id; all.frame = view; all.plain = true; all.rgb = b->joint == Dark ? 0x000000u : 0xFFFFFFu;
-                all.opacity = 1.f - std::fabs(2.f * u - 1.f);
-                if (all.opacity > 0.f) s.parts.push_back(std::move(all));
-                break;
-            }
-            case Push: put(a, Xform::shift(-v * s.w, 0.f), 1.f, false); put(b, Xform::shift((1.f - v) * s.w, 0.f), 1.f, false); break;
-            case Rise: put(a, Xform::shift(0.f, -v * s.h), 1.f, false); put(b, Xform::shift(0.f, (1.f - v) * s.h), 1.f, false); break;
-            case Near: {
-                const bool under = put(a, Xform::around(s.w * 0.5f, s.h * 0.5f, 1.f + 0.6f * v, 0.f), 1.f - v, false);
-                put(b, Xform::around(s.w * 0.5f, s.h * 0.5f, 0.7f + 0.3f * v, 0.f), v, under);
-                break;
-            }
-            default: { const bool under = put(a, {}, 1.f - u, false); put(b, {}, u, under); }
+        const Cross c = crossAt(b->joint, u, u * static_cast<float>(2 * halfOf(l, static_cast<size_t>(i))) / static_cast<float>(kRate), s.w, s.h);
+        if (c.under) { put(b, c.b, false); put(a, c.a, false); }
+        else {
+            const bool below = c.showA && put(a, c.a, false);
+            if (c.showB) put(b, c.b, c.sum && below);
+        }
+        if (c.wash > 0.f) {
+            Part all;
+            all.piece = b->id; all.frame = view; all.plain = true; all.rgb = c.rgb; all.opacity = c.wash;
+            s.parts.push_back(std::move(all));
         }
     }
     return s;

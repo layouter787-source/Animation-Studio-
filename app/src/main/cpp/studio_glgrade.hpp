@@ -70,6 +70,24 @@ public:
     /** Larga as texturas do esbatido. */
     void rest() { for (auto& s : small_) glDeleteTextures(2, s.second.t); small_.clear(); }
 
+    /** [tex] (w x h) esbatida por [all] píxeis, [n] vezes mais pequena. Muda o alvo; a mistura tem de estar desligada. */
+    GLuint soften(GLuint tex, int w, int h, float all, int* n, GLuint vao) {
+        *n = grade::shrink(all);
+        const int lw = (w + *n - 1) / *n, lh = (h + *n - 1) / *n;
+        Small& s = small_[*n];
+        if (s.w != lw || s.h != lh) { if (s.t[0]) glDeleteTextures(2, s.t); make(s, lw, lh); }
+        glViewport(0, 0, lw, lh);
+        into(s.t[0]);
+        glUseProgram(fold_); bind(tex);
+        glUniform1i(u(fold_, "n"), *n); glUniform2i(u(fold_, "size"), w, h);
+        atFold_.whole(vao);
+        float k[grade::kTaps] = {};
+        const int taps = grade::weights(all / static_cast<float>(*n), k);
+        glUseProgram(blur_);
+        glUniform1fv(u(blur_, "k"), grade::kTaps, k); glUniform1i(u(blur_, "n"), taps);
+        for (int i = 0; i < 2; ++i) { into(s.t[1 - i]); bind(s.t[i]); glUniform2i(u(blur_, "way"), i ? 0 : 1, i ? 1 : 0); atBlur_.whole(vao); }
+        return s.t[0];
+    }
     /** Pinta [tex] (o pedaço sozinho, w x h) com a sua cor no alvo ligado, com a mistura ligada; [flipH]: a altura do alvo, se ele for de pernas para o ar. */
     void draw(GLuint tex, const grade::Grade& g, const grade::Where& at, int w, int h, float flipH, GLuint vao) {
         const float side = std::min(at.w, at.h), sharp = grade::whole(g, grade::Sharp);
@@ -79,22 +97,7 @@ public:
             GLint target = 0;
             glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
             glDisable(GL_BLEND);
-            const float all = grade::spread(sharp, side * at.film.scale);
-            n = grade::shrink(all);
-            const int lw = (w + n - 1) / n, lh = (h + n - 1) / n;
-            Small& s = small_[n];
-            if (s.w != lw || s.h != lh) { if (s.t[0]) glDeleteTextures(2, s.t); make(s, lw, lh); }
-            glViewport(0, 0, lw, lh);
-            into(s.t[0]);
-            glUseProgram(fold_); bind(tex);
-            glUniform1i(u(fold_, "n"), n); glUniform2i(u(fold_, "size"), w, h);
-            atFold_.whole(vao);
-            float k[grade::kTaps] = {};
-            const int taps = grade::weights(all / static_cast<float>(n), k);
-            glUseProgram(blur_);
-            glUniform1fv(u(blur_, "k"), grade::kTaps, k); glUniform1i(u(blur_, "n"), taps);
-            for (int i = 0; i < 2; ++i) { into(s.t[1 - i]); bind(s.t[i]); glUniform2i(u(blur_, "way"), i ? 0 : 1, i ? 1 : 0); atBlur_.whole(vao); }
-            soft = s.t[0];
+            soft = soften(tex, w, h, grade::spread(sharp, side * at.film.scale), &n, vao);
             glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(target));
             glViewport(0, 0, w, h);
             glEnable(GL_BLEND);

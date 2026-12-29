@@ -541,7 +541,7 @@ int main(int argc, char** argv) {
         R.seek(main()[1].start);
         press(Act::Joint, next);
         look("w_passagens");
-        press(Act::Passage, film::Melt);
+        press(Act::Pick, 1);
         CHECK(R.piece(next)->joint == film::Melt && R.piece(next)->blend == film::kUsualJoint && R.playing());
         idle(200);
         look("x_a_dissolver");
@@ -551,9 +551,11 @@ int main(int argc, char** argv) {
         idle(6000);
         CHECK(Z.scene(S).parts.size() >= 2);
         look("y_passagem");
-        press(Act::Passage, film::Straight);
+        press(Act::Pick, 0);
         CHECK(R.piece(next)->joint == film::Straight && Z.boxOf(S, Act::Slider).w <= 0);
-        press(Act::Passage, film::Push);
+        press(Act::Tab, film::Going);
+        press(Act::Pick, 0);
+        CHECK(R.piece(next)->joint == film::Push);
         tapAt(W * 0.5f, 100);
         CHECK(!Z.menuOpen());
         look("z_marca");

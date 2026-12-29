@@ -25,6 +25,7 @@
 #include "studio_blocks.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_glclip.hpp"
+#include "studio_gleffects.hpp"
 #include "studio_glgrade.hpp"
 #include "studio_glwire.hpp"
 #include "studio_glworld.hpp"
@@ -210,6 +211,7 @@ public:
         for (GLuint& t : parts_) glDeleteTextures(1, &t);  // eram do modo Studio
         parts_.clear();
         grades_.rest();
+        effects_.rest();
         clips_.trim();
         late_ = unmade_ = false;
         at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper(), false, true};
@@ -249,6 +251,7 @@ public:
         images_.release();
         clips_.release();
         grades_.release();
+        effects_.release();
         worlds_.release();
         wires_.release();
         if (bench_) glDeleteTextures(1, &bench_);
@@ -452,15 +455,25 @@ private:
         // [to]: a textura do alvo, ou 0 se for [out]; [add]: soma-se ao que lá está. Um pedaço com cor pinta-se sozinho, e só depois se junta
         const auto put = [&](size_t i, float turned, GLuint to, bool add = false) {
             const film::Part& p = now.parts[i];
-            if (p.grade.still() || inside[i]) { if (add) glBlendFunc(GL_ONE, GL_ONE); plainly(i, turned); return; }
+            if (!p.dyed() || inside[i]) { if (add) glBlendFunc(GL_ONE, GL_ONE); plainly(i, turned); return; }
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
-            const GLuint alone = parts_[used];
+            GLuint alone = parts_[used];
             clear(aim(alone), 0.f);
             plainly(i, 0.f);
+            // a cor e os efeitos, uns a seguir aos outros; só o último vai para o alvo
+            const size_t steps = p.effects.size() + (p.grade.still() ? 0 : 1);
+            if (steps > 1 && used + 1 == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            GLuint other = steps > 1 ? parts_[used + 1] : 0;
+            const fx::Where where = cover::fxOf(p, now);
+            const auto step = [&](size_t k, float over) {
+                if (!p.grade.still()) { if (k == 0) { grades_.draw(alone, p.grade, where.in, w_, h_, over, empty_); return; } --k; }
+                effects_.draw(alone, p.effects[k], where, w_, h_, over, grades_, empty_);
+            };
+            for (size_t k = 0; k + 1 < steps; ++k) { clear(aim(other), 0.f); gl::blendFor(canvas::Layer::OVER); step(k, 0.f); std::swap(alone, other); }
             if (to) aim(to); else glBindFramebuffer(GL_FRAMEBUFFER, out);
             gl::blendFor(canvas::Layer::OVER);
             if (add) glBlendFunc(GL_ONE, GL_ONE);
-            grades_.draw(alone, p.grade, cover::whereOf(p, now), w_, h_, turned, empty_);
+            step(steps - 1, turned);
             gl::blendFor(canvas::Layer::OVER);
         };
         for (scenery::Pin& p : pins) {
@@ -1879,6 +1892,7 @@ private:
         for (GLuint& t : parts_) glDeleteTextures(1, &t);
         parts_.clear();
         grades_.rest();
+        effects_.rest();
         dropBehind();
         for (GLuint& t : spare_) glDeleteTextures(1, &t);
         spare_.clear();
@@ -2034,6 +2048,7 @@ private:
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     gl::Clips clips_;
     gl::Grades grades_;
+    gl::Effects effects_;
     gl::Worlds worlds_;
     gl::Wires wires_;
     GLuint bench_ = 0;       // a cena 3D que se está a modelar, já pintada

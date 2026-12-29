@@ -29,8 +29,8 @@ namespace studio::ui::suite {
 
 enum class Act : int {
     None = -1, Back, Undo, Redo, Export, Play, Add,
-    Draw, Write, Style, Move, Cut, Twice, Lift, Many, Group, Prev, Mark, Next, Record, Carry, Grow, Turn, Ease, Fade, Filter, Adjust, Depth, Volume, Speed, Voice, Reset, Clear, Trash, Done, kKeys,
-    New, List, Words, Picture, World, Sound, Camera, Over, Format, Ground, Row, Sheet, Ratio, Shade, Seat, Slider, Rhythm, Pick, Swap, All, Joint, Passage, Face, Ink, Field, Key, Card, Stage, Tape, Piece, Left, Right,
+    Draw, Write, Style, Move, Cut, Twice, Lift, Many, Group, Prev, Mark, Next, Record, Carry, Grow, Turn, Ease, Fade, Filter, Adjust, Effects, Enliven, Depth, Volume, Speed, Voice, Reset, Clear, Trash, Done, kKeys,
+    New, List, Words, Picture, World, Sound, Camera, Over, Format, Ground, Row, Sheet, Ratio, Shade, Seat, Slider, Rhythm, Pick, Swap, All, Tab, Dial, Stamp, Run, Joint, Face, Ink, Field, Key, Card, Stage, Tape, Piece, Left, Right,
     Sounds, Tints, Motions, Others, Canvas, Kinds, Shut  // no editor: as famílias de ferramentas, e a seta que volta à fila principal
 };
 constexpr uint32_t kWritten = 0xFF7A5CC8u;  // os pedaços de texto na fita
@@ -126,8 +126,8 @@ public:
     bool armed() const { return live_ && armed_; }
     /** Está-se a escolher a distância de um pedaço. */
     bool deep() const { return open_ == Open::Depth; }
-    /** Que cor se está a dar: 1 os filtros, 2 os ajustes, 0 nenhuma. */
-    int tinting() const { return open_ == Open::Filter ? 1 : open_ == Open::Adjust ? 2 : 0; }
+    /** Que aspeto se está a dar: 1 os filtros, 2 os ajustes, 3 os efeitos, 4 as animações, 0 nenhum. */
+    int tinting() const { return open_ == Open::Filter ? 1 : open_ == Open::Adjust ? 2 : open_ == Open::Effects ? 3 : open_ == Open::Lively ? 4 : 0; }
     /** O filme corre e o que o dedo faz fica gravado. */
     bool recording() const { return mode_ == Mode::Take; }
     /** Há algo a andar sozinho. */
@@ -146,7 +146,7 @@ public:
     }
     film::Scene scene(app::Session& S) const {
         film::Scene c = reel_.scene(S, eye(), view(S));
-        if (bare_) for (film::Part& p : c.parts) if (p.piece == reel_.chosen) p.grade = {};
+        if (bare_) for (film::Part& p : c.parts) if (p.piece == reel_.chosen) { p.grade = {}; p.effects.clear(); }
         return c;
     }
     std::vector<film::Scene> soon(app::Session& S) const {
@@ -209,7 +209,7 @@ public:
         else if (g.action == gesture::Redo) reel_.redo(S);
         else if (!many_ && !roamed && !told) tap(S, x, y, t);
         else if (was == Mode::Scroll && t - lastT_ < 60) fling_ = speed_;
-        if (was == Mode::Slide) { reel_.end(S, true); if (open_ == Open::Joint) watch(S, t); }
+        if (was == Mode::Slide) { reel_.end(S, true); if (open_ == Open::Joint || (open_ == Open::Lively && tab_ < 2)) watch(S, t); }
         release();
     }
 
@@ -229,7 +229,8 @@ public:
         if (!note_.empty()) { *say = std::exchange(note_, {}); redraw = true; }
         if (mode_ == Mode::Take) { sample(S, t); return true; }
         if (open_ == Open::Depth && !shows(S, Act::Depth) && !reel_.playing()) { open_ = Open::None; redraw = true; }
-        if (dyeing() && !shows(S, Act::Filter) && !reel_.playing()) { open_ = Open::None; redraw = true; }
+        if (open_ == Open::Joint ? !joined() : dyeing() && !shows(S, open_ == Open::Effects ? Act::Effects : open_ == Open::Lively ? Act::Enliven : Act::Filter) && !reel_.playing()) { open_ = Open::None; redraw = true; }
+        if (const int64_t n = t / 125; showing() && n != beat_ && !reel_.playing()) { beat_ = n; redraw = true; }  // as miniaturas mexem-se
         if (live_ && !reel_.picked()) { live_ = false; open_ = Open::None; redraw = true; }  // desfez-se até ele não existir
         if (const gesture::Result g = rec_.tick(t); g.action != gesture::None && fingers_.size() > 1) { (g.action == gesture::Undo ? reel_.undo(S) : reel_.redo(S)); redraw = true; }
         if (std::fabs(fling_) > 0.f && fingers_.empty()) {
@@ -241,7 +242,7 @@ public:
         }
         if (fingers_.size() == 1 && mode_ == Mode::Idle && !roamed_ && !told_ && t - t0_ >= kHoldMs) {
             const int a = static_cast<int>(act_);
-            if (act_ == Act::Stage && dyeing() && !reel_.playing()) { told_ = bare_ = true; redraw = true; }  // enquanto se segura vê-se como era
+            if (act_ == Act::Stage && tinting() > 0 && tinting() < 4 && !reel_.playing()) { told_ = bare_ = true; redraw = true; }  // enquanto se segura vê-se como era
             else if (!live_ && (act_ == Act::Piece || act_ == Act::Left || act_ == Act::Right)) { told_ = true; lift(S); redraw = true; }
             else if (act_ == Act::Face) { told_ = true; *say = tr(actId_ < text::Faces::kCount ? text::Faces::kNames[actId_] : actId_ == text::Faces::kCount ? "Contorno" : "Letra a letra"); redraw = true; }
             else if (a >= 0 && a < kKeys) { told_ = true; *say = nameOf(act_); redraw = true; }
@@ -281,7 +282,6 @@ public:
         if (sliding()) slider(g, card);
         if (open_ == Open::Depth) sheets(g, S);
         if (dyeing()) dyes(g, S, face);
-        if (open_ == Open::Joint) passages(g);
         if (open_ == Open::Look) looks(g, S);
         if (open_ == Open::Format) ratios(g);
         if (open_ == Open::Ground) shades(g);
@@ -292,11 +292,11 @@ public:
     bool menuOpen() const { return open_ != Open::None; }
 
 private:
-    enum class Mode : int { Idle, Scroll, Zoom, Trim, Carry, Shape, Slide, Roll, Strip, Key, Take };
-    enum class Open : int { None, Menu, List, Fade, Volume, Ease, Soft, Words, Look, Joint, Depth, Speed, Format, Ground, Filter, Adjust };
+    enum class Mode : int { Idle, Scroll, Zoom, Trim, Carry, Shape, Slide, Roll, Strip, Key, Take, Run };
+    enum class Open : int { None, Menu, List, Fade, Volume, Ease, Soft, Words, Look, Joint, Depth, Speed, Format, Ground, Filter, Adjust, Effects, Lively };
     struct Finger { float x, y, x0, y0; };
     struct Zone { Box box; Act act; int64_t id = 0; };
-    static constexpr float kRow = 33.f, kLine = 30.f, kRuler = 20.f, kKey = 36.f, kGap = 4.f, kSide = 168.f, kGrip = 16.f, kMenuW = 200.f, kMenuRow = 40.f;
+    static constexpr float kRow = 33.f, kLine = 30.f, kRuler = 20.f, kKey = 36.f, kGap = 4.f, kSide = 168.f, kGrip = 16.f, kMenuW = 200.f, kMenuRow = 40.f, kFxTall = 160.f, kShowTall = 134.f;
     static constexpr int64_t kHoldMs = 350;
 
     float dp(float v) const { return v * d_; }
@@ -328,7 +328,7 @@ private:
         static const std::vector<Family> all = {
             {Act::Sounds, "Som", {Act::Volume, Act::Voice}},
             {Act::Tints, "Cor", {Act::Filter, Act::Adjust, Act::Fade}},
-            {Act::Motions, "Movimento", {Act::Move, Act::Depth, Act::Reset}},
+            {Act::Motions, "Movimento", {Act::Enliven, Act::Move, Act::Depth, Act::Reset}},
             {Act::Others, "Mais", {Act::Twice, Act::Lift, Act::Many, Act::Group}},
             {Act::Canvas, "Tela", {Act::Format, Act::Ground}},
             {Act::Kinds, "Animação", {Act::New, Act::World, Act::Camera, Act::List}}};
@@ -351,7 +351,7 @@ private:
         if (tooling()) v = {Act::Words, Act::Sound, Act::Over, Act::Canvas, Act::Kinds};
         else if (live_ || choosing() || reel_.several()) {
             for (const Act q : {Act::Prev, Act::Mark, Act::Next, Act::Record, Act::Carry, Act::Grow, Act::Turn, Act::Fade, Act::Ease, Act::Clear, Act::Many, Act::Group, Act::Twice, Act::Trash, Act::Done}) if (shows(S, q)) v.push_back(q);
-        } else for (const Act q : {Act::Cut, Act::Speed, Act::Write, Act::Style, Act::Draw, Act::Sounds, Act::Tints, Act::Motions, Act::Others, Act::Trash}) {
+        } else for (const Act q : {Act::Cut, Act::Speed, Act::Write, Act::Style, Act::Draw, Act::Sounds, Act::Tints, Act::Effects, Act::Motions, Act::Others, Act::Trash}) {
             if (!family(q)) { if (shows(S, q)) v.push_back(q); continue; }
             const std::vector<Act> in = within(S, q);
             if (in.size() == 1) v.push_back(in[0]); else if (!in.empty()) v.push_back(q);  // uma família de um só não precisa de se abrir
@@ -360,7 +360,7 @@ private:
     }
     bool tooling() const { return edits_ && !reel_.chosen && open_ != Open::Words && !(reel_.playing() && mode_ != Mode::Take); }
     Box panel() const {
-        const float tall = dp(kRuler + 4) + static_cast<float>(rowsShown()) * dp(kRow) + dp(2);
+        const float tall = std::max(open_ == Open::Effects ? dp(kFxTall) : showing() ? dp(kShowTall) : 0.f, dp(kRuler + 4) + static_cast<float>(rowsShown()) * dp(kRow) + dp(2));
         return Box{dp(4), h_ - bottom_ - dp(4) - foot() - tall, w_ - dp(8), tall};
     }
     /** O espaço do filme: ao meio, com os botões dos dois lados (de lado) ou por baixo (ao alto). */
@@ -438,6 +438,7 @@ private:
             case Act::Depth: return seen && !solid;
             case Act::Filter: return seen && !words;
             case Act::Adjust: return seen && !words && edits_;  // no Studio chega-se lá pelos filtros
+            case Act::Effects: case Act::Enliven: return seen;
             case Act::Speed: return p->total > 0;
             case Act::Volume: { const pdoc::Animation* an = seen && !solid && p->kind != film::Video ? S.document().animation(p->source) : nullptr; return p->kind == film::Sound || p->video.voice >= 0 || (an && !an->tracks.empty()); }
             case Act::Reset: return seen && (!p->base.still() || p->flip || p->turn != 0.f || p->tilt != 0.f);
@@ -488,7 +489,7 @@ private:
     bool many() const { size_t n = 0; for (const film::Lane& l : reel_.film().lanes) n += l.pieces.size(); return n > 1; }
     bool choosing() const { return choosing_ && reel_.chosen; }
     static const char* nameOf(Act a) {
-        static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Escrever", "Aspeto do texto", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Escolher vários", "Agrupar", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Gravar o lugar", "Gravar o tamanho", "Gravar a rotação", "Ritmo", "Transparência", "Filtros e ajustes", "Ajustes de cor", "Distância à câmara", "Volume", "Velocidade", "Separar o som", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
+        static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Escrever", "Aspeto do texto", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Escolher vários", "Agrupar", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Gravar o lugar", "Gravar o tamanho", "Gravar a rotação", "Ritmo", "Transparência", "Filtros e ajustes", "Ajustes de cor", "Efeitos", "Distância à câmara", "Volume", "Velocidade", "Separar o som", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
         return tr(kNames[static_cast<int>(a)]);
     }
     /** O mesmo numa palavra, para caber por baixo do botão. */
@@ -500,13 +501,15 @@ private:
             case Act::Write: return tr("Escrever");
             case Act::Style: return tr("Letra");
             case Act::Draw: return tr("Desenhar");
-            case Act::Move: return tr("Animar");
+            case Act::Move: return tr("Keyframes");
             case Act::Twice: return tr("Duplicar");
             case Act::Fade: return tr("Opacidade");
             case Act::Lift: return tr("Faixa");
             case Act::Voice: return tr("Separar som");
             case Act::Filter: return tr("Filtros");
             case Act::Adjust: return tr("Ajustes");
+            case Act::Effects: return tr("Efeitos");
+            case Act::Enliven: return tr("Animações");
             case Act::Depth: return tr("Distância");
             case Act::Many: return tr("Vários");
             case Act::Group: return tr("Agrupar");
@@ -551,7 +554,7 @@ private:
         return false;
     }
     Box seatBox() const { const Box s = sliderBox(); return Box{s.x + s.w + dp(8), s.y, dp(40), dp(40)}; }
-    Box sliderBox() const { if (dyeing()) { const Box p = panel(); const float w = std::min(dp(360), p.w - dp(68)); return Box{std::round(p.x + dp(4) + (p.w - dp(60) - w) * 0.5f), p.y + dyeTop() + dyeTall() - dp(42), w, dp(40)}; } if (open_ == Open::Depth) { const Box p = panel(); const float w = std::min(dp(340), p.w - dp(solid() ? 112 : 16)); return Box{std::round((w_ - w) * 0.5f), p.y + (single_ ? std::round((p.h - dp(40)) * 0.5f) : dp(26 + 34 + 8)), w, dp(40)}; } if (open_ == Open::Joint) { const Box p = panel(); const float w = std::min(dp(300), p.w - dp(16)); return Box{std::round((w_ - w) * 0.5f), p.y + dp(26 + 45 + 5), w, dp(40)}; } const float w = std::min(dp(280), w_ - dp(32)); return Box{std::round((w_ - w) * 0.5f), panel().y - dp(8 + 40) - (wide() ? 0.f : dp((edits_ ? 1 : 2) * (kKey + 8))), w, dp(40)}; }
+    Box sliderBox() const { if (dyeing()) { const Box p = panel(); const float w = std::min(dp(360), p.w - dp(68)); return Box{std::round(p.x + dp(4) + (p.w - dp(60) - w) * 0.5f), p.y + dyeTop() + (shelved() ? dp(94) : dyeTall() - dp(42)), w, dp(shelved() ? 36 : 40)}; } if (open_ == Open::Depth) { const Box p = panel(); const float w = std::min(dp(340), p.w - dp(solid() ? 112 : 16)); return Box{std::round((w_ - w) * 0.5f), p.y + (single_ ? std::round((p.h - dp(40)) * 0.5f) : dp(26 + 34 + 8)), w, dp(40)}; } const float w = std::min(dp(280), w_ - dp(32)); return Box{std::round((w_ - w) * 0.5f), panel().y - dp(8 + 40) - (wide() ? 0.f : dp((edits_ ? 1 : 2) * (kKey + 8))), w, dp(40)}; }
     std::vector<const pdoc::Animation*> all(const app::Session& S) const {
         std::vector<const pdoc::Animation*> v;
         S.document().every([&](const pdoc::Animation& a) { v.push_back(&a); });
@@ -574,14 +577,20 @@ private:
             }
             z.push_back({m, Act::Card});
         }
+        if ((open_ == Open::Effects && effect()) || looping()) z.push_back({dialBox(), Act::Dial});
         if (sliding()) z.push_back({sliderBox(), Act::Slider});
         if (solid()) z.push_back({seatBox(), Act::Seat});
         if (open_ == Open::Depth) { const Box p = panel(); const size_t n = sheetList(S).size(); if (n > 1) for (size_t i = 0; i < n; ++i) if (const Box b = sheetBox(static_cast<int>(i), static_cast<int>(n)); b.x < p.x + p.w && b.x + b.w > p.x) z.push_back({b, Act::Sheet, static_cast<int64_t>(i)}); }
         if (dyeing()) {
             for (int i = 0; i < picks(); ++i) if (const Box b = pickBox(i), in = pickStrip(); b.x < in.x + in.w && b.x + b.w > in.x) { const float l = std::max(b.x, in.x), e = std::min(b.x + b.w, in.x + in.w); z.push_back({Box{l, b.y, e - l, b.h}, Act::Pick, i}); }
+            if (shelved()) {
+                const Box in = tabStrip();
+                for (int i = 0; i < tabCount(); ++i) if (const Box b = tabBox(i); b.x < in.x + in.w && b.x + b.w > in.x) { const float l = std::max(b.x, in.x), e = std::min(b.x + b.w, in.x + in.w); z.push_back({Box{l, b.y, e - l, b.h}, Act::Tab, i}); }
+                if (effect()) z.push_back({stampBox(), Act::Stamp});
+                if (open_ == Open::Effects) z.push_back({runBox(), Act::Run});
+            }
             z.push_back({sideBox(0), Act::Swap}); z.push_back({sideBox(1), Act::All});
         }
-        if (open_ == Open::Joint) for (int i = 0; i < film::kJoints; ++i) z.push_back({passageBox(i), Act::Passage, i});
         if (open_ == Open::Look) {
             const std::vector<int> f = faceList();
             for (size_t i = 0; i < f.size(); ++i) z.push_back({lookBox(static_cast<int>(i), static_cast<int>(f.size()), 0), Act::Face, f[i]});
@@ -649,22 +658,23 @@ private:
             if (same) act_ = Act::Card;
         }
         if (open_ == Open::Depth && act_ != Act::Sheet && act_ != Act::Seat && act_ != Act::Slider && act_ != Act::Card && act_ != Act::Play && act_ != Act::Stage) { open_ = Open::None; if (act_ == Act::Depth || act_ == Act::Done) act_ = Act::Card; }
-        if (dyeing() && act_ != Act::Pick && act_ != Act::Swap && act_ != Act::All && act_ != Act::Slider && act_ != Act::Card && act_ != Act::Play && act_ != Act::Stage && act_ != Act::Undo && act_ != Act::Redo && act_ != Act::Filter && act_ != Act::Adjust) { open_ = Open::None; if (act_ == Act::Done) act_ = Act::Card; }
+        if (dyeing() && open_ != Open::Joint && act_ != Act::Enliven && act_ != Act::Pick && act_ != Act::Swap && act_ != Act::All && act_ != Act::Slider && act_ != Act::Card && act_ != Act::Play && act_ != Act::Stage && act_ != Act::Undo && act_ != Act::Redo && act_ != Act::Filter && act_ != Act::Adjust && act_ != Act::Effects && act_ != Act::Tab && act_ != Act::Dial && act_ != Act::Stamp && act_ != Act::Run) { open_ = Open::None; if (act_ == Act::Done) act_ = Act::Card; }
         if (open_ == Open::Look && act_ != Act::Face && act_ != Act::Ink && act_ != Act::Card && act_ != Act::Play && act_ != Act::Stage) { open_ = Open::None; if (act_ == Act::Style) act_ = Act::Card; }
         if ((open_ == Open::Format || open_ == Open::Ground) && act_ != Act::Ratio && act_ != Act::Shade && act_ != Act::Card && act_ != Act::Play && act_ != Act::Undo && act_ != Act::Redo) {
             const Act mine = open_ == Open::Format ? Act::Format : Act::Ground;
             open_ = Open::None;
             if (act_ == mine || act_ == Act::Done || act_ == Act::Stage) act_ = Act::Card;
         }
-        if (open_ == Open::Joint && act_ != Act::Passage && act_ != Act::Slider && act_ != Act::Card && act_ != Act::Play) { open_ = Open::None; act_ = Act::Card; }
+        if (open_ == Open::Joint && act_ != Act::Pick && act_ != Act::Tab && act_ != Act::Swap && act_ != Act::All && act_ != Act::Undo && act_ != Act::Redo && act_ != Act::Slider && act_ != Act::Card && act_ != Act::Play) { open_ = Open::None; act_ = Act::Card; }
         if (act_ == Act::Slider && !(armed_ && open_ == Open::Fade)) {
             if (open_ == Open::Soft) reel_.play(S, false, t); else if (live_) aim();
             mode_ = Mode::Slide;
             slide(x);
         }
         if (act_ == Act::Tape || act_ == Act::Piece || act_ == Act::Left || act_ == Act::Right || act_ == Act::Key) if (reel_.playing()) { reel_.play(S, false, t); if (act_ != Act::Piece) act_ = Act::Tape; }
+        if (act_ == Act::Run) { reel_.play(S, false, t); until_ = 0; mode_ = Mode::Run; run(x); }
         base_ = reel_.needle();
-        rollFrom_ = act_ == Act::Row ? list_ : act_ == Act::Sheet || act_ == Act::Pick ? strip_ : roll_;
+        rollFrom_ = act_ == Act::Tab ? tabs_ : act_ == Act::Row ? list_ : act_ == Act::Sheet || act_ == Act::Pick ? strip_ : roll_;
     }
     /** Outro dedo: na fita estica o tempo; no filme cresce e roda o pedaço (se não era só um toque para desfazer). */
     void second(app::Session& S) {
@@ -699,7 +709,7 @@ private:
                 else if (act_ == Act::Key) mode_ = Mode::Key;
                 else if (act_ == Act::Tape || act_ == Act::Piece) mode_ = std::fabs(dy) > std::fabs(dx) * 1.5f && mostRoll() > 0.f ? Mode::Roll : Mode::Scroll;
                 else if (act_ == Act::Row) mode_ = Mode::Roll;
-                else if (act_ == Act::Sheet || act_ == Act::Pick) mode_ = Mode::Strip;
+                else if (act_ == Act::Sheet || act_ == Act::Pick || act_ == Act::Tab) mode_ = Mode::Strip;
                 else if (act_ == Act::Stage) { if (armed_) take(S, t, false); else grab(S); }
                 else if (act_ == Act::Slider) take(S, t, true);  // a gravar: a transparência também
                 skip_ = mode_ == Mode::Scroll ? dx : 0.f;
@@ -719,7 +729,10 @@ private:
                 (act_ == Act::Row ? list_ : roll_) = std::max(0.f, std::min(most, rollFrom_ - dy));
                 break;
             }
-            case Mode::Strip: strip_ = std::max(0.f, std::min(act_ == Act::Pick ? mostPicks() : mostStrip(static_cast<int>(sheetList(S).size())), rollFrom_ - dx)); break;
+            case Mode::Run: run(f.x); break;
+            case Mode::Strip:
+                if (act_ == Act::Tab) { tabs_ = std::max(0.f, std::min(mostTabs(), rollFrom_ - dx)); break; }
+                strip_ = std::max(0.f, std::min(act_ == Act::Pick ? mostPicks() : mostStrip(static_cast<int>(sheetList(S).size())), rollFrom_ - dx)); break;
             case Mode::Shape: shape(S); break;
             case Mode::Slide: slide(f.x); break;
             case Mode::Trim: case Mode::Carry: follow(); break;
@@ -793,7 +806,7 @@ private:
         view_ = view(S);
         mode_ = Mode::Shape;
         roamed_ = true;
-        if (open_ != Open::Look && open_ != Open::Depth && !dyeing()) open_ = Open::None;
+        if (open_ != Open::Look && open_ != Open::Depth && (!dyeing() || open_ == Open::Joint)) open_ = Open::None;
         return true;
     }
     /**
@@ -1087,9 +1100,9 @@ private:
         return Box{x + static_cast<float>(i) * each, sliderBox().y - dp(5), each, dp(45)};
     }
     /** Onde começa o traço do cursor: Suavizar leva o nome, os outros dois já o dizem no botão aceso. */
-    float sliderRight() const { return open_ == Open::Depth ? dp(30) + font_.width(tr("Longe"), dp(theme::kText)) : dp(64); }
-    bool sliding() const { return open_ == Open::Adjust || (open_ == Open::Filter && reel_.picked() && reel_.picked()->grade.look > 0) || open_ == Open::Fade || open_ == Open::Volume || open_ == Open::Speed || open_ == Open::Soft || open_ == Open::Depth || (open_ == Open::Joint && blendNow() > 0); }
-    float sliderLeft() const { return dp(16) + (open_ == Open::Depth ? font_.width(tr("Perto"), dp(theme::kText)) + dp(14) : 0.f) + (open_ == Open::Soft ? font_.width(tr("Suavizar"), dp(theme::kText)) + dp(14) : 0.f); }
+    float sliderRight() const { return shelved() ? dp(54) : open_ == Open::Depth ? dp(30) + font_.width(tr("Longe"), dp(theme::kText)) : dp(64); }
+    bool sliding() const { return open_ == Open::Adjust || (open_ == Open::Effects && effect()) || (open_ == Open::Filter && reel_.picked() && reel_.picked()->grade.look > 0) || open_ == Open::Fade || open_ == Open::Volume || open_ == Open::Speed || open_ == Open::Soft || open_ == Open::Depth || (open_ == Open::Joint && blendNow() > 0) || (open_ == Open::Lively && livelyNow() > 0); }
+    float sliderLeft() const { return shelved() ? dp(96) : dp(16) + (open_ == Open::Depth ? font_.width(tr("Perto"), dp(theme::kText)) + dp(14) : 0.f) + (open_ == Open::Soft ? font_.width(tr("Suavizar"), dp(theme::kText)) + dp(14) : 0.f); }
     /** Os segundos de uma passagem no cursor: os curtos ficam com mais espaço. */
     static int64_t blendOf(int v) { const double k = v / 100.; return film::kShortJoint + static_cast<int64_t>(static_cast<double>(film::kLongJoint - film::kShortJoint) * k * k); }
     static int blendAt(int64_t t) { return static_cast<int>(std::lround(100. * std::sqrt(std::max(0., static_cast<double>(t - film::kShortJoint) / static_cast<double>(film::kLongJoint - film::kShortJoint))))); }
@@ -1118,6 +1131,8 @@ private:
         if (open_ == Open::Soft) { soft_ = static_cast<float>(v) / 100.f; settle(true); return; }
         if (open_ == Open::Joint) { reel_.preview([&](film::Film& f) { film::Piece* p = film::pieceOf(f, joint_); if (p) p->blend = blendOf(v); return p != nullptr; }); return; }
         const int64_t id = reel_.chosen;
+        if (open_ == Open::Effects) { turn(v); return; }
+        if (open_ == Open::Lively) { reel_.preview([&](film::Film& f) { film::Piece* p = film::pieceOf(f, id); if (p) { if (tab_ < 2) (tab_ ? p->lively.goFor : p->lively.comeFor) = blendOf(v); else (dial_ == 2 ? p->lively.pace : p->lively.reach) = v; } return p != nullptr; }); return; }
         if (dyeing()) {
             reel_.preview([&](film::Film& f) {
                 film::Piece* p = film::pieceOf(f, id);
@@ -1245,18 +1260,7 @@ private:
                 note_ = tr("Toca nos pedaços que queres juntar");
                 break;
             case Act::Group: reel_.group(S); choosing_ = false; note_ = tr(reel_.grouped() ? "Agrupados: andam juntos" : "Já não andam juntos"); break;
-            case Act::Joint: joint_ = id; open_ = Open::Joint; break;
-            case Act::Passage:
-                reel_.play(S, false, t);
-                reel_.edit(S, [&](film::Film& f) {
-                    film::Piece* p = film::pieceOf(f, joint_);
-                    if (!p) return false;
-                    p->joint = static_cast<int32_t>(id);
-                    p->blend = id == film::Straight ? 0 : p->blend > 0 ? p->blend : film::kUsualJoint;
-                    return true;
-                });
-                watch(S, t);
-                break;
+            case Act::Joint: joint_ = id; open_ = Open::None; show(Open::Joint); break;
             case Act::Cut: reel_.cut(S); break;
             case Act::Twice: reel_.twice(S); reveal(); break;
             case Act::Lift: reel_.lift(S); reveal(); break;
@@ -1305,13 +1309,18 @@ private:
                 single_ = sheetList(S).size() < 2;
                 if (reel_.film().camera.move.empty() && !(reel_.picked() && reel_.picked()->seat.on)) note_ = tr("Vê-se quando a câmara andar");
                 break;
-            case Act::Filter: case Act::Adjust: {
-                const Open to = act_ == Act::Filter ? Open::Filter : Open::Adjust;
+            case Act::Filter: case Act::Adjust: case Act::Effects: case Act::Enliven: {
+                const Open to = act_ == Act::Filter ? Open::Filter : act_ == Act::Adjust ? Open::Adjust : act_ == Act::Effects ? Open::Effects : Open::Lively;
                 if (open_ == to) open_ = Open::None; else show(to);
                 break;
             }
-            case Act::Swap: show(open_ == Open::Filter ? Open::Adjust : Open::Filter); break;
+            case Act::Tab: tab_ = static_cast<int>(id); dial_ = 0; show(open_); break;
+            case Act::Dial: dial_ = open_ == Open::Lively ? 2 - dial_ : nextDial(); break;
+            case Act::Stamp: stamp(S); break;
+            case Act::Swap: if (open_ == Open::Effects) { undress(S); break; } if (showing()) { choose(S, 0, t); break; } show(open_ == Open::Filter ? Open::Adjust : Open::Filter); break;
             case Act::Pick:
+                if (open_ == Open::Effects) { wear(S, static_cast<int>(id), t); break; }
+                if (showing()) { choose(S, choiceAt(static_cast<int>(id)), t); break; }
                 if (open_ == Open::Adjust && id < grade::kKnobs) { knob_ = static_cast<int>(id); break; }
                 reel_.edit(S, [&](film::Film& f) {
                     film::Piece* p = film::pieceOf(f, reel_.chosen);
@@ -1323,8 +1332,10 @@ private:
                 });
                 break;
             case Act::All: {
+                if (showing()) { alike(S); break; }
                 const film::Piece* p = reel_.picked();
                 if (!p) break;
+                if (open_ == Open::Effects) { everywhere(S); break; }
                 const grade::Grade mine = p->grade;
                 reel_.edit(S, [&](film::Film& f) {
                     bool any = false;
@@ -1680,7 +1691,7 @@ private:
         if (whole.w <= 0) return;
         const bool named = edits_ && static_cast<int>(a) >= kFirstAction;
         const Box b = named ? Box{whole.x + (whole.w - dp(36)) * 0.5f, whole.y + dp(1), dp(36), dp(30)} : whole;
-        const bool main = a == Act::Add, on = (a == Act::Fade && open_ == Open::Fade) || (a == Act::Filter && open_ == Open::Filter) || (a == Act::Adjust && open_ == Open::Adjust) || (a == Act::Volume && open_ == Open::Volume) || (a == Act::Speed && open_ == Open::Speed) || (a == Act::Ease && open_ == Open::Ease) || a == Act::Done || (a == Act::Many && choosing()) || (a == Act::Group && reel_.grouped()) || (a == Act::Style && open_ == Open::Look) || (a == Act::Record && armed_) || (a == Act::Depth && open_ == Open::Depth) || (a == Act::Carry && (what_ & 1)) || (a == Act::Grow && (what_ & 2)) || (a == Act::Turn && (what_ & 4)) || (a == Act::Mark && inside() && film::keyNear(*reel_.picked(), reel_.shown(), near_) >= 0);
+        const bool main = a == Act::Add, on = (a == Act::Fade && open_ == Open::Fade) || (a == Act::Filter && open_ == Open::Filter) || (a == Act::Adjust && open_ == Open::Adjust) || (a == Act::Effects && open_ == Open::Effects) || (a == Act::Enliven && open_ == Open::Lively) || (a == Act::Volume && open_ == Open::Volume) || (a == Act::Speed && open_ == Open::Speed) || (a == Act::Ease && open_ == Open::Ease) || a == Act::Done || (a == Act::Many && choosing()) || (a == Act::Group && reel_.grouped()) || (a == Act::Style && open_ == Open::Look) || (a == Act::Record && armed_) || (a == Act::Depth && open_ == Open::Depth) || (a == Act::Carry && (what_ & 1)) || (a == Act::Grow && (what_ & 2)) || (a == Act::Turn && (what_ & 4)) || (a == Act::Mark && inside() && film::keyNear(*reel_.picked(), reel_.shown(), near_) >= 0);
         g.rrect(b, dp(theme::kKey), theme::kBar);
         if (main || on) g.rrect(b, dp(theme::kKey), main ? theme::kBlue : a == Act::Record ? kRecord : theme::kAccent);
         if (act_ == a && !fingers_.empty() && !roamed_) g.rrect(b, dp(theme::kKey), theme::kPress);
@@ -1730,6 +1741,11 @@ private:
             }
             case Act::Filter: rings(g, cx, cy, c); break;
             case Act::Adjust: faders(g, cx, cy, c); break;
+            case Act::Effects: spark(g, cx, cy, c); break;
+            case Act::Enliven:  // um quadro que chega depressa
+                g.border(Box{cx - dp(1), cy - dp(6.5f), dp(11), dp(13)}, dp(2.5f), w, c);
+                for (int i = -1; i < 2; ++i) g.line(cx - dp(i ? 7 : 10), cy + dp(4.5f) * static_cast<float>(i), cx - dp(4), cy + dp(4.5f) * static_cast<float>(i), w, c);
+                break;
             case Act::Depth:  // três folhas, umas atrás das outras
                 g.rrect(Box{cx - dp(9), cy - dp(1), dp(12), dp(9)}, dp(1.5f), c);
                 g.line(cx - dp(5), cy - dp(4), cx + dp(6), cy - dp(4), dp(1.4f), c); g.line(cx + dp(6), cy - dp(4), cx + dp(6), cy + dp(4), dp(1.4f), c);
@@ -1879,7 +1895,7 @@ private:
         }
     }
     void slider(Painter& g, const Back& card) const {
-        const film::Piece* p = open_ == Open::Joint ? reel_.piece(joint_) : reel_.picked();
+        const film::Piece* p = subject();
         if (!p) return;
         const bool fade = open_ == Open::Fade;
         const Box b = sliderBox();
@@ -1904,6 +1920,7 @@ private:
             }
             return;
         }
+        if (shelved()) { dials(g, b); return; }
         if (dyeing()) {
             const bool both = open_ == Open::Adjust && !grade::oneWay(knob_);
             const int v = open_ == Open::Filter ? p->grade.strength : p->grade.v[static_cast<size_t>(knob_)];
@@ -1918,13 +1935,13 @@ private:
             return;
         }
         const bool soft = open_ == Open::Soft;
-        const int v = open_ == Open::Speed ? speedAt(p->speed) : open_ == Open::Joint ? blendAt(p->blend) : soft ? static_cast<int>(std::lround(soft_ * 100.f)) : fade && live_ ? static_cast<int>(std::lround(film::poseAt(*p, eye()).alpha * 100.f)) : fade ? p->opacity : p->volume;
+        const int v = open_ == Open::Speed ? speedAt(p->speed) : soft ? static_cast<int>(std::lround(soft_ * 100.f)) : fade && live_ ? static_cast<int>(std::lround(film::poseAt(*p, eye()).alpha * 100.f)) : fade ? p->opacity : p->volume;
         const float x = b.x + sliderLeft(), w = b.w - sliderLeft() - dp(64), y = b.y + b.h * 0.5f, at = x + w * static_cast<float>(v) / (open_ == Open::Volume || open_ == Open::Speed ? 200.f : 100.f), ts = dp(theme::kText);
         if (soft) g.text(font_, tr("Suavizar"), b.x + dp(16), y + ts * 0.36f, ts, theme::kInk);
         g.rrect(Box{x, y - dp(2), w, dp(4)}, dp(2), theme::kTintOn);
         g.rrect(Box{x, y - dp(2), at - x, dp(4)}, dp(2), theme::kBlue);
         g.circle(at, y, dp(8), theme::kStrong);
-        const std::string n = open_ == Open::Speed ? times(p->speed) : open_ == Open::Joint ? seconds(p->blend) : std::to_string(v) + "%";
+        const std::string n = open_ == Open::Speed ? times(p->speed) : std::to_string(v) + "%";
         g.text(font_, n, b.x + b.w - dp(14) - font_.width(n, ts), y + ts * 0.36f, ts, theme::kInk);
     }
     void menu(Painter& g, app::Session& S, const Back& card, const Face& face) const {
@@ -1963,20 +1980,47 @@ private:
     }
 
     // ---------- cor ----------
-    bool dyeing() const { return open_ == Open::Filter || open_ == Open::Adjust; }
+    bool dyeing() const { return open_ == Open::Filter || open_ == Open::Adjust || shelved(); }
+    /** Painéis com famílias em cima, miniaturas ao meio e um cursor em baixo. */
+    bool shelved() const { return open_ == Open::Effects || showing(); }
+    /** Os que mostram as miniaturas a mexer: as passagens e as animações. */
+    bool showing() const { return open_ == Open::Joint || open_ == Open::Lively; }
+    /** O pedaço de que o painel trata. */
+    const film::Piece* subject() const { return open_ == Open::Joint ? reel_.piece(joint_) : reel_.picked(); }
+    bool joined() const { film::Where w; if (!film::find(reel_.film(), joint_, &w) || w.at < 1) return false; const auto& v = reel_.film().lanes[w.lane].pieces; return v[w.at - 1].end() == v[w.at].start; }
     void show(Open what) {
+        const bool fresh = open_ != what;
         open_ = what;
-        const film::Piece* p = reel_.picked();
+        const film::Piece *p = reel_.picked(), *p0 = subject();
+        if (what == Open::Effects) {
+            if (fresh) {
+                tab_ = p && !p->effects.empty() ? 0 : tab_ > 0 ? tab_ : 1;
+                worn_ = p && !p->effects.empty() ? 0 : -1; dial_ = 0;
+                if (p && !film::holds(*p, reel_.needle())) reel_.seek(p->start);  // sem o pedaço à vista não se via nada mudar
+            }
+            const Box in = tabStrip(), b = tabBox(tab_);
+            tabs_ = std::max(0.f, std::min(mostTabs(), std::max(tabs_ + b.x + b.w - in.x - in.w, std::min(tabs_ + b.x - in.x, tabs_))));
+            strip_ = 0.f;
+            for (int i = 0; i < picks(); ++i) if (const fx::Effect* e = effect(); e && kindOf(i) == e->kind) { const Box q = pickBox(i), k = pickStrip(); strip_ = std::max(0.f, std::min(mostPicks(), q.x + q.w * 0.5f - k.x - k.w * 0.5f)); break; }
+            return;
+        }
+        if (showing()) {
+            if (fresh) { dial_ = 0; tabs_ = 0.f; tab_ = what == Open::Joint && p0 ? film::kJointList[p0->joint].group : what == Open::Lively && p && !p->lively.come ? p->lively.go ? 1 : p->lively.loop ? 2 : 0 : 0; }
+            strip_ = 0.f;
+            for (int i = 0; i < picks(); ++i) if (choiceAt(i) == choice()) { const Box q = pickBox(i), k = pickStrip(); strip_ = std::max(0.f, std::min(mostPicks(), q.x + q.w * 0.5f - k.x - k.w * 0.5f)); break; }
+            if (fresh && what == Open::Lively && p && !film::holds(*p, reel_.needle())) reel_.seek(p->start);
+            return;
+        }
         strip_ = 0.f;
         const Box in = pickStrip(), b = pickBox(what == Open::Filter ? (p ? p->grade.look : 0) : knob_);  // o que está posto fica à vista
         strip_ = std::max(0.f, std::min(mostPicks(), b.x + b.w * 0.5f - in.x - in.w * 0.5f));
     }
     /** Os filtros; ou os ajustes e, no fim, repô-los. */
-    int picks() const { return open_ == Open::Filter ? grade::kLookCount : grade::kKnobs + 1; }
+    int picks() const { if (showing()) return choices(); return open_ == Open::Effects ? (tab_ > 0 ? static_cast<int>(shelf(tab_ - 1).size()) : reel_.picked() ? static_cast<int>(reel_.picked()->effects.size()) : 0) : open_ == Open::Filter ? grade::kLookCount : grade::kKnobs + 1; }
     /** O que o painel usa, ao meio dele: com muitas faixas ele é mais alto do que é preciso. */
-    float dyeTall() const { return std::min(panel().h, dp(132)); }
+    float dyeTall() const { return std::min(panel().h, dp(open_ == Open::Effects ? kFxTall : showing() ? kShowTall : 132.f)); }
     float dyeTop() const { return std::round((panel().h - dyeTall()) * 0.5f); }
-    Box pickStrip() const { const Box p = panel(); return Box{p.x + dp(6), p.y + dyeTop() + dp(5), p.w - dp(62), dyeTall() - dp(48)}; }
+    Box pickStrip() const { const Box p = panel(); if (shelved()) return Box{p.x + dp(6), p.y + dyeTop() + dp(30), p.w - dp(62), dp(64)}; return Box{p.x + dp(6), p.y + dyeTop() + dp(5), p.w - dp(62), dyeTall() - dp(48)}; }
     float mostPicks() const { return std::max(0.f, static_cast<float>(picks()) * dp(66) - pickStrip().w); }
     Box pickBox(int i) const {
         const Box in = pickStrip();
@@ -2007,9 +2051,12 @@ private:
         }
         return out;
     }
-    /** A imagem do pedaço em ponto pequeno, com cada filtro. Só se volta a fazer quando ela muda. */
-    const std::vector<uint8_t>& sample(app::Session& S, const film::Piece& p, const Face& face, int look) const {
-        if (!reel_.playing() || swatch_.px.empty()) {
+    static constexpr int kFxFace = 1000;  // daqui para cima as miniaturas são de efeitos
+    struct Swatch { int64_t id = 0; int w = 0, h = 0; std::vector<uint8_t> from, px; std::map<int, std::vector<uint8_t>> made; };
+    /** A imagem do pedaço em ponto pequeno. true = mudou. [fine]: quantos pontos por cada um do painel. */
+    bool shrink(app::Session& S, const film::Piece& p, const Face& face, Swatch& s, float fine) const {
+        bool fresh = false;
+        if (!reel_.playing() || s.px.empty() || (showing() && s.id != p.id)) {
             const int64_t at = std::max(p.start, std::min(p.end() - 1, eye()));
             const std::vector<uint8_t>* px = nullptr;
             int w = 0, h = 0;
@@ -2017,10 +2064,10 @@ private:
             else if (p.kind == film::World) { if (const auto ready = scenery::cabinet().look(p.source, nullptr)) { px = &ready->face; w = scenery::Ready::kFaceW; h = scenery::Ready::kFaceH; } }
             else if (const pdoc::Animation* a = S.document().animation(p.source)) if (const int64_t id = faceOf(S.document(), *a, film::frameOf(p, *a, S.fps(), at)); id >= 0) if (const thumbs::Thumb& m = face(S, id); !m.empty) { px = &m.px; w = m.w; h = m.h; }
             const Box in = pickStrip();
-            const int cw = std::max(8, static_cast<int>(std::lround(dp(66 - 8)))), ch = std::max(8, static_cast<int>(std::lround(in.h - dp(21))));
+            const int cw = std::max(8, static_cast<int>(std::lround(dp(66 - 8) * fine))), ch = std::max(8, static_cast<int>(std::lround((in.h - dp(21)) * fine)));
             std::vector<uint8_t> sky;
             if (!px || px->size() != static_cast<size_t>(w) * static_cast<size_t>(h) * 4 || w < 1 || h < 1) {
-                if (swatch_.id == p.id && !swatch_.px.empty()) px = nullptr;  // fica a que havia
+                if (s.id == p.id && !s.px.empty()) px = nullptr;  // fica a que havia
                 else {  // ainda não a há: um céu, uma pele e uma relva
                     w = 64; h = 48; sky.assign(64 * 48 * 4, 255);
                     for (int y = 0; y < 48; ++y) for (int x = 0; x < 64; ++x) {
@@ -2031,18 +2078,26 @@ private:
                     px = &sky;
                 }
             }
-            if (px && (*px != swatch_.from || swatch_.w != cw || swatch_.h != ch)) { swatch_.from = *px; swatch_.px = filled(*px, w, h, cw, ch); swatch_.w = cw; swatch_.h = ch; swatch_.made.clear(); }
-            swatch_.id = p.id;
+            if (px && (*px != s.from || s.w != cw || s.h != ch)) { s.from = *px; s.px = filled(*px, w, h, cw, ch); s.w = cw; s.h = ch; s.made.clear(); fresh = true; }
+            s.id = p.id;
         }
+        return fresh;
+    }
+    /** Com cada filtro ou efeito. Só se volta a fazer quando a imagem muda. */
+    const std::vector<uint8_t>& sample(app::Session& S, const film::Piece& p, const Face& face, int look) const {
+        shrink(S, p, face, swatch_, 1.f);
         const auto had = swatch_.made.find(look);
         if (had != swatch_.made.end()) return had->second;
+        if (look >= kFxFace) return swatch_.made[look] = fx::tinted(look - kFxFace, 1.3f, swatch_.px, swatch_.w, swatch_.h);
         grade::Grade one;
         one.look = look;
         return swatch_.made[look] = grade::tinted(one, swatch_.px, swatch_.w, swatch_.h);
     }
     void dyes(Painter& g, app::Session& S, const Face& face) const {
-        const film::Piece* p = reel_.picked();
+        const film::Piece* p = subject();
         if (!p) return;
+        if (shelved()) shelves(g);
+        int budget = 3;  // miniaturas novas por imagem: as outras ficam para as seguintes, e o ecrã nunca espera por elas
         const Box in = pickStrip();
         g.clip(in);
         for (int i = 0; i < picks(); ++i) {
@@ -2052,15 +2107,19 @@ private:
             const float mid = z.x + z.w * 0.5f, ts = dp(11);
             const char* name = nullptr;
             bool on = false;
-            if (open_ == Open::Filter) {
-                name = tr(grade::kLooks[i].name);
-                on = p->grade.look == i;
+            if (open_ != Open::Adjust) {
+                const bool fancy = open_ == Open::Effects, moving = showing();
+                const int kind = fancy ? kindOf(i) : moving ? choiceAt(i) : i;
+                name = tr(fancy ? fx::kEntries[kind].name : open_ == Open::Joint ? film::kJointList[kind].name : moving ? (tab_ == 2 ? film::kLoopNames[kind] : film::kComeNames[kind]) : grade::kLooks[i].name);
+                on = moving ? kind == choice() : fancy ? effect() && effect()->kind == kind : p->grade.look == i;
                 const Box b{z.x + dp(4), z.y + dp(3), z.w - dp(8), z.h - dp(21)};
-                const std::vector<uint8_t>& px = sample(S, *p, face, i);
+                const std::vector<uint8_t>& px = moving ? lively(S, *p, face, kind, &budget) : sample(S, *p, face, fancy ? kFxFace + kind : i);
                 if (on) g.rrect(Box{b.x - dp(2.5f), b.y - dp(2.5f), b.w + dp(5), b.h + dp(5)}, dp(theme::kKey), theme::kBlue);
                 g.rrect(b, dp(5), theme::kWhite);
-                g.thumbnail(px, swatch_.w, swatch_.h, b, dp(5));
+                const int bw = static_cast<int>(std::lround(b.w)), bh = static_cast<int>(std::lround(b.h));
+                if (moving) g.thumbnail(filled(px, swatch_.w, swatch_.h, bw, bh), bw, bh, b, dp(5)); else g.thumbnail(px, swatch_.w, swatch_.h, b, dp(5));  // as que se mexem fazem-se mais pequenas
                 if (pressed) g.rrect(b, dp(5), theme::kPress);
+                if (fancy && wornAt(kind) >= 0) { g.circle(b.x + b.w - dp(8), b.y + dp(8), dp(6), theme::kBlue); sign(g, Sign::Check, Box{b.x + b.w - dp(14), b.y + dp(2), dp(12), dp(12)}, dp(9), theme::kWhite); }
             } else {
                 const bool reset = i == grade::kKnobs;
                 name = reset ? tr("Repor") : tr(grade::kKnobNames[i]);
@@ -2086,6 +2145,7 @@ private:
             g.rrect(b, dp(theme::kKey), theme::kTint);
             if (act_ == (i ? Act::All : Act::Swap) && !fingers_.empty()) g.rrect(b, dp(theme::kKey), theme::kPress);
             const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
+            if (!i && shelved()) { sign(g, Sign::Trash, b, dp(18), (showing() ? choice() != 0 : effect() != nullptr) ? theme::kInk : theme::kDim); continue; }
             if (!i) { if (open_ == Open::Filter) faders(g, cx, cy, theme::kInk); else rings(g, cx, cy, theme::kInk); continue; }
             for (int k = 0; k < 3; ++k) g.rrect(Box{cx - dp(10) + dp(7) * static_cast<float>(k), cy - dp(5), dp(6), dp(10)}, dp(1.5f), theme::kInk);  // a fita toda da mesma cor
         }
@@ -2109,6 +2169,174 @@ private:
             case grade::Grain: for (int i = 0; i < 9; ++i) g.circle(x + dp(5) * static_cast<float>(i % 3 - 1) + dp(i / 3 == 1 ? 1.5f : -1.f), y + dp(5) * static_cast<float>(i / 3 - 1), dp(i % 2 ? 1.7f : 1.1f), c); break;
             default: for (int i = 0; i < 12; ++i) { const float a = 0.42f * static_cast<float>(i), b = a + 0.42f; g.line(x + dp(6.5f) * std::cos(a), y + dp(6.5f) * std::sin(a), x + dp(6.5f) * std::cos(b), y + dp(6.5f) * std::sin(b), e, c); } g.line(x + dp(6.5f), y, x + dp(9.5f), y + dp(3), e, c); g.line(x + dp(6.5f), y, x + dp(3.2f), y + dp(3), e, c); break;
         }
+    }
+
+    // ---------- efeitos ----------
+    static constexpr int kTabs = 1 + fx::kGroups;  // os que o pedaço tem, e cada família
+    static const std::vector<int>& shelf(int group) {
+        static const std::vector<std::vector<int>> all = [] { std::vector<std::vector<int>> v; for (int i = 0; i < fx::kGroups; ++i) v.push_back(fx::inGroup(i)); return v; }();
+        return all[static_cast<size_t>(group)];
+    }
+    /** O efeito em que os cursores mexem, ou nulo. */
+    const fx::Effect* effect() const { const film::Piece* p = reel_.picked(); return p && worn_ >= 0 && static_cast<size_t>(worn_) < p->effects.size() ? &p->effects[static_cast<size_t>(worn_)] : nullptr; }
+    int kindOf(int i) const { return tab_ > 0 ? shelf(tab_ - 1)[static_cast<size_t>(i)] : reel_.picked()->effects[static_cast<size_t>(i)].kind; }
+    int wornAt(int kind) const { if (const film::Piece* p = reel_.picked()) for (size_t i = 0; i < p->effects.size(); ++i) if (p->effects[i].kind == kind) return static_cast<int>(i); return -1; }
+    const char* tabName(int i) const {
+        static constexpr const char* kLively[] = {"Entrar", "Sair", "Sem parar"};
+        return tr(open_ == Open::Joint ? film::kJointGroupNames[i] : open_ == Open::Lively ? kLively[i] : i ? fx::kGroupNames[i - 1] : "Em uso");
+    }
+    int tabCount() const { return open_ == Open::Joint ? static_cast<int>(film::kJointGroups) : open_ == Open::Lively ? 3 : kTabs; }
+    Box tabStrip() const { const Box p = panel(); return Box{p.x + dp(6), p.y + dyeTop() + dp(3), p.w - dp(56), dp(26)}; }
+    float tabWidth(int i) const { return font_.width(tabName(i), dp(theme::kNote)) + dp(20); }
+    float mostTabs() const { float all = 0.f; for (int i = 0; i < tabCount(); ++i) all += tabWidth(i); return std::max(0.f, all - tabStrip().w); }
+    Box tabBox(int i) const { const Box in = tabStrip(); float x = in.x - tabs_; for (int k = 0; k < i; ++k) x += tabWidth(k); return Box{x, in.y, tabWidth(i), in.h}; }
+    Box dialBox() const { const Box b = sliderBox(); return Box{b.x, b.y + dp(3), dp(84), b.h - dp(6)}; }
+    /** O tempo do pedaço, por baixo dos cursores, e o losango que marca. */
+    Box runBox() const { const Box p = panel(); return Box{p.x + dp(8), p.y + dyeTop() + dp(130), p.w - dp(106), dp(28)}; }
+    Box stampBox() const { const Box r = runBox(); return Box{r.x + r.w, r.y, dp(40), r.h}; }
+    void run(float x) {
+        const film::Piece* p = reel_.picked();
+        if (!p) return;
+        const Box r = runBox();
+        const double u = std::max(0., std::min(1., static_cast<double>((x - r.x - dp(8)) / (r.w - dp(16)))));
+        reel_.seek(std::min(p->end() - 1, p->start + static_cast<int64_t>(u * static_cast<double>(p->end() - p->start))));
+    }
+    /** Os cursores que este efeito tem: 0 a força, 1 o dele, 2 a rapidez. */
+    static const char* dialName(int kind, int dial) { return dial == 0 ? tr("Força") : dial == 1 ? (fx::kEntries[kind].what ? tr(fx::kEntries[kind].what) : nullptr) : fx::kEntries[kind].moves ? tr("Rapidez") : nullptr; }
+    int nextDial() const { const fx::Effect* e = effect(); if (e) for (int k = 1; k <= 3; ++k) if (dialName(e->kind, (dial_ + k) % 3)) return (dial_ + k) % 3; return 0; }
+    /** O instante da fonte onde se está, e a folga para se estar num keyframe. */
+    int32_t fxTick() const { const film::Piece* p = reel_.picked(); return p ? film::tickAt(*p, std::max(p->start, std::min(p->end() - 1, reel_.shown()))) : 0; }
+    int32_t fxNear() const { const film::Piece* p = reel_.picked(); return p ? static_cast<int32_t>(near_ * p->speed / 1000 / film::kStep) : 0; }
+    int dialNow() const {
+        const fx::Effect* e = effect();
+        if (!e) return 0;
+        return dial_ == 2 ? e->speed : static_cast<int>(std::lround(fx::valueAt(*e, dial_, static_cast<float>(fxTick()))));
+    }
+    /** O cursor mexeu. Com keyframes, muda-se o que está na agulha, ou nasce um aí. */
+    void turn(int v) {
+        const int64_t id = reel_.chosen;
+        const int32_t at = fxTick(), near = fxNear();
+        reel_.preview([&](film::Film& f) {
+            film::Piece* p = film::pieceOf(f, id);
+            if (!p || worn_ < 0 || static_cast<size_t>(worn_) >= p->effects.size()) return false;
+            fx::Effect& e = p->effects[static_cast<size_t>(worn_)];
+            if (dial_ == 2) { e.speed = v; return true; }
+            if (e.knots.empty()) { (dial_ ? e.size : e.force) = v; return true; }
+            const int had = fx::knotNear(e, at, near);
+            fx::Knot& k = had >= 0 ? e.knots[static_cast<size_t>(had)] : fx::mark(e, at);
+            (dial_ ? k.size : k.force) = v;
+            return true;
+        });
+    }
+    void stamp(app::Session& S) {
+        const int32_t at = fxTick(), near = fxNear();
+        reel_.edit(S, [&](film::Film& f) {
+            film::Piece* p = film::pieceOf(f, reel_.chosen);
+            if (!p || worn_ < 0 || static_cast<size_t>(worn_) >= p->effects.size()) return false;
+            fx::Effect& e = p->effects[static_cast<size_t>(worn_)];
+            if (const int had = fx::knotNear(e, at, near); had >= 0) fx::unmark(e, static_cast<size_t>(had)); else fx::mark(e, at);
+            return true;
+        });
+    }
+    /** Põe-se o efeito [i] da fila; se já lá está, é nele que se passa a mexer. */
+    void wear(app::Session& S, int i, int64_t t) {
+        const film::Piece* p = reel_.picked();
+        if (!p || i < 0 || i >= picks()) return;
+        const int kind = kindOf(i);
+        dial_ = 0;
+        if (reel_.playing()) { reel_.play(S, false, t); if (until_) reel_.seek(back_); }
+        until_ = 0;
+        if (tab_ == 0) { worn_ = i; return; }
+        if (const int had = wornAt(kind); had >= 0) { worn_ = had; return; }
+        if (p->effects.size() >= fx::kMost) { note_ = tr("Já tem seis efeitos: tira um primeiro"); return; }
+        reel_.edit(S, [&](film::Film& f) { film::Piece* q = film::pieceOf(f, reel_.chosen); if (q) q->effects.push_back(fx::fresh(kind)); return q != nullptr; });
+        p = reel_.picked();
+        worn_ = p ? static_cast<int>(p->effects.size()) - 1 : -1;
+        if (!p || !fx::kEntries[kind].moves) return;
+        back_ = std::max(p->start, std::min(p->end() - 1, reel_.needle()));  // os que mexem veem-se logo um bocado
+        const int64_t end = std::min(p->end(), back_ + film::kRate * 3 / 2);
+        if (end - back_ < film::kRate / 4) return;
+        reel_.play(S, true, t);
+        until_ = end - 1;
+    }
+    void undress(app::Session& S) {
+        if (!effect()) return;
+        reel_.edit(S, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, reel_.chosen); if (p) p->effects.erase(p->effects.begin() + worn_); return p != nullptr; });
+        const film::Piece* p = reel_.picked();
+        worn_ = p ? std::min(worn_, static_cast<int>(p->effects.size()) - 1) : -1;
+        dial_ = 0;
+        if (tab_ == 0 && worn_ < 0) tab_ = 1;
+        strip_ = std::min(strip_, mostPicks());
+    }
+    void everywhere(app::Session& S) {
+        const fx::List mine = reel_.picked()->effects;
+        reel_.edit(S, [&](film::Film& f) {
+            bool any = false;
+            for (film::Lane& l : f.lanes) for (film::Piece& q : l.pieces) if (q.kind != film::Sound && q.kind != film::Text && q.effects != mine) { q.effects = mine; any = true; }
+            return any;
+        });
+        note_ = tr("Os mesmos efeitos no filme todo");
+    }
+    /** Uma estrela de quatro pontas e outra pequena. */
+    void spark(Painter& g, float x, float y, uint32_t c) const {
+        const auto star = [&](float cx, float cy, float r) { const float k = r * 0.24f; g.polys({8.f, cx, cy - r, cx + k, cy - k, cx + r, cy, cx + k, cy + k, cx, cy + r, cx - k, cy + k, cx - r, cy, cx - k, cy - k}, c); };
+        star(x - dp(1.5f), y + dp(1.5f), dp(9)); star(x + dp(6.5f), y - dp(6), dp(4));
+    }
+    void shelves(Painter& g) const {
+        const film::Piece* p = subject();
+        const Box in = tabStrip();
+        const float ts = dp(theme::kNote);
+        g.clip(in);
+        for (int i = 0; i < tabCount(); ++i) {
+            const Box b = tabBox(i);
+            if (b.x > in.x + in.w || b.x + b.w < in.x) continue;
+            const Box k = b.inset(dp(2));
+            if (i == tab_) g.rrect(k, k.h * 0.5f, theme::kAccent);
+            else if (act_ == Act::Tab && actId_ == i && !fingers_.empty() && !roamed_) g.rrect(k, k.h * 0.5f, theme::kPress);
+            g.text(font_, tabName(i), b.x + dp(10), b.y + b.h * 0.5f + ts * 0.36f, ts, i == tab_ ? theme::kDark : i || showing() || !p->effects.empty() ? theme::kInk : theme::kDim);
+            if (open_ == Open::Lively && (i == 0 ? p->lively.come : i == 1 ? p->lively.go : p->lively.loop)) g.circle(b.x + b.w - dp(6), b.y + dp(7), dp(2.5f), theme::kBlue);  // já tem uma
+        }
+        g.unclip();
+        if (showing()) return;
+        const auto quiet = [&](const char* say, const Box& b) { const float w = font_.width(say, dp(theme::kText)); g.text(font_, say, b.x + (b.w - w) * 0.5f, b.y + b.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), theme::kSoft); };
+        if (!picks()) quiet(tr("Ainda sem efeitos"), pickStrip());
+        // o pedaço de ponta a ponta, com a agulha e os keyframes do efeito
+        const Box r = runBox();
+        const float x0 = r.x + dp(8), w = r.w - dp(16), y = r.y + r.h * 0.5f, span = static_cast<float>(std::max<int64_t>(1, p->end() - p->start));
+        const auto at = [&](int64_t t) { return x0 + w * std::max(0.f, std::min(1.f, static_cast<float>(t - p->start) / span)); };
+        const fx::Effect* e = effect();
+        g.rrect(Box{x0, y - dp(1.5f), w, dp(3)}, dp(1.5f), theme::kTintOn);
+        if (e) for (const fx::Knot& k : e->knots) if (const int64_t t = film::timeOf(*p, k.at); t >= p->start && t < p->end()) moves::Bar::diamond(g, at(t), y, dp(5.5f), theme::kAccent);
+        g.rrect(Box{at(reel_.shown()) - dp(1.25f), y - dp(10), dp(2.5f), dp(20)}, dp(1.25f), theme::kStrong);
+        if (!e) return;
+        const Box m = stampBox();
+        const float cx = m.x + m.w * 0.5f;
+        const bool on = fx::knotNear(*e, fxTick(), fxNear()) >= 0;
+        if (act_ == Act::Stamp && !fingers_.empty()) g.rrect(m, dp(theme::kKey), theme::kPress);
+        moves::Bar::diamond(g, cx, y, dp(8), on ? theme::kAccent : theme::kInk);
+        if (!on) { moves::Bar::diamond(g, cx, y, dp(6.2f), theme::kBar); g.line(cx - dp(2.6f), y, cx + dp(2.6f), y, dp(1.4f), theme::kInk); g.line(cx, y - dp(2.6f), cx, y + dp(2.6f), dp(1.4f), theme::kInk); }
+    }
+    void dials(Painter& g, const Box& b) const {
+        const fx::Effect* e = effect();
+        const film::Piece* p = subject();
+        if (!p || (!e && !showing())) return;
+        const Box d = dialBox();
+        const char* name = showing() ? looping() ? dial_ == 2 ? tr("Rapidez") : tr("Força") : tr("Duração") : dialName(e->kind, dial_);
+        if (!name) name = dialName(e->kind, 0);
+        const bool more = showing() ? looping() : dialName(e->kind, 1) || dialName(e->kind, 2);
+        if (more) g.rrect(d, dp(theme::kKey), theme::kTint);
+        if (more && act_ == Act::Dial && !fingers_.empty()) g.rrect(d, dp(theme::kKey), theme::kPress);
+        const float room = d.w - dp(more ? 24 : 10), ts = std::min(dp(theme::kText), dp(theme::kText) * room / std::max(1.f, font_.width(name, dp(theme::kText)))), cy = d.y + d.h * 0.5f, ax = d.x + d.w - dp(11);
+        g.text(font_, name, d.x + dp(8), cy + ts * 0.36f, ts, theme::kInk);
+        if (more) for (const float u : {-1.f, 1.f}) { g.line(ax - dp(3), cy + u * dp(2.5f), ax, cy + u * dp(5.5f), dp(1.3f), theme::kSoft); g.line(ax, cy + u * dp(5.5f), ax + dp(3), cy + u * dp(2.5f), dp(1.3f), theme::kSoft); }
+        const int64_t lasts = open_ == Open::Joint ? p->blend : tab_ == 0 ? p->lively.comeFor : p->lively.goFor;
+        const int v = looping() ? dial_ == 2 ? p->lively.pace : p->lively.reach : showing() ? blendAt(lasts) : dialNow();
+        const float x = b.x + sliderLeft(), w = b.w - sliderLeft() - sliderRight(), y = b.y + b.h * 0.5f, to = x + w * static_cast<float>(v) / 100.f;
+        g.rrect(Box{x, y - dp(2), w, dp(4)}, dp(2), theme::kTintOn);
+        g.rrect(Box{x, y - dp(2), to - x, dp(4)}, dp(2), theme::kBlue);
+        g.circle(to, y, dp(8), theme::kStrong);
+        const std::string n = showing() && !looping() ? seconds(lasts) : std::to_string(v);
+        g.text(font_, n, b.x + b.w - dp(8) - font_.width(n, dp(theme::kText)), y + dp(theme::kText) * 0.36f, dp(theme::kText), theme::kInk);
     }
 
     // ---------- distância ----------
@@ -2232,52 +2460,101 @@ private:
         return Box{b.x - side * 0.5f, b.y + (b.h - side) * 0.5f, side, side};
     }
     int64_t blendNow() const { const film::Piece* p = reel_.piece(joint_); return p && p->joint != film::Straight ? p->blend : 0; }
-    Box passageBox(int i) const {
-        const float each = std::min(dp(62), (w_ - dp(12)) / film::kJoints), x = std::round((w_ - each * film::kJoints) * 0.5f);
-        return Box{x + static_cast<float>(i) * each, panel().y + dp(26), each, dp(45)};
-    }
-    /** Vê-se a passagem, com um pouco antes e depois, e a agulha fica no corte. */
+    /** Vê-se a passagem, com um pouco antes e depois, e a agulha fica no corte. Numa animação, vê-se o pedaço a entrar, a sair ou a mexer. */
     void watch(app::Session& S, int64_t t) {
         film::Where w;
-        if (!film::find(reel_.film(), joint_, &w)) return;
-        const int64_t half = film::halfOf(reel_.film().lanes[w.lane], w.at), cut = reel_.film().lanes[w.lane].pieces[w.at].start;
+        const film::Piece* p = subject();
+        if (!p || !film::find(reel_.film(), p->id, &w)) return;
+        int64_t from, to;
         reel_.play(S, false, t);
-        back_ = cut;
-        reel_.seek(std::max<int64_t>(0, cut - half - film::kRate / 3));
         until_ = 0;
-        if (half < 1) { reel_.seek(cut); return; }
+        if (open_ == Open::Joint) {
+            const int64_t half = film::halfOf(reel_.film().lanes[w.lane], w.at), cut = p->start;
+            back_ = cut;
+            if (half < 1) { reel_.seek(cut); return; }
+            from = cut - half - film::kRate / 3; to = cut + half + film::kRate / 3;
+        } else {
+            if (!choice()) return;
+            back_ = std::max(p->start, std::min(p->end() - 1, reel_.needle()));
+            from = tab_ == 0 ? p->start : tab_ == 1 ? std::max(p->start, p->end() - p->lively.goFor - film::kRate / 3) : back_;
+            to = tab_ == 0 ? std::min(p->end(), p->start + p->lively.comeFor + film::kRate / 3) : tab_ == 1 ? p->end() : std::min(p->end(), from + film::kRate * 5 / 2);
+            if (to - from < film::kRate / 4) { from = p->start; to = p->end(); }
+        }
+        reel_.seek(std::max<int64_t>(0, from));
         reel_.play(S, true, t);
-        until_ = std::min(reel_.length() - 1, cut + half + film::kRate / 3);
+        until_ = std::min(reel_.length() - 1, to);
     }
     static std::string seconds(int64_t t) { char b[16]; const int n = static_cast<int>((t * 10 + film::kRate / 2) / film::kRate); std::snprintf(b, sizeof b, "%d,%d s", n / 10, n % 10); return b; }
-    void passages(Painter& g) const {
-        const film::Piece* p = reel_.piece(joint_);
-        if (!p) return;
-        for (int i = 0; i < film::kJoints; ++i) {
-            const Box z = passageBox(i), b{z.x + dp(2), z.y, z.w - dp(4), z.h};
-            const bool on = i == p->joint;
-            g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
-            if (act_ == Act::Passage && actId_ == i && !fingers_.empty()) g.rrect(b, dp(theme::kKey), theme::kPress);
-            const uint32_t c = on ? theme::kDark : theme::kInk;
-            passage(g, i, Box{b.x + b.w * 0.5f - dp(10), b.y + dp(8), dp(20), dp(14)}, c);
-            const char* n = tr(film::kJointNames[i]);
-            const float ts = std::min(dp(9.5f), dp(9.5f) * (b.w - dp(2)) / std::max(1.f, font_.width(n, dp(9.5f))));
-            g.text(font_, n, b.x + (b.w - font_.width(n, ts)) * 0.5f, b.y + dp(37), ts, c);
-        }
+    // ---------- passagens e animações ----------
+    static const std::vector<int>& jointsOf(int group) {
+        static const std::vector<std::vector<int>> all = [] { std::vector<std::vector<int>> v(film::kJointGroups); for (int i = 0; i < film::kJoints; ++i) v[static_cast<size_t>(film::kJointList[i].group)].push_back(i); return v; }();
+        return all[static_cast<size_t>(group)];
     }
-    /** O desenho de cada passagem. */
+    int choices() const { return open_ == Open::Joint ? static_cast<int>(jointsOf(tab_).size()) : tab_ == 2 ? static_cast<int>(film::kLoops) : static_cast<int>(film::kComes); }
+    int choiceAt(int i) const { return open_ == Open::Joint ? jointsOf(tab_)[static_cast<size_t>(i)] : i; }
+    /** O que está posto. */
+    int choice() const { const film::Piece* p = subject(); return !p ? 0 : open_ == Open::Joint ? p->joint : tab_ == 0 ? p->lively.come : tab_ == 1 ? p->lively.go : p->lively.loop; }
+    int livelyNow() const { return open_ == Open::Lively ? choice() : 0; }
+    bool looping() const { return open_ == Open::Lively && tab_ == 2 && livelyNow() > 0; }
+    void choose(app::Session& S, int kind, int64_t t) {
+        const int64_t id = open_ == Open::Joint ? joint_ : reel_.chosen;
+        reel_.play(S, false, t);
+        if (until_) { reel_.seek(back_); until_ = 0; }
+        reel_.edit(S, [&](film::Film& f) {
+            film::Piece* p = film::pieceOf(f, id);
+            if (!p) return false;
+            if (open_ == Open::Joint) { p->joint = kind; p->blend = kind == film::Straight ? 0 : p->blend > 0 ? p->blend : film::kUsualJoint; return true; }
+            (tab_ == 0 ? p->lively.come : tab_ == 1 ? p->lively.go : p->lively.loop) = kind;
+            return true;
+        });
+        watch(S, t);
+    }
+    /** O mesmo em todos os cortes, ou em todos os pedaços. */
+    void alike(app::Session& S) {
+        const film::Piece* p = subject();
+        if (!p) return;
+        const film::Piece mine = *p;
+        const bool joint = open_ == Open::Joint;
+        reel_.edit(S, [&](film::Film& f) {
+            bool any = false;
+            for (film::Lane& l : f.lanes) for (size_t i = 0; i < l.pieces.size() && !l.sound; ++i) {
+                film::Piece& q = l.pieces[i];
+                if (!joint) { any = any || q.lively != mine.lively; q.lively = mine.lively; continue; }
+                if (!i || l.pieces[i - 1].end() != q.start || (q.joint == mine.joint && q.blend == mine.blend)) continue;
+                q.joint = mine.joint; q.blend = mine.blend; any = true;
+            }
+            return any;
+        });
+        note_ = tr(joint ? "A mesma passagem no filme todo" : "As mesmas animações no filme todo");
+    }
+    /** A marca de um corte: um traço a direito, ou duas pontas que se cruzam se tiver passagem. */
     static void passage(Painter& g, int32_t joint, const Box& b, uint32_t c) {
-        const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f, r = std::max(1.f, b.h * 0.1f);
-        const auto tri = [&](float ax, float ay, float bx, float by, float cx, float cy) { g.polys({3.f, ax, ay, bx, by, cx, cy}, c); };
-        switch (joint) {
-            case film::Melt: tri(b.x, b.y, b.x + b.w * 0.62f, y, b.x, b.y + b.h); tri(b.x + b.w, b.y, b.x + b.w * 0.38f, y, b.x + b.w, b.y + b.h); break;
-            case film::Dark: g.rrect(b, b.h * 0.2f, c); break;
-            case film::Flash: for (int k = 0; k < 8; ++k) { const float a = 0.7853982f * static_cast<float>(k), u = std::cos(a), v = std::sin(a); g.capsule(x + u * b.h * 0.27f, y + v * b.h * 0.27f, x + u * b.h * 0.5f, y + v * b.h * 0.5f, r, c); } break;
-            case film::Push: g.capsule(b.x + b.w * 0.1f, y, b.x + b.w * 0.9f, y, r, c); g.capsule(b.x + b.w * 0.1f, y, x - b.w * 0.05f, b.y + b.h * 0.1f, r, c); g.capsule(b.x + b.w * 0.1f, y, x - b.w * 0.05f, b.y + b.h * 0.9f, r, c); break;
-            case film::Rise: g.capsule(x, b.y, x, b.y + b.h, r, c); g.capsule(x, b.y, x - b.h * 0.4f, b.y + b.h * 0.4f, r, c); g.capsule(x, b.y, x + b.h * 0.4f, b.y + b.h * 0.4f, r, c); break;
-            case film::Near: g.border(b, b.h * 0.12f, r, c); g.border(Box{x - b.w * 0.2f, y - b.h * 0.2f, b.w * 0.4f, b.h * 0.4f}, b.h * 0.08f, r, c); break;
-            default: g.capsule(x, b.y, x, b.y + b.h, r, c);
+        const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f;
+        if (joint == film::Straight) { g.capsule(x, b.y, x, b.y + b.h, std::max(1.f, b.h * 0.1f), c); return; }
+        g.polys({3.f, b.x, b.y, b.x + b.w * 0.62f, y, b.x, b.y + b.h}, c);
+        g.polys({3.f, b.x + b.w, b.y, b.x + b.w * 0.38f, y, b.x + b.w, b.y + b.h}, c);
+    }
+    static constexpr int kPoses = 8;  // quantas imagens tem uma miniatura que se mexe
+    /** A miniatura de uma passagem ou de uma animação, à altura em que vai. */
+    const std::vector<uint8_t>& lively(app::Session& S, const film::Piece& p, const Face& face, int kind, int* budget) const {
+        film::Where w;
+        if (open_ == Open::Joint && film::find(reel_.film(), joint_, &w) && w.at > 0 && shrink(S, reel_.film().lanes[w.lane].pieces[w.at - 1], face, before_, 1.f / std::max(1.f, d_ * 0.8f))) swatch_.made.clear();
+        if (shrink(S, p, face, swatch_, 1.f / std::max(1.f, d_ * 0.8f)) || swatch_.made.empty()) {  // num vídeo cortado ao meio os dois lados são iguais: o que sai fica escuro, para se ver a passagem
+            leaving_ = before_.px.size() == swatch_.px.size() ? before_.px : swatch_.px;
+            double apart = 0.;
+            for (size_t i = 0; i < leaving_.size(); ++i) apart += std::abs(leaving_[i] - swatch_.px[i]);
+            if (apart < 30. * static_cast<double>(leaving_.size())) for (size_t i = 0; i < leaving_.size(); i += 4) { leaving_[i] = static_cast<uint8_t>(leaving_[i] * 2 / 7); leaving_[i + 1] = static_cast<uint8_t>(leaving_[i + 1] * 3 / 8); leaving_[i + 2] = static_cast<uint8_t>(leaving_[i + 2] * 5 / 9); }
         }
+        const bool loop = open_ == Open::Lively && tab_ == 2;
+        const int at = static_cast<int>(beat_ % (loop ? kPoses : kPoses + 5)), pose = loop ? at : std::max(0, std::min(kPoses - 1, at - 1));
+        const int base = kFxFace * (open_ == Open::Joint ? 2 : 3 + tab_) + kind * kPoses;
+        auto had = swatch_.made.find(base + pose);
+        if (had != swatch_.made.end()) return had->second;
+        if (*budget <= 0) for (int i = 0; i < kPoses; ++i) if ((had = swatch_.made.find(base + i)) != swatch_.made.end()) return had->second;
+        --*budget;
+        const float u = static_cast<float>(pose) / static_cast<float>(loop ? kPoses : kPoses - 1);
+        const int W = swatch_.w, H = swatch_.h;
+        return swatch_.made[base + pose] = open_ == Open::Joint ? film::crossed(kind, u, leaving_, swatch_.px, W, H) : film::enlivened(loop ? 2 : tab_, kind, u, swatch_.px, W, H);
     }
 
     struct Hint { bool on = false; int64_t at = 0; };
@@ -2312,10 +2589,13 @@ private:
     float hub_[2] = {0.f, 0.f};        // no ecrã, o meio do que se está a gravar
     int64_t sheet_ = 0;                // a camada a que se dá distância; 0 = o pedaço todo
     float strip_ = 0.f;
+    float tabs_ = 0.f;                 // quanto se andou nas famílias de efeitos
+    int tab_ = 1, worn_ = -1, dial_ = 0;  // a família à vista, o efeito em que se mexe e com que cursor
     int knob_ = grade::Light;          // o ajuste em que o cursor mexe
     bool bare_ = false;                // a segurar no filme: vê-se sem a cor
-    struct Swatch { int64_t id = 0; int w = 0, h = 0; std::vector<uint8_t> from, px; std::map<int, std::vector<uint8_t>> made; };
-    mutable Swatch swatch_;
+    mutable Swatch swatch_, before_;   // a imagem do painel; numa passagem, também a do pedaço que sai
+    mutable std::vector<uint8_t> leaving_;
+    int64_t beat_ = 0;                 // a que altura vão as miniaturas que se mexem
     bool single_ = false;              // o pedaço não tem camadas para escolher
     Took took_;
     float soft_ = 0.f;                 // quanto se alisa um gesto; fica para o seguinte

@@ -194,6 +194,12 @@ public:
             case P::FilmLook: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 3) : Box{};
             case P::FilmSwap: return film(suite::Act::Swap);
             case P::FilmSlider: return film(suite::Act::Slider);
+            case P::FilmEffects: return film(suite::Act::Effects);
+            case P::FilmShelf: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 1 + fx::Glitches) : Box{};
+            case P::FilmEnliven: return film(suite::Act::Enliven);
+            case P::FilmLeave: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 1) : Box{};
+            case P::FilmStamp: return film(suite::Act::Stamp);
+            case P::FilmRun: return film(suite::Act::Run);
             case P::Category: return when(Popup::Library, Btn::Category, -1, 2);
             case P::TabRecent: return when(Popup::Library, Btn::LibraryTab, -1, 1);
             case P::TabMine: return when(Popup::Library, Btn::LibraryTab, -1, 2);
@@ -274,7 +280,7 @@ public:
             case P::FilmRuler: return suite_.on() ? suite_.ruler() : Box{};
             case P::FilmOther: { if (!suite_.on()) return {}; for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) if (p.id != suite_.reel().chosen && !l.sound) return suite_.boxOf(S, suite::Act::Piece, p.id); return {}; }
             case P::FilmJoint: { if (!suite_.on()) return {}; for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) if (const Box b = suite_.boxOf(S, suite::Act::Joint, p.id); b.w > 0) return b; return {}; }
-            case P::FilmPassage: return suite_.on() ? suite_.boxOf(S, suite::Act::Passage, film::Melt) : Box{};
+            case P::FilmPassage: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 1) : Box{};
             case P::FilmRhythm: return suite_.on() ? suite_.boxOf(S, suite::Act::Rhythm, motion::Overshoot) : Box{};
             case P::FilmFace: return suite_.on() ? suite_.boxOf(S, suite::Act::Face, 1) : Box{};
             case P::FilmInk: return suite_.on() ? suite_.boxOf(S, suite::Act::Ink, 4) : Box{};
@@ -860,7 +866,7 @@ private:
             n.moving = suite_.marking(); n.armed = suite_.armed(); n.deep = suite_.deep(); n.picked = p ? 1 : 0;
             n.depth = p ? p->depth : 0;
             n.tinting = suite_.tinting();
-            if (p) { n.look = p->grade.look; n.strength = p->grade.strength; n.light = p->grade.v[grade::Light]; }
+            if (p) { n.come = p->lively.come; n.go = p->lively.go; n.look = p->grade.look; n.strength = p->grade.strength; n.light = p->grade.v[grade::Light]; n.worn = static_cast<int>(p->effects.size()); if (n.worn) { n.force = p->effects[0].force; n.stamps = static_cast<int>(p->effects[0].knots.size()); } }
             n.keys = p ? static_cast<int>(p->move.keys.size()) : 0;
         }
         n.touching = holding() || S.strokeActive() || S.navigating();

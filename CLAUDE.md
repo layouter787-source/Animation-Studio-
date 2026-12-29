@@ -226,6 +226,8 @@ texto novo = linha nova em `studio_words.hpp`. Uma língua nova é mais uma colu
 - O ficheiro só cresce: cada gravação acrescenta e fecha com uma marca; um corte de energia perde, no máximo, a última. `studio_safety.hpp`
   mantém a cópia noutro fio. `studio_rescue.hpp` junta o que está são no ficheiro e na cópia, escreve um novo, confirma-o, e guarda o
   estragado ao lado (`.danificado-<hora>`). Abrir recupera sozinho e diz o que aconteceu.
+- **Espaço no telemóvel** (o dono: 1,43 GB com um modelo e um ou dois vídeos): o que se tira de um projeto sai mesmo do disco. Ao fechar, `Keeper::slim` reescreve o ficheiro só com o que se usa, se o resto pesar;
+  `sweep`/`tidy` tiram cópias e restos; `Reel::leave` apaga os vídeos que já ninguém usa; `clip::twin` não deixa o mesmo vídeo entrar duas vezes. Cada projeto diz quanto pesa (`shelf::weight`) e os Apagados têm "Esvaziar". `studio_space_test`.
 - `studio_painter.hpp`: a pintura partilhada pelos dois ecrãs.
 
 ## Teclado
@@ -460,7 +462,13 @@ escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se
 - **Filtros e ajustes de cor** (`studio_grade.hpp`; na GPU `studio_glgrade.hpp`, com as mesmas contas): cada pedaço tem um `Grade`: um filtro (`kLooks`) com a sua força e, por cima, onze ajustes (`Knob`: gravam-se
   por esta ordem, um novo entra no fim). Um pedaço com cor pinta-se sozinho e só depois se junta (`put` no `studio_gpu.hpp`, `Dye` no `studio_cover.hpp`); sem cor nada muda nem custa. Versão 9 do filme, só quando há cor.
   O painel fica no lugar da fita (`Open::Filter`, `Open::Adjust`); segurar no filme mostra como era; o botão de baixo põe a mesma cor no filme todo. No Studio de uma animação há só o botão dos filtros, e de lá passa-se aos ajustes.
-- Não há ainda efeitos, transições novas nem curvas. Testes: `studio_editor_test`, de ponta a ponta, `studio_grade_test` e o da GPU (cada filtro e cada ajuste). **Ainda não visto no telemóvel.**
+- **Efeitos** (`studio_effects.hpp`): 80, em oito famílias (`kEntries`: gravam-se pelo número, um novo entra no fim). Cada um escreve-se **uma vez** com `STUDIO_FX`, na língua que o C++ e a placa têm em comum, e corre nos dois
+  (`studio_gleffects.hpp`): o ecrã e o vídeo não podem sair diferentes. Até seis por pedaço (`Piece::effects`), com força e segundo cursor em keyframes (`Knot`) e rapidez. Versão 10 do filme, só quando há efeitos ou animações.
+  O painel (`Open::Effects`): famílias, miniaturas da própria imagem, cursor e o tempo do pedaço com o losango. Segurar no filme mostra como era.
+- **Passagens e animações** (`studio_passages.hpp`): 44 passagens (`Joint`, `crossAt`), 23 maneiras de entrar e sair (`Come`) e 14 de mexer sem parar (`Loop`); também gravadas por ordem. Cada uma é só uma conta: para onde o quadro vai,
+  quanto se vê e que efeitos leva; a pintura não sabe que existem. O mesmo painel (`shelved()`), com miniaturas que se mexem: fazem-se poucas por imagem (`budget`), para o ecrã nunca esperar. Cortar um pedaço deixa a entrada numa metade e a saída na outra.
+- Não há ainda modos de mistura, máscaras nem curvas. Testes: `studio_editor_test`, de ponta a ponta, `studio_grade_test`, `studio_effects_test`, `studio_passages_test` e o da GPU; `studio_glfx_test` compara cada efeito na placa e no processador
+  (precisa de EGL, fora da CI). **Ainda não visto no telemóvel.**
 
 ## Setor 3D
 
