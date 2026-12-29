@@ -461,9 +461,12 @@ ações do pedaço (`kOrder`, `briefOf`) com ele escolhido; à direita com o ecr
 Só no ramo `pro-testes`, com a loja de testes da Polar. **`pro::on()` (`studio_pro.hpp`) é o único sítio que diz se a pessoa tem o Pro**: nenhuma ferramenta está presa a ele, porque o dono ainda não disse quais.
 - `pro::Keeper`: confirma a chave (`validate`) e só depois ocupa um lugar (`activate`); no mesmo telemóvel não gasta outro. Confirma de 3 em 3 dias; sem internet vale 30. Só a resposta da própria loja a dá por má: um erro ou o wi-fi de um hotel não tiram o Pro.
 - Só endpoints públicos de clientes. **Nunca pôr um segredo na app, nem uma chave de licença no repositório** (é público). O estado fica em `no_backup/pro.txt`, para uma cópia de segurança não o levar para outro telemóvel.
-- `studio_courier.hpp`: o pedido à internet, por JNI. `studio_shopfront.hpp`: colar, e a página da compra num `Dialog` com `WebView`, que lê a chave ao fim (só em polar.sh) e a põe na página do Pro.
-- Gradle: `-Ploja=play` tira a compra e o navegador (o AAB já sai assim); `-Ppolar=producao -PpolarOrg= -PpolarMensal= -PpolarVitalicio=` liga à loja a sério, e sem os dados não compila.
-- Testes: `studio_pro_test`, com uma loja a fingir. **O navegador e o colar só se podem ver no telemóvel.**
+- `studio_courier.hpp`: os pedidos à internet, por JNI.
+- `studio_counter.hpp`: o ecrã todo do Pro (escolher como pagar, pagar, escrever a chave, "Tens o Pro", as compras). `studio_home.hpp` só lhe passa a vez.
+- `studio_till.hpp` (`pro::Till`): abre a compra, pergunta à loja de 3 em 3 segundos se está paga e vai buscar a chave, que se ativa sozinha. O passe do cliente e a chave só se aceitam vindos de polar.sh.
+- `studio_shopfront.hpp`: colar, e o navegador embutido. **A barra é desenhada pela app; o Android só põe a página**, num `Dialog` com `WebView` no retângulo que `Counter::webBox` lhe dá. Enquanto se paga o ecrã fica ao alto, para se escrever o cartão, e depois volta a ficar de lado.
+- Gradle: `-Ploja=play` tira a compra e o navegador (o AAB já sai assim); `-Ppolar=producao -PpolarOrg= -PpolarMensal= -PpolarVitalicio= -PpolarPortal=` liga à loja a sério, e sem os dados não compila.
+- Testes: `studio_pro_test` (a licença) e `studio_till_test` (a compra e o ecrã), com uma loja e um navegador a fingir. **O navegador e o colar só se podem ver no telemóvel.**
 
 ## Setor 3D
 

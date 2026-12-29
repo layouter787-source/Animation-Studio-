@@ -589,9 +589,10 @@ void android_main(android_app* a) {
         s.desk->licence().open(keep + "/pro.txt");
     }
     s.desk->licence().post = courier::post;
-    s.desk->home().pasteKey = [&s] { s.front.paste(); };
+    s.desk->home().pro().paste = [&s] { s.front.paste(); };
 #if STUDIO_SHOP
-    s.desk->home().shop = [&s](const std::string& url) { s.front.open(url); };
+    s.desk->home().pro().till.get = courier::get;
+    s.desk->home().pro().browser = &s.front;
 #endif
     s.gallery.start(a->activity);
     s.ui.photos = &s.gallery;
@@ -619,7 +620,7 @@ void android_main(android_app* a) {
         const bool drawing = s.session.isOpen();
         const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working() || clip::booth().working());
         int timeout = s.redraw ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
-                      s.desk->typing() || s.desk->workshop().lively() ? 30 : s.desk->waiting() || s.front.busy() || (drawing && s.ui.busy()) ? 60 : 500;
+                      s.desk->typing() || s.desk->workshop().lively() ? 30 : s.desk->waiting() || (drawing && s.ui.busy()) ? 60 : 500;
         int events = 0;
         android_poll_source* source = nullptr;
         while (ALooper_pollOnce(timeout, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
@@ -637,7 +638,7 @@ void android_main(android_app* a) {
             s.awake = awake;
             ANativeActivity_setWindowFlags(a->activity, awake ? AWINDOW_FLAG_KEEP_SCREEN_ON : 0, awake ? 0 : AWINDOW_FLAG_KEEP_SCREEN_ON);
         }
-        if (std::string text; s.front.take(&text)) { if (s.desk->atHome()) s.desk->home().offerKey(text, nowMs()); s.redraw = true; }
+        if (std::string text; s.front.take(&text)) { if (s.desk->atHome()) s.desk->home().pro().pasted(text); s.redraw = true; }
 #if STUDIO_SHOP
         s.front.tick(nowMs());
 #endif

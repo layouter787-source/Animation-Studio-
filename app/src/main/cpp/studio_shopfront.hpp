@@ -1,6 +1,7 @@
-// Colar da área de transferência, e a página da loja aberta por cima da app. Tudo em C++, por JNI, no fio da interface (como em studio_keyboard.hpp).
-// A janela da app é toda nossa e o Android não desenha lá nada dele: por isso a página vai numa janela à parte (um Dialog). Sem código Java não se
-// recebem avisos dele: pergunta-se, enquanto está aberta, se já a fecharam e se a chave da compra já aparece na página.
+// Colar da área de transferência, e o navegador embutido onde se paga. Tudo em C++, por JNI, no fio da interface (como em studio_keyboard.hpp).
+// A janela da app é toda nossa e o Android não desenha lá nada dele: a página vai numa janela só dela (um Dialog com um WebView), posta exatamente no
+// retângulo que studio_counter.hpp lhe dá, por baixo da barra que a app desenha. Os toques fora dela chegam à app. Sem código Java não se recebem avisos
+// do navegador: pergunta-se-lhe, enquanto está aberto, como está.
 // Na versão para a Google Play (STUDIO_SHOP 0) só existe o colar.
 #pragma once
 #include <android/looper.h>
@@ -8,19 +9,20 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <string>
 #include <utility>
 
+#include "studio_counter.hpp"
 #include "studio_java.hpp"
-#include "studio_lang.hpp"
-#include "studio_pro.hpp"
 
 namespace studio::shopfront {
 
-class Window {
+class Window : public counter::Browser {
 public:
+    using Box = ui::Box;
     void start(ANativeActivity* activity, ALooper* app) {
         ALooper* looper = java::mainLooper();
         if (!looper) return;
@@ -42,15 +44,8 @@ public:
         if (JNIEnv* e = java::here()) forget(e);
 #endif
     }
-    bool busy() {
-        std::lock_guard<std::mutex> g(m_);
-#if STUDIO_SHOP
-        if (shown_ || !url_.empty()) return true;
-#endif
-        return paste_;
-    }
     void paste() { std::lock_guard<std::mutex> g(m_); paste_ = true; ring(); }
-    /** O que veio: o texto colado, ou a chave da compra. false = nada de novo. */
+    /** O texto colado. false = nada de novo. */
     bool take(std::string* text) {
         std::lock_guard<std::mutex> g(m_);
         if (!fresh_) return false;
@@ -58,10 +53,31 @@ public:
         *text = std::exchange(text_, {});
         return true;
     }
+
 #if STUDIO_SHOP
-    void open(const std::string& url) { std::lock_guard<std::mutex> g(m_); url_ = url; ring(); }
-    /** Uma vez por volta, enquanto está aberta. */
-    void tick(int64_t tMs) { std::lock_guard<std::mutex> g(m_); if (shown_ && tMs - asked_ >= 250) { asked_ = tMs; ring(); } }
+    void open(const std::string& url, const Box& at, uint32_t back, bool upright) override {
+        std::lock_guard<std::mutex> g(m_);
+        url_ = url; at_ = at; ground_ = back; upright_ = upright;
+        shut_ = back_ = again_ = false;
+        view_ = {};
+        view_.on = true;
+        view_.url = url;
+        ring();
+    }
+    void place(const Box& at) override { std::lock_guard<std::mutex> g(m_); at_ = at; if (view_.on) ring(); }
+    void shut() override { std::lock_guard<std::mutex> g(m_); url_.clear(); view_ = {}; shut_ = true; ring(); }
+    void back() override { std::lock_guard<std::mutex> g(m_); back_ = true; ring(); }
+    void reload() override { std::lock_guard<std::mutex> g(m_); again_ = true; ring(); }
+    View look() override { std::lock_guard<std::mutex> g(m_); return view_; }
+    /** Uma vez por volta, enquanto está aberto. */
+    void tick(int64_t tMs) { std::lock_guard<std::mutex> g(m_); if (view_.on && tMs - asked_ >= 100) { asked_ = tMs; ring(); } }
+#else
+    void open(const std::string&, const Box&, uint32_t, bool) override {}
+    void place(const Box&) override {}
+    void shut() override {}
+    void back() override {}
+    void reload() override {}
+    View look() override { return {}; }
 #endif
 
 private:
@@ -77,6 +93,7 @@ private:
 
     static std::string words(java::Java& j, jobject text) {
         std::string out;
+        if (!text) return out;
         jstring s = static_cast<jstring>(j.get(text, "toString", "()Ljava/lang/String;"));
         if (!s) return out;
         if (const char* p = j.e->GetStringUTFChars(s, nullptr)) { out = p; j.e->ReleaseStringUTFChars(s, p); }
@@ -86,106 +103,172 @@ private:
         std::lock_guard<std::mutex> g(m_);
         if (fd_ < 0) return;
         JNIEnv* e = activity_->env;
-        java::Frame frame(e, 64);
+        java::Frame frame(e, 96);
         if (!frame.ok) return;
         if (std::exchange(paste_, false)) {
             java::Java j{e};
             jobject board = j.get(activity_->clazz, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", e->NewStringUTF("clipboard"));
             jobject clip = j.get(board, "getPrimaryClip", "()Landroid/content/ClipData;");
-            std::string t;
+            text_.clear();
             if (clip && j.num(clip, "getItemCount", "()I") > 0) {
                 jobject item = j.get(clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", jint(0));
-                t = words(j, j.get(item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", activity_->clazz));
+                text_ = words(j, j.get(item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", activity_->clazz));
             }
-            give(std::move(t));
+            fresh_ = true;
+            ALooper_wake(app_);
         }
 #if STUDIO_SHOP
-        if (!url_.empty()) { const std::string url = std::exchange(url_, {}); if (!shown_) show(e, url); }
-        else if (shown_) look(e);
+        const View was = view_;
+        if (std::exchange(shut_, false)) close(e);
+        if (!url_.empty()) {
+            const std::string url = std::exchange(url_, {});
+            if (dialog_) close(e);
+            if (!show(e, url)) { close(e); view_ = {}; }
+        } else if (dialog_) look(e);
+        if (was.on != view_.on || was.ready != view_.ready || was.behind != view_.behind || was.load != view_.load || was.url != view_.url || was.text != view_.text) ALooper_wake(app_);
 #endif
     }
-    void give(std::string t) { text_ = std::move(t); fresh_ = true; ALooper_wake(app_); }
 
 #if STUDIO_SHOP
-    void show(JNIEnv* e, const std::string& url) {
+    static void put(java::Java& j, jobject o, const char* name, int v) {
+        jfieldID f = j.ok && o ? j.e->GetFieldID(j.e->GetObjectClass(o), name, "I") : nullptr;
+        if (j.good() && f) j.e->SetIntField(o, f, v);
+    }
+    static int field(java::Java& j, jobject o, const char* name) {
+        jfieldID f = j.ok && o ? j.e->GetFieldID(j.e->GetObjectClass(o), name, "I") : nullptr;
+        return j.good() && f ? j.e->GetIntField(o, f) : 0;
+    }
+    /** Onde está uma janela no ecrã. */
+    static std::pair<int, int> spot(java::Java& j, jobject view) {
+        jintArray a = j.e->NewIntArray(2);
+        j.run(view, "getLocationOnScreen", "([I)V", a);
+        jint v[2] = {0, 0};
+        if (j.ok && a) j.e->GetIntArrayRegion(a, 0, 2, v);
+        return {v[0], v[1]};
+    }
+    /** Quanto o teclado tapa da janela. */
+    int covered(java::Java& j, jobject view) const {
+        if (activity_->sdkVersion < 30) return 0;  // antes disso é o próprio Android que encolhe a janela
+        jobject in = j.get(view, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
+        jobject b = in ? j.get(in, "getInsets", "(I)Landroid/graphics/Insets;", jint(8)) : nullptr;  // WindowInsets.Type.ime()
+        const int n = b ? field(j, b, "bottom") : 0;
+        j.ok = true;
+        return n;
+    }
+    bool show(JNIEnv* e, const std::string& url) {
         java::Java j{e};
         jobject me = activity_->clazz;
-        jobject dialog = j.make(j.cls("android/app/Dialog"), "(Landroid/content/Context;I)V", me, jint(0x0103000D));  // Theme.Light.NoTitleBar
-        jobject page = j.make(j.cls("android/widget/LinearLayout"), "(Landroid/content/Context;)V", me), bar = j.make(j.cls("android/widget/LinearLayout"), "(Landroid/content/Context;)V", me);
-        j.run(page, "setOrientation", "(I)V", jint(1));
-        j.run(page, "setFitsSystemWindows", "(Z)V", jboolean(1));
-        j.run(page, "setBackgroundColor", "(I)V", jint(-1));
-        j.run(bar, "setGravity", "(I)V", jint(16));
-        // um botão de duas posições: sem código Java não se ouve um toque, mas vê-se que mudou
-        jobject shut = j.make(j.cls("android/widget/ToggleButton"), "(Landroid/content/Context;)V", me);
-        jstring close = e->NewStringUTF(tr("Fechar"));
-        for (const char* what : {"setTextOn", "setTextOff"}) j.run(shut, what, "(Ljava/lang/CharSequence;)V", close);
-        j.run(shut, "setChecked", "(Z)V", jboolean(0));
-        jobject where = j.make(j.cls("android/widget/TextView"), "(Landroid/content/Context;)V", me);
-        j.run(where, "setTextColor", "(I)V", jint(0xFF444A52));
-        j.run(where, "setPadding", "(IIII)V", jint(24), jint(0), jint(24), jint(0));
+        if (upright_) j.run(me, "setRequestedOrientation", "(I)V", jint(7));  // ao alto, para qualquer dos lados
+        j.ok = true;
+        turned_ = upright_;
+        const int look = field(j, j.get(me, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;"), "theme");  // o mesmo tema da app
+        jobject dialog = j.make(j.cls("android/app/Dialog"), "(Landroid/content/Context;I)V", me, jint(look));
+        jobject page = j.make(j.cls("android/widget/FrameLayout"), "(Landroid/content/Context;)V", me);
+        j.run(page, "setBackgroundColor", "(I)V", jint(ground_));
         jobject web = j.make(j.cls("android/webkit/WebView"), "(Landroid/content/Context;)V", me);
+        j.run(web, "setBackgroundColor", "(I)V", jint(ground_));
         jobject set = j.get(web, "getSettings", "()Landroid/webkit/WebSettings;");
-        j.run(set, "setJavaScriptEnabled", "(Z)V", jboolean(1));
-        j.run(set, "setDomStorageEnabled", "(Z)V", jboolean(1));
-        j.run(set, "setAllowFileAccess", "(Z)V", jboolean(0));
-        j.run(set, "setAllowContentAccess", "(Z)V", jboolean(0));
+        for (const char* yes : {"setJavaScriptEnabled", "setDomStorageEnabled", "setUseWideViewPort", "setLoadWithOverviewMode"}) j.run(set, yes, "(Z)V", jboolean(1));
+        for (const char* no : {"setAllowFileAccess", "setAllowContentAccess", "setSaveFormData", "setGeolocationEnabled"}) j.run(set, no, "(Z)V", jboolean(0));
         j.run(web, "setWebViewClient", "(Landroid/webkit/WebViewClient;)V", j.make(j.cls("android/webkit/WebViewClient"), "()V"));  // sem ele as ligações abrem noutra app
-        if (jclass c = j.cls("android/webkit/CookieManager")) {  // a página do cartão vem de outro sítio
+        if (jclass c = j.cls("android/webkit/CookieManager")) {  // o campo do cartão e a confirmação do banco vêm de outros sítios
             jmethodID m = e->GetStaticMethodID(c, "getInstance", "()Landroid/webkit/CookieManager;");
             jobject jar = j.good() ? e->CallStaticObjectMethod(c, m) : nullptr;
             if (j.good()) j.run(jar, "setAcceptThirdPartyCookies", "(Landroid/webkit/WebView;Z)V", web, jboolean(1));
         }
-        jclass room = j.cls("android/widget/LinearLayout$LayoutParams");
-        const char* add = "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V";
-        j.run(bar, "addView", "(Landroid/view/View;)V", shut);
-        j.run(bar, "addView", "(Landroid/view/View;)V", where);
-        j.run(page, "addView", add, bar, j.make(room, "(II)V", jint(-1), jint(-2)));
-        j.run(page, "addView", add, web, j.make(room, "(IIF)V", jint(-1), jint(0), jfloat(1)));
+        j.run(page, "addView", "(Landroid/view/View;)V", web);
         j.run(dialog, "setContentView", "(Landroid/view/View;)V", page);
-        j.run(j.get(dialog, "getWindow", "()Landroid/view/Window;"), "setSoftInputMode", "(I)V", jint(0x10));  // a página encolhe com o teclado
-        j.run(j.get(dialog, "getWindow", "()Landroid/view/Window;"), "setLayout", "(II)V", jint(-1), jint(-1));
+        jobject window = j.get(dialog, "getWindow", "()Landroid/view/Window;");
+        // NOT_TOUCH_MODAL: o que se toca fora dela é da app. LAYOUT_IN_SCREEN, HARDWARE_ACCELERATED
+        j.run(window, "addFlags", "(I)V", jint(0x20 | 0x100 | 0x1000000));
+        j.run(window, "clearFlags", "(I)V", jint(0x2));  // não escurece o resto
+        j.run(window, "setGravity", "(I)V", jint(0x33));  // contado do canto de cima, à esquerda
+        j.run(window, "setSoftInputMode", "(I)V", jint(activity_->sdkVersion < 30 ? 0x10 : 0x30));
+        j.run(window, "setWindowAnimations", "(I)V", jint(0));
+        if (!j.ok) return false;
+        dialog_ = e->NewGlobalRef(dialog); web_ = e->NewGlobalRef(web); page_ = e->NewGlobalRef(page);
+        x_ = static_cast<int>(at_.x); y_ = static_cast<int>(at_.y);
+        put_ = Box{-1, -1, -1, -1};
+        keys_ = 0;
+        alpha_ = -1;
+        fit(j, false);
         j.run(web, "loadUrl", "(Ljava/lang/String;)V", e->NewStringUTF(url.c_str()));
         j.run(dialog, "show", "()V");
-        if (!j.ok) { give({}); return; }
-        dialog_ = e->NewGlobalRef(dialog); web_ = e->NewGlobalRef(web); shut_ = e->NewGlobalRef(shut); where_ = e->NewGlobalRef(where);
-        shown_ = true;
-        host_.clear();
-        ALooper_wake(app_);
+        return j.ok;
     }
-    static std::string hostOf(const std::string& url) {
-        if (url.compare(0, 8, "https://") != 0) return {};
-        return url.substr(8, url.find_first_of("/?#:", 8) - 8);
+    /** Põe a janela no sítio, e só a deixa ver quando já tem a página. Se o ecrã tem barras ou um recorte, acerta-se pelo que se mede. */
+    void fit(java::Java& j, bool seen) {
+        jobject window = j.get(dialog_, "getWindow", "()Landroid/view/Window;");
+        bool change = false;
+        if (!(put_.x == at_.x && put_.y == at_.y && put_.w == at_.w && put_.h == at_.h)) { put_ = at_; change = true; tries_ = 0; x_ = static_cast<int>(at_.x); y_ = static_cast<int>(at_.y); }
+        else if (seen && tries_ < 12) {
+            ++tries_;
+            const auto ours = spot(j, j.get(j.get(activity_->clazz, "getWindow", "()Landroid/view/Window;"), "getDecorView", "()Landroid/view/View;"));
+            const auto its = spot(j, page_);
+            const int dx = ours.first + static_cast<int>(at_.x) - its.first, dy = ours.second + static_cast<int>(at_.y) - its.second;
+            if (j.ok && (dx || dy) && std::abs(dx) < 400 && std::abs(dy) < 400) { x_ += dx; y_ += dy; change = true; }
+        }
+        const int alpha = view_.ready ? 1 : 0;
+        if (!change && alpha == alpha_) return;
+        alpha_ = alpha;
+        jobject lp = j.get(window, "getAttributes", "()Landroid/view/WindowManager$LayoutParams;");
+        put(j, lp, "x", x_); put(j, lp, "y", y_);
+        put(j, lp, "width", static_cast<int>(at_.w)); put(j, lp, "height", static_cast<int>(at_.h));
+        jfieldID f = j.ok ? j.e->GetFieldID(j.e->GetObjectClass(lp), "alpha", "F") : nullptr;
+        if (j.good() && f) j.e->SetFloatField(lp, f, static_cast<jfloat>(alpha));
+        j.run(window, "setAttributes", "(Landroid/view/WindowManager$LayoutParams;)V", lp);
     }
-    static bool polar(const std::string& host) { return host == "polar.sh" || (host.size() > 9 && host.compare(host.size() - 9, 9, ".polar.sh") == 0); }
     void look(JNIEnv* e) {
         java::Java j{e};
-        if (!j.yes(dialog_, "isShowing", "()Z") || j.yes(shut_, "isChecked", "()Z")) { leave(e, {}); return; }
+        if (!j.yes(dialog_, "isShowing", "()Z")) {  // o botão de voltar do telemóvel fecha-a: se há uma página atrás, é para lá que se vai
+            if (!j.yes(web_, "canGoBack", "()Z")) { close(e); view_ = {}; return; }
+            j.run(dialog_, "show", "()V");
+            back_ = true;
+        }
+        if (std::exchange(back_, false) && j.yes(web_, "canGoBack", "()Z")) j.run(web_, "goBack", "()V");
+        if (std::exchange(again_, false)) j.run(web_, "reload", "()V");
+        view_.load = j.num(web_, "getProgress", "()I");
+        view_.behind = j.yes(web_, "canGoBack", "()Z");
         jobject at = j.get(web_, "getUrl", "()Ljava/lang/String;");
-        const std::string host = at ? hostOf(words(j, at)) : std::string();
-        if (host != host_) { host_ = host; j.run(where_, "setText", "(Ljava/lang/CharSequence;)V", e->NewStringUTF(host.c_str())); }
-        if (!polar(host)) return;  // nas páginas do banco não se lê nada
-        if (jobject name = j.get(web_, "getTitle", "()Ljava/lang/String;")) if (const std::string key = pro::keyIn(words(j, name)); !key.empty()) { leave(e, key); return; }
-        j.run(web_, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V",
-              e->NewStringUTF("(function(){var t=document.body?document.body.innerText:'';document.querySelectorAll('input').forEach(function(i){if(/^ASPRO-/i.test(i.value))t+=' '+i.value});"
-                              "var m=t.match(/ASPRO-[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/i);if(m)document.title=m[0]})()"),
-              static_cast<jobject>(nullptr));
+        if (at) view_.url = words(j, at);
+        if (view_.load >= 90) view_.ready = true;
+        fit(j, true);
+        if (const int keys = covered(j, page_); keys != keys_) {  // com o teclado aberto a página encolhe, e o campo continua à vista
+            keys_ = keys;
+            j.run(page_, "setPadding", "(IIII)V", jint(0), jint(0), jint(0), jint(keys));
+            if (keys) script(j, "setTimeout(function(){var a=document.activeElement;if(a)a.scrollIntoView({block:'center'})},120)");
+        }
+        view_.text.clear();
+        if (!pro::ours(pro::hostOf(view_.url))) return;  // nas páginas do banco e do cartão não se lê nada
+        view_.text = pro::keyIn(words(j, j.get(web_, "getTitle", "()Ljava/lang/String;")));
+        if (view_.load == 100 && ++beat_ % 5 == 0)
+            script(j, "(function(){var t=document.body?document.body.innerText:'';document.querySelectorAll('input').forEach(function(i){if(/^ASPRO-/i.test(i.value))t+=' '+i.value});"
+                      "var m=t.match(/ASPRO-[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/i);if(m&&document.title!==m[0])document.title=m[0]})()");
     }
-    void leave(JNIEnv* e, const std::string& key) {
+    void script(java::Java& j, const char* what) {
+        j.run(web_, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V", j.e->NewStringUTF(what), static_cast<jobject>(nullptr));
+    }
+    void close(JNIEnv* e) {
         java::Java j{e};
-        j.run(dialog_, "dismiss", "()V");
+        if (dialog_) j.run(dialog_, "dismiss", "()V");
         j.ok = true;
-        j.run(web_, "destroy", "()V");
+        if (page_) j.run(page_, "removeAllViews", "()V");
+        j.ok = true;
+        if (web_) j.run(web_, "destroy", "()V");
+        j.ok = true;
         forget(e);
-        give(key);
+        if (std::exchange(turned_, false)) j.run(activity_->clazz, "setRequestedOrientation", "(I)V", jint(6));  // de lado, como o resto da app
     }
-    void forget(JNIEnv* e) {
-        for (jobject* o : {&dialog_, &web_, &shut_, &where_}) { if (*o) e->DeleteGlobalRef(*o); *o = nullptr; }
-        shown_ = false;
-    }
-    jobject dialog_ = nullptr, web_ = nullptr, shut_ = nullptr, where_ = nullptr;
-    std::string url_, host_;
-    bool shown_ = false;
+    static void close(int fd) { ::close(fd); }
+    void forget(JNIEnv* e) { for (jobject* o : {&dialog_, &web_, &page_}) { if (*o) e->DeleteGlobalRef(*o); *o = nullptr; } }
+
+    jobject dialog_ = nullptr, web_ = nullptr, page_ = nullptr;
+    std::string url_;
+    Box at_, put_;
+    uint32_t ground_ = 0;
+    View view_;
+    bool upright_ = false, turned_ = false, shut_ = false, back_ = false, again_ = false;
+    int x_ = 0, y_ = 0, tries_ = 0, keys_ = 0, alpha_ = -1, beat_ = 0;
     int64_t asked_ = 0;
 #endif
     ANativeActivity* activity_ = nullptr;

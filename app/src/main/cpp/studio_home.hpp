@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "studio_lang.hpp"
+#include "studio_counter.hpp"
 #include "studio_pro.hpp"
 #include "studio_field.hpp"
 #include "studio_learn.hpp"
@@ -46,7 +47,7 @@ constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};  // e, a seguir, a que 
 constexpr int kMostRate = 60;
 constexpr int kRateCount = 8;
 
-enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, OwnRate, Name, Width, Height, Create, Paper, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place, Learn, Lesson, Mode, Sector, Pro, Key, Paste, Activate, Release, Buy };
+enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, OwnRate, Name, Width, Height, Create, Paper, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place, Learn, Lesson, Mode, Sector, Pro };
 enum class Page : int { Projects, Bin, New, Settings, Learn, Pro };
 enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip, From, Move, Break };
 
@@ -84,40 +85,18 @@ public:
     media::Source* photos = nullptr;  // a galeria do telemóvel
     std::function<settings::Choice()> chosenLook;  // a arrumação e a cor da interface, como estão e como passam a ser
     std::function<void(const settings::Choice&)> chooseLook;
-    // o Pro: a licença, colar uma chave, e abrir a loja (vazio = nesta versão não se compra nada)
-    pro::Keeper* licence = nullptr;
-    std::function<void()> pasteKey;
-    std::function<void(const std::string& url)> shop;
-    /** Chegou uma chave: colada, ou da compra que se acabou de fazer. */
-    void offerKey(const std::string& text, int64_t t) {
-        const std::string k = pro::keyIn(text);
-        if (k.empty()) { if (pasting_) say(tr("Não há nenhuma chave copiada"), t, 4000); pasting_ = false; return; }
-        pasting_ = false;
-        show(); turn(Page::Pro);
-        key_ = k;
-        say(tr("Chave pronta: toca em Ativar"), t, 4000);
-    }
+    /** O balcão do Pro; sem licença nenhuma ligada, não se mostra. */
+    counter::Counter& pro() { return pro_; }
     /** O que se passou com a licença. */
     void told(pro::News n, int64_t t) {
-        const char* s = nullptr;
-        switch (n) {
-            case pro::News::On: s = tr("Pro ativo neste telemóvel"); key_.clear(); break;
-            case pro::News::Off: s = tr("O Pro saiu deste telemóvel"); break;
-            case pro::News::Unknown: s = tr("Esta chave não existe: confirma se está completa"); break;
-            case pro::News::Revoked: s = tr("Esta chave foi cancelada"); break;
-            case pro::News::Expired: s = tr("Esta chave já acabou"); break;
-            case pro::News::Full: s = tr("Esta chave já está em todos os telemóveis que pode: retira-a de um deles"); break;
-            case pro::News::NoNet: s = tr("Sem internet: liga-te e tenta outra vez"); break;
-            case pro::News::Later: s = tr("A loja não respondeu: tenta daqui a pouco"); break;
-            default: return;
-        }
-        say(s, t, 5000);
+        if (page_ == Page::Pro) pro_.told(n);
+        else if (n != pro::News::None) say(counter::Counter::words(n), t, 5000);
     }
     static constexpr int64_t kLongPressMs = 420, kToastMs = 2200, kSlideMs = 360;
 
     Home(shelf::Shelf& s, const font::Font& f) : shelf_(s), font_(f) { refresh(); }
 
-    void layout(int w, int h) { if (w != w_ || h != h_) { w_ = w; h_ = h; settings_.layout(w, h); cards_.clear(); clampScroll(); } }
+    void layout(int w, int h) { if (w != w_ || h != h_) { w_ = w; h_ = h; settings_.layout(w, h); pro_.layout(w, h); cards_.clear(); clampScroll(); } }
     /** Volta a ler a pasta (ao voltar de um projeto, por exemplo). */
     void refresh() {
         list_ = page_ == Page::Bin ? shelf_.trash() : shelf_.list();
@@ -203,13 +182,13 @@ public:
     media::Finder::Open takeSeek() { return std::exchange(seek_, nullptr); }
     Haul takeHaul() { return std::exchange(haul_, {}); }
     /** O próximo ecrã tem de vir já (a lista a deslizar)? */
-    bool moving() const { return slide_ != 0 || speed_ != 0 || edge() != 0 || (page_ == Page::Settings && settings_.moving()); }
-    bool waiting() const { return (page_ == Page::Settings && settings_.waiting()) || copying_.valid() || album_.waiting() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && (down_.b == Btn::Card || down_.b == Btn::Folder)); }
+    bool moving() const { return slide_ != 0 || speed_ != 0 || edge() != 0 || (page_ == Page::Settings && settings_.moving()) || (page_ == Page::Pro && pro_.moving()); }
+    bool waiting() const { return (page_ == Page::Settings && settings_.waiting()) || (page_ == Page::Pro && pro_.waiting()) || copying_.valid() || album_.waiting() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && (down_.b == Btn::Card || down_.b == Btn::Folder)); }
 
     /** O campo onde se está a escrever, ou nulo: enquanto houver um, o teclado do telemóvel está aberto. */
-    typing::Field* typing() { return sheet_ == Sheet::Write ? &field_ : nullptr; }
+    typing::Field* typing() { return page_ == Page::Pro ? pro_.typing() : sheet_ == Sheet::Write ? &field_ : nullptr; }
     /** Acabou-se de escrever: a tecla do teclado, o botão OK, ou o teclado fechou-se. */
-    void endTyping() { if (sheet_ == Sheet::Write) finish(); }
+    void endTyping() { if (page_ == Page::Pro) pro_.endTyping(); else if (sheet_ == Sheet::Write) finish(); }
 
     /** O botão de voltar do telemóvel. false = não há nada para fechar: sai-se da app. */
     bool back() {
@@ -217,6 +196,7 @@ public:
         if (sheet_ != Sheet::None) { sheet_ = sheet_ == Sheet::Zip ? Sheet::From : Sheet::None; return true; }
         if (lifting_) { release(); return true; }
         if (page_ == Page::Settings) { settle(); return true; }
+        if (page_ == Page::Pro && pro_.back()) return true;
         if (page_ != Page::Projects) { turn(Page::Projects); return true; }
         if (!folder_.empty()) { enter({}); return true; }
         return false;
@@ -244,6 +224,7 @@ public:
             redraw = settings_.tick(tMs) || redraw;
             if (const std::string told = settings_.takeTold(); !told.empty()) say(told, tMs);
         }
+        if (page_ == Page::Pro) redraw = pro_.tick(tMs) || redraw;
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !held_ && (down_.b == Btn::Card || down_.b == Btn::Folder) && tMs - downT_ >= kLongPressMs) {
             held_ = true;
@@ -287,6 +268,10 @@ public:
                 turn(Page::Projects);
                 say(tr("Definições guardadas"), t);
             } else if (end == settings::End::Left) settle();
+            return true;
+        }
+        if (page_ == Page::Pro && busy_.empty()) {
+            if (pro_.touch(action == app::Down ? 0 : action == app::Move ? 1 : action == app::Up ? 2 : 3, id, x, y)) turn(Page::Projects);
             return true;
         }
         if (action == app::Down) {
@@ -369,7 +354,7 @@ public:
         if (page_ == Page::New) drawNew(g);
         else if (page_ == Page::Settings) settings_.draw(g);
         else if (page_ == Page::Learn) drawLearn(g);
-        else if (page_ == Page::Pro) drawPro(g);
+        else if (page_ == Page::Pro) pro_.draw(g);
         else { drawGrid(g, dst, stride); drawRail(g, 1); }
         drawSheet(g);
         if (!busy_.empty()) {
@@ -414,17 +399,8 @@ private:
     Box settingsButton() const { return Box{dp(18), static_cast<float>(h_) - dp(54), dp(48), dp(44)}; }
     Box learnButton() const { return Box{dp(18), static_cast<float>(h_) - dp(100), dp(48), dp(44)}; }
     Box proButton() const { return Box{dp(18), static_cast<float>(h_) - dp(146), dp(48), dp(44)}; }
-    // a página do Pro: a chave à esquerda; à direita, na loja do dono, os preços
-    bool selling() const { return shop && !pro::on(); }
-    Box proCard() const { const float w = std::min(dp(420), static_cast<float>(w_) - dp(32) - (selling() ? dp(256) : 0.f)); return Box{std::round((static_cast<float>(w_) - w - (selling() ? dp(256) : 0.f)) * 0.5f), dp(66), w, dp(212)}; }
-    Box keyBox() const { const Box c = proCard(); return Box{c.x + dp(16), c.y + dp(84), c.w - dp(32), dp(40)}; }
-    Box pasteBox() const { const Box c = proCard(); return Box{c.x + dp(16), c.y + dp(140), (c.w - dp(42)) * 0.4f, dp(40)}; }
-    Box activateBox() const { const Box c = proCard(), p = pasteBox(); return Box{p.x + p.w + dp(10), p.y, c.x + c.w - dp(16) - (p.x + p.w + dp(10)), dp(40)}; }
-    Box releaseBox() const { const Box c = proCard(); return Box{c.x + dp(16), c.y + dp(140), c.w - dp(32), dp(40)}; }
-    Box buyCard() const { const Box c = proCard(); return Box{c.x + c.w + dp(16), c.y, dp(240), c.h}; }
-    Box buyBox(int i) const { const Box c = buyCard(); return Box{c.x + dp(16), c.y + dp(64 + 54 * i), c.w - dp(32), dp(44)}; }
     /** Os setores da app, em cima na coluna. */
-    Box sectorBox(int i) const { const float t = std::min(dp(68), (static_cast<float>(h_) - dp(licence ? 162 : 116)) / kSectors); return Box{dp(8), dp(8) + static_cast<float>(i) * t, dp(68), t - dp(4)}; }
+    Box sectorBox(int i) const { const float t = std::min(dp(68), (static_cast<float>(h_) - dp(pro_.licence ? 162 : 116)) / kSectors); return Box{dp(8), dp(8) + static_cast<float>(i) * t, dp(68), t - dp(4)}; }
     // à direita, do canto para dentro: criar, importar, uma pasta nova e os apagados
     Box newButton() const { return Box{w_ - dp(16 + 138), dp(10), dp(138), dp(34)}; }
     Box importButton() const { return Box{newButton().x - dp(10 + 108), dp(10), dp(108), dp(34)}; }
@@ -563,10 +539,7 @@ private:
             add(rateBox(kRateCount), Btn::OwnRate);
             for (int i = 0; i < 2; ++i) add(modeBox(i), Btn::Mode, i);
         } else if (page_ == Page::Pro) {
-            add(backButton(), Btn::Back);
-            if (licence && pro::on()) add(releaseBox(), Btn::Release);
-            else if (licence) { add(keyBox(), Btn::Key); add(pasteBox(), Btn::Paste); add(activateBox(), Btn::Activate); }
-            if (licence && selling()) for (int i = 0; i < 2; ++i) add(buyBox(i), Btn::Buy, i);
+            return z;  // trata dos dedos sozinho
         } else if (page_ == Page::Learn) {
             const std::vector<int> these = lessons();
             for (int i = 0; i < static_cast<int>(these.size()); ++i) if (const Box b = lessonBox(i); b.y < h_ && b.y + b.h > topBar().h) add(b, Btn::Lesson, these[static_cast<size_t>(i)]);
@@ -598,7 +571,7 @@ private:
             for (int i = 0; i < kSectors; ++i) add(sectorBox(i), Btn::Sector, i);
             add(settingsButton(), Btn::Settings);
             add(learnButton(), Btn::Learn);
-            if (licence) add(proButton(), Btn::Pro);
+            if (pro_.licence) add(proButton(), Btn::Pro);
         }
         if (sheet_ != Sheet::None) {
             add(all, Btn::No);  // tocar fora fecha
@@ -703,7 +676,6 @@ private:
     void finish() {
         sheet_ = Sheet::None;
         const std::string v = field_.value();
-        if (writing_ == Btn::Key) { key_ = pro::keyIn(v).empty() ? v : pro::keyIn(v); return; }
         if (writing_ == Btn::OwnRate) {
             if (!v.empty()) rate_ = std::max(1, std::min(kMostRate, std::atoi(v.c_str())));
         } else if (digits()) {
@@ -732,7 +704,7 @@ private:
     void write(Btn what, const std::string& text) {
         writing_ = what;
         field_.digits = digits();
-        field_.limit = digits() ? 4 : what == Btn::Key ? 64 : 40;
+        field_.limit = digits() ? 4 : 40;
         field_.set(text);
         sheet_ = Sheet::Write;
     }
@@ -778,12 +750,7 @@ private:
             case Btn::Album: part(static_cast<album::Part>(h.i)); break;
             case Btn::Files: photos->browse(); break;
             case Btn::Learn: turn(Page::Learn); break;
-            case Btn::Pro: turn(Page::Pro); break;
-            case Btn::Key: write(Btn::Key, key_); break;
-            case Btn::Paste: if (pasteKey) { pasting_ = true; pasteKey(); } break;
-            case Btn::Activate: if (!licence->working()) { if (key_.empty()) write(Btn::Key, key_); else licence->activate(key_); } break;
-            case Btn::Release: if (!licence->working()) licence->release(); break;
-            case Btn::Buy: if (shop) shop(h.i ? STUDIO_PRO_LIFE : STUDIO_PRO_MONTH); break;
+            case Btn::Pro: pro_.open(); turn(Page::Pro); break;
             case Btn::Lesson: want_ = Want{Want::Learn, {}, {}, 0, 0, 0}; want_.lesson = h.i; break;
             case Btn::Bin: turn(Page::Bin); break;
             case Btn::Settings:
@@ -1094,40 +1061,6 @@ private:
     }
 
     // ---------- os setores ----------
-    void drawPro(Painter& g) const {
-        g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
-        g.text(font_, "Pro", dp(54), dp(33), dp(18), theme::kStrong);
-        if (!licence) return;
-        const Box c = proCard();
-        const float x = c.x + dp(16);
-        const bool work = licence->working(), mine = pro::on();
-        g.rrect(c, dp(theme::kPanel), theme::kPaper);
-        g.text(font_, mine ? tr("Tens o Pro") : tr("Ativar Pro"), x, c.y + dp(36), dp(18), theme::kStrong);
-        const char* const about = mine ? tr("Funciona sem internet. De vez em quando confirma-se a chave.") : licence->stale() ? tr("Há mais de 30 dias sem confirmar: liga-te à internet") : tr("Escreve ou cola a chave que recebeste por email");
-        g.text(font_, about, x, c.y + dp(60), std::min(dp(12), dp(12) * (c.w - dp(32)) / std::max(1.f, font_.width(about, dp(12)))), theme::kSoft);
-        if (mine) {
-            const std::string& k = licence->licence().key;  // à vista só o fim
-            g.text(font_, "ASPRO-…" + k.substr(k.size() - std::min<size_t>(6, k.size())), x, keyBox().y + dp(25), dp(15), theme::kInk);
-            button(g, releaseBox(), work ? tr("Um momento…") : tr("Retirar deste telemóvel"), Btn::Release, theme::kCell);
-        } else {
-            value(g, keyBox(), key_.empty() ? std::string(tr("Chave")) : key_, Btn::Key);
-            button(g, pasteBox(), tr("Colar"), Btn::Paste, theme::kCell);
-            button(g, activateBox(), work ? tr("Um momento…") : tr("Ativar"), Btn::Activate, key_.empty() || work ? theme::kCell : theme::kBlue);
-        }
-        if (!selling()) return;
-        const Box b = buyCard();
-        g.rrect(b, dp(theme::kPanel), theme::kPaper);
-        g.text(font_, tr("Comprar"), b.x + dp(16), b.y + dp(36), dp(18), theme::kStrong);
-        for (int i = 0; i < 2; ++i) {
-            const Box z = buyBox(i);
-            const uint32_t ink = i ? theme::kWhite : theme::kStrong;
-            g.rrect(z, dp(theme::kKey), pressed(Btn::Buy, i) ? theme::kActive : i ? theme::kBlue : theme::kCell);
-            g.text(font_, i ? tr("Para sempre") : tr("Por mês"), z.x + dp(12), z.y + dp(27), dp(14), ink);
-            const char* const price = i ? "19,99 USD" : "2,99 USD";
-            g.text(font_, price, z.x + z.w - dp(12) - font_.width(price, dp(14)), z.y + dp(27), dp(14), ink);
-        }
-        if (pro::trial()) g.text(font_, tr("Loja de testes: não se paga nada"), b.x + dp(16), b.y + b.h - dp(14), dp(11), theme::kSoft);
-    }
     static uint32_t tint(Sector s) { return s == Sector::Solid ? 0xFFE0782Cu : s == Sector::Cut ? 0xFF1F9E78u : theme::kBlue; }
     static const char* sectorName(Sector s) { return s == Sector::Solid ? tr("Modelagem 3D") : s == Sector::Cut ? tr("Edição") : tr("Animação"); }
     static const char* sectorIcon(Sector s) { return s == Sector::Solid ? ui::path::kCube : s == Sector::Cut ? ui::path::kMovie : ui::path::kBrush; }
@@ -1158,7 +1091,7 @@ private:
             g.icon(icon, b, dp(22), theme::kInk);
         };
         low(learnButton(), kLearnIcon, Btn::Learn);
-        if (licence) {
+        if (pro_.licence) {
             const Box b = proButton(), z{b.x + dp(5), b.y + dp(10), b.w - dp(10), dp(24)};
             if (pressed(Btn::Pro)) g.rrect(b, dp(theme::kPanel), theme::kPress);
             if (pro::on()) g.rrect(z, dp(12), theme::kBlue); else g.border(z, dp(12), dp(1.5f), theme::kInk);
@@ -1345,14 +1278,13 @@ private:
     size_t binned_ = 0;
     int chosen_ = 0;
     Want want_;
-    std::string key_;       // a chave do Pro que se está a escrever
-    bool pasting_ = false;
     // projeto novo
     std::string name_;
     bool puppet_ = false;
     int format_ = 0, customW_ = 1280, customH_ = 720, rate_ = 12, paper_ = field::Plain;
     album::Album album_{density, font_};  // a galeria, para importar
     settings::Settings settings_{density, font_};
+    counter::Counter pro_{density, font_};
     media::Finder::Open seek_;
     bool filming_ = false;  // o que se está a escolher é para um vídeo novo
     Haul haul_;

@@ -37,7 +37,7 @@ public:
         home_.readLearned(root + "/licoes.txt");
         home_.readSector(root + "/setor.txt");
         licence_.open(root + "/pro.txt");
-        home_.licence = &licence_;
+        home_.pro().licence = &licence_;
         welcomed_ = root + "/bemvindo.txt";
         practices_ = root + "/treinos";
         ::mkdir(practices_.c_str(), 0700);

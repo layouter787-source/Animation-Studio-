@@ -1,16 +1,17 @@
-// A licença Pro: chaves boas e más, sem internet, canceladas, acabadas, cheias; guardar, confirmar de tempos a tempos, e a página dela.
+// A licença Pro: chaves boas e más, sem internet, canceladas, acabadas, cheias; guardar e confirmar de tempos a tempos.
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include "../studio_home.hpp"
+#include "../studio_pro.hpp"
 
 using namespace studio;
 
@@ -60,17 +61,9 @@ std::unique_ptr<pro::Keeper> keeper(Store& s, const std::string& path) {
     k->open(path);
     return k;
 }
-void ppm(home::Home& h, int w, int t, const std::string& name) {
-    if (name.empty()) return;
-    std::vector<uint8_t> px(static_cast<size_t>(w) * t * 4);
-    h.draw(px.data(), w * 4);
-    std::ofstream f(name, std::ios::binary);
-    f << "P6\n" << w << " " << t << "\n255\n";
-    for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
-}
 }  // namespace
 
-int main(int argc, char** argv) {
+int main() {
     char dir[] = "/tmp/pro-XXXXXX";
     OK(::mkdtemp(dir));
     const std::string root = dir, file = root + "/pro.txt";
@@ -117,7 +110,7 @@ int main(int argc, char** argv) {
     {   // o lugar foi libertado noutro sítio: deixa de valer, e ativa-se de novo
         auto k = keeper(s, file);
         s.seats.clear(); now += 4 * kDay;
-        OK(run(*k) == pro::News::Unknown && !pro::on());
+        OK(run(*k) == pro::News::Revoked && !pro::on());
         OK(put(*k, KEY) == pro::News::On && s.taken == 2);
     }
     {   // com data para acabar: acaba sozinha, mesmo sem internet
@@ -158,53 +151,6 @@ int main(int argc, char** argv) {
         std::remove(file.c_str());
     }
 
-    // a página
-    const int W = 1640, H = 720;
-    font::Font f;
-    if (argc > 1) f.load(argv[1]); else f.load("/system/fonts/Roboto-Regular.ttf");
-    const std::string shots = argc > 2 ? std::string(argv[2]) + "/" : "";
-    const auto shot = [&](home::Home& h, int w, int t, const char* n) { if (!shots.empty()) ppm(h, w, t, shots + n + ".ppm"); };
-    shelf::Shelf shelf(root + "/projetos");
-    home::Home h(shelf, f);
-    auto k = keeper(s, file);
-    std::string went;
-    bool pasted = false;
-    h.density = 2.f;
-    h.licence = k.get();
-    h.pasteKey = [&] { pasted = true; };
-    h.shop = [&](const std::string& u) { went = u; };
-    h.layout(W, H);
-    int64_t t = 1000;
-    const auto tap = [&](home::Btn b, int i = -1) {
-        const ui::Box z = h.boxOf(b, i);
-        if (z.w <= 0) return false;
-        h.tick(t += 300);
-        h.touch(app::Down, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t);
-        h.touch(app::Up, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t + 30);
-        return true;
-    };
-    shot(h, W, H, "pro_inicio");
-    OK(tap(home::Btn::Pro) && h.page() == home::Page::Pro);
-    shot(h, W, H, "pro_vazio");
-    OK(tap(home::Btn::Paste) && pasted);
-    h.offerKey("nada", t);
-    OK(tap(home::Btn::Activate) && h.typing());  // sem chave, abre o teclado
-    OK(h.back());
-    h.offerKey("chave " + KEY, t);
-    h.tick(t += 6000);
-    shot(h, W, H, "pro_chave");
-    OK(tap(home::Btn::Activate));
-    h.told(run(*k), t);
-    OK(pro::on() && h.boxOf(home::Btn::Release).w > 0 && h.boxOf(home::Btn::Buy, 0).w <= 0);  // quem tem não vê preços
-    shot(h, W, H, "pro_ativo");
-    OK(tap(home::Btn::Release));
-    h.told(run(*k), t);
-    OK(!pro::on() && tap(home::Btn::Buy, 1) && went == STUDIO_PRO_LIFE && tap(home::Btn::Buy, 0) && went == STUDIO_PRO_MONTH);
-    h.shop = nullptr;  // a versão para a Google Play
-    OK(h.boxOf(home::Btn::Buy, 0).w <= 0 && h.boxOf(home::Btn::Activate).w > 0);
-    h.tick(t += 9000);
-    shot(h, W, H, "pro_play");
-    OK(h.back() && h.page() == home::Page::Projects);
     std::printf(bad ? "%d falhas\n" : "OK\n", bad);
     return bad ? 1 : 0;
 }

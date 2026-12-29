@@ -10,6 +10,7 @@
 #include <functional>
 #include <future>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "studio_json.hpp"
@@ -23,6 +24,7 @@
 #define STUDIO_PRO_ORG "5ef809e9-3b2e-4f99-aff2-6af66c988594"
 #define STUDIO_PRO_MONTH "https://sandbox-api.polar.sh/v1/checkout-links/polar_cl_QP6gevjuUbTSGTvU1tqfBcdOzfqnfCwgwZZWH3h3Bhq/redirect"
 #define STUDIO_PRO_LIFE "https://sandbox-api.polar.sh/v1/checkout-links/polar_cl_WqRIrevFBRsQ6tChrLrYaea87GRM4jMIpyXKf40Gy13/redirect"
+#define STUDIO_PRO_PORTAL "https://sandbox.polar.sh/amatch/portal"  // onde quem comprou vê os recibos e cancela o mensal
 #endif
 
 namespace studio::pro {
@@ -53,9 +55,17 @@ inline std::string keyIn(const std::string& text) {
 }
 
 /** Uma resposta da internet; code 0 = não se chegou lá. */
-struct Reply { int code = 0; std::string body; };
+struct Reply { int code = 0; std::string body{}, to{}; };
 /** Manda [body] (JSON) para [url], e espera. Corre noutro fio. */
 using Post = std::function<Reply(const std::string& url, const std::string& body)>;
+
+/** Faz [work] noutro fio. Fechar a app a meio não fica à espera da internet, como ficaria com std::async. */
+template <class F> auto later(F work) -> std::future<decltype(work())> {
+    std::packaged_task<decltype(work())()> t(std::move(work));
+    auto f = t.get_future();
+    std::thread(std::move(t)).detach();
+    return f;
+}
 
 enum class News : int { None, On, Off, Unknown, Revoked, Expired, Full, NoNet, Later };
 
@@ -107,7 +117,7 @@ public:
         if (working() || !post) { if (!working()) news_ = News::NoNet; return false; }
         const std::string seat = key == mine_.key ? mine_.seat : "";
         asked_ = true;
-        job_ = std::async(std::launch::async, [p = post, key, seat] {
+        job_ = later([p = post, key, seat] {
             Answer a = check(p, key, seat);
             if (a.news == News::Unknown && !seat.empty()) a = check(p, key, {});  // o lugar foi libertado noutro sítio
             else if (!seat.empty()) return a;
@@ -125,7 +135,7 @@ public:
     bool release() {
         if (working() || !post || mine_.key.empty()) return false;
         asked_ = true;
-        job_ = std::async(std::launch::async, [p = post, was = mine_] {
+        job_ = later([p = post, was = mine_] {
             Answer a;
             a.is = was;
             if (!was.seat.empty()) {
@@ -150,7 +160,7 @@ public:
         if (post && mine_.good && (now - mine_.checked >= kEvery || now < mine_.checked) && (now >= next_ || next_ - now > kAgain)) {
             next_ = now + kAgain;
             asked_ = false;
-            job_ = std::async(std::launch::async, [p = post, k = mine_.key, s = mine_.seat] { return check(p, k, s); });
+            job_ = later([p = post, k = mine_.key, s = mine_.seat] { return check(p, k, s); });
         }
         return was != on();
     }
@@ -186,10 +196,11 @@ private:
     }
     void settle(Answer a) {
         const bool mine = a.is.key == mine_.key;
+        if (mine && a.news == News::Unknown) a.news = News::Revoked;  // já valeu: a loja responde "não existe" a uma chave cancelada, acabada ou retirada daqui
         if (a.news == News::On && a.is.until > 0 && clock() >= a.is.until) a.news = News::Expired;
         if (a.news == News::On) { mine_ = a.is; mine_.good = true; mine_.checked = clock(); save(); }
         else if (a.news == News::Off) { mine_ = {}; if (!path_.empty()) std::remove(path_.c_str()); }
-        else if (mine && (a.news == News::Unknown || a.news == News::Revoked || a.news == News::Expired || a.news == News::Full)) { mine_.good = false; if (a.news != News::Revoked && a.news != News::Expired) mine_.seat.clear(); save(); }
+        else if (mine && (a.news == News::Unknown || a.news == News::Revoked || a.news == News::Expired || a.news == News::Full)) { mine_.good = false; save(); }  // o lugar fica: se a chave voltar a valer, não gasta outro
         if (asked_ || (mine && !mine_.good)) news_ = a.news;  // uma confirmação que correu bem, ou sem rede, não se anuncia
         judge();
     }
