@@ -128,7 +128,7 @@ public:
         if (!roamed_ && !told_ && t - t0_ >= 420 && a >= 0 && a < kActs) {
             static constexpr const char* kNames[kActs] = {"Desfazer", "Refazer", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Reproduzir", "Ritmo", "Transparência", "Tirar os keyframes todos", "Pronto"};
             told_ = true;
-            *say = act_ == Act::Fade && S.moving() == app::Session::Moving::Camera ? tr("Câmara em tempo real") : act_ == Act::Fade && S.moving() == app::Session::Moving::Bones ? tr("Pôr ou tirar ossos") : act_ == Act::Reset && S.building() ? tr("Tirar este osso") : tr(kNames[a]);
+            *say = act_ == Act::Fade && S.moving() == app::Session::Moving::Camera ? tr("Câmara em tempo real") : act_ == Act::Fade && S.moving() == app::Session::Moving::Bones ? tr("Pôr ou tirar ossos") : act_ == Act::Fade && S.moving() == app::Session::Moving::Net ? tr("Fazer ou mudar a malha") : act_ == Act::Reset && S.knitting() ? tr("Tirar a malha") : act_ == Act::Reset && S.building() ? tr("Tirar este osso") : tr(kNames[a]);
             return true;
         }
         if (two_ < 0 && roamed_ && onStrip()) {  // junto à beira a fita anda
@@ -146,10 +146,10 @@ public:
     void draw(Painter& g, app::Session& S, const std::function<void(Painter&, const Box&, float)>& back, const Face& face) const {
         back(g, bar_, dp(14));
         const motion::Motion m = S.motionNow();
-        const bool idle = !S.playing(), camera = S.moving() == app::Session::Moving::Camera, bones = S.moving() == app::Session::Moving::Bones, build = S.building(), here = m.find(S.frame()) >= 0;
+        const bool idle = !S.playing(), camera = S.moving() == app::Session::Moving::Camera, bones = S.moving() == app::Session::Moving::Bones, build = S.building() || S.knitting(), mesh = S.moving() == app::Session::Moving::Net, here = m.find(S.frame()) >= 0;
         if (boxOf(Act::Undo).x > bar_.x + dp(40)) {
             const Box n{bar_.x + dp(4), bar_.y + dp(4), dp(92), dp(32)};
-            const std::string name = camera ? tr("Câmara") : bones ? tr("Ossos") : S.document().layers[static_cast<size_t>(S.layer())].name;
+            const std::string name = camera ? tr("Câmara") : bones ? tr("Ossos") : S.moving() == app::Session::Moving::Net ? tr("Malha") : S.document().layers[static_cast<size_t>(S.layer())].name;
             const float ts = dp(12);
             g.clip(n);
             g.text(font_, name, n.x + dp(8), n.y + n.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
@@ -159,9 +159,9 @@ public:
             const Act a = static_cast<Act>(i);
             const Box b = boxOf(a);
             const bool live = a == Act::Fade && camera, ready = S.shoot() != app::Session::Shoot::Off;  // a câmara não fica transparente: ali grava-se em tempo real
-            const bool can = build && (a == Act::Key || a == Act::Curve) ? false : bones && a == Act::Fade ? idle && !S.rig().empty() : build && a == Act::Reset ? S.bone() >= 0 : a == Act::Play || a == Act::Done || (live && ready) ? true : !idle ? false : a == Act::Undo ? S.canUndo() : a == Act::Redo ? S.canRedo() : a == Act::Prev ? beside(m, S.frame(), -1) :
+            const bool can = a == Act::Fade && mesh ? idle : mesh && build && a == Act::Reset ? S.meshed() : build && (a == Act::Key || a == Act::Curve) ? false : bones && a == Act::Fade ? idle && !S.rig().empty() : build && a == Act::Reset ? S.bone() >= 0 : a == Act::Play || a == Act::Done || (live && ready) ? true : !idle ? false : a == Act::Undo ? S.canUndo() : a == Act::Redo ? S.canRedo() : a == Act::Prev ? beside(m, S.frame(), -1) :
                              a == Act::Next ? beside(m, S.frame(), 1) : a == Act::Curve ? S.easeNow() >= 0 : a == Act::Reset ? !m.empty() : true;
-            const bool on = (a == Act::Key && here && !build) || (a == Act::Fade && bones && build) || (a == Act::Play && !idle) || a == Act::Done || (a == Act::Curve && open_ == Open::Curve) || (a == Act::Fade && open_ == Open::Fade) || (live && ready);
+            const bool on = (a == Act::Key && here && !build) || (a == Act::Fade && (bones || mesh) && build) || (a == Act::Play && !idle) || a == Act::Done || (a == Act::Curve && open_ == Open::Curve) || (a == Act::Fade && open_ == Open::Fade) || (live && ready);
             g.rrect(b, dp(theme::kKey), on && can ? theme::kAccent : theme::kTint);
             if (ptr_ >= 0 && act_ == a && !roamed_) g.rrect(b, dp(theme::kKey), theme::kPress);
             const uint32_t c = !can ? theme::kDim : on ? theme::kDark : theme::kInk;
@@ -171,6 +171,11 @@ public:
                 g.border(Box{cx - dp(9), cy - dp(9), dp(18), dp(18)}, dp(9), dp(1.6f), c);
                 if (S.shoot() == app::Session::Shoot::Rolling) g.rrect(Box{cx - dp(4), cy - dp(4), dp(8), dp(8)}, dp(1.5f), red);
                 else g.circle(cx, cy, dp(5.5f), red);
+                continue;
+            }
+            if (a == Act::Fade && mesh) {  // três pontos ligados
+                const float px[] = {cx - dp(7), cx + dp(1), cx + dp(7)}, py[] = {cy + dp(5), cy - dp(7), cy + dp(4)};
+                for (int k = 0; k < 3; ++k) { g.line(px[k], py[k], px[(k + 1) % 3], py[(k + 1) % 3], dp(1.6f), c); g.circle(px[k], py[k], dp(2.6f), c); }
                 continue;
             }
             if (a == Act::Fade && bones) {  // pôr ossos: um osso
@@ -280,17 +285,19 @@ private:
             case Act::Redo: S.redo(); break;
             case Act::Prev: S.jumpKey(-1); break;
             case Act::Next: S.jumpKey(1); break;
-            case Act::Key: if (!S.building()) S.toggleKey(); break;
+            case Act::Key: if (!S.building() && !S.knitting()) S.toggleKey(); break;
             case Act::Play: open_ = Open::None; S.play(!S.playing(), t); break;
-            case Act::Curve: if (S.easeNow() >= 0 && !S.building()) open_ = Open::Curve; break;
+            case Act::Curve: if (S.easeNow() >= 0 && !S.building() && !S.knitting()) open_ = Open::Curve; break;
             case Act::Ease: S.setEase(i); open_ = Open::None; break;
             case Act::Fade:
                 if (S.moving() == app::Session::Moving::Layer) { open_ = Open::Fade; break; }
                 if (S.moving() == app::Session::Moving::Bones) { S.build(!S.building()); break; }
+                if (S.moving() == app::Session::Moving::Net) { S.knit(!S.knitting()); break; }
+                if (S.moving() != app::Session::Moving::Camera) break;
                 S.aim(S.shoot() == app::Session::Shoot::Off);
                 hint_ = S.shoot() == app::Session::Shoot::Ready;
                 break;
-            case Act::Reset: if (S.building()) S.removeBone(); else S.resetMotion(); break;
+            case Act::Reset: if (S.building()) S.removeBone(); else if (S.knitting()) S.dropMesh(); else S.resetMotion(); break;
             case Act::Done: open_ = Open::None; if (S.playing()) S.play(false, t); S.endMoving(); break;
             default: break;
         }

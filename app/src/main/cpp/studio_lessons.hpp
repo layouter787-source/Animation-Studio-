@@ -33,7 +33,7 @@ enum class Spot : int {
     FrameTwice, FrameCopy, FramePaste, FrameNew, FrameErase, FrameMany, Import, ImportZip, Guides, ExportGif, ExportPng, ExportClear,
     SoundClip, SoundMute, SoundVolume, SoundFade, SoundFollow, SoundSplit, SoundTwin, SoundErase,
     // movimento
-    MovePrev, MoveCurve, MoveEase, MoveFade, MoveSlider, RigGo, RigFK, RigPin, RigMirror, RigPerson, RigTie, RigAuto,
+    MovePrev, MoveCurve, MoveEase, MoveFade, MoveSlider, RigGo, RigFK, RigPin, RigMirror, RigPerson, RigTie, RigAuto, Mesh, NetAuto, NetLoop, NetCut, NetReady, NetSmudge, NetBloat, NetHold, NetRestore,
     // Studio
     FilmRuler, FilmOther, FilmMove, FilmCut, FilmTwice, FilmLift, FilmMany, FilmGroup, FilmTrash, FilmUndo, FilmPrev, FilmEase, FilmRhythm, FilmFade,
     FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat
@@ -45,6 +45,7 @@ enum class Paper : int {
     Blank, Shapes, Ball,
     Walk, Long,        // uma bola a andar em 4 frames; o mesmo, com 6 frames para cada desenho
     Tune, Talk,        // e com uma música; ou com uma voz
+    Face,              // uma cara
     Puppet, Parts,     // um boneco com ossos, pronto a mexer; e um com cada parte na sua camada, no modo Boneco
     Film, Room         // no Studio, com essa animação; e com um cenário 3D
 };
@@ -56,7 +57,8 @@ struct Now {
     bool building = false;  // a pô-los
     int rigging = 0, bone = -1;            // o que o dedo faz nas pontas; o osso escolhido
     bool pinned = false, tying = false;    // com a ponta presa; a ligar ossos às camadas
-    uint64_t stance = 0;                   // como estão os ossos
+    uint64_t stance = 0;                   // como estão os ossos, ou a malha
+    bool meshing = false, knitting = false; int kneader = 0, knitter = 0, knots = 0, snips = 0, stuck = 0;  // na malha; o pincel dela; os pontos presos
     int between = 0, drawings = 0;  // quantos do meio se vão fazer; os desenhos que há
     int mouth = -1;         // a boca que se vê na camada que fala
     bool voicing = false, recording = false;  // com a tira da voz aberta; a gravar
@@ -369,6 +371,31 @@ inline const std::vector<Lesson>& lessons() {
             {"Desliza a régua até outro frame.", P::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
             {"Puxa a mão para outro lado.", P::None, Show::Draw, {0.62f, 0.34f, 0.7f, 0.6f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
             {"Vê o braço a mexer-se.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"malha", "Malha", "Moldar um desenho como barro", Tool::Camera, Sign::Check, false, Paper::Face, {
+            {"Toca na camada escolhida.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Escolhe \"Malha\".", P::Mesh, Tap, {}, [](N, N b) { return b.meshing; }},
+            {"Esta segue a forma do desenho sozinha.", P::NetAuto, Tap, {}, [](N, N b) { return b.knots > 0; }},
+            {"Está feita. Toca aqui para lhe mexeres.", P::NetReady, Tap, {}, [](N, N b) { return !b.knitting; }},
+            {"Puxa um ponto da malha: o desenho vai atrás.", P::None, Show::Draw, {0.5f, 0.27f, 0.5f, 0.18f}, [](N a, N b) { return !b.touching && b.stance != a.stance; }},
+            {"Agora o pincel de empurrar.", P::NetSmudge, Tap, {}, [](N, N b) { return b.kneader == 1; }},
+            {"Vai a outro frame.", P::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
+            {"Empurra a cara com o dedo.", P::None, Show::Draw, {0.4f, 0.55f, 0.47f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Este incha enquanto o dedo lá está.", P::NetBloat, Tap, {}, [](N, N b) { return b.kneader == 2; }},
+            {"Segura em cima de um olho.", P::None, Show::Still, {0.555f, 0.45f}, [](N a, N b) { return !b.touching && b.stance != a.stance; }},
+            {"Este prende pontos, para o resto não os levar.", P::NetHold, Tap, {}, [](N, N b) { return b.kneader == 7; }},
+            {"Passa por cima do que queres prender.", P::None, Show::Draw, {0.45f, 0.35f, 0.55f, 0.35f}, [](N a, N b) { return !b.touching && b.stuck > a.stuck; }},
+            {"Vê a cara a mexer-se.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"malhamao", "Malha à mão", "Escolher o sítio que se dobra", Tool::Camera, Sign::Check, false, Paper::Face, {
+            {"Toca na camada escolhida.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Escolhe \"Malha\".", P::Mesh, Tap, {}, [](N, N b) { return b.meshing; }},
+            {"Contorna a boca com o dedo: a malha fica só ali.", P::None, Show::Draw, {0.42f, 0.6f, 0.45f, 0.56f, 0.5f, 0.55f, 0.55f, 0.56f, 0.58f, 0.6f, 0.58f, 0.66f, 0.55f, 0.7f, 0.5f, 0.71f, 0.45f, 0.7f, 0.42f, 0.66f, 0.42f, 0.6f}, [](N a, N b) { return !b.touching && b.knots > a.knots; }},
+            {"Este corta ligações, para duas partes se mexerem à parte.", P::NetCut, Tap, {}, [](N, N b) { return b.knitter == 3; }},
+            {"Risca entre as duas partes.", P::None, Show::Draw, {0.5f, 0.52f, 0.5f, 0.74f}, [](N a, N b) { return !b.touching && b.snips > a.snips; }},
+            {"Está feita. Toca aqui para lhe mexeres.", P::NetReady, Tap, {}, [](N, N b) { return !b.knitting; }},
+            {"Agora o pincel de empurrar.", P::NetSmudge, Tap, {}, [](N, N b) { return b.kneader == 1; }},
+            {"Empurra o canto da boca: o resto da cara fica quieto.", P::None, Show::Draw, {0.54f, 0.63f, 0.55f, 0.58f}, [](N a, N b) { return !b.touching && b.stance != a.stance; }},
         }},
         {"ikfk", "Ossos: IK, FK e pés presos", "Pôr um boneco em pose a sério", Tool::Camera, Sign::Check, false, Paper::Puppet, {
             {"Isto é o IK: puxa a mão, e o braço inteiro dobra atrás dela.", P::None, Show::Draw, {0.589f, 0.564f, 0.61f, 0.36f}, [](N a, N b) { return !b.touching && b.stance != a.stance; }},

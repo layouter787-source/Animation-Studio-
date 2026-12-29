@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "studio_motion.hpp"
+#include "studio_net.hpp"
 #include "studio_xform.hpp"
 
 namespace studio::bones {
@@ -285,8 +286,10 @@ inline std::vector<Place> placesAt(const Rig& r, float frame, bool still = false
 /** Para onde vai cada ponto da folha num frame. */
 class Skin {
 public:
+    /** Só a malha, sem ossos a mexer. */
+    explicit Skin(net::Ref net) : net_(std::move(net)) {}
     /** [only]: os ossos que mexem este desenho (os ids); vazio = todos. */
-    Skin(const Rig& r, const std::vector<motion::Pose>& poses, const std::vector<int32_t>& only = {}) {
+    Skin(const Rig& r, const std::vector<motion::Pose>& poses, const std::vector<int32_t>& only = {}, net::Ref net = nullptr) : net_(std::move(net)) {
         const bool some = std::any_of(r.begin(), r.end(), [&](const Bone& b) { return std::find(only.begin(), only.end(), b.id) != only.end(); });
         const std::vector<Place> at = places(r, poses);
         for (size_t i = 0; i < r.size(); ++i) {
@@ -307,6 +310,13 @@ public:
     }
     /** O ponto (x, y) do desenho em repouso; devolve o osso que mais manda nele. */
     int apply(float x, float y, float* ox, float* oy) const {
+        float mx = x, my = y;
+        if (net_) net_->apply(x, y, &mx, &my);
+        return carry(x, y, mx, my, ox, oy);
+    }
+    /** O mesmo ponto (x, y), que a malha levou para (mx, my): só falta os ossos levarem-no. */
+    int carry(float x, float y, float mx, float my, float* ox, float* oy) const {
+        if (parts_.empty()) { *ox = mx; *oy = my; return 0; }
         float w[kMost], all = 0.f;
         int most = 0;
         const size_t n = std::min(kMost, parts_.size());
@@ -328,11 +338,11 @@ public:
             for (size_t b = 0; b < many; ++b) with += w[some[b]] * (a == b || kin_[some[a]].second == kin_[some[b]].first || kin_[some[b]].second == kin_[some[a]].first ? 1.f : 0.05f);
             all += share[a] = w[some[a]] * with;
         }
-        float px = x, py = y, c = 0.f, s = 0.f, tx = 0.f, ty = 0.f;
+        float px = mx, py = my, c = 0.f, s = 0.f, tx = 0.f, ty = 0.f;
         for (size_t a = 0; a < many; ++a) {
             const size_t i = some[a];
             const Part& p = parts_[i];
-            const float k = share[a] / all, along = ((x - p.x) * p.ux + (y - p.y) * p.uy) * p.more * k;
+            const float k = share[a] / all, along = ((mx - p.x) * p.ux + (my - p.y) * p.uy) * p.more * k;
             px += p.ux * along; py += p.uy * along;
             c += k * p.qc; s += k * p.qs; tx += k * p.dx; ty += k * p.dy;
         }
@@ -343,9 +353,12 @@ public:
         *oy = rs * px + rc * py + tx * s + ty * c;
         return most;
     }
-    size_t size() const { return parts_.size(); }
+    /** Quantos caminhos diferentes há: um por osso, ou um só se é a malha sozinha. */
+    size_t size() const { return std::max<size_t>(1, parts_.size()); }
+    const net::Ref& net() const { return net_; }
     /** O caminho de quem só segue o osso [i]. */
     Xform alone(size_t i) const {
+        if (parts_.empty()) return {};
         const Part& p = parts_[i];
         Xform o;
         o.angle = 2.f * std::atan2(p.qs, p.qc);
@@ -354,11 +367,12 @@ public:
         const float along = std::atan2(p.uy, p.ux);
         return o.after(Xform::around(p.x, p.y, 1.f, along)).after(Xform::stretch(p.x, p.y, 1.f + p.more, 1.f)).after(Xform::around(p.x, p.y, 1.f, -along));
     }
-    bool operator==(const Skin& o) const { return parts_ == o.parts_; }
+    bool operator==(const Skin& o) const { return parts_ == o.parts_ && (net_ == o.net_ || (net_ && o.net_ && *net_ == *o.net_)); }
     /** Um número que muda quando a pose muda. */
     uint64_t mark() const {
         uint64_t h = 1469598103934665603ull;
         for (const Part& p : parts_) for (const float v : {p.x, p.y, p.ux, p.uy, p.len, p.more, p.qc, p.qs, p.dx, p.dy, p.near}) h = (h ^ static_cast<uint64_t>(static_cast<int64_t>(std::lround(static_cast<double>(v) * 4096.)))) * 1099511628211ull;
+        if (net_) h = net_->mark(h);
         return h | 1u;
     }
 
@@ -368,17 +382,19 @@ private:
         bool operator==(const Part& o) const { return x == o.x && y == o.y && ux == o.ux && uy == o.uy && len == o.len && more == o.more && qc == o.qc && qs == o.qs && dx == o.dx && dy == o.dy && near == o.near; }
     };
     std::vector<Part> parts_;
+    net::Ref net_;  // vazio = sem malha, ou em repouso
     std::vector<std::pair<int, int>> kin_;  // de cada um: ele e o osso de que sai
 };
 using Ref = std::shared_ptr<const Skin>;  // vazio = em repouso
 inline bool same(const Ref& a, const Ref& b) { return a == b || (a && b && *a == *b); }
 
 /** A pose do frame [frame]; vazia se não há ossos ou se estão todos em repouso. */
-inline Ref skinAt(const Rig& r, float frame, bool still = false, const std::vector<int32_t>& only = {}) {
-    if (timeline(r).empty()) return nullptr;
+inline Ref skinAt(const Rig& r, float frame, bool still = false, const std::vector<int32_t>& only = {}, net::Ref net = nullptr) {
+    const auto bare = [&]() -> Ref { return net ? std::make_shared<const Skin>(net) : nullptr; };
+    if (timeline(r).empty()) return bare();
     const std::vector<motion::Pose> p = posesAt(r, frame, still);
-    if (std::all_of(p.begin(), p.end(), [](const motion::Pose& q) { return q.still(); })) return nullptr;
-    return std::make_shared<const Skin>(r, p, only);
+    if (std::all_of(p.begin(), p.end(), [](const motion::Pose& q) { return q.still(); })) return bare();
+    return std::make_shared<const Skin>(r, p, only, std::move(net));
 }
 
 // ---------- mexer nos ossos ----------

@@ -138,6 +138,7 @@ struct Layer {
     style::Style style;        // como se vê: mistura, máscara, quadradinhos, brilho (studio_style.hpp)
     motion::Motion move;       // para onde a camada anda (studio_motion.hpp); os keyframes são frames da animação
     bones::Rig bones;          // os ossos, que dobram os desenhos dela (studio_bones.hpp); os keyframes também
+    net::Net net;              // a malha, que os dobra antes dos ossos (studio_net.hpp)
     std::vector<int32_t> binds;            // no modo Boneco: os ossos que a mexem (vazio = todos; um só = vai presa a ele)
     std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
     std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários frames)
@@ -190,8 +191,10 @@ struct Animation {
     const bones::Rig& rigOf(const Layer& l) const { return puppet && l.kind == 0 ? skeleton : l.bones; }
     /** Como os ossos dobram a camada no frame [t]; vazio = em repouso. */
     bones::Ref skinOf(const Layer& l, float t, bool still = false) const {
-        if (!puppet || l.kind != 0) return bones::skinAt(l.bones, t, still);
-        return !l.binds.empty() && l.binds.front() == kLoose ? nullptr : bones::skinAt(skeleton, t, still, l.binds);
+        const net::Ref bent = net::bentAt(l.net, t);
+        static const bones::Rig none;
+        if (!puppet || l.kind != 0) return bones::skinAt(l.bones, t, still, {}, bent);
+        return !l.binds.empty() && l.binds.front() == kLoose ? bones::skinAt(none, t, still, {}, bent) : bones::skinAt(skeleton, t, still, l.binds, bent);
     }
 
     // ---------- o tempo de cada camada: é daqui que o ecrã, a reprodução, as miniaturas e a exportação sabem o que se vê ----------
@@ -221,7 +224,7 @@ struct Animation {
     /** Número de frames da animação: até ao último de qualquer camada, ou ao último keyframe. */
     int32_t length() const {
         int64_t n = std::max<int64_t>({static_cast<int64_t>(sceneLength), motion::length(camera), puppet ? bones::length(skeleton) : 0});
-        for (const Layer& l : layers) n = std::max({n, motion::length(l.move), bones::length(l.bones), loops(l) ? std::max(1, l.repeats) * static_cast<int64_t>(l.frames.size()) : startOf(l) + static_cast<int64_t>(l.frames.size())});
+        for (const Layer& l : layers) n = std::max({n, motion::length(l.move), bones::length(l.bones), net::length(l.net), loops(l) ? std::max(1, l.repeats) * static_cast<int64_t>(l.frames.size()) : startOf(l) + static_cast<int64_t>(l.frames.size())});
         return static_cast<int32_t>(std::max<int64_t>(n, 1));
     }
 };
@@ -430,6 +433,43 @@ inline bones::Rig readBones(In& in) {
     bones::tidy(r);
     return r;
 }
+constexpr uint32_t kNetMagic = 0x5754454Eu;    // "NETW": a malha
+inline void writeNet(Out& o, const net::Net& n) {
+    o.i32(n.kind);
+    if (n.web) {                       // os pontos soltos; os triângulos fazem-se deles
+        o.i32(n.many); o.u32(static_cast<uint32_t>(n.cuts.size()));
+        for (const auto& [a, b] : n.cuts) { o.i32(a); o.i32(b); }
+        o.u32(static_cast<uint32_t>(n.web->pts.size()));
+        for (const float v : n.web->pts) o.f32(v);
+    }
+    o.i32(n.cols); o.i32(n.rows);
+    for (const float v : {n.x0, n.y0, n.x1, n.y1}) o.f32(v);
+    o.u32(static_cast<uint32_t>(n.held.size()));
+    for (const uint8_t v : n.held) o.u8(v);
+    o.u32(static_cast<uint32_t>(n.keys.size()));
+    for (const net::Shape& k : n.keys) { o.i32(k.at); o.i32(k.ease); o.u32(static_cast<uint32_t>(k.d.size())); for (const float v : k.d) o.f32(v); }
+}
+inline net::Net readNet(In& in) {
+    net::Net n;
+    n.kind = in.i32();
+    if (n.kind != net::Grid) {
+        n.many = in.i32();
+        n.cuts.resize(in.count(8));
+        for (auto& [a, b] : n.cuts) { a = in.i32(); b = in.i32(); }
+        std::vector<float> p(in.count(4));
+        for (float& v : p) v = in.f32();
+        const bool sane = p.size() % 2 == 0 && p.size() <= net::kMostPoints * 2 && std::all_of(p.begin(), p.end(), [](float v) { return std::isfinite(v) && std::fabs(v) < net::kFarthest; });
+        n.web = net::weave(sane ? std::move(p) : std::vector<float>{});
+    }
+    n.cols = in.i32(); n.rows = in.i32();
+    for (float* v : {&n.x0, &n.y0, &n.x1, &n.y1}) *v = in.f32();
+    n.held.resize(in.count(1));
+    for (uint8_t& v : n.held) v = in.u8() ? 1 : 0;
+    n.keys.resize(in.count(12));
+    for (net::Shape& k : n.keys) { k.at = in.i32(); k.ease = in.i32(); k.d.resize(in.count(4)); for (float& v : k.d) v = in.f32(); }
+    net::tidy(n);
+    return n;
+}
 inline void writeJoints(Out& o, const bones::Rig& r) {
     o.u32(static_cast<uint32_t>(r.size()));
     for (const bones::Bone& b : r) {
@@ -502,6 +542,7 @@ inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     if (!l.move.empty()) { o.u32(kMoveMagic); writeMotion(o, l.move); }
     if (!l.bones.empty()) { o.u32(kBonesMagic); writeBones(o, l.bones); }
     if (std::any_of(l.bones.begin(), l.bones.end(), [](const bones::Bone& b) { return !b.plain(); })) { o.u32(kJointMagic); writeJoints(o, l.bones); }
+    if (!l.net.empty()) { o.u32(kNetMagic); writeNet(o, l.net); }
     if (!l.binds.empty()) { o.u32(kBindMagic); o.i32(1); o.u32(static_cast<uint32_t>(l.binds.size())); for (const int32_t id : l.binds) o.i32(id); }
     if (l.mouths.size() > 1) { o.u32(kMouthMagic); o.u32(static_cast<uint32_t>(l.mouths.size())); for (const int64_t id : l.mouths) o.i64(id); }
     if (const style::Style& s = l.style; s != style::Style{}) {
@@ -528,6 +569,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     l->timing = TimeNormal; l->repeats = 1; l->start = 0; l->keep = false;
     l->move = {};
     l->bones = {};
+    l->net = {};
     l->binds.clear();
     l->mouths.clear();
     l->style = {};
@@ -541,6 +583,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
         } else if (magic == kMoveMagic) l->move = readMotion(in);
         else if (magic == kBonesMagic) l->bones = readBones(in);
         else if (magic == kJointMagic) readJoints(in, l->bones);
+        else if (magic == kNetMagic) l->net = readNet(in);
         else if (magic == kBindMagic) { in.i32(); const uint32_t many = in.count(4); for (uint32_t i = 0; i < many && in.ok(); ++i) l->binds.push_back(in.i32()); }
         else if (magic == kMouthMagic) { const uint32_t many = in.count(8); for (uint32_t i = 0; i < many && in.ok(); ++i) l->mouths.push_back(in.i64()); }
         else if (magic == kKeepMagic) { l->keep = in.i32() != 0; in.i64(); }

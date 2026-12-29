@@ -30,6 +30,7 @@
 #include "studio_media.hpp"
 #include "studio_motionbar.hpp"
 #include "studio_rigbar.hpp"
+#include "studio_netbar.hpp"
 #include "studio_organize.hpp"
 #include "studio_reference.hpp"
 #include "studio_glyphs.hpp"
@@ -95,7 +96,7 @@ public:
     void readsScreen(std::function<bool(app::Session&, cover::Picture*)> how) { dropper_.shot = std::move(how); }
     Popup popup() const { return popup_; }
     bool popoverOpen() const { return popup_ != Popup::None; }
-    bool holding() const { return ptr_ >= 0 || suite_.holding() || ref_.holding() || moves_.holding() || rigs_.holding(); }
+    bool holding() const { return ptr_ >= 0 || suite_.holding() || ref_.holding() || moves_.holding() || rigs_.holding() || nets_.holding(); }
     const moves::Bar& moves() const { return moves_; }
     const rigs::Strip& rigs() const { return rigs_; }
     /** O modo Studio. Enquanto está ligado, o ecrã é dele. */
@@ -163,6 +164,15 @@ public:
             case P::AddSound: return when(Popup::LayerMenu, Btn::Item, -1, 2);
             case P::Effects: return when(Popup::LayerProps, Btn::Item, -1, kPropStyle);
             case P::Bones: return when(Popup::LayerProps, Btn::Item, -1, kPropBones);
+            case P::Mesh: return when(Popup::LayerProps, Btn::Item, -1, kPropNet);
+            case P::NetAuto: return nets_.boxOf(nets::Key::Auto);
+            case P::NetCut: return nets_.boxOf(nets::Key::Cut);
+            case P::NetLoop: return nets_.boxOf(nets::Key::Loop);
+            case P::NetReady: return nets_.boxOf(nets::Key::Ready);
+            case P::NetSmudge: return nets_.boxOf(nets::Key::Smudge);
+            case P::NetBloat: return nets_.boxOf(nets::Key::Bloat);
+            case P::NetHold: return nets_.boxOf(nets::Key::Hold);
+            case P::NetRestore: return nets_.boxOf(nets::Key::Restore);
             case P::Motion: return when(Popup::LayerProps, Btn::Item, -1, kPropMove);
             case P::Clip: return when(Popup::LayerStyle, Btn::StyleRow, -1, 2);
             case P::Export: return when(Popup::Main, Btn::Item, -1, kMainOut);
@@ -381,6 +391,7 @@ public:
         if (suite_.on()) { suite_.back(S); serveStudio(S, tickT_); return true; }
         if (S.moving() != app::Session::Moving::Off) {
             if (rigs_.open()) rigs_.shut();
+            else if (nets_.open()) nets_.shut();
             else if (moves_.open() != moves::Bar::Open::None) moves_.shut();
             else { if (S.playing()) S.play(false, tickT_); S.endMoving(); unframe(S); }
             return true;
@@ -533,6 +544,8 @@ public:
             place(S);
             redraw = moves_.tick(S, tMs, dt, &name);
             redraw = rigs_.tick(tMs, &name) || redraw;
+            redraw = nets_.tick(tMs, &name) || redraw;
+            redraw = S.kneading() || redraw;
             if (!name.empty()) announce(name, tMs, kToastMs);
             if (S.takeRefused()) { announce(S.refusal(), tMs, kToastMs); redraw = true; }
             if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
@@ -639,7 +652,7 @@ public:
             serveStudio(S, tMs);
             return true;
         }
-        if (S.moving() != app::Session::Moving::Off) { place(S); const bool mine = rigs_.touch(S, action, id, x, y, tMs) || moves_.touch(S, action, id, x, y, tMs); unframe(S); return mine; }
+        if (S.moving() != app::Session::Moving::Off) { place(S); const bool mine = rigs_.touch(S, action, id, x, y, tMs) || nets_.touch(S, action, id, x, y, tMs) || moves_.touch(S, action, id, x, y, tMs); unframe(S); fromBones(S, tMs); return mine; }
         if (S.betweening()) return true;  // os desenhos do meio ainda se estão a pintar
         if (tie(S, action, id, x, y)) return true;
         if ((ref_.holding() || (action == app::Down && popup_ == Popup::None && !loader_.active())) && ref_.touch(action, id, x, y, tMs)) return true;
@@ -737,7 +750,7 @@ public:
         if (!coach_.on() || loader_.active() || popup_ == Popup::Exporting || popup_ == Popup::Hearing) return;
         Painter g(dst, stride, w_, h_, &masks_);
         const learn::Step* const s = coach_.now();
-        coach_.shun(suite_.on() ? suite_.band() : S.moving() == app::Session::Moving::Bones ? rigs_.room() : Box{});
+        coach_.shun(suite_.on() ? suite_.band() : S.moving() == app::Session::Moving::Bones ? rigs_.room() : nets_.room());
         coach_.draw(g, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_ + (toast_.empty() ? 0.f : dp(48)), s ? spotBox(S, s->spot) : Box{}, popup_ == Popup::None ? Box{} : arrange(S).popup, suite_.on() ? suite_.view(S) : S.view(),
                     static_cast<float>(suite_.on() ? S.field().fw : S.sheetW()), static_cast<float>(suite_.on() ? S.field().fh : S.sheetH()), [this](Painter& p, const Box& b, float r) { card(p, b, r); });
     }
@@ -761,8 +774,9 @@ private:
         if (S.moving() != app::Session::Moving::Off) {  // a marcar keyframes: só a barra do movimento e a folha
             place(S);
             rigs_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); });
+            nets_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); });
             moves_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); }, [&](int64_t id) -> const thumbs::Thumb& { return thumb(S, id); });
-            drawToast(g, timelineBottom ? 0.f : rigs_.room().h);
+            drawToast(g, timelineBottom ? 0.f : rigs_.room().h + nets_.room().h);
             return;
         }
         if (loader_.active() || popup_ == Popup::Exporting || popup_ == Popup::Hearing) { drawPopup(g, S, L); return; }  // a importar ou a exportar: só o progresso
@@ -793,6 +807,7 @@ private:
     void place(const app::Session& S) {
         moves_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_, timelineBottom);
         rigs_.layout(S, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_, timelineBottom);
+        nets_.layout(S, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_, timelineBottom);
     }
     /** O que se passa, para a lição saber se a pessoa já fez o que se pediu. */
     learn::Now learnNow(const app::Session& S) const {
@@ -808,7 +823,9 @@ private:
         n.voicing = popup_ == Popup::Voice; n.recording = voice_.on() && voiceFrom_ >= 0;
         n.bones = static_cast<int>(S.rig().size()); n.building = S.building();
         n.rigging = static_cast<int>(S.rigging); n.bone = S.bone(); n.pinned = S.pinnedHere(); n.tying = S.building() && S.tying;
-        for (const bones::Bone& b : S.rig()) for (const motion::Key& k : b.move.keys) for (const float v : {k.pose.dx, k.pose.dy, k.pose.angle, k.pose.scale}) n.stance = n.stance * 1000003u + static_cast<uint64_t>(std::lround(v * 1000.f));
+        n.kneader = static_cast<int>(S.kneader);
+        if (S.moving() == app::Session::Moving::Net) { n.meshing = true; n.knitting = S.knitting(); n.knots = S.meshed() ? static_cast<int>(S.mesh().size()) : 0; n.snips = static_cast<int>(S.mesh().cuts.size()); n.knitter = static_cast<int>(S.knitter); for (const net::Shape& k : S.mesh().keys) for (const float v : k.d) n.stance = n.stance * 1000003u + static_cast<uint64_t>(std::lround(v * 1000.f)); n.stuck = static_cast<int>(std::count(S.mesh().held.begin(), S.mesh().held.end(), uint8_t{1})); }
+        else for (const bones::Bone& b : S.rig()) for (const motion::Key& k : b.move.keys) for (const float v : {k.pose.dx, k.pose.dy, k.pose.angle, k.pose.scale}) n.stance = n.stance * 1000003u + static_cast<uint64_t>(std::lround(v * 1000.f));
         n.sounds = static_cast<int>(doc.tracks.size());
         n.film = suite_.on();
         if (n.film) for (const film::Lane& l : suite_.reel().film().lanes) n.pieces += static_cast<int>(l.pieces.size());
@@ -871,6 +888,13 @@ private:
             }
             return v;
         };
+        if (what == learn::Paper::Face) {  // uma cara
+            draw(round(w * 0.5f, h * 0.52f, h * 0.24f, 0, 1.f), 0xFFE8A31Cu, h * 0.03f);
+            for (const float k : {-1.f, 1.f}) draw(round(w * 0.5f + k * h * 0.09f, h * 0.45f, h * 0.012f, 0, 1.f), 0xFF2F3A56u, h * 0.03f);
+            draw({w * 0.5f - h * 0.1f, h * 0.62f, w * 0.5f - h * 0.05f, h * 0.64f, w * 0.5f, h * 0.645f, w * 0.5f + h * 0.05f, h * 0.64f, w * 0.5f + h * 0.1f, h * 0.62f}, 0xFFE0563Bu, h * 0.03f);
+            S.color = color; S.width = width; S.brush = brush; S.stabilizer = steady; S.opacity = opacity; S.penTune = tune;
+            return;
+        }
         if (what == learn::Paper::Puppet || what == learn::Paper::Parts) {  // um boneco de riscos, por cima do esqueleto que vai ter
             const bones::Rig r = bones::person(w * 0.40625f, h * 0.0972f, w * 0.59375f, h * 0.9028f);
             const std::vector<std::vector<size_t>> limbs{{4, 5, 6}, {7, 8, 9}, {10, 11, 12}, {13, 14, 15}, {0, 1, 2}, {3}};
@@ -980,13 +1004,21 @@ private:
         popup_ = Popup::None;
         place(S);
         rigs_.release();
+        nets_.release();
         moves_.begin(S);
         viewFrom_ = S.view();
         framed_ = what == app::Session::Moving::Camera;
         if (framed_) S.fitView(dp(8), bottomReserve() + dp(4), topReserve() + dp(34));  // o quadro todo e a pega de rodar à vista
         if (what == app::Session::Moving::Bones) {
             if (!coach_.on()) announce(S.building() ? tr("Arrasta para fazer um osso. Da ponta dele sai o seguinte") : tr("Arrasta as pontas dos ossos para dobrar"), t, 3500);
+        } else if (what == app::Session::Moving::Net) {
+            if (!coach_.on()) announce(S.knitting() ? tr("Toca em Automática, ou contorna com o dedo o sítio da malha") : tr("Puxa os pontos da malha, ou escolhe outro pincel"), t, 3500);
         } else if (S.motionNow().empty() && !coach_.on()) announce(framed_ ? tr("Vai a outro frame e arrasta o quadro") : tr("Vai a outro frame e arrasta o desenho"), t, 3500);
+    }
+    /** A malha de uma parte do boneco abre-se a partir dos ossos, e o Pronto dela volta a eles. */
+    void fromBones(app::Session& S, int64_t t) {
+        if (rigs_.takeMesh()) { startMoving(S, app::Session::Moving::Net, t); toBones_ = S.moving() == app::Session::Moving::Net; return; }
+        if (toBones_ && S.moving() == app::Session::Moving::Off) { toBones_ = false; startMoving(S, app::Session::Moving::Bones, t); }
     }
     /** Acabou-se com a câmara: a folha volta a ver-se como estava. */
     void unframe(app::Session& S) { if (framed_ && S.moving() == app::Session::Moving::Off) { framed_ = false; S.setView(viewFrom_); } }
@@ -995,6 +1027,10 @@ private:
     /** Tudo o que uma lição pode mudar e é da pessoa. */
     struct Habits {
         bool on = false;
+        net::Brush kneader{};
+        app::Session::Knit knitter{};
+        int netMany = 8;
+        float netReach = 0.f, netForce = 0.f;
         app::Tool tool{};
         uint32_t color = 0;
         std::string brush, rubber;
@@ -1013,6 +1049,7 @@ private:
     Habits habits(const app::Session& S) const {
         Habits h;
         h.tool = S.tool; h.color = S.color; h.brush = S.brush; h.rubber = S.eraserBrush;
+        h.kneader = S.kneader; h.knitter = S.knitter; h.netMany = S.netMany; h.netReach = S.netReach; h.netForce = S.netForce;
         h.width = S.width; h.eraserWidth = S.eraserWidth; h.opacity = S.opacity; h.eraserOpacity = S.eraserOpacity;
         h.taper = S.taper; h.eraserTaper = S.eraserTaper; h.hardness = S.hardness; h.eraserHardness = S.eraserHardness;
         h.even = S.smoothing; h.rope = S.stabilizer; h.loose = S.wandLoose; h.cell = frameWidth;
@@ -1025,6 +1062,7 @@ private:
     }
     void wear(app::Session& S, const Habits& h) {
         S.tool = h.tool; S.color = h.color; S.brush = h.brush; S.eraserBrush = h.rubber;
+        S.kneader = h.kneader; S.knitter = h.knitter; S.netMany = h.netMany; S.netReach = h.netReach; S.netForce = h.netForce;
         S.width = h.width; S.eraserWidth = h.eraserWidth; S.opacity = h.opacity; S.eraserOpacity = h.eraserOpacity;
         S.taper = h.taper; S.eraserTaper = h.eraserTaper; S.hardness = h.hardness; S.eraserHardness = h.eraserHardness;
         S.smoothing = h.even; S.stabilizer = h.rope; S.wandLoose = h.loose; frameWidth = h.cell;
@@ -1035,6 +1073,8 @@ private:
         tab_ = h.tab; colorTab_ = h.colorTab; tuneTab_ = h.tuneTab; exportKind = h.kind;
     }
     bool waking_ = false;
+    nets::Strip nets_{density, font_};    // os da malha
+    bool toBones_ = false;                // a malha abriu-se a partir dos ossos: ao acabar volta-se a eles
     rigs::Strip rigs_{density, font_};    // os botões dos ossos
     moves::Bar moves_{density, font_};    // o movimento por keyframes
     suite::Suite suite_{density, font_};  // o modo Studio
@@ -1347,8 +1387,8 @@ private:
                 add(Box{M.x + dp(46), M.y + dp(40), M.w - dp(92), dp(32)}, Btn::Slider, 0);
                 add(Box{M.x + M.w - dp(64), M.y + M.h - dp(38), dp(54), dp(30)}, Btn::Item, -1, 2);              // OK
             } else if (popup_ == Popup::LayerProps) {
-                for (int i = 0; i < kPropCount; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(kPropRow) + (i > 1 ? dp(36) : 0.f), dp(kPropOrder[i] == kPropMove ? kProps * 0.5f : kProps - 8), dp(kPropRow)}, Btn::Item, -1, kPropOrder[i]);
-                add(Box{M.x + dp(4 + kProps * 0.5f), M.y + dp(4 + kPropRow * 3 + 36), dp(kProps * 0.5f - 8), dp(kPropRow)}, Btn::Item, -1, kPropBones);  // na mesma linha do movimento: o menu não cresce
+                for (int i = 0; i < kPropCount; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(kPropRow) + (i > 1 ? dp(36) : 0.f), dp(kPropOrder[i] == kPropMove ? kMoveW : kProps - 8), dp(kPropRow)}, Btn::Item, -1, kPropOrder[i]);
+                for (const int k : {kPropBones, kPropNet}) add(Box{M.x + dp(4 + kMoveW + (k == kPropNet ? kBonesW : 0.f)), M.y + dp(4 + kPropRow * 3 + 36), dp(k == kPropNet ? kProps - 8 - kMoveW - kBonesW : kBonesW), dp(kPropRow)}, Btn::Item, -1, k);  // na mesma linha do movimento: o menu não cresce
                 add(Box{M.x + dp(8), M.y + dp(kPropRow * 2 + 21), dp(kProps - 16), dp(22)}, Btn::Slider, 2);
                 for (int i = 0; i < (counted(S) ? 4 : timed(S) ? 1 : 0); ++i) add(timeBox(M, i), Btn::Time, -1, i);
                 add(keepBox(S, M), Btn::Time, -1, kKeep);
@@ -1423,8 +1463,9 @@ private:
 
     // ---------- o tempo da camada (no menu dela) ----------
     /** Uma coluna ao lado das outras opções; o cenário só tem nela o "Manter". */
+    static constexpr float kMoveW = 76.f, kBonesW = 48.f;  // Movimento, Ossos e Malha cabem numa linha
     static constexpr float kProps = 180.f, kTime = 140.f, kPropRow = 26.f, kPropsTall = 226.f;  // baixo, por pedido do dono
-    static constexpr int kPropCount = 7, kPropMove = 5, kPropStyle = 6, kPropBones = 7, kPropOrder[kPropCount] = {0, 1, kPropStyle, kPropMove, 2, 3, 4};  // o movimento logo a seguir à opacidade
+    static constexpr int kPropCount = 7, kPropMove = 5, kPropStyle = 6, kPropBones = 7, kPropNet = 8, kPropOrder[kPropCount] = {0, 1, kPropStyle, kPropMove, 2, 3, 4};  // o movimento logo a seguir à opacidade
     static bool timed(const app::Session& S) { return S.document().layers[static_cast<size_t>(S.layer())].kind == 0; }
     /** Um vídeo importado pode começar noutro frame; as outras camadas começam sempre no primeiro. */
     static bool placed(const pdoc::Layer& l) { return l.timing == pdoc::TimeFree || (l.timing == pdoc::TimeNormal && l.tail == pdoc::TailEmpty); }
@@ -2143,6 +2184,7 @@ private:
                     const pdoc::Layer& layer = S.project()->doc.layers[static_cast<size_t>(l)];
                     if (h.frame == 0) { name_.set(layer.name); popup_ = Popup::Rename; break; }
                     if (h.frame == kPropStyle) { popup_ = Popup::LayerStyle; break; }
+                    if (h.frame == kPropNet) { startMoving(S, app::Session::Moving::Net, t); break; }
                     if (h.frame == kPropBones) { startMoving(S, app::Session::Moving::Bones, t); break; }
                     if (h.frame == kPropMove) { startMoving(S, app::Session::Moving::Layer, t); break; }
                     if (h.frame == 1) S.showLayer(l, !layer.visible);
@@ -3736,7 +3778,7 @@ private:
         }
         lay();
         for (size_t i = 0; i < doc.layers.size(); ++i)  // onde o movimento de cada camada está marcado
-            for (const motion::Motion& m : {doc.layers[i].move, bones::timeline(doc.rigOf(doc.layers[i]))}) for (const motion::Key& k : m.keys) {
+            for (const motion::Motion& m : {doc.layers[i].move, bones::timeline(doc.rigOf(doc.layers[i])), net::timeline(doc.layers[i].net)}) for (const motion::Key& k : m.keys) {
                 const float x = L.strip.x + (static_cast<float>(k.at) + 0.5f) * cellW() - scroll_, y = L.y[i] + dp(25), r = dp(4);
                 if (k.at < 0 || x < L.strip.x - r || x > L.strip.x + L.strip.w + r) continue;
                 g.polys({4.f, x, y - r - dp(1), x + r + dp(1), y, x, y + r + dp(1), x - r - dp(1), y}, theme::kDark);
@@ -3815,7 +3857,7 @@ private:
         static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
         const char* const kLayer[kLayerCount + 1] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D", "Gravar voz"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Do meio", "Apagar", "Novo", "Colar"};
-        const char* const props[kPropCount + 1] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos", "Ossos"};
+        const char* const props[kPropCount + 2] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos", "Ossos", "Malha"};
         return tr(popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i]);
     }
     /** O nome do que se está a segurar; nulo se segurar serve para outra coisa ou se já está escrito. */

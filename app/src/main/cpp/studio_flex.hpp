@@ -26,7 +26,7 @@ constexpr int kMostCells = 12000;
 
 namespace detail {
 struct Cell { float p[16]; float u0, v0, u1, v1; };  // 4 cantos: x, y, u, v
-struct Piece { size_t bone; std::vector<Cell> cells; float u0, v0, u1, v1; };
+struct Piece { size_t look; std::vector<Cell> cells; float u0, v0, u1, v1; };
 
 inline void fit(Piece& p) {
     p.u0 = p.v0 = 1e30f; p.u1 = p.v1 = -1e30f;
@@ -38,7 +38,7 @@ inline void split(Piece p, float w, float h, std::vector<Piece>* out) {
     const bool wide = p.u1 - p.u0 > w, tall = p.v1 - p.v0 > h;
     if ((!wide && !tall) || p.cells.size() < 2) { out->push_back(std::move(p)); return; }
     const float mid = wide ? (p.u0 + p.u1) * 0.5f : (p.v0 + p.v1) * 0.5f;
-    Piece a{p.bone, {}, 0, 0, 0, 0}, b{p.bone, {}, 0, 0, 0, 0};
+    Piece a{p.look, {}, 0, 0, 0, 0}, b{p.look, {}, 0, 0, 0, 0};
     for (const Cell& c : p.cells) ((wide ? c.u0 + c.u1 : c.v0 + c.v1) * 0.5f < mid ? a : b).cells.push_back(c);
     if (a.cells.empty() || b.cells.empty()) { out->push_back(std::move(p)); return; }
     split(std::move(a), w, h, out);
@@ -76,10 +76,20 @@ inline std::vector<Page> pages(const bones::Skin& skin, const Xform& view, const
     const float step = side / static_cast<float>(k);
 
     // 2. os pequenos: cada canto calcula-se do seu número, para ser o mesmo em todos os que o têm
-    std::vector<Xform> through(skin.size());
-    for (size_t b = 0; b < through.size(); ++b) through[b] = view.after(skin.alone(b));
-    std::vector<Piece> all(skin.size());
-    for (size_t b = 0; b < all.size(); ++b) all[b].bone = b;
+    //    Onde a malha estica o desenho, o bocado pinta-se já maior, para nunca se aumentar uma imagem: cada osso tem um bocado por cada
+    //    tamanho de que precise, de raiz de 2 em raiz de 2.
+    constexpr int kSizes = 13, kSame = 6;  // de 1/8 a 8 vezes
+    const bool stretchy = skin.net() != nullptr;
+    const size_t looks = skin.size() * static_cast<size_t>(stretchy ? kSizes : 1);
+    const float zoom = 1.f / std::max(1e-6f, view.growth(0.f, 0.f) * step);
+    std::vector<Xform> through(looks);
+    for (size_t b = 0; b < skin.size(); ++b) {
+        const Xform alone = view.after(skin.alone(b));
+        if (!stretchy) { through[b] = alone; continue; }
+        for (int s = 0; s < kSizes; ++s) through[b * kSizes + static_cast<size_t>(s)] = s == kSame ? alone : Xform::around(0.f, 0.f, std::pow(2.f, static_cast<float>(s - kSame) * 0.5f), 0.f).after(alone);
+    }
+    std::vector<Piece> all(looks);
+    for (size_t b = 0; b < all.size(); ++b) all[b].look = b;
     std::vector<float> at(static_cast<size_t>(k + 1) * static_cast<size_t>(k + 1) * 4);
     for (const auto& [i, j] : big) {
         for (int y = 0; y <= k; ++y) for (int x = 0; x <= k; ++x) {
@@ -96,14 +106,19 @@ inline std::vector<Page> pages(const bones::Skin& skin, const Xform& view, const
             for (const float* q : c) { x0 = std::min(x0, q[0]); x1 = std::max(x1, q[0]); y0 = std::min(y0, q[1]); y1 = std::max(y1, q[1]); }
             if (x1 <= 0.f || y1 <= 0.f || x0 >= W || y0 >= H) continue;
             float mx, my;
-            const size_t bone = static_cast<size_t>(skin.apply((c[0][2] + c[2][2]) * 0.5f, (c[0][3] + c[2][3]) * 0.5f, &mx, &my));
+            size_t look = static_cast<size_t>(skin.apply((c[0][2] + c[2][2]) * 0.5f, (c[0][3] + c[2][3]) * 0.5f, &mx, &my));
+            if (stretchy) {  // o lado que mais cresceu diz o tamanho
+                const auto side2 = [&](int a, int b) { return std::hypot(c[a][0] - c[b][0], c[a][1] - c[b][1]); };
+                const float grown = std::max({side2(0, 1), side2(1, 2), side2(2, 3), side2(3, 0), (side2(0, 2)) * 0.70710678f, side2(1, 3) * 0.70710678f}) * zoom;
+                look = look * kSizes + static_cast<size_t>(std::max(0, std::min(kSizes - 1, kSame + static_cast<int>(std::ceil(std::log2(std::max(1e-3f, grown)) * 2.f - 0.06f)))));
+            }
             Cell cell;
             cell.u0 = cell.v0 = 1e30f; cell.u1 = cell.v1 = -1e30f;
             float off = 0.f;
             for (int n = 0; n < 4; ++n) {
                 float* q = &cell.p[n * 4];
                 q[0] = c[n][0]; q[1] = c[n][1];
-                through[bone].apply(c[n][2], c[n][3], &q[2], &q[3]);
+                through[look].apply(c[n][2], c[n][3], &q[2], &q[3]);
                 cell.u0 = std::min(cell.u0, q[2]); cell.u1 = std::max(cell.u1, q[2]); cell.v0 = std::min(cell.v0, q[3]); cell.v1 = std::max(cell.v1, q[3]);
                 off = std::max({off, std::fabs(q[2] - q[0]), std::fabs(q[3] - q[1])});
             }
@@ -111,7 +126,7 @@ inline std::vector<Page> pages(const bones::Skin& skin, const Xform& view, const
             if (off < 0.5f) off = 0.f;
             cell.u0 = std::max(cell.u0, -off); cell.v0 = std::max(cell.v0, -off); cell.u1 = std::min(cell.u1, W + off); cell.v1 = std::min(cell.v1, H + off);
             if (cell.u1 <= cell.u0 || cell.v1 <= cell.v0) continue;
-            all[bone].cells.push_back(cell);
+            all[look].cells.push_back(cell);
         }
     }
 
@@ -132,7 +147,7 @@ inline std::vector<Page> pages(const bones::Skin& skin, const Xform& view, const
         if (out.empty() || py + ph > h) { out.emplace_back(); px = py = row = 0; }
         const float dx = static_cast<float>(px - u), dy = static_cast<float>(py - v);
         Page& page = out.back();
-        page.looks.push_back({Xform::shift(dx, dy).after(through[p.bone]), px, py, px + pw, py + ph});
+        page.looks.push_back({Xform::shift(dx, dy).after(through[p.look]), px, py, px + pw, py + ph});
         for (const Cell& c : p.cells) for (const int n : {0, 1, 2, 0, 2, 3}) {
             const float* q = &c.p[n * 4];
             page.tri.insert(page.tri.end(), {q[0], q[1], q[2] + dx, q[3] + dy});

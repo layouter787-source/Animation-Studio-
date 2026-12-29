@@ -5,6 +5,7 @@
 #include <cmath>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "studio_app.hpp"
@@ -14,7 +15,7 @@
 
 namespace studio::ui::rigs {
 
-enum class Key : int { None = -1, IK, FK, Stretch, Pin, Flip, Copy, Paste, Swap, Mirror, Rest, New, Joints, Own, Tie, Person, kCount, Grip, Spring, Limits, Elastic, Below, Name, Above, Auto, Loose, Card };
+enum class Key : int { None = -1, IK, FK, Stretch, Pin, Flip, Copy, Paste, Swap, Mirror, Rest, Mesh, New, Joints, Own, Tie, Person, kCount, Grip, Spring, Limits, Elastic, Below, Name, Above, Auto, Loose, Card };
 
 class Strip {
 public:
@@ -30,6 +31,8 @@ public:
     bool holding() const { return ptr_ >= 0; }
     bool open() const { return own_; }
     void shut() { own_ = false; }
+    /** Pediu-se a malha: quem trata disso é o ecrã. */
+    bool takeMesh() { return std::exchange(mesh_, false); }
     void release() { ptr_ = -1; key_ = Key::None; told_ = roamed_ = false; }
 
     Box boxOf(Key k) const {
@@ -80,7 +83,7 @@ public:
         if (!word_.empty()) { *say = word_; word_.clear(); return true; }
         if (ptr_ < 0 || roamed_ || told_ || t - t0_ < 420 || (key_ >= Key::kCount && key_ != Key::Auto && key_ != Key::Loose)) return false;
         told_ = true;
-        static constexpr const char* kNames[] = {"Levar a ponta: dobra a cadeia toda", "Rodar só este osso", "Esticar o osso", "Prender a ponta à folha", "Dobrar para o outro lado", "Copiar a pose", "Colar a pose", "Trocar os lados do corpo", "Espelhar a pose", "Pose de repouso", "Osso novo", "Ajustar as juntas", "Definições do osso", "Que ossos mexem cada camada", "Esqueleto de pessoa"};
+        static constexpr const char* kNames[] = {"Levar a ponta: dobra a cadeia toda", "Rodar só este osso", "Esticar o osso", "Prender a ponta à folha", "Dobrar para o outro lado", "Copiar a pose", "Colar a pose", "Trocar os lados do corpo", "Espelhar a pose", "Pose de repouso", "Malha: dobrar esta camada", "Osso novo", "Ajustar as juntas", "Definições do osso", "Que ossos mexem cada camada", "Esqueleto de pessoa"};
         *say = key_ == Key::Auto ? tr("Ligar as camadas sozinho") : key_ == Key::Loose ? tr("Camada solta do esqueleto") : tr(kNames[static_cast<int>(key_)]);
         return true;
     }
@@ -171,6 +174,12 @@ public:
                 g.circle(cx, cy - dp(6), dp(2.6f), c); g.line(cx - dp(7.5f), cy - dp(1.2f), cx + dp(7.5f), cy - dp(1.2f), t, c); g.line(cx, cy - dp(3), cx, cy + dp(3), t, c);
                 g.line(cx, cy + dp(3), cx - dp(4), cy + dp(8.5f), t, c); g.line(cx, cy + dp(3), cx + dp(4), cy + dp(8.5f), t, c);
                 break;
+            case Key::Mesh:  // uma rede com uma curva
+                for (const float v : {-7.f, 0.f, 7.f}) {
+                    float px = -8.f, py = v;
+                    for (int i = 1; i <= 8; ++i) { const float x = -8.f + 2.f * static_cast<float>(i), y = v + 2.4f * std::sin(static_cast<float>(i) * 0.7854f); g.line(cx + dp(px), cy + dp(py), cx + dp(x), cy + dp(y), t * 0.85f, c); g.line(cx + dp(v + 2.4f * std::sin(static_cast<float>(i - 1) * 0.7854f)), cy + dp(px), cx + dp(v + 2.4f * std::sin(static_cast<float>(i) * 0.7854f)), cy + dp(x), t * 0.85f, c); px = x; py = y; }
+                }
+                break;
             case Key::New: {
                 const float ax = cx - dp(7), ay = cy + dp(7), bx = cx + dp(3), by = cy - dp(3);
                 g.line(ax, ay, bx, by, dp(2.6f), c); g.circle(ax, ay, dp(3), c); g.circle(bx, by, dp(3), c);
@@ -201,7 +210,7 @@ private:
     static constexpr float kKeyW = 38.f, kRow = 30.f, kMostGrip = 3.f;
     float dp(float v) const { return v * d_; }
     const std::vector<Key>& keys() const {
-        static const std::vector<Key> first{Key::New, Key::Person}, build{Key::New, Key::Joints, Key::Own}, whole{Key::New, Key::Joints, Key::Own, Key::Tie}, pose{Key::IK, Key::FK, Key::Stretch, Key::Pin, Key::Flip, Key::Copy, Key::Paste, Key::Swap, Key::Mirror, Key::Rest};
+        static const std::vector<Key> first{Key::New, Key::Person}, build{Key::New, Key::Joints, Key::Own}, whole{Key::New, Key::Joints, Key::Own, Key::Tie}, pose{Key::IK, Key::FK, Key::Stretch, Key::Pin, Key::Flip, Key::Copy, Key::Paste, Key::Swap, Key::Mirror, Key::Rest, Key::Mesh};
         return !build_ ? pose : bare_ ? first : puppet_ ? whole : build;
     }
     Box bar() const {
@@ -275,6 +284,7 @@ private:
             case Key::Swap: S.swapPose(false); break;
             case Key::Mirror: S.swapPose(true); break;
             case Key::Rest: S.restPose(); break;
+            case Key::Mesh: mesh_ = true; break;
             case Key::New: S.jointing = S.tying = false; break;
             case Key::Joints: S.jointing = true; S.tying = false; break;
             case Key::Tie: S.tying = !S.tying; if (S.tying) word_ = tr("Toca nos ossos que mexem esta camada"); break;
@@ -290,7 +300,7 @@ private:
     const float& d_;
     const font::Font& font_;
     float w_ = 0.f, h_ = 0.f, top_ = 0.f, bottom_ = 0.f, x0_ = 0.f, y0_ = 0.f;
-    bool below_ = false, shown_ = false, build_ = false, own_ = false, bare_ = false, puppet_ = false, tie_ = false, told_ = false, roamed_ = false, high_ = false;
+    bool below_ = false, shown_ = false, build_ = false, own_ = false, bare_ = false, puppet_ = false, tie_ = false, mesh_ = false, told_ = false, roamed_ = false, high_ = false;
     int ptr_ = -1;
     Key key_ = Key::None;
     int64_t t0_ = 0;

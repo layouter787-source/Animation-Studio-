@@ -67,6 +67,18 @@ inline Pose sane(Pose p) {
     return p;
 }
 
+/** A inclinação num keyframe entre dois troços de [h0] e [h1] frames, que sobem [s0] e [s1] por frame: zero onde o movimento volta para trás. */
+inline float slope(float s0, float s1, float h0, float h1) {
+    if (s0 * s1 <= 0.f) return 0.f;
+    const float w0 = 2.f * h1 + h0, w1 = h1 + 2.f * h0;
+    return (w0 + w1) / (w0 / s0 + w1 / s1);
+}
+/** Quanto do caminho está feito a [u] do troço, nos ritmos que não são o suave. */
+inline float glide(int32_t ease, float u) {
+    return ease == Cut ? 0.f : ease == SpeedUp ? camera::bezierEase(0.5f, 0.f, 1.f, 1.f, u) : ease == SlowDown ? camera::bezierEase(0.f, 0.f, 0.5f, 1.f, u) :
+           ease == Overshoot ? camera::bezierEase(0.34f, 1.56f, 0.64f, 1.f, u) : u;
+}
+
 namespace detail {
 constexpr int kParts = 7;
 inline void split(const Pose& p, float v[kParts]) { v[0] = p.dx; v[1] = p.dy; v[2] = std::log(p.scale); v[3] = p.angle; v[4] = p.alpha; v[5] = p.turn; v[6] = p.tilt; }
@@ -77,10 +89,7 @@ inline float slope(const std::vector<Key>& K, size_t i, int c) {
     float a[kParts], b[kParts], d[kParts];
     split(K[i - 1].pose, a); split(K[i].pose, b); split(K[i + 1].pose, d);
     const float h0 = static_cast<float>(K[i].at - K[i - 1].at), h1 = static_cast<float>(K[i + 1].at - K[i].at);
-    const float s0 = (b[c] - a[c]) / h0, s1 = (d[c] - b[c]) / h1;
-    if (s0 * s1 <= 0.f) return 0.f;
-    const float w0 = 2.f * h1 + h0, w1 = h1 + 2.f * h0;
-    return (w0 + w1) / (w0 / s0 + w1 / s1);
+    return motion::slope((b[c] - a[c]) / h0, (d[c] - b[c]) / h1, h0, h1);
 }
 }  // namespace detail
 
@@ -102,8 +111,7 @@ inline Pose at(const Motion& m, float t) {
         for (int c = 0; c < detail::kParts; ++c)
             v[c] = x[c] == y[c] ? x[c] : (2 * u3 - 3 * u2 + 1) * x[c] + (u3 - 2 * u2 + u) * h * detail::slope(K, i, c) + (3 * u2 - 2 * u3) * y[c] + (u3 - u2) * h * detail::slope(K, i + 1, c);
     } else {
-        const float k = a.ease == Cut ? 0.f : a.ease == SpeedUp ? camera::bezierEase(0.5f, 0.f, 1.f, 1.f, u) : a.ease == SlowDown ? camera::bezierEase(0.f, 0.f, 0.5f, 1.f, u) :
-                        a.ease == Overshoot ? camera::bezierEase(0.34f, 1.56f, 0.64f, 1.f, u) : u;
+        const float k = glide(a.ease, u);
         for (int c = 0; c < detail::kParts; ++c) v[c] = x[c] + (y[c] - x[c]) * k;
     }
     return detail::join(v);

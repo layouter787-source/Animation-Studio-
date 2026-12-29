@@ -380,6 +380,23 @@ Escolhe-se em Novo projeto (Modo: Quadro a quadro ou Boneco). `Animation::puppet
 - No ficheiro: registo Extra 4 (o 3 é o do filme) e o bloco `BIND`; os ossos profissionais são o bloco `JINT`. Projetos sem isto gravam-se como antes.
 - Teste: `studio_puppet_test`.
 
+## Malha
+
+`studio_net.hpp` (contas e pincéis), `Session::Moving::Net` (o dedo), `studio_netbar.hpp` (a tira). Vive na camada (`Layer::net`, bloco `NETW`). Abre-se em Malha, na linha do Movimento e dos Ossos.
+
+- **Três maneiras de a fazer** (pedido do dono): Automática (segue a forma do desenho), Grade, e à mão (contornar o sítio com o dedo, pôr ou mudar pontos, tirá-los, cortar ligações). Sem malha, a tira abre a fazê-la
+  (`Session::knitting`, com o desenho em repouso); "Mexer" passa aos pincéis e o botão do triângulo volta. Mudar de maneira ou de pontos leva o que já se animou (`net::carried`, `added`, `without`, `placed`).
+- `studio_weave.hpp`: pontos soltos ligados em triângulos e a superfície lisa por cima deles (`Sheet`), que passa por cada ponto. `Net::web` diz que a malha é destas; sem ele é a grelha.
+- `Net::cuts`: ligações cortadas. A superfície é a mesma; o que muda é que os pincéis só mexem na parte onde o dedo pousou (`net::island`). A automática corta sozinha o que passa por onde não há desenho.
+- À mão, os pontos do contorno ficam presos onde o desenho continua para lá dele (`net::fasten`): o resto não se mexe.
+- Na grade, uma grelha à volta do desenho; cada keyframe (`net::Shape`) guarda quanto se afastou cada ponto. Entre pontos a superfície é curva (`net::Bent`), por isso o desenho não faz bicos.
+- `net::timeline` é a linha do tempo; muda-se por `Session::change` (`net::timed` leva as mudanças de volta). A malha só passa a existir no projeto quando se mexe nela.
+- Primeiro a malha, depois os ossos: `bones::Skin` junta as duas, e quem pinta (GPU, CPU, filme) não sabe qual é qual.
+- **Onde a malha estica, o desenho pinta-se já maior** (`flex::pages`, vários tamanhos por osso): nunca se aumenta uma imagem.
+- Pincéis (`net::Brush`): puxar um ponto, empurrar, inchar, encolher, torcer, alisar, repor, prender. `detail::fair` não deixa uma casa da grelha virar-se do avesso. Os do tempo andam em `kneadOn`, no `tick`.
+- Mudar o número de pontos (`net::dense`) mantém a forma de todos os keyframes. No modo Boneco a tira dos ossos tem um botão para a malha da camada, e o Pronto dela volta aos ossos.
+- Testes: `studio_net_test`, e em `studio_gpu_test` a malha por cima dos ossos.
+
 ## Som
 
 - `studio_sound.hpp`: faixas (mover, aparar, partir), abrir a 48 kHz, misturar e tocar; guardado em `Doc::tracks` (registo Extra) e com desfazer. Guarda-se o

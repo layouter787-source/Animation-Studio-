@@ -635,6 +635,7 @@ public:
         const bool* keep = nullptr;
         const motion::Motion* move = nullptr;
         const bones::Rig* bones = nullptr;
+        const net::Net* net = nullptr;
         const style::Style* style = nullptr;
     };
     bool setLayerProps(size_t index, const Props& p) {
@@ -651,6 +652,7 @@ public:
         if (p.keep) l.keep = *p.keep;
         if (p.move) l.move = *p.move;
         if (p.bones) l.bones = *p.bones;
+        if (p.net) l.net = *p.net;
         if (p.style) l.style = style::tidy(*p.style);
         finishStructure(std::move(before), {});
         return true;

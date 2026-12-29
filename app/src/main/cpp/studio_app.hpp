@@ -464,6 +464,9 @@ public:
         bones::Rig rig = y.bones;
         for (bones::Bone& b : rig) { motion::shift(b.move, by); motion::shift(b.goal, by); }
         p.bones = &rig;
+        net::Net mesh = y.net;
+        net::shift(mesh, by);
+        p.net = &mesh;
         if (!ed_->setLayerProps(static_cast<size_t>(l), p)) return false;
         frame_ = std::min(frame_, length() - 1);
         touched();
@@ -848,6 +851,7 @@ public:
         else if (r.action == gesture::Redo) redo();
         holdStill(tMs);
         holdPivot(tMs);
+        kneadOn(tMs);
         holdDrop(tMs);
         grip();
         if (shoot_ == Shoot::Rolling) shootOn(tMs);
@@ -1163,7 +1167,7 @@ public:
         if (!P_) return out;
         if (field_.shown) field::show(out, field_, view_, dp, static_cast<float>(vw_), static_cast<float>(vh_));
         if (shoot_ != Shoot::Off) { showShot(out); return out; }
-        if (moving_ != Moving::Off) { if (playing_) return out; if (moving_ == Moving::Bones) showBones(out); else showMotion(out); return out; }
+        if (moving_ != Moving::Off) { if (playing_) return out; if (moving_ == Moving::Bones) showBones(out); else if (moving_ == Moving::Net) showNet(out); else showMotion(out); return out; }
         if (const wand::Area* a = area()) {
             const Xform to = dragging_ ? view_.after(onSheet(lifted_.move)) : view_;
             for (const pdoc::Loop& l : a->edge) {
@@ -1220,18 +1224,21 @@ public:
 
     // ---------- movimento por keyframes (studio_motion.hpp): da camada ativa ou da câmara ----------
     /** Enquanto está ligado, o dedo na folha move, aumenta e roda; cada mudança fica marcada no frame em que se está. */
-    enum class Moving : int { Off, Layer, Camera, Bones };  // Bones: os da camada ativa (studio_bones.hpp)
+    enum class Moving : int { Off, Layer, Camera, Bones, Net };  // Bones e Net: os ossos e a malha da camada ativa (studio_bones.hpp, studio_net.hpp)
     Moving moving() const { return moving_; }
     bool beginMoving(Moving what) {
         if (!idle() || what == Moving::Off) return false;
         if (what != Moving::Camera && !(what == Moving::Bones && puppet()) && hidden()) { refused_ = true; return false; }
         endMotion(true);
         unpick();
+        netDraft_ = {};
         moving_ = what;
         cameFrom_ = frame_;
         rest_ = {};
         bone_ = -1;
         tying = false;
+        knitting_ = what == Moving::Net && !meshed();            // sem malha, começa-se por a fazer
+        trail_.clear();
         building_ = what == Moving::Bones && rig().empty();  // sem ossos, começa-se por os pôr
         screenInvalid_ = true;
         return true;
@@ -1241,13 +1248,14 @@ public:
         aim(false);
         endMotion(true);
         moving_ = Moving::Off;
-        building_ = false;
+        building_ = knitting_ = false;
         frame_ = std::min(frame_, length() - 1);
         screenInvalid_ = true;
     }
     /** O movimento em que se está a mexer; sem keyframes, roda à volta do meio do que se vê. */
     motion::Motion motionNow() const {
         if (moving_ == Moving::Bones) return bones::timeline(rig());  // estão todos marcados nos mesmos frames
+        if (moving_ == Moving::Net) return net::timeline(mesh());
         motion::Motion m = moving_ == Moving::Camera ? P_->doc.camera : P_->doc.layers[static_cast<size_t>(layer_)].move;
         if (m.empty()) { const pick::Frame f = contents(); m.px = (f.x0 + f.x1) * 0.5f; m.py = (f.y0 + f.y1) * 0.5f; }
         return m;
@@ -1289,7 +1297,7 @@ public:
     }
     /** Enquanto se arrasta vê-se logo, e só conta como um passo em [endMotion]. */
     void previewFade(float alpha) {
-        if (!canMove() || moving_ == Moving::Bones) return;
+        if (!canMove() || moving_ == Moving::Bones || moving_ == Moving::Net) return;
         motion::Motion m = started(motionNow());
         motion::Pose p = poseNow();
         p.alpha = alpha;
@@ -1320,6 +1328,18 @@ public:
             touched();
             return;
         }
+        if (moving_ == Moving::Net) {
+            net::Net& n = P_->doc.layers[static_cast<size_t>(layer_)].net;
+            net::Net now = std::move(n);
+            n = std::move(netFrom_);
+            screenInvalid_ = true;
+            if (!keep || now == n) return;
+            dedit::Editor::Props p;
+            p.net = &now;
+            ed_->setLayerProps(static_cast<size_t>(layer_), p);
+            touched();
+            return;
+        }
         motion::Motion& at = moving_ == Moving::Camera ? P_->doc.camera : P_->doc.layers[static_cast<size_t>(layer_)].move;
         motion::Motion now = std::move(at);
         at = std::move(moveFrom_);
@@ -1338,13 +1358,13 @@ public:
     /** Como os ossos dobram a camada [l] no frame [frame]. Em repouso enquanto se desenha nela ([rest]). */
     bones::Ref skinOf(const pdoc::Layer& l, int64_t frame) const { const int64_t still = restingLayer(); return l.id == still || still == dpaint::DocRenderer::kAll ? nullptr : P_->doc.skinOf(l, static_cast<float>(frame), posing(l)); }
     /** Está-se a mexer nos ossos desta camada: vê-se a pose tal como se marca, sem as molas (que se veem a reproduzir). */
-    bool posing(const pdoc::Layer& l) const { return moving_ == Moving::Bones && !playing_ && (l.id == layerId() || puppet()); }
+    bool posing(const pdoc::Layer& l) const { return (moving_ == Moving::Bones || moving_ == Moving::Net) && !playing_ && (l.id == layerId() || puppet()); }
     /** A camada que se vê sem os ossos a dobrarem: a pô-los, ou a desenhar nela neste frame. -1 = nenhuma. */
     int64_t restingLayer() const {
         if (!P_ || playing_ || layer_ < 0 || layer_ >= layerCount()) return -1;
-        if (puppet()) return building() || moving_ != Moving::Bones ? dpaint::DocRenderer::kAll : -1;  // o Boneco desenha-se em repouso e anima-se à parte
+        if (puppet()) return building() || knitting() || (moving_ != Moving::Bones && moving_ != Moving::Net) ? dpaint::DocRenderer::kAll : -1;  // o Boneco desenha-se em repouso e anima-se à parte
         const int64_t id = P_->doc.layers[static_cast<size_t>(layer_)].id;
-        return building() || (rest_.layer == id && rest_.frame == frame_) ? id : -1;
+        return building() || knitting() || (rest_.layer == id && rest_.frame == frame_) ? id : -1;
     }
     /** Volta a ver-se tudo dobrado (antes de exportar). */
     void unrest() { if (rest_.layer >= 0) { rest_ = {}; screenInvalid_ = true; } }
@@ -1361,6 +1381,150 @@ public:
     }
     const bones::Rig& rig() const { static const bones::Rig none; return !P_ ? none : puppet() ? P_->doc.skeleton : P_->doc.layers[static_cast<size_t>(layer_)].bones; }
     bones::Rig& ownRig() { return puppet() ? P_->doc.skeleton : P_->doc.layers[static_cast<size_t>(layer_)].bones; }
+
+    // ---------- a malha (studio_net.hpp) ----------
+    net::Brush kneader = net::Brush::Pull;                     // o que o dedo faz à malha
+    float netReach = 56.f, netForce = 0.5f;                    // o raio do pincel (dp) e a força dele (0 a 1)
+    static constexpr float kLeastReach = 16.f, kMostReach = 180.f;
+    /** A malha da camada; se ainda não tem, a que ficará logo que se mexer nela, à volta do que está desenhado. */
+    const net::Net& mesh() const {
+        const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
+        if (!l.net.empty()) return l.net;
+        if (netDraft_.empty() || draftOf_ != drawingHere()) {
+            draftOf_ = drawingHere();
+            const pick::Frame f = contents();
+            netDraft_ = net::make(f.x0, f.y0, f.x1, f.y1, 8);
+        }
+        return netDraft_;
+    }
+    bool meshed() const { return P_ && !P_->doc.layers[static_cast<size_t>(layer_)].net.empty(); }
+    /** A fazer a malha: o desenho vê-se em repouso, e o dedo põe, tira ou corta. Se não, o dedo mexe-lhe. */
+    enum class Knit : int { Loop, Point, Drop, Cut, kCount };
+    Knit knitter = Knit::Loop;
+    int netMany = 8;                                           // quantos pontos ao longo do lado maior do desenho, ao fazer uma
+    static constexpr int kFewMesh = 3;
+    bool knitting() const { return moving_ == Moving::Net && knitting_; }
+    void knit(bool on) { if (!canMove() || moving_ != Moving::Net) return; knitting_ = on; if (on && meshed()) netMany = net::across(mesh()); trail_.clear(); screenInvalid_ = true; }
+    int meshAcross() const { return knitting() || mesh().web ? netMany : net::across(mesh()); }
+    int meshKind() const { return meshed() ? mesh().kind : -1; }
+    /** Uma malha feita sozinha: a que segue a forma do desenho, ou uma grade à volta dele. O que já se animou continua. */
+    void generate(int kind) { if (!canMove() || !knitting()) return; previewNet(generated(meshed() ? mesh() : net::Net{}, kind, netMany)); endMotion(true); }
+    /** Mais ou menos pontos. Numa malha feita à mão, só conta para os que ainda se vão pôr. Vê-se logo, e só fica em [endMotion]. */
+    void previewMesh(int across) {
+        if (!canMove() || moving_ != Moving::Net) return;
+        netMany = std::max(kFewMesh, std::min(net::kMost, across));
+        if (!meshed() && knitting()) return;
+        const net::Net from = moveHeld_ && !netFrom_.empty() ? netFrom_ : mesh();
+        if (from.kind == net::Own) return;
+        if (from.kind == net::Auto) { previewNet(generated(from, net::Auto, netMany)); return; }
+        previewNet(net::dense(from, netMany));
+    }
+    /** Tira a malha toda, com o que se animou com ela. */
+    void dropMesh() { if (canMove() && meshed()) { previewNet({}); endMotion(true); } }
+    /** Põe na malha o que está dentro do contorno [loop] (na folha da camada). */
+    bool enclose(const std::vector<float>& loop) {
+        if (!canMove() || !knitting()) return false;
+        const float step = knitStep();
+        float area = 0.f;
+        for (size_t i = 0, n = loop.size() / 2, j = n - 1; i < n; j = i++) area += loop[j * 2] * loop[i * 2 + 1] - loop[i * 2] * loop[j * 2 + 1];
+        if (loop.size() < 6 || std::fabs(area) * 0.5f < step * step * 0.5f) return false;
+        const net::Net had = meshed() ? net::loosened(mesh()) : net::Net{};
+        size_t rim = 0;
+        const std::vector<float> none, more = net::seed({loop}, step, &rim, had.web ? had.web->pts : none);
+        if (more.empty()) return false;
+        net::Net n = net::added(had, more);
+        n.many = netMany;
+        const int first = static_cast<int>(had.size());
+        std::vector<int> ring;
+        for (size_t i = 0; i < rim; ++i) ring.push_back(first + static_cast<int>(i));
+        if (had.empty()) net::fasten(n, ring, ink());
+        // o que se liga a estes pontos por fora do contorno corta-se; e as ligações novas entre os que já lá estavam também
+        const auto close = [&](float x, float y) {
+            if (net::inside(loop, x, y)) return true;
+            for (size_t i = 0, m = loop.size() / 2, j = m - 1; i < m; j = i++) {
+                const float ex = loop[i * 2] - loop[j * 2], ey = loop[i * 2 + 1] - loop[j * 2 + 1], u = std::max(0.f, std::min(1.f, ((x - loop[j * 2]) * ex + (y - loop[j * 2 + 1]) * ey) / std::max(1e-9f, ex * ex + ey * ey)));
+                if (std::hypot(loop[j * 2] + ex * u - x, loop[j * 2 + 1] + ey * u - y) < step * 0.3f) return true;
+            }
+            return false;
+        };
+        net::Net o = n;
+        o.cuts.clear();
+        net::trim(o, close);
+        for (const auto& e : o.cuts) {
+            const bool old = e.second < first;
+            if (old && std::find(had.web->edges.begin(), had.web->edges.end(), e) != had.web->edges.end()) continue;
+            if (!net::cut(n, e.first, e.second)) { n.cuts.push_back(e); std::inplace_merge(n.cuts.begin(), n.cuts.end() - 1, n.cuts.end()); }
+        }
+        previewNet(std::move(n));
+        return true;
+    }
+    /** A distância entre os pontos que se vão pôr. */
+    float knitStep() const { const pick::Frame f = contents(); return std::max(4.f, std::max(f.x1 - f.x0, f.y1 - f.y0) / static_cast<float>(netMany)); }
+    void previewNet(net::Net n) {
+        net::Net& at = P_->doc.layers[static_cast<size_t>(layer_)].net;
+        if (!moveHeld_) { moveHeld_ = true; netFrom_ = at; }
+        at = std::move(n);
+        screenInvalid_ = true;
+    }
+    /** Onde há tinta no desenho, por alto. Lê-se uma vez por cada estado dele. */
+    const net::Ink& ink() const {
+        const int64_t d = drawingHere();
+        if (inkOf_ == d && inkVersion_ == drawingVersion(d) && inkPlaced_ == placed_ && inkProject_ == projectSerial_ && !ink_.on.empty()) return ink_;
+        inkOf_ = d; inkVersion_ = drawingVersion(d); inkPlaced_ = placed_; inkProject_ = projectSerial_;
+        const pick::Frame f = contents();
+        const float side = std::max(8.f, std::max(f.x1 - f.x0, f.y1 - f.y0));
+        constexpr float kFine = 220.f, kRoom = 50.f;            // quadradinhos ao longo do desenho, e à volta dele
+        ink_.cell = side / kFine;
+        ink_.x0 = f.x0 - kRoom * ink_.cell; ink_.y0 = f.y0 - kRoom * ink_.cell;
+        ink_.w = static_cast<int>(std::ceil((f.x1 - f.x0) / ink_.cell + 2.f * kRoom)); ink_.h = static_cast<int>(std::ceil((f.y1 - f.y0) / ink_.cell + 2.f * kRoom));
+        ink_.on.assign(static_cast<size_t>(ink_.w) * static_cast<size_t>(ink_.h), 0);
+        Xform X;
+        X.scale = 1.f / ink_.cell; X.ox = -ink_.x0 / ink_.cell; X.oy = -ink_.y0 / ink_.cell;
+        canvas::Layer L(ink_.w, ink_.h);
+        dpaint::paintDrawing(*P_, d, L, true, &X);
+        wand::detail::eachInk(L, [&](int x, int y, const uint8_t* p) { if (p[3] > 20) ink_.on[static_cast<size_t>(y) * static_cast<size_t>(ink_.w) + static_cast<size_t>(x)] = 1; });
+        return ink_;
+    }
+    net::Net generated(const net::Net& from, int kind, int many) const {
+        const pick::Frame f = contents();
+        if (kind == net::Grid) return net::carried(from, net::make(f.x0, f.y0, f.x1, f.y1, many));
+        const net::Ink& k = ink();
+        const float step = std::max(4.f, std::max(f.x1 - f.x0, f.y1 - f.y0) / static_cast<float>(many)), margin = std::min(40.f, std::max(2.5f, 0.28f * step / k.cell));
+        const std::vector<uint8_t> in = net::body(k, margin), wide = net::body(k, std::min(46.f, margin + 0.3f * step / k.cell));
+        std::vector<std::vector<float>> loops;
+        for (pdoc::Loop& l : wand::detail::outline(wand::detail::soften(in, k.w, k.h), k.w, k.h, 0.7f)) {
+            if (l.off) continue;
+            for (size_t i = 0; i < l.xy.size(); i += 2) { l.xy[i] = k.x0 + l.xy[i] * k.cell; l.xy[i + 1] = k.y0 + l.xy[i + 1] * k.cell; }
+            loops.push_back(std::move(l.xy));
+        }
+        std::vector<float> p = net::seed(loops, step, nullptr);
+        if (p.size() < 6) return net::carried(from, net::make(f.x0, f.y0, f.x1, f.y1, many));
+        net::Net n = net::loose(net::Auto, std::move(p), many);
+        net::trim(n, [&](float x, float y) {
+            const int i = static_cast<int>((x - k.x0) / k.cell), j = static_cast<int>((y - k.y0) / k.cell);
+            return i >= 0 && j >= 0 && i < k.w && j < k.h && wide[static_cast<size_t>(j) * static_cast<size_t>(k.w) + static_cast<size_t>(i)];
+        });
+        return net::carried(from, std::move(n));
+    }
+    bool kneading() const { return moving_ == Moving::Net && strokeActive_; }
+    /** Onde se vê cada ponto da malha, na folha da camada, e como um passo ali se traduz num dela. */
+    net::Look netLook(const net::Net& n) const {
+        const bones::Ref skin = skinOf(P_->doc.layers[static_cast<size_t>(layer_)], frame_);
+        return [&n, skin](size_t i, float x, float y) {
+            net::Seen s{x, y, {1.f, 0.f, 0.f, 1.f}};
+            if (!skin) return s;
+            float rx, ry, ax, ay, bx, by;
+            n.rest(i, &rx, &ry);
+            skin->carry(rx, ry, x, y, &s.x, &s.y);
+            skin->carry(rx, ry, x + 1.f, y, &ax, &ay); skin->carry(rx, ry, x, y + 1.f, &bx, &by);
+            ax -= s.x; ay -= s.y; bx -= s.x; by -= s.y;
+            const float det = ax * by - bx * ay;
+            if (std::fabs(det) > 1e-4f) s.back = {by / det, -bx / det, -ay / det, ax / det};
+            return s;
+        };
+    }
+    /** O raio do pincel na folha da camada. Numa malha larga nunca é tão pequeno que não apanhe ponto nenhum. */
+    float netRadius() const { const net::Net& n = mesh(); return std::max(netReach * dp / std::max(1e-6f, lens().scale), std::max(n.cellW(), n.cellH()) * 0.75f); }
 
     // ---------- o modo Boneco: um esqueleto para todas as camadas ----------
     bool puppet() const { return P_ && P_->doc.puppet; }
@@ -1736,6 +1900,16 @@ private:
             previewRig(std::move(r));
             return;
         }
+        if (moving_ == Moving::Net) {
+            net::Net n = mesh();
+            if (n.keys.empty()) net::put(n, frame_, std::vector<float>(n.size() * 2, 0.f));  // só se marca, em repouso
+            motion::Motion m = net::timeline(n);
+            if (mesh().keys.empty() && !m.empty()) m.keys.clear();
+            f(m);
+            net::timed(n, m);
+            previewNet(std::move(n));
+            return;
+        }
         motion::Motion m = motionNow();
         f(m);
         previewMotion(std::move(m));
@@ -1910,6 +2084,224 @@ private:
             out.push_back({x, y, x, y, 3.f * dp, 0xFF6E96FFu});
         }
     }
+    // ---------- o dedo na malha ----------
+    /** A fazer a malha: contornar, pôr (um toque, ou uma fila deles a arrastar), levar, tirar e cortar. */
+    void beginKnit(int id, float x, float y) {
+        used_ = Tool::Move;
+        strokeId_ = id;
+        strokeActive_ = true;
+        roamed_ = false;
+        downX_ = x; downY_ = y;
+        toLayer(x, y, &kneadX_, &kneadY_);
+        trail_ = {kneadX_, kneadY_};
+        kneaded_ = -1;
+        if (knitter == Knit::Point) {
+            const net::Net n = meshed() ? net::loosened(mesh()) : net::Net{};
+            kneaded_ = grabbedPoint(n, kGrab * dp);
+            if (kneaded_ < 0 && n.size() < net::kMostPoints) previewNet(net::added(n, {kneadX_, kneadY_}));
+        } else if (knitter == Knit::Drop) dropPoints();
+        screenInvalid_ = true;
+    }
+    int grabbedPoint(const net::Net& n, float reach) const {
+        if (n.empty()) return -1;
+        return net::nearest(n, std::vector<float>(n.size() * 2, 0.f), [](size_t, float px, float py) { return net::Seen{px, py, {1.f, 0.f, 0.f, 1.f}}; }, kneadX_, kneadY_, reach / std::max(1e-6f, lens().scale));
+    }
+    void dropPoints() {
+        while (meshed()) {
+            const net::Net n = net::loosened(mesh());
+            const int i = grabbedPoint(n, 12.f * dp);
+            if (i < 0) return;
+            previewNet(net::without(n, static_cast<size_t>(i)));
+        }
+    }
+    void followKnit(float x, float y) {
+        float px, py;
+        toLayer(x, y, &px, &py);
+        const float wasX = kneadX_, wasY = kneadY_;
+        screenInvalid_ = true;
+        if (knitter == Knit::Point && kneaded_ >= 0) {
+            if (!roamed_ && std::hypot(x - downX_, y - downY_) <= 4.f * dp) return;
+            if (!roamed_) { roamed_ = true; kneadX_ = px; kneadY_ = py; return; }
+            const net::Net n = net::loosened(mesh());
+            const size_t i = static_cast<size_t>(kneaded_);
+            float rx, ry;
+            n.rest(i, &rx, &ry);
+            previewNet(net::placed(n, i, rx + px - kneadX_, ry + py - kneadY_));
+            kneadX_ = px; kneadY_ = py;
+            return;
+        }
+        if (knitter == Knit::Point) {                            // uma fila de pontos atrás do dedo
+            const float step = knitStep(), far = std::hypot(px - wasX, py - wasY);
+            for (int k = 1; k <= static_cast<int>(far / step) && meshed() && mesh().size() < net::kMostPoints; ++k) {
+                kneadX_ = wasX + (px - wasX) * step * static_cast<float>(k) / far; kneadY_ = wasY + (py - wasY) * step * static_cast<float>(k) / far;
+                if (grabbedPoint(mesh(), step * 0.4f * lens().scale) < 0) previewNet(net::added(net::loosened(mesh()), {kneadX_, kneadY_}));
+            }
+            return;
+        }
+        const float far = std::hypot(px - wasX, py - wasY);
+        if (far * lens().scale < 2.f * dp) return;
+        const int steps = knitter == Knit::Drop ? std::max(1, std::min(64, static_cast<int>(far * lens().scale / (8.f * dp)))) : 1;
+        for (int k = 1; k <= steps; ++k) {
+            kneadX_ = wasX + (px - wasX) * static_cast<float>(k) / static_cast<float>(steps); kneadY_ = wasY + (py - wasY) * static_cast<float>(k) / static_cast<float>(steps);
+            if (knitter == Knit::Drop) dropPoints();
+        }
+        trail_.push_back(px); trail_.push_back(py);
+        if (knitter == Knit::Cut && meshed()) { net::Net n = net::loosened(mesh()); if (net::snip(n, wasX, wasY, px, py)) previewNet(std::move(n)); }
+    }
+    void beginKnead(int id, float x, float y, int64_t t) {
+        used_ = Tool::Move;
+        strokeId_ = id;
+        strokeActive_ = true;
+        roamed_ = false;
+        downX_ = x; downY_ = y;
+        toLayer(x, y, &kneadX_, &kneadY_);
+        kneadMs_ = t;
+        clay_ = net::formAt(mesh(), static_cast<float>(frame_));
+        kneaded_ = -1;
+        { const net::Net& n = mesh(); part_ = net::island(n, n.cuts.empty() ? -1 : net::nearest(n, clay_, netLook(n), kneadX_, kneadY_, 1e30f)); }
+        if (kneader == net::Brush::Pull) {
+            const net::Net n = mesh();
+            kneaded_ = net::nearest(n, clay_, netLook(n), kneadX_, kneadY_, std::max(kGrab * dp / std::max(1e-6f, lens().scale), std::max(n.cellW(), n.cellH()) * 0.6f));
+            if (kneaded_ >= 0 && n.stuck(static_cast<size_t>(kneaded_))) kneaded_ = -1;
+        } else {
+            if (kneader == net::Brush::Hold) {                    // começar num ponto preso solta; num solto prende
+                const net::Net& n = mesh();
+                const int near = net::nearest(n, clay_, netLook(n), kneadX_, kneadY_, netRadius());
+                freeing_ = near >= 0 && n.stuck(static_cast<size_t>(near));
+            }
+            knead(0.f, 0.f, 0.03f);
+        }
+        screenInvalid_ = true;
+    }
+    void followKnead(float x, float y) {
+        float px, py;
+        toLayer(x, y, &px, &py);
+        if (kneader == net::Brush::Pull) {
+            if (!roamed_ && std::hypot(x - downX_, y - downY_) <= 4.f * dp) return;
+            if (!roamed_) { roamed_ = true; kneadX_ = px; kneadY_ = py; }
+            if (kneaded_ < 0) return;
+            const net::Net n = mesh();
+            const size_t i = static_cast<size_t>(kneaded_);
+            float rx, ry;
+            n.rest(i, &rx, &ry);
+            const net::Seen s = netLook(n)(i, rx + clay_[i * 2], ry + clay_[i * 2 + 1]);
+            clay_[i * 2] += s.back[0] * (px - kneadX_) + s.back[1] * (py - kneadY_);
+            clay_[i * 2 + 1] += s.back[2] * (px - kneadX_) + s.back[3] * (py - kneadY_);
+            kneadX_ = px; kneadY_ = py;
+            mould();
+            return;
+        }
+        // de passos curtos, para um dedo depressa fazer o mesmo que um devagar
+        const float r = netRadius(), dx = px - kneadX_, dy = py - kneadY_, far = std::hypot(dx, dy);
+        if (far <= 0.f) return;
+        const int steps = std::max(1, std::min(64, static_cast<int>(std::ceil(far / (r * 0.2f)))));
+        for (int k = 0; k < steps; ++k) { kneadX_ += dx / static_cast<float>(steps); kneadY_ += dy / static_cast<float>(steps); knead(dx / static_cast<float>(steps), dy / static_cast<float>(steps), 0.f); }
+    }
+    /** Inchar, encolher, torcer, alisar e repor fazem mais enquanto o dedo lá está. */
+    void kneadOn(int64_t t) {
+        if (moving_ != Moving::Net || knitting() || !strokeActive_ || used_ != Tool::Move || kneader == net::Brush::Pull || kneader == net::Brush::Smudge || kneader == net::Brush::Hold) return;
+        const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, t - kneadMs_))) * 0.001f;
+        kneadMs_ = t;
+        if (dt > 0.f) knead(0.f, 0.f, dt);
+    }
+    void knead(float dx, float dy, float dt) {
+        const net::Net& n = mesh();
+        const net::Look look = netLook(n);
+        net::Dab d{kneadX_, kneadY_, netRadius(), dx, dy, 1.f};
+        if (kneader == net::Brush::Hold) {                          // prende, ou solta, os pontos por onde passa
+            net::Net o = started(n);
+            if (o.held.empty()) o.held.assign(o.size(), 0);
+            for (size_t i = 0; i < o.size(); ++i) {
+                float x, y;
+                o.rest(i, &x, &y);
+                const net::Seen s = look(i, x + clay_[i * 2], y + clay_[i * 2 + 1]);
+                if (std::hypot(s.x - d.x, s.y - d.y) < d.r) o.held[i] = freeing_ ? 0 : 1;
+            }
+            if (std::none_of(o.held.begin(), o.held.end(), [](uint8_t v) { return v != 0; })) o.held.clear();
+            previewNet(std::move(o));
+            return;
+        }
+        const float force = 0.1f + 0.9f * netForce;
+        d.much = kneader == net::Brush::Smudge ? force : 1.f - std::exp(-dt * force * (kneader == net::Brush::Relax || kneader == net::Brush::Restore ? 14.f : 2.f));
+        if (d.much <= 0.f) return;
+        if (!n.cuts.empty()) {                                    // só a parte onde o dedo pousou
+            net::Net part = n;
+            part.held.resize(n.size(), 0);
+            for (size_t i = 0; i < n.size(); ++i) if (!part_[i]) part.held[i] = 1;
+            net::paint(part, clay_, kneader, d, look);
+        } else net::paint(n, clay_, kneader, d, look);
+        mould();
+    }
+    net::Net started(net::Net n) const {
+        if (n.keys.empty() && cameFrom_ != frame_ && kneader != net::Brush::Hold) net::put(n, cameFrom_, std::vector<float>(n.size() * 2, 0.f));
+        return n;
+    }
+    /** A forma que está na mão fica marcada neste frame. */
+    void mould() {
+        net::Net n = started(mesh());
+        net::put(n, frame_, clay_);
+        previewNet(std::move(n));
+    }
+    void showNet(std::vector<marks::Mark>& out) const {
+        if (knitting() && trail_.size() > 2 && knitter != Knit::Point) {   // o risco do dedo
+            const Xform T = lens();
+            for (size_t i = 0; i + 3 < trail_.size(); i += 2) { float a, b, c, d; T.apply(trail_[i], trail_[i + 1], &a, &b); T.apply(trail_[i + 2], trail_[i + 3], &c, &d); out.push_back({a, b, c, d, 1.6f * dp, 0x80101418u}); out.push_back({a, b, c, d, 0.9f * dp, knitter == Knit::Loop ? 0xFF4F7BF2u : 0xFFE5483Du}); }
+        }
+        if (knitting() && !meshed()) return;                       // ainda não há nenhuma
+        const net::Net& n = mesh();
+        const std::vector<float> d = knitting() ? std::vector<float>(n.size() * 2, 0.f) : strokeActive_ && clay_.size() == n.size() * 2 ? clay_ : net::formAt(n, static_cast<float>(frame_));
+        const net::Bent bent(n, d);
+        const bones::Ref skin = skinOf(P_->doc.layers[static_cast<size_t>(layer_)], frame_);
+        const Xform X = lens();
+        const auto at = [&](float x, float y, float* p) {
+            float mx, my;
+            bent.apply(x, y, &mx, &my);
+            if (skin) skin->carry(x, y, mx, my, &mx, &my);
+            X.apply(mx, my, &p[0], &p[1]);
+        };
+        const int parts = std::max(n.cols, n.rows) <= 10 ? 4 : std::max(n.cols, n.rows) <= 18 ? 2 : 1;
+        const auto line = [&](float x0, float y0, float x1, float y1, int cells, float r, uint32_t c) {
+            float p[2], q[2];
+            at(x0, y0, p);
+            for (int k = 1; k <= cells * parts; ++k) { const float u = static_cast<float>(k) / static_cast<float>(cells * parts); at(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, q); out.push_back({p[0], p[1], q[0], q[1], r, c}); p[0] = q[0]; p[1] = q[1]; }
+        };
+        for (const bool dark : {true, false}) {                   // escuro por baixo e claro por cima: vê-se em qualquer desenho
+            const float r = (dark ? 0.9f : 0.45f) * dp;
+            const uint32_t c = dark ? 0x50101418u : 0xE66E96FFu;
+            if (n.web) {
+                const net::Weave& w = *n.web;
+                const int pieces = knitting() || w.edges.size() > 900 ? 1 : w.edges.size() > 350 ? 2 : 4;
+                for (const auto& [a, b] : w.edges) {
+                    if (net::cut(n, a, b)) continue;
+                    float p[2], q[2];
+                    at(w.x(a), w.y(a), p);
+                    for (int k = 1; k <= pieces; ++k) { const float u = static_cast<float>(k) / static_cast<float>(pieces); at(w.x(a) + (w.x(b) - w.x(a)) * u, w.y(a) + (w.y(b) - w.y(a)) * u, q); out.push_back({p[0], p[1], q[0], q[1], r, c}); p[0] = q[0]; p[1] = q[1]; }
+                }
+                continue;
+            }
+            for (int i = 0; i <= n.cols; ++i) { const float x = n.x0 + n.cellW() * static_cast<float>(i); line(x, n.y0, x, n.y1, n.rows, r, c); }
+            for (int j = 0; j <= n.rows; ++j) { const float y = n.y0 + n.cellH() * static_cast<float>(j); line(n.x0, y, n.x1, y, n.cols, r, c); }
+        }
+        for (size_t i = 0; i < n.size(); ++i) {
+            const bool stuck = n.stuck(i), mine = static_cast<int>(i) == kneaded_ && strokeActive_;
+            if (!stuck && !knitting() && kneader != net::Brush::Pull) continue;
+            float x, y, p[2];
+            n.rest(i, &x, &y);
+            at(x, y, p);
+            const float r = (mine ? 5.5f : stuck ? 3.6f : n.size() > 200 ? 2.f : 3.f) * dp;
+            out.push_back({p[0], p[1], p[0], p[1], r + 0.8f * dp, 0xFF16181Cu});
+            out.push_back({p[0], p[1], p[0], p[1], r, stuck ? 0xFFFFC53Du : mine ? 0xFF4F7BF2u : 0xFFFFFFFFu});
+        }
+        if (strokeActive_ && !knitting() && kneader != net::Brush::Pull) {         // até onde chega o pincel
+            float cx, cy;
+            X.apply(kneadX_, kneadY_, &cx, &cy);
+            const float r = netRadius() * X.scale;
+            for (const bool dark : {true, false}) for (int k = 0; k < 48; ++k) {
+                const float a = 6.2831853f * static_cast<float>(k) / 48.f, b = 6.2831853f * static_cast<float>(k + 1) / 48.f;
+                out.push_back({cx + r * std::cos(a), cy + r * std::sin(a), cx + r * std::cos(b), cy + r * std::sin(b), (dark ? 1.2f : 0.6f) * dp, dark ? 0x80101418u : 0xFFFFFFFFu});
+            }
+        }
+    }
     void previewMotion(motion::Motion m) {
         motion::Motion& at = moving_ == Moving::Camera ? P_->doc.camera : P_->doc.layers[static_cast<size_t>(layer_)].move;
         if (!moveHeld_) { moveHeld_ = true; moveFrom_ = at; }
@@ -1986,6 +2378,7 @@ private:
         if (moving_ != Moving::Camera && hidden()) { refusing_ = true; return; }
         endMotion(true);
         if (moving_ == Moving::Bones) { beginBone(id, x, y); return; }
+        if (moving_ == Moving::Net) { if (knitting()) beginKnit(id, x, y); else beginKnead(id, x, y, t); return; }
         used_ = Tool::Move;
         moveBox_ = moveFrame();
         grab_ = pick::hit(moveBox_, view_, dp, x, y);
@@ -2002,6 +2395,7 @@ private:
     }
     void followMove(float x, float y) {
         if (moving_ == Moving::Bones) { followBone(x, y); return; }
+        if (moving_ == Moving::Net) { if (knitting()) followKnit(x, y); else followKnead(x, y); return; }
         if (!roamed_) {
             if (std::hypot(x - downX_, y - downY_) <= 4.f * dp) return;
             roamed_ = true;
@@ -2805,7 +3199,7 @@ private:
         if (!strokeActive_) return;
         if (used_ == Tool::Pen || used_ == Tool::Eraser) dropLive();
         if (used_ == Tool::Lasso) cancelLasso();
-        if (used_ == Tool::Move) { endMotion(false); hold_ = Hold::None; }
+        if (used_ == Tool::Move) { endMotion(false); hold_ = Hold::None; trail_.clear(); }
         strokeActive_ = false;
         liveDirty_ = false;
         cur_ = pdoc::Stroke{};
@@ -2828,6 +3222,7 @@ private:
     void endTool(float x, float y) {
         if (used_ == Tool::Lasso) { endLasso(x, y); return; }
         if (used_ == Tool::Move && moving_ == Moving::Bones) { endBone(x, y); strokeActive_ = false; screenInvalid_ = true; return; }
+        if (used_ == Tool::Move && moving_ == Moving::Net) { if (knitting()) { followKnit(x, y); strokeActive_ = false; if (knitter == Knit::Loop) enclose(trail_); trail_.clear(); } else followKnead(x, y); strokeActive_ = false; kneaded_ = -1; screenInvalid_ = true; endMotion(true); return; }
         if (used_ == Tool::Move) { followMove(x, y); strokeActive_ = false; grab_ = pick::None; screenInvalid_ = true; endMotion(true); return; }
         strokeActive_ = false;
         bool done = false;
@@ -3018,6 +3413,21 @@ private:
     int32_t bone_ = -1;      // o osso na mão, ou o escolhido ao pô-los
     Hold hold_ = Hold::None;
     bones::Rig rigFrom_, rigBase_;
+    net::Net netFrom_;               // a malha antes do gesto
+    mutable net::Net netDraft_;      // a que a camada terá, se se mexer nela
+    mutable int64_t draftOf_ = -1;
+    bool knitting_ = false;          // a fazer a malha
+    std::vector<float> trail_;       // por onde o dedo passou, a fazê-la
+    std::vector<uint8_t> part_;      // os pontos da parte onde o dedo pousou
+    mutable net::Ink ink_;           // a tinta do desenho, e de que estado dele é
+    mutable int64_t inkOf_ = -1;
+    mutable uint32_t inkVersion_ = 0;
+    mutable uint64_t inkPlaced_ = 0, inkProject_ = 0;
+    std::vector<float> clay_;        // a forma que o dedo está a mudar
+    int kneaded_ = -1;               // o ponto que se puxa
+    bool freeing_ = false;           // o pincel de prender está a soltar
+    float kneadX_ = 0.f, kneadY_ = 0.f;
+    int64_t kneadMs_ = 0;
     std::vector<motion::Pose> poseCopy_;  // a pose copiada
     bones::Stance bent_;  // a pose quando se pegou
     Shoot shoot_ = Shoot::Off;

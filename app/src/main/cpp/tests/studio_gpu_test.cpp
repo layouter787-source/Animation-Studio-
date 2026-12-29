@@ -931,6 +931,32 @@ int main(int argc, char** argv) {
         s.setView(Xform{3.f, 0.4f, -300.f, -420.f});
         same("perto");
         s.setView(before);
+        // com uma malha por cima dos ossos
+        CHECK(s.beginMoving(app::Session::Moving::Net));
+        s.knit(false);
+        s.setFrame(4);
+        s.kneader = net::Brush::Smudge; s.netReach = 60.f; s.netForce = 1.f;
+        swipe(s, 200, 140, 200, 60, t);
+        CHECK(s.meshed());
+        s.endMoving();
+        same("malha");
+        s.setView(Xform{3.f, 0.4f, -300.f, -420.f});
+        same("malha-perto");
+        s.setView(before);
+        CHECK(s.undo());
+        // e com a que segue a forma do desenho
+        CHECK(s.beginMoving(app::Session::Moving::Net));
+        s.knit(true);
+        s.generate(net::Auto);
+        s.knit(false);
+        CHECK(s.meshed() && s.mesh().web);
+        swipe(s, 200, 140, 200, 60, t);
+        s.endMoving();
+        same("malha-automatica");
+        s.setView(Xform{3.f, 0.4f, -300.f, -420.f});
+        same("malha-automatica-perto");
+        s.setView(before);
+        CHECK(s.undo() && s.undo());
         // desenhar: dobrado não se desenha; o primeiro toque mostra-o em repouso, o segundo desenha
         s.setFrame(8);
         const auto strokes = [&] { size_t n = 0; for (const auto& d : s.document().drawings) n += d.second.strokes.size(); return n; };
