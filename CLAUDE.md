@@ -456,6 +456,15 @@ ações do pedaço (`kOrder`, `briefOf`) com ele escolhido; à direita com o ecr
 - **Exportar**: 480/720/1080 e 24/25/30/60 escolhem-se aí (`exportRate`, 0 = as que o filme pede).
 - Não há ainda filtros, ajustes de imagem nem efeitos. Testes: `studio_editor_test`, de ponta a ponta. **Ainda não visto no telemóvel.**
 
+## Pro (licença)
+
+Só no ramo `pro-testes`, com a loja de testes da Polar. **`pro::on()` (`studio_pro.hpp`) é o único sítio que diz se a pessoa tem o Pro**: nenhuma ferramenta está presa a ele, porque o dono ainda não disse quais.
+- `pro::Keeper`: confirma a chave (`validate`) e só depois ocupa um lugar (`activate`); no mesmo telemóvel não gasta outro. Confirma de 3 em 3 dias; sem internet vale 30. Só a resposta da própria loja a dá por má: um erro ou o wi-fi de um hotel não tiram o Pro.
+- Só endpoints públicos de clientes. **Nunca pôr um segredo na app, nem uma chave de licença no repositório** (é público). O estado fica em `no_backup/pro.txt`, para uma cópia de segurança não o levar para outro telemóvel.
+- `studio_courier.hpp`: o pedido à internet, por JNI. `studio_shopfront.hpp`: colar, e a página da compra num `Dialog` com `WebView`, que lê a chave ao fim (só em polar.sh) e a põe na página do Pro.
+- Gradle: `-Ploja=play` tira a compra e o navegador (o AAB já sai assim); `-Ppolar=producao -PpolarOrg= -PpolarMensal= -PpolarVitalicio=` liga à loja a sério, e sem os dados não compila.
+- Testes: `studio_pro_test`, com uma loja a fingir. **O navegador e o colar só se podem ver no telemóvel.**
+
 ## Setor 3D
 
 Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e leva-se para uma animação. Entra-se pela barra dos setores (ver "Ecrã inicial").

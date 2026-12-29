@@ -4,6 +4,8 @@ Atualizado a 29/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 ## Agora
 
+- **Pro com a Polar, em testes** (29/12, só no ramo `pro-testes`): página "Pro", ativar, compra dentro da app, versão para a Google Play sem compra. Uma ativação a sério na loja de testes, já libertada. **Falta o telemóvel, e o dono dizer que ferramentas são do Pro.**
+- **Programas da ArtCraft** (29/12; o dono: "Vê o effectcraft", "Vê também outros softwares da Artcraft"): estudados só pelo que fazem, sem copiar código. Para o editor: ajustes de cor pela ordem do FilmCraft (temperatura, exposição, contraste, luzes, sombras), aspetos com intensidade, curvas, vinheta; efeitos por categoria com keyframes; camada de ajuste. Depois: EQ, limitador e tirar ruído no som; pintar por cima do 3D com máscaras (TextureCraft); formas que se transformam (AniCraft).
 - **Editor de vídeo refeito** (29/12; o dono: "Isso não é editor de animação, é editor de vídeo"): galeria primeiro, ferramentas com nome, Formato, Fundo, Velocidade e Sobrepor lá dentro, resolução e FPS ao exportar.
   A seguir aqui: filtros, ajustes, efeitos e transições novas. **Falta o telemóvel.**
 - **Setor 3D, primeira fase** (29/12; "é mesmo outro compartimento do Animation Studio", e "Depende de ti" sobre qual começar): separadores "Animação | 3D" nos projetos, modelar, guardar, exportar GLB e

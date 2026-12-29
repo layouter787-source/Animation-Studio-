@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Gravar a voz por cima da animação; só se pede quando se vai gravar. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Confirmar a chave do Pro, e a loja na versão que a tem. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Guardar o que se exporta; desde o Android 10 já não é precisa. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />

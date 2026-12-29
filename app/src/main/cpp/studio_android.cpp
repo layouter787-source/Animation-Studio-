@@ -17,6 +17,7 @@
 #include <ctime>
 #include <memory>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <vector>
 
@@ -29,7 +30,9 @@
 #include "studio_egl.hpp"
 #include "studio_gpu.hpp"
 #include "studio_meter.hpp"
+#include "studio_courier.hpp"
 #include "studio_outbox.hpp"
+#include "studio_shopfront.hpp"
 #include "studio_ui.hpp"
 
 #ifndef STUDIO_BUILD
@@ -56,6 +59,7 @@ struct State {
     app::Session session;
     ui::Ui ui;
     std::unique_ptr<desk::Desk> desk;  // os projetos: a lista, abrir, guardar
+    shopfront::Window front;      // colar uma chave, e a loja
     gallery::Gallery gallery;     // as imagens do telemóvel
     outbox::Outbox outbox;        // guardar o que se exporta
     std::unique_ptr<gpu::Renderer> film;  // pinta o que se exporta, à parte do ecrã
@@ -578,6 +582,17 @@ void android_main(android_app* a) {
     video::Reel::folder() = s.session.sound().folder() = a->activity->internalDataPath;
     s.session.sound().speaker(std::make_unique<sound::Phone>());
     s.ui.voice().microphone(std::make_unique<sound::PhoneMic>());
+    s.front.start(a->activity, a->looper);
+    {   // a licença é deste telemóvel: fica fora das cópias de segurança
+        const std::string keep = std::string(a->activity->internalDataPath) + "/../no_backup";
+        ::mkdir(keep.c_str(), 0700);
+        s.desk->licence().open(keep + "/pro.txt");
+    }
+    s.desk->licence().post = courier::post;
+    s.desk->home().pasteKey = [&s] { s.front.paste(); };
+#if STUDIO_SHOP
+    s.desk->home().shop = [&s](const std::string& url) { s.front.open(url); };
+#endif
     s.gallery.start(a->activity);
     s.ui.photos = &s.gallery;
     s.desk->home().photos = &s.gallery;
@@ -604,7 +619,7 @@ void android_main(android_app* a) {
         const bool drawing = s.session.isOpen();
         const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working() || clip::booth().working());
         int timeout = s.redraw ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
-                      s.desk->typing() || s.desk->workshop().lively() ? 30 : s.desk->waiting() || (drawing && s.ui.busy()) ? 60 : 500;
+                      s.desk->typing() || s.desk->workshop().lively() ? 30 : s.desk->waiting() || s.front.busy() || (drawing && s.ui.busy()) ? 60 : 500;
         int events = 0;
         android_poll_source* source = nullptr;
         while (ALooper_pollOnce(timeout, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
@@ -622,6 +637,10 @@ void android_main(android_app* a) {
             s.awake = awake;
             ANativeActivity_setWindowFlags(a->activity, awake ? AWINDOW_FLAG_KEEP_SCREEN_ON : 0, awake ? 0 : AWINDOW_FLAG_KEEP_SCREEN_ON);
         }
+        if (std::string text; s.front.take(&text)) { if (s.desk->atHome()) s.desk->home().offerKey(text, nowMs()); s.redraw = true; }
+#if STUDIO_SHOP
+        s.front.tick(nowMs());
+#endif
         type(s);
         reportZoom(s);
         if (a->window) present(a, s);
@@ -633,6 +652,7 @@ void android_main(android_app* a) {
     s.ui.photos = nullptr;
     s.desk->home().photos = nullptr;
     s.gallery.stop();
+    s.front.stop();
     s.keyboard.stop();
     s.desk->pause(nowMs());
     s.session.close();

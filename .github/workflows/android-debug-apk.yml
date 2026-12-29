@@ -146,8 +146,12 @@ jobs:
           fi
           echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
 
-      - name: Build signed release APK and AAB
-        run: gradle --no-daemon assembleRelease bundleRelease
+      - name: Build signed release APK
+        run: gradle --no-daemon assembleRelease
+
+      # O AAB vai para a Google Play: nessa versao nao ha compra nem navegador da loja.
+      - name: Build signed AAB for Google Play
+        run: gradle --no-daemon bundleRelease -Ploja=play
 
       # Verifica o APK assinado antes de o publicar: zip integro, assinatura valida, manifesto legivel.
       # Se isto passar e o telemovel ainda disser "problema ao analisar o pacote", o problema esta na descarga/extracao.
