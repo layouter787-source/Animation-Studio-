@@ -55,6 +55,9 @@ public:
     /** Pode ver os sons do telemóvel? */
     virtual bool soundsAllowed() { return false; }
     virtual void askSounds() {}
+    /** Pode ouvir pelo microfone? */
+    virtual bool voiceAllowed() { return true; }
+    virtual void askVoice() {}
     /** Abre os ficheiros do próprio telemóvel, só com os sons; o que se escolheu vem por [picked]. false = este Android não os tem. */
     virtual bool pickSound() { return false; }
     /** Volta a ler a lista dos sons, noutro fio; [news] avisa. */

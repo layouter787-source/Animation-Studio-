@@ -17,7 +17,7 @@ using ui::Tool;
 
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
-    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
+    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
     Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
@@ -53,6 +53,7 @@ struct Now {
     int ink = 0, rubbed = 0, fills = 0;  // no desenho do frame atual
     int bones = 0;       // na camada ativa
     bool building = false;  // a pô-los
+    bool voicing = false, recording = false;  // com a tira da voz aberta; a gravar
     int layers = 0, frames = 0, frame = 0, keys = 0, sounds = 0, pieces = 0, drops = 0;
     size_t picked = 0;
     uint64_t placed = 0;
@@ -371,6 +372,13 @@ inline const std::vector<Lesson>& lessons() {
             {"O som também mora nos 3 pontos.", Spot::More, Show::Press, {}, [](N, N b) { return b.layerMenu; }},
             {"Escolhe \"Adicionar som\" e depois um ficheiro do teu telemóvel.", Spot::AddSound, Show::Press, {}, [](N a, N b) { return b.sounds > a.sounds; }},
             {"Aqui está ele. Toca em reproduzir para o ouvires com a animação.", Spot::Play, Show::Press, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"voz", "Gravar voz", "Falar por cima da animação", Tool::More, Sign::Music, true, Paper::Long, {
+            {"Abre os 3 pontos.", P::More, Tap, {}, [](N, N b) { return b.layerMenu; }},
+            {"Escolhe \"Gravar voz\" e autoriza o microfone.", P::Voice, Tap, {}, [](N, N b) { return b.voicing; }},
+            {"Toca na bola vermelha e fala: a animação anda enquanto gravas.", P::VoiceGo, Tap, {}, [](N, N b) { return b.recording; }},
+            {"Toca outra vez para acabar.", P::VoiceGo, Tap, {}, [](N a, N b) { return b.sounds > a.sounds; }},
+            {"A tua voz ficou numa faixa. Ouve-a com a animação.", P::Play, Tap, {}, [](N, N b) { return b.playing; }},
         }},
         {"editarsom", "Editar o som", "Volume, partir, duplicar", Tool::More, Sign::Music, true, Paper::Tune, {
             {"Aqui já há uma música. Toca nela, na fita.", P::SoundClip, Tap, {}, did},

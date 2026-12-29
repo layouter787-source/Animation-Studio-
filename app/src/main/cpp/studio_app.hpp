@@ -619,6 +619,7 @@ public:
         endMotion(true);
         if (on && frame_ >= length()) frame_ = 0;
         playing_ = on;
+        dubbing_ = false;
         playStartMs_ = nowMs;
         playStartFrame_ = frame_;
         playLength_ = length();
@@ -627,6 +628,13 @@ public:
         if (!on) stage_.stop();
     }
     bool playing() const { return playing_; }
+    /** Reproduz a partir deste frame para se gravar a voz por cima: calada, sem voltar ao princípio (fica no último frame). [on] = false: volta aqui. */
+    void dub(bool on, int64_t nowMs) {
+        if (!P_ || on == dubbing_) return;
+        if (on) { play(false, nowMs); endTracks(true); playStartMs_ = nowMs; playStartFrame_ = frame_ = std::min(frame_, length() - 1); }
+        else frame_ = std::min(playStartFrame_, length() - 1);
+        playing_ = dubbing_ = on;
+    }
 
     // ---------- som ----------
     sound::Stage& sound() { return stage_; }
@@ -722,6 +730,7 @@ public:
         holdDrop(tMs);
         grip();
         if (shoot_ == Shoot::Rolling) shootOn(tMs);
+        else if (dubbing_) frame_ = static_cast<int>(std::min<int64_t>(length() - 1, playStartFrame_ + (tMs - playStartMs_) * fps_ / 1000));
         else if (playing_) {
             const int n = length();
             if (n != playLength_) { frame_ = std::min(frame_, n - 1); play(true, tMs); }
@@ -2653,6 +2662,7 @@ private:
     int frame_ = 0, layer_ = 0;
     bool playing_ = false;
     int64_t playStartMs_ = 0;
+    bool dubbing_ = false;  // a gravar a voz por cima
     int playStartFrame_ = 0;
     bool dirty_ = false;
     bool unsaved_ = false;

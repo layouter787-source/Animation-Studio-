@@ -530,6 +530,15 @@ inline constexpr Word kWords[] = {
     {"Puxa a mão: o braço dobra e fica marcado neste frame.", "Pull the hand: the arm bends and is marked on this frame.", "Tira de la mano: el brazo se dobla y queda marcado en este frame."},
     {"Puxa a mão para outro lado.", "Pull the hand somewhere else.", "Tira de la mano hacia otro lado."},
     {"Vê o braço a mexer-se.", "Watch the arm move.", "Mira cómo se mueve el brazo."},
+    {"Gravar voz", "Record voice", "Grabar voz"},
+    {"Voz", "Voice", "Voz"},
+    {"O microfone desligou-se: ficou o que se gravou", "The microphone stopped: what was recorded is kept", "El micrófono se desconectó: quedó lo grabado"},
+    {"Não se conseguiu ligar o microfone", "Could not turn on the microphone", "No se pudo encender el micrófono"},
+    {"Falar por cima da animação", "Speak over the animation", "Hablar sobre la animación"},
+    {"Escolhe \"Gravar voz\" e autoriza o microfone.", "Choose \"Record voice\" and allow the microphone.", "Elige \"Grabar voz\" y autoriza el micrófono."},
+    {"Toca na bola vermelha e fala: a animação anda enquanto gravas.", "Tap the red ball and speak: the animation plays while you record.", "Toca la bola roja y habla: la animación avanza mientras grabas."},
+    {"Toca outra vez para acabar.", "Tap again to finish.", "Toca otra vez para terminar."},
+    {"A tua voz ficou numa faixa. Ouve-a com a animação.", "Your voice is now on a track. Hear it with the animation.", "Tu voz quedó en una pista. Escúchala con la animación."},
 };
 
 }  // namespace studio::lang

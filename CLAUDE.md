@@ -327,6 +327,15 @@ Um motor só (`studio_motion.hpp`) para as camadas, a câmara e os ossos. Pedido
   aproximam e rodam. Pára no fim da animação (uma imagem parada não tem fim) ou 450 ms depois de levantar. O gesto fica em poucos keyframes (`motion::record`).
 - Falta o dono ver no telemóvel.
 
+## Gravar voz
+
+`studio_voice.hpp` (o microfone em abstrato, o gravador, o WAV), `studio_phonemic.hpp` (AAudio), `Session::dub` (a animação a andar), a tira `Popup::Voice`.
+
+- O microfone liga-se devagar: a animação só começa quando ele já ouve, e `Recorder::take` deita fora o que veio antes, pelas horas que o telemóvel dá.
+- A gravar, a animação anda calada (o altifalante entrava no microfone) e pára no último frame, sem voltar ao princípio.
+- A autorização do microfone só se pede quando se vai gravar (`media::Source::askVoice`). Sair da app a meio guarda o que se gravou.
+- Está na mesma linha de "Adicionar som", no menu das camadas.
+
 ## Ossos
 
 `studio_bones.hpp` (contas), `studio_flex.hpp` (a malha), `Session::Moving::Bones` (o dedo), a barra do movimento (os botões). Vivem na camada (`Layer::bones`).

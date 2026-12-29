@@ -6,6 +6,9 @@
     <!-- Sem isto, no Android 14 uma autorização só para algumas passava por ser para todas. -->
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Gravar a voz por cima da animação; só se pede quando se vai gravar. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Guardar o que se exporta; desde o Android 10 já não é precisa. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <!-- A aplicação é 100% C++: não há código Java nem Kotlin (hasCode="false"). -->

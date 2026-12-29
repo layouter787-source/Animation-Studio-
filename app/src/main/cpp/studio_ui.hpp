@@ -18,6 +18,7 @@
 #include "studio_lang.hpp"
 #include "studio_album.hpp"
 #include "studio_app.hpp"
+#include "studio_voice.hpp"
 #include "studio_painter.hpp"
 #include "studio_typing.hpp"
 #include "studio_brushlist.hpp"
@@ -47,14 +48,14 @@ enum class Btn : int {
     Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, FilmLayer, FilmProject, ExportKind, ExportSide, ExportGuides, ExportClear, ExportGo, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
-    Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop,
+    Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop, VoiceGo, VoiceQuit,
     Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode, Loose
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
 /** As vistas da cor. */
 enum class ColorTab : int { Wheel, Harmony, Hsb, Rgb, Palettes };
-enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Sound, Sounds, Hearing, Tune, LayerStyle, LayerMode, Dropper };
+enum class Popup : int { None, Main, LayerMenu, FrameMenu, Colors, Size, Onion, Library, LayerProps, Rename, Photos, Zip, Film, Export, Exporting, Sound, Sounds, Hearing, Voice, Tune, LayerStyle, LayerMode, Dropper };
 
 struct Hit {
     Btn b = Btn::None;
@@ -99,9 +100,9 @@ public:
     suite::Suite& studio() { return suite_; }
     const suite::Suite& studio() const { return suite_; }
     /** A app vai para trás. */
-    void rest(app::Session& S, int64_t t) { suite_.rest(S, t); }
+    void rest(app::Session& S, int64_t t) { if (voice_.on()) endVoice(S, t); suite_.rest(S, t); }
     /** Há algo que muda com o tempo (um aviso para apagar). */
-    bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || opening_; }
+    bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || popup_ == Popup::Voice || opening_; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
     bool pending() const { return (pending_ && popup_ == Popup::Library) || settling_; }
     const std::string& message() const { return toast_; }
@@ -148,6 +149,8 @@ public:
         switch (s) {
             case P::None: return {};
             case P::AddLayer: return when(Popup::LayerMenu, Btn::Item, -1, 0);
+            case P::Voice: return when(Popup::LayerMenu, Btn::Item, -1, kLayerVoice);
+            case P::VoiceGo: return when(Popup::Voice, Btn::VoiceGo, -1, -1);
             case P::AddSound: return when(Popup::LayerMenu, Btn::Item, -1, 2);
             case P::Effects: return when(Popup::LayerProps, Btn::Item, -1, kPropStyle);
             case P::Bones: return when(Popup::LayerProps, Btn::Item, -1, kPropBones);
@@ -357,6 +360,7 @@ public:
         if (popup_ == Popup::Exporting) { stop_ = true; popup_ = Popup::None; return true; }
         if (loader_.active()) { cancelImport(S); return true; }
         if (popup_ == Popup::Hearing) { quitHearing(); return true; }
+        if (popup_ == Popup::Voice) { quitVoice(S); return true; }
         if (popup_ != Popup::None) { release(); popup_ = Popup::None; return true; }
         if (suite_.on()) { suite_.back(S); serveStudio(S, tickT_); return true; }
         if (S.moving() != app::Session::Moving::Off) {
@@ -367,6 +371,7 @@ public:
         if (S.picked()) { S.unpick(); return true; }
         return false;
     }
+    sound::Recorder& voice() { return voice_; }
     void stopImport(app::Session& S) { if (loader_.active()) cancelImport(S); listener_.finish(); }
 
     // ---------- exportar ----------
@@ -615,7 +620,7 @@ public:
             if (ptr_ >= 0) return startPinch(S, id, x, y);
             const Layout L = arrange(S);
             const Hit h = hitAt(L, x, y);
-            if ((loader_.active() && h.b != Btn::PhotoStop) || (popup_ == Popup::Exporting && h.b != Btn::ExportStop) || (popup_ == Popup::Hearing && h.b != Btn::SongStop)) { ptr_ = id; down_ = Hit{Btn::Swallow}; downT_ = tMs; dragging_ = false; return true; }  // a folha é da importação
+            if ((loader_.active() && h.b != Btn::PhotoStop) || (popup_ == Popup::Exporting && h.b != Btn::ExportStop) || (popup_ == Popup::Hearing && h.b != Btn::SongStop) || (voice_.on() && h.b != Btn::VoiceGo && h.b != Btn::VoiceQuit)) { ptr_ = id; down_ = Hit{Btn::Swallow}; downT_ = tMs; dragging_ = false; return true; }  // a folha é da importação
             if (popup_ == Popup::Library && (lastTap_ == Btn::Brush || lastTap_ == Btn::Eraser)) {
                 // a biblioteca abriu-se com um toque na ferramenta: o segundo, logo a seguir, passa para as configurações; mais tarde, fecha-o
                 const bool soon = tMs - lastTapT_ < kTwiceMs && std::hypot(x - lx_, y - ly_) < dp(24);
@@ -765,6 +770,7 @@ private:
             for (const pdoc::Stroke& k : d->second.strokes) ++(k.erase ? n.rubbed : k.fillBlob >= 0 ? n.fills : n.ink);
         n.layers = S.layerCount(); n.frames = S.length(); n.frame = S.frame();
         n.keys = S.moving() != app::Session::Moving::Off ? static_cast<int>(S.motionNow().keys.size()) : 0;
+        n.voicing = popup_ == Popup::Voice; n.recording = voice_.on() && voiceFrom_ >= 0;
         n.bones = static_cast<int>(S.rig().size()); n.building = S.building();
         n.sounds = static_cast<int>(doc.tracks.size());
         n.film = suite_.on();
@@ -953,6 +959,8 @@ private:
     bool framed_ = false;
     media::Loader loader_;
     sound::Listener listener_;            // o som que se está a importar
+    sound::Recorder voice_;               // a voz que se está a gravar
+    int64_t voiceFrom_ = -1;              // a que horas a animação começou a andar; -1 = o microfone ainda se está a ligar
     tracks::Rows rows_{density, font_};
     frames::Pick frames_{density, font_};  // vários frames escolhidos na timeline
     media::List songs_;                   // os sons do telemóvel
@@ -1240,7 +1248,10 @@ private:
             } else if (popup_ == Popup::FrameMenu) {
                 for (int i = 0; i < frames::kActs; ++i) add(Box{M.x + static_cast<float>(i) * M.w / frames::kActs, M.y, M.w / frames::kActs, M.h}, Btn::Item, -1, i);
             } else if (popup_ == Popup::Main || popup_ == Popup::LayerMenu)
-                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : layerRows(S)); ++i) add(popup_ == Popup::Main ? mainRow(M, i) : Box{M.x + dp(4), M.y + dp(4) + i * dp(32), M.w - dp(8), dp(32)}, Btn::Item, -1, i);
+            {
+                for (int i = 0; i < (popup_ == Popup::Main ? kMainCount : layerRows(S)); ++i) add(popup_ == Popup::Main ? mainRow(M, i) : Box{M.x + dp(4), M.y + dp(4) + i * dp(32), popup_ == Popup::LayerMenu && i == kLayerSound ? M.w * 0.56f : M.w - dp(8), dp(32)}, Btn::Item, -1, i);
+                if (popup_ == Popup::LayerMenu) add(Box{M.x + dp(4) + M.w * 0.56f, M.y + dp(4) + kLayerSound * dp(32), M.w * 0.44f - dp(8), dp(32)}, Btn::Item, -1, kLayerVoice);  // na mesma linha do som
+            }
             else if (popup_ == Popup::Colors)
                 colorZones(M, add);
             else if (popup_ == Popup::Library)
@@ -1264,6 +1275,7 @@ private:
             }
             else if (popup_ == Popup::Exporting) add(stopBox(M), Btn::ExportStop);
             else if (popup_ == Popup::Hearing) add(stopImportBox(M), Btn::SongStop);
+            else if (popup_ == Popup::Voice) { add(voiceGo(M), Btn::VoiceGo); add(voiceQuit(M), Btn::VoiceQuit); }
             else if (popup_ == Popup::Tune)
                 tuneZones(S, M, add);
             else if (popup_ == Popup::Sound) {
@@ -1501,6 +1513,10 @@ private:
             const float tall = h_ - insetTop_ - insetBottom_;
             w = popup_ == Popup::Hearing ? dp(190) : std::min(w_ - dp(12), dp(260)); h = popup_ == Popup::Hearing ? dp(98) : std::min(tall - dp(12), dp(230));
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (tall - h) * 0.5f), w, h};
+        }
+        if (popup_ == Popup::Voice) {  // uma tira do lado contrário à timeline: a gravar, vê-se a animação
+            w = std::min(w_ - dp(16), dp(250)); h = dp(44);
+            return Box{std::round((w_ - w) * 0.5f), timelineBottom ? insetTop_ + dp(6) : h_ - insetBottom_ - h - dp(6), w, h};
         }
         if (popup_ == Popup::LayerProps) { w = dp(kProps + kTime); h = dp(kPropsTall); }
         if (popup_ == Popup::LayerStyle) { w = dp(kLook + (styleOf(S).glow ? kShine : 0.f)); h = dp(12 + 5 * kLookRow + 18); }
@@ -1976,6 +1992,8 @@ private:
             case Btn::SoundFollow: S.followSound(!S.followsSound()); break;
             case Btn::SongAsk: if (photos) photos->askSounds(); break;
             case Btn::SongStop: quitHearing(); break;
+            case Btn::VoiceGo: tapVoice(S, t); break;
+            case Btn::VoiceQuit: quitVoice(S); break;
             case Btn::Song:
                 if (songs_ && photos && h.frame >= 0 && static_cast<size_t>(h.frame) < songs_->size()) {
                     const media::Entry e = (*songs_)[static_cast<size_t>(h.frame)];
@@ -1994,7 +2012,8 @@ private:
                     if (h.frame == 3) { askExport(S); break; }
                     if (h.frame == 4) leaving_ = true;
                 } else if (popup_ == Popup::LayerMenu) {
-                    if (h.frame == 2) { openSongs(S, t); break; }
+                    if (h.frame == kLayerSound) { openSongs(S, t); break; }
+                    if (h.frame == kLayerVoice) { openVoice(S, t); break; }
                     if (h.frame == 3) { popup_ = Popup::Onion; break; }
                     if (h.frame == 4) { popup_ = Popup::Dropper; break; }
                     if (h.frame == 5) S.backdrop.shown = !S.backdrop.shown;
@@ -2181,8 +2200,73 @@ private:
     }
     /** O vídeo tinha som, mas não se conseguiu tirar ou abrir. */
     bool muted() { return !listener_.good() && (!listener_.heard()->file.empty() || listener_.heard()->late == sound::kUnread); }
+    // ---------- gravar a voz (studio_voice.hpp) ----------
+    Box voiceGo(const Box& M) const { return Box{M.x + dp(4), M.y + dp(4), dp(40), M.h - dp(8)}; }
+    Box voiceQuit(const Box& M) const { return Box{M.x + M.w - dp(40), M.y + dp(4), dp(36), M.h - dp(8)}; }
+    void openVoice(app::Session& S, int64_t t) {
+        popup_ = Popup::None;
+        if (!voice_.able()) { say(tr("Só no telemóvel"), t); return; }
+        if (S.playing()) S.play(false, t);
+        S.unpick();
+        if (photos && !photos->voiceAllowed()) photos->askVoice();
+        popup_ = Popup::Voice;
+    }
+    /** A bola vermelha: começa; a gravar, acaba e a voz fica numa faixa. */
+    void tapVoice(app::Session& S, int64_t t) {
+        if (voice_.on()) { endVoice(S, t); return; }
+        if (photos && !photos->voiceAllowed()) { photos->askVoice(); return; }
+        voiceFrom_ = -1;
+        voice_.start();
+    }
+    void quitVoice(app::Session& S) { voice_.drop(); S.dub(false, tickT_); voiceFrom_ = -1; popup_ = Popup::None; }
+    void endVoice(app::Session& S, int64_t t) {
+        const bool rolling = voiceFrom_ >= 0;
+        std::vector<int16_t> heard = rolling ? voice_.take(voiceFrom_) : std::vector<int16_t>{};
+        quitVoice(S);
+        if (static_cast<int64_t>(heard.size()) < sound::kShortest) return;
+        sound::lift(heard);
+        const std::string word = tr("Voz");
+        int n = 1;
+        for (const pdoc::Track& k : S.tracks()) n += k.name.compare(0, word.size() + 1, word + " ") == 0;
+        const int64_t ms = static_cast<int64_t>(heard.size()) * 1000 / sound::kRate;
+        hearSong(S, word + " " + std::to_string(n), ms, [s = std::move(heard)](std::vector<uint8_t>* f) { *f = sound::wav(s); return true; });
+        (void)t;
+    }
+    bool tickVoice(app::Session& S, int64_t t) {
+        if (popup_ != Popup::Voice) { if (voice_.on()) { voice_.drop(); S.dub(false, t); } return false; }
+        if (!voice_.on()) return false;
+        if (voice_.lost()) {
+            const bool some = voiceFrom_ >= 0;
+            if (some) endVoice(S, t); else quitVoice(S);
+            announce(some ? tr("O microfone desligou-se: ficou o que se gravou") : tr("Não se conseguiu ligar o microfone"), t, 4000);
+            return true;
+        }
+        if (voiceFrom_ < 0 && voice_.count() > 0) { voiceFrom_ = t; S.dub(true, t); }  // já se está a ouvir: a animação começa
+        if (voice_.full()) endVoice(S, t);
+        return true;
+    }
+    void drawVoice(Painter& g, const app::Session&, const Box& M) const {
+        const Box go = voiceGo(M), quit = voiceQuit(M);
+        const float cx = go.x + go.w * 0.5f, cy = go.y + go.h * 0.5f, ts = dp(12);
+        const uint32_t red = 0xFFE5483Du;
+        g.border(Box{cx - dp(13), cy - dp(13), dp(26), dp(26)}, dp(13), dp(2), theme::kInk);
+        if (voice_.on()) g.rrect(Box{cx - dp(5.5f), cy - dp(5.5f), dp(11), dp(11)}, dp(2), red); else g.circle(cx, cy, dp(9), red);
+        const int64_t s = voiceFrom_ >= 0 && voice_.on() ? (tickT_ - voiceFrom_) / 100 : 0;
+        char time[24];
+        std::snprintf(time, sizeof time, "%d:%02d.%d", static_cast<int>(s / 600), static_cast<int>(s / 10 % 60), static_cast<int>(s % 10));
+        const float tw = font_.width("00:00.0", ts), x0 = go.x + go.w + dp(8), x1 = quit.x - tw - dp(8), step = dp(4);
+        if (voice_.on()) {
+            const std::vector<float> w = voice_.wave(static_cast<size_t>(std::max(1.f, (x1 - x0) / step)));
+            for (size_t i = 0; i < w.size(); ++i) {
+                const float h = std::max(dp(2), std::sqrt(w[i]) * dp(28)), x = x1 - static_cast<float>(w.size() - i) * step;
+                g.rrect(Box{x, cy - h * 0.5f, dp(2), h}, dp(1), theme::kAccent);
+            }
+        } else g.text(font_, tr("Gravar voz"), x0, cy + ts * 0.36f, ts, theme::kInk);
+        g.text(font_, time, x1 + dp(8), cy + ts * 0.36f, ts, theme::kStrong);
+        sign(g, Sign::Close, quit, dp(16), theme::kInk);
+    }
     bool tickSound(app::Session& S, int64_t t) {
-        bool redraw = false;
+        bool redraw = tickVoice(S, t);
         opening_ = S.sound().working();
         if (opening_) redraw = true;  // as ondas aparecem à medida que se abrem
         if (popup_ == Popup::Sound && !rows_.pick(S)) { popup_ = Popup::None; redraw = true; }
@@ -3398,7 +3482,7 @@ private:
     }
     const char* itemName(app::Session& S, int i) const {
         static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
-        const char* const kLayer[kLayerCount] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D"};
+        const char* const kLayer[kLayerCount + 1] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D", "Gravar voz"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Apagar", "Novo", "Colar"};
         const char* const props[kPropCount + 1] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos", "Ossos"};
         return tr(popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i]);
@@ -3481,6 +3565,7 @@ private:
         if (popup_ == Popup::Sound) { drawSoundMenu(g, S, M); return; }
         if (popup_ == Popup::Sounds) { drawSongs(g, M); return; }
         if (popup_ == Popup::Hearing) { drawHearing(g, M); return; }
+        if (popup_ == Popup::Voice) { drawVoice(g, S, M); return; }
         if (popup_ == Popup::Colors) { drawColors(g, S, L); return; }
         if (popup_ == Popup::Dropper) { drawDropper(g, S, L); return; }
         const float ts = dp(13);
@@ -3596,7 +3681,7 @@ private:
     std::vector<uint32_t> ring_;
     int ringN_ = 0;
     std::vector<uint8_t> shade_;
-    static constexpr int kMainCount = 5, kMainOut = 3, kLayerCount = 6;
+    static constexpr int kMainCount = 5, kMainOut = 3, kLayerCount = 6, kLayerSound = 2, kLayerVoice = kLayerCount;
     /** A última linha só existe quando o filme tem cenários 3D. */
     static int layerRows(const app::Session& S) { return S.isOpen() && S.backdrop.any(S.document()) ? kLayerCount : kLayerCount - 1; }
     bool leaving_ = false;

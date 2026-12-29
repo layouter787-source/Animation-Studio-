@@ -24,6 +24,7 @@
 #include "studio_desk.hpp"
 #include "studio_gallery.hpp"
 #include "studio_speaker.hpp"
+#include "studio_phonemic.hpp"
 #include "studio_keyboard.hpp"
 #include "studio_egl.hpp"
 #include "studio_gpu.hpp"
@@ -541,6 +542,7 @@ void android_main(android_app* a) {
     clip::opener() = &video::Reel::file;
     video::Reel::folder() = s.session.sound().folder() = a->activity->internalDataPath;
     s.session.sound().speaker(std::make_unique<sound::Phone>());
+    s.ui.voice().microphone(std::make_unique<sound::PhoneMic>());
     s.gallery.start(a->activity);
     s.ui.photos = &s.gallery;
     s.desk->home().photos = &s.gallery;

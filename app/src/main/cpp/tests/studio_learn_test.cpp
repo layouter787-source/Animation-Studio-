@@ -41,8 +41,17 @@ int main(int argc, char** argv) {
         std::copy(S.screen().begin(), S.screen().end(), px.begin());
         U.draw(px.data(), W * 4, S);
     };
+    struct Mic : sound::Microphone {  // quem fala é o relógio do teste
+        std::function<void(const float*, int, double)> in;
+        void start(std::function<void(const float*, int, double)> to) override { in = std::move(to); }
+        void stop() override { in = nullptr; }
+        void speak(int64_t now) { if (!in) return; std::vector<float> s(sound::kRate / 25); for (size_t i = 0; i < s.size(); ++i) s[i] = 0.2f * std::sin(static_cast<float>(i) * 0.05f); in(s.data(), static_cast<int>(s.size()), static_cast<double>(now - 40)); }
+    };
+    auto made = std::make_unique<Mic>();
+    Mic* const mic = made.get();
+    U.voice().microphone(std::move(made));
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-    const auto run = [&](int ms) { for (int i = 0; i < ms; i += 40) { t += 40; S.tick(t); if (S.isOpen()) U.tick(S, t); d.tick(t); } };
+    const auto run = [&](int ms) { for (int i = 0; i < ms; i += 40) { t += 40; mic->speak(t); S.tick(t); if (S.isOpen()) U.tick(S, t); d.tick(t); } };
     const auto feed = [&](int action, int id, float x, float y) {
         if (d.atHome()) { d.home().touch(action, id, x, y, t); return; }
         if ((!S.strokeActive() || U.holding()) && U.touch(S, action, id, x, y, t)) return;
@@ -159,6 +168,7 @@ int main(int argc, char** argv) {
                 case Show::None: fill(); break;
             }
             run(900);
+            for (int k = 0; k < 100 && id == "voz" && s == 3 && U.coach().step() == s; ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); run(40); }  // a voz abre-se noutro fio
             if (U.coach().step() == s) { std::printf("%s, passo %d: não se cumpriu\n", id.c_str(), s); break; }
         }
         CHECK(U.coach().finished());

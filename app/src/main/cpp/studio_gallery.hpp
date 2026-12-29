@@ -360,9 +360,20 @@ public:
         java::Frame frame(e, 8);
         if (!frame.ok) return false;
         java::Java j{e};
-        return heard_ = j.num(activity_->clazz, "checkSelfPermission", "(Ljava/lang/String;)I", e->NewStringUTF(permissions(true)[0])) == 0 && j.ok;
+        return heard_ = j.num(activity_->clazz, "checkSelfPermission", "(Ljava/lang/String;)I", e->NewStringUTF(permissions(Sounds)[0])) == 0 && j.ok;
     }
-    void askSounds() override { sounding_ = true; ask(); }
+    void askSounds() override { asking_ = Sounds; ask(); }
+    bool voiceAllowed() override {
+        const int64_t t = now();
+        if (voice_ || (voiceAt_ && t - voiceAt_ < 300)) return voice_;
+        voiceAt_ = t;
+        JNIEnv* e = java::here();
+        java::Frame frame(e, 8);
+        if (!frame.ok) return false;
+        java::Java j{e};
+        return voice_ = j.num(activity_->clazz, "checkSelfPermission", "(Ljava/lang/String;)I", e->NewStringUTF(permissions(Voice)[0])) == 0 && j.ok;
+    }
+    void askVoice() override { asking_ = Voice; ask(); }
     void refreshSounds() override { { std::lock_guard<std::mutex> g(m_); sounds_ = nullptr; listen_ = true; } wake_.notify_all(); }
     media::List sounds() override { std::lock_guard<std::mutex> g(m_); return sounds_; }
     bool readSound(int64_t id, std::vector<uint8_t>* file) override { return pull(id < 0 ? downloaded(-id) : "content://media/external/audio/media/" + std::to_string(id), media::Tune::kMost, file); }
@@ -406,8 +417,10 @@ private:
 
     static int64_t now() { timespec t{}; clock_gettime(CLOCK_MONOTONIC, &t); return int64_t{t.tv_sec} * 1000 + t.tv_nsec / 1000000; }
     int sdk() const { return activity_->sdkVersion; }
-    std::vector<const char*> permissions(bool audio = false) const {
-        if (audio && sdk() >= 33) return {"android.permission.READ_MEDIA_AUDIO"};
+    enum Need : int { Pictures, Sounds, Voice };
+    std::vector<const char*> permissions(int need = Pictures) const {
+        if (need == Voice) return {"android.permission.RECORD_AUDIO"};
+        if (need == Sounds && sdk() >= 33) return {"android.permission.READ_MEDIA_AUDIO"};
         if (sdk() >= 33) return {"android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO"};
         if (sdk() >= 29) return {"android.permission.READ_EXTERNAL_STORAGE"};
         return {"android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE"};
@@ -434,10 +447,10 @@ private:
         java::Java j{e};
         if (browse_.exchange(false)) { files(j); return; }
         if (const int what = pick_.exchange(0)) { launch(j, what); return; }
-        const bool audio = sounding_.exchange(false);
-        bool& asked = audio ? askedSound_ : asked_;
+        const int need = asking_.exchange(Pictures);
+        bool& asked = asked_[need];
         bool again = false;
-        for (const char* p : permissions(audio)) again = again || j.yes(activity_->clazz, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", e->NewStringUTF(p));
+        for (const char* p : permissions(need)) again = again || j.yes(activity_->clazz, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z", e->NewStringUTF(p));
         if (asked && !again) {
             jstring package = static_cast<jstring>(j.get(activity_->clazz, "getPackageName", "()Ljava/lang/String;"));
             if (!package) return;
@@ -450,7 +463,7 @@ private:
         }
         asked = true;
         jclass text = j.cls("java/lang/String");
-        const std::vector<const char*> all = permissions(audio);
+        const std::vector<const char*> all = permissions(need);
         jobjectArray names = text ? e->NewObjectArray(static_cast<jsize>(all.size()), text, nullptr) : nullptr;
         for (size_t i = 0; names && i < all.size(); ++i) e->SetObjectArrayElement(names, static_cast<jsize>(i), e->NewStringUTF(all[i]));
         if (j.good() && names) j.run(activity_->clazz, "requestPermissions", "([Ljava/lang/String;I)V", names, 1);
@@ -698,9 +711,9 @@ private:
     std::atomic<bool> seeking_{false};              // o que está aberto por cima da app é para escolher um som
     std::atomic<int> pick_{0};  // abrir a galeria: o que se quer escolher
     std::atomic<int> out_{0};   // a galeria: 1 = pedida, 2 = por cima da app
-    std::atomic<bool> sounding_{false};  // o pedido é para os sons
-    bool allowed_ = false, heard_ = false, asked_ = false, askedSound_ = false;
-    int64_t checked_ = 0, heardAt_ = 0;
+    std::atomic<int> asking_{Pictures};  // para que é o pedido
+    bool allowed_ = false, heard_ = false, voice_ = false, asked_[3] = {};
+    int64_t checked_ = 0, heardAt_ = 0, voiceAt_ = 0;
     media::List sounds_;
     bool listen_ = false;
     std::thread worker_;
