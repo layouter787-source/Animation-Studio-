@@ -8,6 +8,7 @@
 // esbatida; as cores vêm e vão multiplicadas pela transparência. Tudo o que é número leva ponto ("2.0"): a placa não aceita "2" no lugar de um real.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -98,6 +99,7 @@ struct Base {
     bool fill = false;                              // o pedaço enche o quadro dele: fora da beira, a imagem dobra-se para dentro
     float m[4] = {1, 0, 0, 1}, o[2] = {0, 0};       // de [p] para os pontos da imagem
     vec2 lo{0, 0}, hi{1, 1};                        // o que do filme lá está
+    vec4 Ka, Kb;                                    // as medidas de um recorte ou de uma máscara
     static float back(float v, float h) { const float k = mod(v + h, 4.f * h); return (k < 2.f * h ? k : 4.f * h - k) - h; }
     vec2 spot(vec2 p) const {
         if (fill) p = vec2(back(p.x, H.x - inset), back(p.y, H.y - inset));
@@ -114,7 +116,7 @@ struct Base {
 
 /** O que vai para a placa antes de tudo: o mesmo que [Base], escrito para ela. */
 inline constexpr const char* kBaseText =
-    "uniform sampler2D t, st; uniform float F, D, T, small, opacity, inset, flipH, unit; uniform vec2 H, lo, hi; uniform int fill, bound; uniform mat2 pm, fm; uniform vec2 po, fo;\n"
+    "uniform sampler2D t, st; uniform float F, D, T, small, opacity, inset, flipH, unit; uniform vec2 H, lo, hi; uniform int fill, bound; uniform mat2 pm, fm; uniform vec2 po, fo; uniform vec4 Ka, Kb;\n"
     "float back(float v, float h){ float k = mod(v + h, 4.0 * h); return (k < 2.0 * h ? k : 4.0 * h - k) - h; }\n"
     "vec2 spot(vec2 p){ if (fill > 0) p = vec2(back(p.x, H.x - inset), back(p.y, H.y - inset)); vec2 q = fm * p + fo, c = (lo + hi) * 0.5, h = (hi - lo) * 0.5; return vec2(back(q.x - c.x, h.x), back(q.y - c.y, h.y)) + c; }\n"
     "vec4 pix(vec2 p){ return textureLod(t, spot(p) / vec2(textureSize(t, 0)), 0.0); }\n"
@@ -339,6 +341,25 @@ STUDIO_FX(Reveal, {
     return c * w;
 })
 
+// ---------- recortar ----------
+// Ka: a beira de cima à esquerda e a de baixo à direita; Kb.x: quantos pontos da imagem vale 1
+STUDIO_FX(Crop, { vec2 a = vec2(Ka.r, Ka.g); vec2 b = vec2(Ka.b, Ka.a); vec2 k = clamp(min(p - a, b - p) * Kb.r + 0.5, vec2(0.0), vec2(1.0)); return pix(p) * (k.x * k.y); })
+// T: que forma; D: 1 = por fora dela; Ka: o meio e metade dos lados; Kb: para onde está virada, quanto se esbate a beira e quantos pontos vale 1
+STUDIO_FX(Mask, {
+    vec2 q = p - vec2(Ka.r, Ka.g); q = vec2(q.x * Kb.r + q.y * Kb.g, q.y * Kb.r - q.x * Kb.g); vec2 h = vec2(Ka.b, Ka.a); float s = min(h.x, h.y); vec2 u = q / h; float d = 0.0;
+    if (T < 1.5) d = max(abs(q.x) - h.x, abs(q.y) - h.y);
+    else if (T < 2.5) { float r = s * 0.35; vec2 k = abs(q) - h + r; d = length(max(k, vec2(0.0))) + min(max(k.x, k.y), 0.0) - r; }
+    else if (T < 3.5) d = (length(u) - 1.0) * s;
+    else if (T < 4.5) d = q.y; else if (T < 5.5) d = abs(q.y) - h.y;
+    else if (T < 6.5) { vec2 v = vec2(abs(u.x) * 0.6036, (1.0 - u.y) * 0.5518); vec2 w = v - vec2(0.25, 0.75); if (v.x + v.y > 1.0) d = length(w) - 0.35355; else { vec2 c = v - vec2(0.0, 1.0); vec2 e = v - max(v.x + v.y, 0.0) * 0.5; d = sqrt(min(dot(c, c), dot(e, e))) * sign(v.x - v.y); } d = d * s * 1.7; }
+    else if (T < 7.5) { float k = abs(fract(atan(u.x, 0.0 - u.y) / 1.256637 + 0.5) - 0.5) * 1.256637; float l = length(u); d = ((l * cos(k) - 1.0) * 0.384 + l * sin(k) * 0.9234) * s; }
+    else if (T < 8.5) d = max(u.y - 1.0, abs(u.x) * 0.8944 - (u.y + 1.0) * 0.4472) * s;
+    else if (T < 9.5) d = max(abs(u.y) - 1.0, abs(u.x) * 0.866 + abs(u.y) * 0.5 - 0.866) * s;
+    else d = (abs(u.x) + abs(u.y) - 1.0) * 0.7071 * s;
+    float m = clamp(0.5 - d / (Kb.b + 1.0 / Kb.a), 0.0, 1.0); if (Kb.b > 0.0) m = m * m * (3.0 - 2.0 * m); if (D > 0.5) m = 1.0 - m;
+    return pix(p) * m;
+})
+
 // ---------- a lista ----------
 enum Group : int { Motion, Glitches, Blurs, Bends, Lights, Retro, Style, Air, kGroups, Hidden };  // [Hidden]: só as passagens e as animações os usam
 constexpr const char* kGroupNames[kGroups] = {"Movimento", "Glitch", "Desfoque", "Distorção", "Luz", "Retro", "Estilo", "Ambiente"};
@@ -436,6 +457,8 @@ constexpr Entry kEntries[] = {
     {"Corações", Air, &kHearts, nullptr, true, 60, 50},
     {"Destapar no filme", Hidden, &kReveal, nullptr, false, 50, 0, 0.f, 0.f, nullptr, true, true},
     {"Destapar", Hidden, &kReveal, nullptr, false, 50, 0, 0.f, 0.f, nullptr, true},
+    {"Recorte", Hidden, &kCrop, nullptr, false, 100, 50, 0.f, 0.f, nullptr, true},
+    {"Máscara", Hidden, &kMask, nullptr, false, 100, 50, 0.f, 0.f, nullptr, true},
 };
 constexpr int kKinds = static_cast<int>(sizeof(kEntries) / sizeof(kEntries[0]));
 /** O número de um efeito, pelo nome. */
@@ -501,7 +524,11 @@ inline List tidy(List v) {
 
 // ---------- num instante ----------
 /** Um efeito pronto a fazer-se: tudo o que muda com o tempo já está aqui. */
-struct Live { int32_t kind = 0; float force = 0, size = 0, time = 0; bool operator==(const Live& o) const { return kind == o.kind && force == o.force && size == o.size && time == o.time; } };
+struct Live {
+    int32_t kind = 0; float force = 0, size = 0, time = 0;
+    std::array<float, 8> more{};  // o recorte e a máscara têm mais medidas
+    bool operator==(const Live& o) const { return kind == o.kind && force == o.force && size == o.size && time == o.time && more == o.more; }
+};
 /** [seconds]: há quanto tempo se vê o pedaço, desde o princípio da fonte; [at]: os keyframes, onde se vai. */
 inline std::vector<Live> liveOf(const List& v, double seconds, float at) {
     std::vector<Live> out;
@@ -514,6 +541,7 @@ inline std::vector<Live> liveOf(const List& v, double seconds, float at) {
     }
     return out;
 }
+constexpr int kCropping = named("Recorte"), kMasking = named("Máscara");
 /** Onde se está: [in] como na cor, e se o pedaço enche o quadro dele. */
 struct Where { grade::Where in; bool fill = false; float opacity = 1.f; };
 /** As contas de um efeito que não dependem do ponto. [x0], [y0]: o canto da imagem w x h no alvo. */
@@ -531,6 +559,9 @@ inline Setup setup(const Live& l, Where at, int x0, int y0, int w, int h) {
     const auto affine = [](const auto& f, float m[4], float o[2]) { float x[2], y[2]; f(0.f, 0.f, &o[0], &o[1]); f(1.f, 0.f, &x[0], &x[1]); f(0.f, 1.f, &y[0], &y[1]); m[0] = x[0] - o[0]; m[1] = x[1] - o[1]; m[2] = y[0] - o[0]; m[3] = y[1] - o[1]; };
     affine(to, s.base.m, s.base.o); affine(from, s.rows.pm, s.rows.po);
     const float unit = side * at.in.piece.scale;
+    const std::array<float, 8>& k = l.more;
+    if (l.kind == kCropping) { const sl::vec2 H = s.base.H; s.base.Ka = {(2.f * k[0] - 1.f) * H.x, (2.f * k[1] - 1.f) * H.y, (1.f - 2.f * k[2]) * H.x, (1.f - 2.f * k[3]) * H.y}; s.base.Kb.r = unit; }
+    if (l.kind == kMasking) { s.base.Ka = {k[0], k[1], k[2], k[3]}; s.base.Kb = {std::cos(k[4]), std::sin(k[4]), k[5], std::max(1e-3f, unit)}; }
     s.base.inset = std::min(0.4f * std::min(s.base.H.x, s.base.H.y), 1.f / std::max(1e-3f, unit));
     s.rows.w = w; s.rows.h = h; s.rows.unit = unit; s.rows.bound = s.base.fill;
     float ax, ay, bx, by;

@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <cstdlib>
 #include <string>
 #include <unistd.h>
@@ -1285,6 +1286,26 @@ int main(int argc, char** argv) {
                 same(d, "efeitos a dissolver");
                 for (film::Part& p : c.parts) { p.grade = {}; p.effects = fx::liveOf({fx::fresh(30)}, 0.7, 0.f); }
                 same(c, "um efeito");
+            }
+            {   // recortar, máscaras, curvas, modos de mistura e uma camada de ajuste
+                const int64_t top = two.film().lanes[0].pieces[0].id;
+                two.edit(s, [&](film::Film& f) { film::Piece p = *film::pieceOf(f, top); p.id = 9001; p.start = 0; p.base = {30, 20, 0.7f, 0.2f, 1}; f.lanes.insert(f.lanes.begin() + 1, film::Lane{}); return film::insert(f, 1, p); });
+                const auto with = [&](const char* what, const std::function<void(film::Piece&)>& how) { two.edit(s, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, 9001); p->crop = {}; p->mask = {}; p->grade = {}; p->effects.clear(); p->mode = 0; how(*p); return true; }); same(two.scene(s, film::kRate / 10, view), what); };
+                with("recortar", [](film::Piece& p) { p.crop = {0.2f, 0.1f, 0.3f, 0.25f}; });
+                for (int m = 1; m < film::kMasks; ++m) with(film::kMaskNames[m], [m](film::Piece& p) { p.mask.shape = m; p.mask.soft = m % 2 ? 0 : 50; p.mask.out = m % 3 == 0; p.mask.w = 0.4f; p.mask.angle = 0.3f; });
+                for (int m = 1; m < style::kModes; ++m) with(style::kNames[m], [m](film::Piece& p) { p.mode = m; p.opacity = 80; });
+                with("curvas", [](film::Piece& p) { p.grade.curves[0] = {{0, 20}, {90, 60}, {180, 220}, {255, 240}}; p.grade.curves[3] = {{0, 80}, {255, 160}}; });
+                with("tudo junto", [](film::Piece& p) { p.mode = style::Screen; p.crop.l = 0.2f; p.mask.shape = 3; p.effects = {fx::fresh(30)}; p.grade.look = 5; });
+                two.edit(s, [&](film::Film& f) {
+                    film::Piece p; p.id = 9002; p.kind = film::Coat; p.length = film::kRate; p.opacity = 70; p.grade.look = 8; p.effects = {fx::fresh(20), fx::fresh(3)}; p.mask.shape = 3; p.mask.soft = 30;
+                    f.lanes.insert(f.lanes.begin() + 2, film::Lane{});
+                    CHECK(!film::insert(f, 0, p));
+                    return film::insert(f, 2, p);
+                });
+                { const film::Scene all = two.scene(s, film::kRate / 10, view); CHECK(std::count_if(all.parts.begin(), all.parts.end(), [](const film::Part& p) { return p.coat; }) == 1); }
+                same(two.scene(s, film::kRate / 10, view), "camada de ajuste");
+                two.undo(s);
+                two.edit(s, [&](film::Film& f) { return film::remove(f, 9001); });
             }
             {   // um cenário 3D: por trás dos desenhos, visto de lado, com a câmara e com transparência
                 std::vector<uint8_t> glb;

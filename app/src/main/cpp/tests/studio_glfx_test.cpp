@@ -23,7 +23,8 @@ int main() {
     gl::Grades grades;
     gl::Effects effects;
     int fails = grades.init() ? 0 : 1;
-    for (int k = 0; k < fx::kKinds; ++k) for (int turn = 0; turn < 2; ++turn) {
+    for (int n = 0; n < fx::kKinds + 24; ++n) for (int turn = 0; turn < 2; ++turn) {
+        const int k = n < fx::kKinds ? n : fx::kMasking, form = n < fx::kKinds ? 3 : n - fx::kKinds + 1;  // as últimas são todas as formas de uma máscara, certas e esbatidas
         fx::Where at;
         at.fill = !fx::kEntries[k].free && !turn;
         at.in.w = at.in.iw = W; at.in.h = at.in.ih = H;
@@ -40,7 +41,9 @@ int main() {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         }
         fx::Effect e = fx::fresh(k);
-        const std::vector<fx::Live> live = fx::liveOf({e}, 1.37, 0.f);
+        std::vector<fx::Live> live = fx::liveOf({e}, 1.37, 0.f);
+        if (k == fx::kCropping) live[0].more = {0.1f, 0.2f, 0.15f, 0.05f};
+        if (k == fx::kMasking) { live[0].time = static_cast<float>(form > 12 ? form - 12 : form); live[0].size = static_cast<float>(form % 2); live[0].more = {0.1f, -0.05f, 0.4f, 0.3f, 0.5f, form > 12 ? 0.2f : 0.f}; }
         std::vector<float> cpu(raw.begin(), raw.end());
         fx::apply(live, at, cpu, 0, 0, W, H, 255.f);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);

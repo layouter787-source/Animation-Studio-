@@ -70,7 +70,7 @@ private:
             "  float a = clamp(c.a, 0.0, 1.0); o = vec4(clamp(c.rgb, vec3(0.0), vec3(a)), a); }").c_str());
         if (!p.is) return p;
         p.at.find(p.is);
-        for (const char* n : {"t", "st", "F", "D", "T", "small", "opacity", "inset", "flipH", "unit", "H", "lo", "hi", "fill", "bound", "pm", "fm", "po", "fo"}) p.u[n] = glGetUniformLocation(p.is, n);
+        for (const char* n : {"t", "st", "F", "D", "T", "small", "opacity", "inset", "flipH", "unit", "H", "lo", "hi", "fill", "bound", "pm", "fm", "po", "fo", "Ka", "Kb"}) p.u[n] = glGetUniformLocation(p.is, n);
         return p;
     }
     void run(const Program& p, const fx::Setup& s, GLuint tex, GLuint soft, int n, float flipH, bool bound, GLuint vao) const {
@@ -87,6 +87,7 @@ private:
         glUniform1i(u("fill"), s.base.fill ? 1 : 0); glUniform1i(u("bound"), bound ? 1 : 0);
         glUniformMatrix2fv(u("pm"), 1, GL_FALSE, s.rows.pm); glUniform2f(u("po"), s.rows.po[0], s.rows.po[1]);
         glUniformMatrix2fv(u("fm"), 1, GL_FALSE, s.base.m); glUniform2f(u("fo"), s.base.o[0], s.base.o[1]);
+        glUniform4f(u("Ka"), s.base.Ka.r, s.base.Ka.g, s.base.Ka.b, s.base.Ka.a); glUniform4f(u("Kb"), s.base.Kb.r, s.base.Kb.g, s.base.Kb.b, s.base.Kb.a);
         p.at.whole(vao);
         glBindSampler(0, 0); glBindSampler(1, 0);
     }

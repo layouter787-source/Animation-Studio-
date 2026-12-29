@@ -410,7 +410,7 @@ private:
         const auto& all = learn::lessons();
         for (int i = 0; i < static_cast<int>(all.size()); ++i) {
             const learn::Paper p = all[static_cast<size_t>(i)].paper;
-            const bool solid = learn::solid(p), film = p == learn::Paper::Film || p == learn::Paper::Room;
+            const bool solid = learn::solid(p), film = p == learn::Paper::Film || p == learn::Paper::Edit || p == learn::Paper::Room;
             if (sector_ == Sector::Solid ? solid : sector_ == Sector::Cut ? film : !solid) v.push_back(i);
         }
         return v;

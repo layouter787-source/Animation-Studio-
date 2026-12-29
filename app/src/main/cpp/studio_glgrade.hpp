@@ -26,7 +26,7 @@ public:
             "  for (int i = 1; i < n; ++i) c += k[i] * (texelFetch(t, clamp(q + way * i, ivec2(0), top), 0) + texelFetch(t, clamp(q - way * i, ivec2(0), top), 0)); }").c_str());
         last_ = link(kBlockVs, (head +
             "uniform sampler2D t, soft; uniform float flipH, sharp, bite, shrink, look, hand, edge, grain, cell; uniform float k[16]; uniform vec3 tints[4];\n"
-            "uniform mat2 pm, fm; uniform vec2 po, fo; uniform vec4 box; uniform uint seed; out vec4 o;\n"
+            "uniform mat2 pm, fm; uniform vec2 po, fo; uniform vec4 box; uniform uint seed; uniform int bent; uniform vec3 table[65]; out vec4 o;\n"
             "float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
             "vec3 unit(vec3 c){ return clamp(c, 0.0, 1.0); }\n"
             "vec3 tone(vec3 c, int a, int b){\n"
@@ -51,6 +51,8 @@ public:
             "  vec3 c = min(vec3(1.0), d.rgb / d.a);\n"
             "  if (look > 0.0) c += (tone(c, 0, 0) - c) * look;\n"
             "  if (hand > 0.0) c = tone(c, 8, 2);\n"
+            "  if (bent > 0) { vec3 x = unit(c) * 64.0; ivec3 i = min(ivec3(x), ivec3(63)); vec3 f = x - vec3(i);\n"
+            "    c = vec3(mix(table[i.r].r, table[i.r + 1].r, f.r), mix(table[i.g].g, table[i.g + 1].g, f.g), mix(table[i.b].b, table[i.b + 1].b, f.b)); }\n"
             "  if (edge != 0.0) { vec2 q = 2.0 * (pm * f + po - box.xy) / box.zw - 1.0; float r = smoothstep(0.12, 1.0, dot(q, q) * 0.5);\n"
             "    c = edge > 0.0 ? c * (1.0 - 0.9 * edge * r) : c - (1.0 - c) * 0.8 * edge * r; }\n"
             "  if (grain > 0.0) c = unit(c + grain * noise(ivec2(floor((fm * f + fo) / cell))));\n"
@@ -115,6 +117,8 @@ public:
         glUniform1f(u(last_, "edge"), grade::whole(g, grade::Edge)); glUniform1f(u(last_, "grain"), grade::whole(g, grade::Grain) * grade::kGrain);
         glUniform1f(u(last_, "cell"), grade::grainCell(side)); glUniform1ui(u(last_, "seed"), at.seed);
         glUniform1fv(u(last_, "k"), 16, k); glUniform3fv(u(last_, "tints"), 4, tints);
+        glUniform1i(u(last_, "bent"), c.table.any ? 1 : 0);
+        if (c.table.any) glUniform3fv(u(last_, "table"), grade::kSteps, c.table.v.data());
         glUniform4f(u(last_, "box"), at.x, at.y, at.iw, at.ih);
         Affine::of([&](float x, float y, float* a, float* b) { at.piece.invert(x, y, a, b); }).send(u(last_, "pm"), u(last_, "po"));
         Affine::of([&](float x, float y, float* a, float* b) { at.film.invert(x, y, a, b); }).send(u(last_, "fm"), u(last_, "fo"));

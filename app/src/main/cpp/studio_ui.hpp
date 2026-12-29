@@ -148,7 +148,7 @@ public:
     Box spotBox(const app::Session& S, learn::Spot s) const {
         using P = learn::Spot;
         const auto when = [&](Popup p, Btn b, int layer, int frame) { return popup_ == p ? boxOf(S, b, layer, frame) : Box{}; };
-        const auto film = [&](suite::Act a) { return suite_.on() ? suite_.boxOf(S, a) : Box{}; };
+        const auto film = [&](suite::Act a) { return suite_.on() ? suite_.wayTo(S, a) : Box{}; };
         const auto move = [&](moves::Act a) { return S.moving() != app::Session::Moving::Off ? moves_.boxOf(a) : Box{}; };
         switch (s) {
             case P::None: return {};
@@ -198,6 +198,17 @@ public:
             case P::FilmShelf: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 1 + fx::Glitches) : Box{};
             case P::FilmEnliven: return film(suite::Act::Enliven);
             case P::FilmLeave: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 1) : Box{};
+            case P::FilmCrop: return film(suite::Act::Crop);
+            case P::FilmCorner: return suite_.on() ? suite_.corner(S) : Box{};
+            case P::FilmMask: return film(suite::Act::Mask);
+            case P::FilmRound: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 3) : Box{};
+            case P::FilmShape: return suite_.on() ? suite_.middle(S) : Box{};
+            case P::FilmCurves: return film(suite::Act::Curves);
+            case P::FilmGraph: { const Box b = suite_.on() ? suite_.boxOf(S, suite::Act::Graph) : Box{}; return b.w > 0 ? Box{b.x + b.w * 0.4f, b.y + b.h * 0.4f, b.w * 0.2f, b.h * 0.2f} : b; }
+            case P::FilmChannel: return suite_.on() ? suite_.boxOf(S, suite::Act::Channel, 3) : Box{};
+            case P::FilmBlend: return film(suite::Act::Blend);
+            case P::FilmFreeze: return film(suite::Act::Freeze);
+            case P::FilmCoat: return film(suite::Act::Coat);
             case P::FilmStamp: return film(suite::Act::Stamp);
             case P::FilmRun: return film(suite::Act::Run);
             case P::Category: return when(Popup::Library, Btn::Category, -1, 2);
@@ -865,7 +876,9 @@ private:
             const film::Piece* p = suite_.reel().picked();
             n.moving = suite_.marking(); n.armed = suite_.armed(); n.deep = suite_.deep(); n.picked = p ? 1 : 0;
             n.depth = p ? p->depth : 0;
-            n.tinting = suite_.tinting();
+            n.tinting = suite_.tinting(); n.channel = suite_.channel();
+            for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& q : l.pieces) { n.coats += q.kind == film::Coat; n.frozen = n.frozen || q.still >= 0; }
+            if (p) { n.cropped = !p->crop.none(); n.mask = p->mask.shape; n.maskAt = p->mask.x * 1000.f + p->mask.y; n.blend = p->mode; for (const grade::Bend& b : p->grade.curves) for (const grade::Dot& d : b) n.bends = n.bends * 1.5f + static_cast<float>(d.x + 3 * d.y); }
             if (p) { n.come = p->lively.come; n.go = p->lively.go; n.look = p->grade.look; n.strength = p->grade.strength; n.light = p->grade.v[grade::Light]; n.worn = static_cast<int>(p->effects.size()); if (n.worn) { n.force = p->effects[0].force; n.stamps = static_cast<int>(p->effects[0].knots.size()); } }
             n.keys = p ? static_cast<int>(p->move.keys.size()) : 0;
         }
@@ -951,7 +964,8 @@ private:
         }
         S.color = color; S.width = width; S.brush = brush; S.stabilizer = steady; S.opacity = opacity; S.penTune = tune;
         if (what < learn::Paper::Film) return;
-        openStudio(S, tickT_);
+        openStudio(S, tickT_, what == learn::Paper::Edit);
+        if (what == learn::Paper::Edit) suite_.paint(S, 0x2F4B8F);  // a folha é branca: é na cor de trás que se vê o que saiu
         if (what != learn::Paper::Room) return;
         const std::vector<uint8_t> file = room3d();
         suite_.space(S, tr("Cenário 3D"), file, scenery::open(file).ready);
@@ -2974,13 +2988,14 @@ public:
         fresh_ = true;
         haul(S, std::move(films), std::move(images));
     }
-    void openStudio(app::Session& S, int64_t t) {
+    /** [editing]: com as ferramentas do editor de vídeo, mesmo num projeto de desenho (as folhas de treino). */
+    void openStudio(app::Session& S, int64_t t, bool editing = false) {
         if (S.playing()) S.play(false, t);
         S.unpick();
         popup_ = Popup::None;
         frames_.clear();
         suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
-        suite_.enter(S, cutting(S));
+        suite_.enter(S, cutting(S) || editing);
     }
 private:
     /** Volta ao Desenho, na animação que está aberta. */

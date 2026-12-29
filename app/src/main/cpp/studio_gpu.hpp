@@ -453,13 +453,14 @@ private:
                 if (direct[i][k]) quad(direct[i][k], p.whole ? 0 : 4, 0, 0, turned, p.opacity * static_cast<float>(p.sheets[k].opacity) / 100.f, none);
         };
         // [to]: a textura do alvo, ou 0 se for [out]; [add]: soma-se ao que lá está. Um pedaço com cor pinta-se sozinho, e só depois se junta
-        const auto put = [&](size_t i, float turned, GLuint to, bool add = false) {
+        const auto put = [&](size_t i, float turned, GLuint to, bool add = false, GLuint below = 0) {  // [below]: o que já está pintado, para uma camada de ajuste
             const film::Part& p = now.parts[i];
+            if (p.coat && !below) return;
             if (!p.dyed() || inside[i]) { if (add) glBlendFunc(GL_ONE, GL_ONE); plainly(i, turned); return; }
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
             GLuint alone = parts_[used];
             clear(aim(alone), 0.f);
-            plainly(i, 0.f);
+            if (below) { glDisable(GL_BLEND); quad(below, 0, 0, 0, 0.f, 1.f, none); gl::blendFor(canvas::Layer::OVER); } else plainly(i, 0.f);
             // a cor e os efeitos, uns a seguir aos outros; só o último vai para o alvo
             const size_t steps = p.effects.size() + (p.grade.still() ? 0 : 1);
             if (steps > 1 && used + 1 == parts_.size()) parts_.push_back(makeTexture(w_, h_));
@@ -501,10 +502,41 @@ private:
             put(i - 1, 0.f, pair[i]);
             put(i, 0.f, pair[i], true);
         }
-        clear(out, at_.bare ? 0.f : 1.f);
-        for (size_t i = 0; i < n; ++i) {
-            if (i + 1 < n && pair[i + 1]) continue;
-            if (pair[i]) quad(pair[i], 0, 0, 0, fh, 1.f, none); else put(i, fh, 0);
+        // com um modo de mistura ou uma camada de ajuste é preciso ler o que está por baixo: pinta-se à parte, de uma textura para a outra
+        const bool reads = std::any_of(now.parts.begin(), now.parts.end(), [](const film::Part& p) { return p.coat || p.mode; });
+        if (!reads) {
+            clear(out, at_.bare ? 0.f : 1.f);
+            for (size_t i = 0; i < n; ++i) {
+                if (i + 1 < n && pair[i + 1]) continue;
+                if (pair[i]) quad(pair[i], 0, 0, 0, fh, 1.f, none); else put(i, fh, 0);
+            }
+        } else {
+            const auto room = [&] { if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_)); return parts_[used++]; };
+            GLuint had = room(), next = room();
+            const GLuint lone = room();
+            clear(aim(had), at_.bare ? 0.f : 1.f);
+            gl::blendFor(canvas::Layer::OVER);
+            for (size_t i = 0; i < n; ++i) {
+                const film::Part& p = now.parts[i];
+                if ((i + 1 < n && pair[i + 1]) || inside[i]) continue;
+                if (p.coat) {
+                    if (!p.dyed()) continue;
+                    clear(aim(lone), 0.f);
+                    put(i, 0.f, lone, false, had);
+                    aim(had);
+                    quad(lone, 0, 0, 0, 0.f, p.opacity, none);
+                } else if (p.mode) {
+                    if (!pair[i]) { clear(aim(lone), 0.f); put(i, 0.f, lone); }
+                    aim(next);
+                    styles_.mix(pair[i] ? pair[i] : lone, {}, 1.f, p.mode, had, false, 0.f, empty_);
+                    std::swap(had, next);
+                } else if (aim(had); pair[i]) quad(pair[i], 0, 0, 0, 0.f, 1.f, none);
+                else put(i, 0.f, had);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, out);
+            glDisable(GL_BLEND);
+            quad(had, 0, 0, 0, fh, 1.f, none);
+            gl::blendFor(canvas::Layer::OVER);
         }
         clips_.trim();
         worlds_.trim();

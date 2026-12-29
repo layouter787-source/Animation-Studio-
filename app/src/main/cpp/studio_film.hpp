@@ -17,6 +17,7 @@
 #include "studio_grade.hpp"
 #include "studio_motion.hpp"
 #include "studio_passages.hpp"
+#include "studio_style.hpp"
 #include "studio_pdoc.hpp"
 #include "studio_text.hpp"
 
@@ -28,7 +29,7 @@ constexpr int64_t kLongest = kRate * 60 * 60 * 6;
 constexpr int64_t kStep = kRate / 60;         // os keyframes de um pedaço contam-se em sexagésimos de segundo da fonte
 constexpr int32_t kSlowest = 100, kFastest = 10000;  // a velocidade, em milésimos
 
-enum Kind : int32_t { Animation = 0, Video, Picture, Sound, Text, World, kKinds };
+enum Kind : int32_t { Animation = 0, Video, Picture, Sound, Text, World, Coat, kKinds };  // [Coat]: uma camada de ajuste, que não tem imagem: a cor e os efeitos dela são para tudo o que está por baixo
 
 /** Como se passa de um pedaço para o que está colado a seguir. Guarda-se no segundo. */
 constexpr int64_t kShortJoint = kRate / 10, kUsualJoint = kRate * 6 / 10, kLongJoint = kRate * 3;
@@ -47,6 +48,39 @@ struct Seat {
     Xform at;                                 // onde estava no filme, sem a câmara
     bool operator==(const Seat& o) const { return on == o.on && world == o.world && us == o.us && turn == o.turn && tilt == o.tilt && at == o.at; }
 };
+
+/** O que se cortou de cada beira da imagem, em partes dela. */
+struct Crop {
+    float l = 0.f, t = 0.f, r = 0.f, b = 0.f;
+    bool none() const { return l <= 0.f && t <= 0.f && r <= 0.f && b <= 0.f; }
+    bool operator==(const Crop& o) const { return l == o.l && t == o.t && r == o.r && b == o.b; }
+    bool operator!=(const Crop& o) const { return !(*this == o); }
+};
+constexpr float kLeastCrop = 0.05f;           // o que fica tem sempre pelo menos isto
+/** A forma por onde se vê o pedaço. O lugar e o tamanho medem-se no lado menor da imagem dele, a contar do meio, e andam com ela. */
+struct Mask {
+    int32_t shape = 0, soft = 0;              // [soft]: quanto se esbate a beira, de 0 a 100
+    bool out = false;                         // vê-se o que está fora dela
+    float x = 0.f, y = 0.f, w = 0.3f, h = 0.3f, angle = 0.f;  // [w], [h]: metade dos lados
+    bool operator==(const Mask& o) const { return shape == o.shape && soft == o.soft && out == o.out && x == o.x && y == o.y && w == o.w && h == o.h && angle == o.angle; }
+    bool operator!=(const Mask& o) const { return !(*this == o); }
+};
+constexpr const char* kMaskNames[] = {"Nenhuma", "Retângulo", "Cantos redondos", "Círculo", "Metade", "Faixa", "Coração", "Estrela", "Triângulo", "Hexágono", "Losango"};
+constexpr int kMasks = static_cast<int>(sizeof kMaskNames / sizeof kMaskNames[0]);
+inline Mask tidy(Mask m) {
+    if (m.shape < 0 || m.shape >= kMasks || !std::isfinite(m.x + m.y + m.w + m.h + m.angle)) return {};
+    m.soft = std::max(0, std::min(100, m.soft));
+    m.x = std::max(-5.f, std::min(5.f, m.x)); m.y = std::max(-5.f, std::min(5.f, m.y));
+    m.w = std::max(0.02f, std::min(5.f, m.w)); m.h = std::max(0.02f, std::min(5.f, m.h));
+    m.angle = std::remainder(m.angle, 6.2831853f);
+    return m;
+}
+inline Crop tidy(Crop c) {
+    if (!std::isfinite(c.l + c.t + c.r + c.b)) return {};
+    const auto pair = [](float& a, float& b) { a = std::max(0.f, std::min(1.f - kLeastCrop, a)); b = std::max(0.f, std::min(1.f - kLeastCrop - a, b)); };
+    pair(c.l, c.r); pair(c.t, c.b);
+    return c;
+}
 
 struct Piece {
     int64_t id = 0;
@@ -73,6 +107,10 @@ struct Piece {
     float turn = 0.f, tilt = 0.f;             // num cenário 3D, quanto se andou à volta dele (o resto do lugar é a câmara que faz)
     std::map<int64_t, int32_t> depths;        // e as camadas dele que estão noutra, a contar da dele (pelo id da camada)
     Seat seat;                                // dentro de um cenário 3D: aí [depth] vai da frente (-100) ao fundo dele (100)
+    Crop crop;                                // o que se cortou das beiras, e a forma por onde se vê
+    Mask mask;
+    int32_t mode = 0;                         // como se mistura com o que está por baixo (style::Mode)
+    int64_t still = -1;                       // congelado: mostra sempre este instante da fonte; -1 = não está
     int64_t end() const { return start + length; }
 };
 struct Lane {
@@ -102,6 +140,8 @@ inline int64_t sourceAt(const Piece& p, int64_t t) {
     const int64_t s = p.from + toSource(t - p.start, p.speed);
     return p.total > 0 ? std::max<int64_t>(0, std::min(p.total - 1, s)) : std::max<int64_t>(0, s);
 }
+/** O que ele mostra: num pedaço congelado, sempre o mesmo. */
+inline int64_t shownAt(const Piece& p, int64_t t) { return p.still >= 0 ? p.still : sourceAt(p, t); }
 inline motion::Pose poseAt(const Piece& p, int64_t t) { return motion::at(p.move, static_cast<float>(static_cast<double>(sourceAt(p, t)) / static_cast<double>(kStep))); }
 /** Onde fica o pedaço no instante [t], num filme em que ele nasce com o meio em ([cx], [cy]). */
 inline Xform placeAt(const Piece& p, int64_t t, float cx, float cy) {
@@ -257,7 +297,7 @@ inline int64_t freeSpot(const Lane& l, int64_t length, int64_t want) {
 }
 /** Põe [p] na faixa [lane], perto de [p.start]. Na principal entra entre dois pedaços e os outros chegam-se para o lado. */
 inline bool insert(Film& f, size_t lane, Piece p) {
-    if (lane >= f.lanes.size() || !fits(f.lanes[lane], p.kind) || p.length < 1) return false;
+    if (lane >= f.lanes.size() || !fits(f.lanes[lane], p.kind) || (p.kind == Coat && lane == 0) || p.length < 1) return false;
     std::vector<Piece>& v = f.lanes[lane].pieces;
     if (lane == 0) {
         size_t i = 0;
@@ -281,7 +321,7 @@ inline bool remove(Film& f, int64_t id) {
 /** Leva o pedaço para [start], na faixa [lane]. */
 inline bool move(Film& f, int64_t id, size_t lane, int64_t start) {
     Where w;
-    if (!find(f, id, &w) || lane >= f.lanes.size() || !fits(f.lanes[lane], f.lanes[w.lane].pieces[w.at].kind)) return false;
+    if (!find(f, id, &w) || lane >= f.lanes.size() || !fits(f.lanes[lane], f.lanes[w.lane].pieces[w.at].kind) || (lane == 0 && f.lanes[w.lane].pieces[w.at].kind == Coat)) return false;
     Piece p = f.lanes[w.lane].pieces[w.at];
     remove(f, id);
     p.start = start;
@@ -331,6 +371,43 @@ inline bool split(Film& f, int64_t id, int64_t at, int64_t fresh) {
     a.lively.go = NoCome; b.lively.come = NoCome;
     a.fadeIn = std::min(a.fadeIn, a.length); b.fadeOut = std::min(b.fadeOut, b.length);
     v.insert(v.begin() + static_cast<std::ptrdiff_t>(w.at) + 1, std::move(b));
+    return true;
+}
+/**
+ * Congela o que se vê do pedaço em [at], durante [length]: a imagem parada entra ali, no sítio e com o aspeto que ele tinha, e o resto dele fica para
+ * depois. [fresh] e [rest]: os números da imagem parada e do resto. ([cx], [cy]): o meio do filme.
+ */
+inline bool freeze(Film& f, int64_t id, int64_t at, int64_t length, int64_t fresh, int64_t rest, float cx, float cy) {
+    Where w;
+    if (!find(f, id, &w)) return false;
+    const Piece a = f.lanes[w.lane].pieces[w.at];
+    if ((a.kind != Video && a.kind != Animation) || a.still >= 0 || !holds(a, at) || length < kLeast) return false;
+    Piece b = a;
+    b.id = fresh;
+    b.still = sourceAt(a, at);
+    b.from = b.total = 0; b.speed = 1000;
+    b.length = length;
+    b.video.voice = -1;
+    b.fadeIn = b.fadeOut = 0;
+    b.joint = Straight; b.blend = 0; b.lively = {};
+    const motion::Pose was = poseAt(a, at);
+    b.move = {};
+    if (!a.move.empty()) carry(b, motion::xform(was, a.move.px, a.move.py), was.angle, cx, cy);
+    b.opacity = static_cast<int32_t>(std::lround(static_cast<float>(a.opacity) * std::max(0.f, std::min(1.f, was.alpha))));
+    for (fx::Effect& e : b.effects) {  // os keyframes dos efeitos contam-se no tempo da fonte, que aqui já não anda
+        const float when = static_cast<float>(static_cast<double>(b.still) / static_cast<double>(kStep));
+        const int32_t force = static_cast<int32_t>(std::lround(fx::valueAt(e, 0, when))), size = static_cast<int32_t>(std::lround(fx::valueAt(e, 1, when)));
+        if (!e.knots.empty()) { e.force = force; e.size = size; e.knots.clear(); }
+    }
+    size_t put = w.at + 1;
+    if (at - a.start < kLeast) put = w.at;                 // ao princípio: entra antes
+    else if (a.end() - at >= kLeast) split(f, id, at, rest);
+    std::vector<Piece>& v = f.lanes[w.lane].pieces;
+    b.start = put == w.at ? a.start : v[w.at].end();
+    int64_t t = b.end();
+    v.insert(v.begin() + static_cast<std::ptrdiff_t>(put), std::move(b));
+    if (w.lane != 0) for (size_t i = put + 1; i < v.size() && v[i].start < t; ++i) { v[i].start = t; t = v[i].end(); }  // os seguintes chegam-se só o preciso
+    settle(f, w.lane);
     return true;
 }
 /** Uma cópia logo a seguir. */
@@ -401,7 +478,7 @@ inline void refit(Film& f, int32_t kind, int64_t source, int64_t total) {
     for (size_t l = 0; l < f.lanes.size(); ++l) {
         std::vector<Piece>& v = f.lanes[l].pieces;
         for (Piece& p : v) {
-            if (p.kind != kind || p.source != source || p.total == total) continue;
+            if (p.kind != kind || p.source != source || p.total == total || p.still >= 0) continue;
             if (p.from + toSource(p.length, p.speed) >= p.total && p.from == 0 && total > p.total && l == 0) p.length = std::min(kLongest, toFilm(total, p.speed));  // mostrava-a toda: continua a mostrá-la toda
             p.total = total;
             p.from = std::min(p.from, total - 1);
@@ -421,7 +498,7 @@ inline void follow(Film& f, int64_t source, int64_t total) {
         std::vector<Piece>& v = f.lanes[l].pieces;
         for (size_t i = 0; i < v.size(); ++i) {
             Piece& p = v[i];
-            if ((p.kind != Animation && p.kind != Picture) || p.source != source || p.total == total) continue;
+            if ((p.kind != Animation && p.kind != Picture) || p.source != source || p.total == total || p.still >= 0) continue;
             if (total <= 0) { p.kind = Picture; p.total = p.from = 0; continue; }
             const bool whole = p.total <= 0 || (p.from == 0 && toSource(p.length + 1, p.speed) >= p.total);
             p.kind = Animation;
@@ -588,6 +665,11 @@ inline void tidy(Film& f) {
             p.grade = p.kind == Sound ? grade::Grade{} : grade::tidy(p.grade);
             p.effects = p.kind == Sound ? fx::List{} : fx::tidy(std::move(p.effects));
             p.lively = p.kind == Sound ? Lively{} : tidy(p.lively);
+            p.crop = p.kind == Sound || p.kind == Text ? Crop{} : tidy(p.crop);
+            p.mask = p.kind == Sound ? Mask{} : tidy(p.mask);
+            if (p.mode < 0 || p.mode >= style::kModes || p.kind == Sound || p.kind == Coat) p.mode = 0;
+            if (p.kind != Video && p.kind != Animation) p.still = -1;
+            p.still = std::max<int64_t>(-1, std::min(kLongest * 10, p.still));
             p.fadeIn = std::max<int64_t>(0, std::min(p.fadeIn, p.length));
             p.fadeOut = std::max<int64_t>(0, std::min(p.fadeOut, p.length - p.fadeIn));
         }
@@ -610,6 +692,10 @@ inline std::vector<uint8_t> encode(const Film& f) {
     round = round || inside;
     bool tinted = false, fancy = false;
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) fancy = fancy || !p.effects.empty() || !p.lively.still();
+    bool shaped = false;
+    const auto more = [](const Piece& p) { return (p.crop.none() ? 0 : 1) | (p.mask.shape ? 2 : 0) | (p.grade.curved() ? 4 : 0) | (p.mode ? 8 : 0) | (p.still >= 0 ? 16 : 0); };
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) shaped = shaped || more(p) || p.kind == Coat;
+    fancy = fancy || shaped;
     tinted = fancy;
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) tinted = tinted || !p.grade.still();
     inside = inside || f.back >= 0 || tinted;
@@ -618,7 +704,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
     deep = deep || solid;
     joined = joined || deep;
     const bool filmed = joined || quickest(f) > 0;
-    o.u32(fancy ? 10 : tinted ? 9 : f.back >= 0 ? 8 : inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
+    o.u32(shaped ? 11 : fancy ? 10 : tinted ? 9 : f.back >= 0 ? 8 : inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
     o.i32(f.w); o.i32(f.h); o.i32(f.fps);
     o.u32(static_cast<uint32_t>(f.lanes.size()));
     for (const Lane& l : f.lanes) {
@@ -649,6 +735,15 @@ inline std::vector<uint8_t> encode(const Film& f) {
                     for (const fx::Knot& k : e.knots) for (const int32_t v : {k.at, k.force, k.size}) o.i32(v);
                 }
             }
+            if (shaped) {
+                const int32_t has = more(p);
+                o.i32(has);
+                if (has & 1) for (const float v : {p.crop.l, p.crop.t, p.crop.r, p.crop.b}) o.f32(v);
+                if (has & 2) { for (const int32_t v : {p.mask.shape, p.mask.soft, p.mask.out ? 1 : 0}) o.i32(v); for (const float v : {p.mask.x, p.mask.y, p.mask.w, p.mask.h, p.mask.angle}) o.f32(v); }
+                if (has & 4) for (const grade::Bend& b : p.grade.curves) { o.u32(static_cast<uint32_t>(b.size())); for (const grade::Dot& d : b) { o.i32(d.x); o.i32(d.y); } }
+                if (has & 8) o.i32(p.mode);
+                if (has & 16) o.i64(p.still);
+            }
         }
     }
     if (deep) pdoc::writeMotion(o, f.camera.move);
@@ -658,7 +753,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
 inline bool decode(const std::vector<uint8_t>& v, Film* f) {
     pdoc::In in(v.data(), v.size());
     const uint32_t version = in.u32();
-    if (version < 1 || version > 10) return false;
+    if (version < 1 || version > 11) return false;
     Film r;
     r.w = in.i32(); r.h = in.i32(); r.fps = in.i32();
     const uint32_t lanes = in.count(16);
@@ -693,6 +788,13 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
                 for (int32_t* q : {&e.kind, &e.force, &e.size, &e.speed}) *q = in.i32();
                 for (uint32_t k = in.count(12); k > 0 && in.ok(); --k) { fx::Knot at; for (int32_t* q : {&at.at, &at.force, &at.size}) *q = in.i32(); e.knots.push_back(at); }
                 p.effects.push_back(std::move(e));
+            }
+            if (const int32_t has = version > 10 ? in.i32() : 0) {
+                if (has & 1) for (float* q : {&p.crop.l, &p.crop.t, &p.crop.r, &p.crop.b}) *q = in.f32();
+                if (has & 2) { p.mask.shape = in.i32(); p.mask.soft = in.i32(); p.mask.out = in.i32() != 0; for (float* q : {&p.mask.x, &p.mask.y, &p.mask.w, &p.mask.h, &p.mask.angle}) *q = in.f32(); }
+                if (has & 4) for (grade::Bend& b : p.grade.curves) for (uint32_t n = in.count(8); n > 0 && in.ok(); --n) { grade::Dot d; d.x = in.i32(); d.y = in.i32(); b.push_back(d); }
+                if (has & 8) p.mode = in.i32();
+                if (has & 16) p.still = in.i64();
             }
             l.pieces.push_back(std::move(p));
         }

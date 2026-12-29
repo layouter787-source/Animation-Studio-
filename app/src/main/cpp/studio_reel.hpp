@@ -255,6 +255,32 @@ public:
         chosen = fresh;
         return true;
     }
+    /** Congela por três segundos o que o pedaço escolhido mostra na agulha. ([cx], [cy]): o meio do filme. */
+    bool freeze(app::Session& S, float cx, float cy) {
+        const int64_t fresh = S.freshId(), rest = S.freshId(), at = needle_;
+        if (!edit(S, [&](Film& f) { return film::freeze(f, chosen, at, kRate * 3, fresh, rest, cx, cy); })) return false;
+        chosen = fresh;
+        if (const Piece* q = picked()) seek(q->start);
+        return true;
+    }
+    /** Uma camada de ajuste por cima de tudo o que se vê, desde a agulha até ao fim do que lá está. */
+    bool coat(app::Session& S) {
+        Piece p;
+        p.id = S.freshId();
+        p.kind = Coat;
+        p.start = needle_;
+        p.length = std::max(kStill, length() - needle_);
+        if (!edit(S, [&](Film& f) {
+            size_t top = 0;
+            for (size_t i = 0; i < f.lanes.size(); ++i) if (!f.lanes[i].sound) top = i;
+            if (f.lanes.empty()) return false;
+            if (top > 0 && freeSpot(f.lanes[top], p.length, p.start) == p.start) return film::insert(f, top, p);
+            f.lanes.insert(f.lanes.begin() + static_cast<std::ptrdiff_t>(top) + 1, Lane{});
+            return film::insert(f, top + 1, p);
+        })) return false;
+        chosen = p.id;
+        return true;
+    }
     bool canCut() const { const Piece* p = picked(); return p && needle_ - p->start >= kLeast && p->end() - needle_ >= kLeast; }
     bool twice(app::Session& S) {
         if (several()) {

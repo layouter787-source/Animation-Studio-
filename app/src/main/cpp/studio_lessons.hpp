@@ -19,7 +19,7 @@ using ui::Tool;
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
     None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Between, BetweenMore, BetweenMake, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
-    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, MoveNext, MoveKey, MovePlay, MoveDone,
+    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, FilmCrop, FilmCorner, FilmMask, FilmRound, FilmShape, FilmCurves, FilmGraph, FilmChannel, FilmBlend, FilmFreeze, FilmCoat, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
     // pincéis e cores
@@ -52,7 +52,7 @@ enum class Paper : int {
     Tune, Talk,        // e com uma música; ou com uma voz
     Face,              // uma cara
     Puppet, Parts,     // um boneco com ossos, pronto a mexer; e um com cada parte na sua camada, no modo Boneco
-    Film, Room,        // no Studio, com essa animação; e com um cenário 3D
+    Film, Edit, Room,  // no Studio, com essa animação; no editor de vídeo; e com um cenário 3D
     Solid, SolidCube, SolidBall   // uma cena 3D vazia; e com um cubo, ou uma esfera, já escolhidos
 };
 
@@ -80,6 +80,7 @@ struct Now {
     int tinting = 0, look = 0, strength = 100, light = 0;  // a dar cor (1 filtros, 2 ajustes, 3 efeitos), e a do pedaço escolhido
     int come = 0, go = 0;                                   // como ele entra e sai
     int worn = 0, force = 0, stamps = 0;                    // quantos efeitos ele tem, a força do primeiro e os keyframes dele
+    bool cropped = false, frozen = false; int mask = 0, blend = 0, channel = 0, coats = 0; float maskAt = 0.f, bends = 0.f;  // o recorte, a máscara, a mistura e as curvas dele
     int depth = 0;
     int pressed = 0, carried = 0;      // quantas vezes se tocou no botão marcado; e se largaram frames levados na mão
     int layer = 0, clips = 0, chosen = 0, lanes = 0;  // a camada ativa, os pedaços de som, os frames escolhidos, as faixas do filme
@@ -595,6 +596,33 @@ inline const std::vector<Lesson>& lessons() {
             {"Passa para o Sair.", P::FilmLeave, Tap, {}, did},
             {"E escolhe como ele se vai embora.", P::FilmLook, Tap, {}, [](N, N b) { return b.go > 0; }},
             {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"recortar", "Recortar e máscaras", "Cortar as beiras e dar uma forma à imagem", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"O recortar mora aqui.", P::FilmCrop, Tap, {}, [](N, N b) { return b.tinting == 5; }},
+            {"Puxa uma das bolas: o que fica escuro sai.", P::FilmCorner, Show::Pull, {}, [](N, N b) { return !b.touching && b.cropped; }},
+            {"Agora a máscara: vê-se só por dentro de uma forma.", P::FilmMask, Tap, {}, [](N, N b) { return b.tinting == 6; }},
+            {"Escolhe o círculo.", P::FilmRound, Tap, {}, [](N, N b) { return b.mask > 0; }},
+            {"Arrasta a forma no filme para onde quiseres.", P::FilmShape, Show::Pull, {}, [](N a, N b) { return !b.touching && b.maskAt != a.maskAt; }},
+            {"Aqui a beira fica mais suave.", P::FilmSlider, Show::Pull, {}, did},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"curvas", "Curvas e misturar", "Mandar na luz e juntar imagens", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"As curvas mandam na luz e em cada cor.", P::FilmCurves, Tap, {}, [](N, N b) { return b.tinting == 7; }},
+            {"Pega na linha e puxa: para cima clareia, para baixo escurece.", P::FilmGraph, Show::Pull, {}, [](N a, N b) { return !b.touching && b.bends != a.bends; }},
+            {"E aqui só o azul. As bolas são as cores.", P::FilmChannel, Tap, {}, [](N, N b) { return b.channel == 3; }},
+            {"Misturar junta esta imagem à que está por baixo.", P::FilmBlend, Tap, {}, [](N, N b) { return b.tinting == 8; }},
+            {"Experimenta um modo.", P::FilmRound, Tap, {}, [](N, N b) { return b.blend > 0; }},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"congelar", "Congelar e camada de ajuste", "Parar a imagem e pôr cor em tudo de uma vez", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"O floco para a imagem neste instante.", P::FilmFreeze, Tap, {}, [](N, N b) { return b.frozen; }},
+            {"Toca na régua, para largar o pedaço.", P::FilmRuler, Tap, {}, [](N, N b) { return b.picked == 0; }},
+            {"A camada de ajuste fica por cima de tudo.", P::FilmCoat, Tap, {}, [](N, N b) { return b.coats > 0; }},
+            {"Dá-lhe um filtro: muda tudo o que está por baixo.", P::FilmFilter, Tap, {}, [](N, N b) { return b.tinting == 1; }},
+            {"Escolhe um.", P::FilmLook, Tap, {}, [](N, N b) { return b.look > 0; }},
         }},
         {"camara", "Câmara com profundidade", "Gravar uma viagem com o dedo", Tool::Camera, Sign::Check, false, Paper::Ball, {
             {"A câmara do filme mora no Studio. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},

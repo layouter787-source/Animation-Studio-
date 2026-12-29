@@ -49,10 +49,13 @@ struct Part {
     grade::Grade grade;     // a cor dele, e o grão deste instante
     uint32_t seed = 0;
     std::vector<fx::Live> effects;  // e os efeitos, com as contas deste instante
+    int32_t mode = 0;       // como se mistura com o que está por baixo
+    bool coat = false;      // não tem imagem: a cor e os efeitos são para tudo o que está por baixo
+    bool cut = false;       // foi recortado ou tem máscara: já não enche o quadro dele
     bool dyed() const { return !grade.still() || !effects.empty(); }
     bool blank() const { return sheets.empty() && file < 0 && world < 0 && !plain && !written; }
     /** Pinta-se igual? (de que pedaço é não interessa) */
-    bool operator==(const Part& o) const { return host == o.host && depth == o.depth && seat == o.seat && loose == o.loose && world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters && grade == o.grade && seed == o.seed && effects == o.effects; }
+    bool operator==(const Part& o) const { return host == o.host && depth == o.depth && seat == o.seat && loose == o.loose && world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters && grade == o.grade && seed == o.seed && effects == o.effects && mode == o.mode && coat == o.coat && cut == o.cut; }
 };
 struct Scene {
     float w = 0.f, h = 0.f;  // o filme
@@ -67,7 +70,7 @@ inline int64_t samples(int64_t us) { return us * 6 / 125; }
 /** O frame da animação [a] que o pedaço mostra no instante [t]. */
 inline int64_t frameOf(const Piece& p, const pdoc::Animation& a, int fps, int64_t t) {
     if (p.kind != Animation) return 0;
-    return std::max<int64_t>(0, std::min<int64_t>(a.length() - 1, sound::frameAt(sourceAt(p, t), fps)));
+    return std::max<int64_t>(0, std::min<int64_t>(a.length() - 1, sound::frameAt(shownAt(p, t), fps)));
 }
 
 /** Em que cenário, dos que já lá estão por baixo, fica quem está plantado: no dele, noutro bocado do mesmo, ou no que houver; -1 = nenhum. */
@@ -104,13 +107,14 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
     // [by]: para onde a passagem o leva; [fade]: quanto dele se vê; devolve se ficou alguma coisa
     const auto put = [&](const Piece* p, const Side& way, bool mixed) {
         const pdoc::Animation* a = p->kind == Animation || p->kind == Picture ? doc.animation(p->source) : nullptr;
-        if (!a && p->kind != Video && p->kind != Text && p->kind != World) return false;
+        if (!a && p->kind != Video && p->kind != Text && p->kind != World && p->kind != Coat) return false;
         Part part;
         part.piece = p->id;
         part.grade = p->grade;
         if (grade::whole(p->grade, grade::Grain) > 0.f) part.seed = static_cast<uint32_t>(std::max<int64_t>(0, t) * grade::kGrainRate / kRate);
         if (!p->effects.empty()) part.effects = fx::liveOf(p->effects, static_cast<double>(t - p->start + toFilm(p->from, p->speed)) / static_cast<double>(kRate), static_cast<float>(static_cast<double>(sourceAt(*p, t)) / static_cast<double>(kStep)));
         part.mixed = mixed;
+        part.mode = p->mode;
         float seen = 1.f;
         const int host = hostOf(s.parts, f, p->seat);
         Xform home = placeAt(*p, t, cx, cy);
@@ -132,15 +136,28 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
         if (host >= 0) { part.host = host; part.seat = p->seat; part.depth = p->depth; part.place = view.after(seenFrom(cam, cx, cy, 0)); }
         if (!p->depths.empty()) seen = 1.f;  // cada camada tem a sua
         part.frame = view.after(place);
+        {   // primeiro recorta-se, e os efeitos já são para o que ficou; numa camada de ajuste é o contrário: a forma diz onde eles se veem
+            std::vector<fx::Live> cut;
+            if (!p->crop.none()) { fx::Live l; l.kind = fx::kCropping; l.force = 1.f; l.more = {p->crop.l, p->crop.t, p->crop.r, p->crop.b}; cut.push_back(l); }
+            if (p->mask.shape) { const Mask& m = p->mask; fx::Live l; l.kind = fx::kMasking; l.force = 1.f; l.time = static_cast<float>(m.shape); l.size = m.out ? 1.f : 0.f; l.more = {m.x, m.y, m.w, m.h, m.angle, static_cast<float>(m.soft * m.soft) * 0.6e-4f}; cut.push_back(l); }
+            part.cut = !cut.empty();
+            part.effects.insert(p->kind == Coat ? part.effects.end() : part.effects.begin(), cut.begin(), cut.end());
+        }
         part.opacity = static_cast<float>(p->opacity) / 100.f * std::max(0.f, std::min(1.f, poseAt(*p, t).alpha)) * way.fade * own.fade * seen;
         part.whole = place.identity() && part.opacity >= 1.f;
         if (part.opacity <= 0.f) return false;
         if (p->kind == World) {  // a câmara anda lá dentro: o quadro dele é sempre o do filme
-            part.world = p->source; part.us = microseconds(sourceAt(*p, t)); { const motion::Pose way = poseAt(*p, t); part.turn = p->turn + way.turn; part.tilt = std::max(-kSteep, std::min(kSteep, p->tilt + way.tilt)); }
+            part.world = p->source; part.us = microseconds(shownAt(*p, t)); { const motion::Pose way = poseAt(*p, t); part.turn = p->turn + way.turn; part.tilt = std::max(-kSteep, std::min(kSteep, p->tilt + way.tilt)); }
             part.place = seenFrom(cam, cx, cy, p->depth).after(home);
             part.frame = view.after(by);
             part.whole = by.identity() && part.opacity >= 1.f;
             s.parts.push_back(std::move(part));
+            return true;
+        }
+        if (p->kind == Coat) {
+            part.coat = true; part.mixed = false; part.mode = 0;
+            part.frame = view; part.whole = false;
+            if (part.dyed()) s.parts.push_back(std::move(part));
             return true;
         }
         if (p->kind == Text) {
@@ -151,7 +168,7 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
             return true;
         }
         if (!a) {
-            part.file = p->source; part.us = microseconds(sourceAt(*p, t)); part.w = p->video.w; part.h = p->video.h;
+            part.file = p->source; part.us = microseconds(shownAt(*p, t)); part.w = p->video.w; part.h = p->video.h;
             s.parts.push_back(std::move(part));
             return true;
         }
@@ -192,6 +209,7 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
         }
         // os dois vêem-se ao mesmo tempo: o que sai continua para lá do corte e o que entra começa antes dele, com o que houver aparado
         const Piece *a = &l.pieces[static_cast<size_t>(i) - 1], *b = &l.pieces[static_cast<size_t>(i)];
+        if (a->kind == Coat || b->kind == Coat) { if (const Piece* p = pieceAt(l, t)) put(p, {}, false); continue; }  // uma camada de ajuste não tem o que passar
         const Cross c = crossAt(b->joint, u, u * static_cast<float>(2 * halfOf(l, static_cast<size_t>(i))) / static_cast<float>(kRate), s.w, s.h);
         if (c.under) { put(b, c.b, false); put(a, c.a, false); }
         else {
@@ -231,7 +249,7 @@ inline sound::Tracks tracksOf(const Film& f, const pdoc::Doc& doc) {
                 if (c.length > 0) t.clips.push_back(c);
                 continue;
             }
-            const pdoc::Animation* a = p.kind == Animation || p.kind == Picture ? doc.animation(p.source) : nullptr;
+            const pdoc::Animation* a = (p.kind == Animation || p.kind == Picture) && p.still < 0 ? doc.animation(p.source) : nullptr;
             if (!a) continue;
             for (const pdoc::Track& in : a->tracks) {
                 pdoc::Track mine;

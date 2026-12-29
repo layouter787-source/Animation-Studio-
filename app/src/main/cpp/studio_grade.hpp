@@ -43,18 +43,76 @@ constexpr Look kLooks[] = {
 };
 constexpr int kLookCount = static_cast<int>(sizeof(kLooks) / sizeof(kLooks[0]));
 
+/**
+ * As curvas: a de todas as cores juntas e a de cada uma. Cada curva passa pelos seus pontos, de (0, 0) a (255, 255), sem nunca fazer
+ * barriga entre dois; sem pontos é uma linha a direito, que não muda nada.
+ */
+struct Dot { int32_t x = 0, y = 0; bool operator==(const Dot& o) const { return x == o.x && y == o.y; } };
+using Bend = std::vector<Dot>;
+constexpr int kChannels = 4, kMostDots = 8, kSteps = 65;
+constexpr const char* kChannelNames[kChannels] = {"Todas", "Vermelho", "Verde", "Azul"};
+using Curves = std::array<Bend, kChannels>;
+inline Bend tidy(Bend v) {
+    for (Dot& d : v) { d.x = std::max(0, std::min(255, d.x)); d.y = std::max(0, std::min(255, d.y)); }
+    std::stable_sort(v.begin(), v.end(), [](const Dot& a, const Dot& b) { return a.x < b.x; });
+    v.erase(std::unique(v.begin(), v.end(), [](const Dot& a, const Dot& b) { return a.x == b.x; }), v.end());
+    if (v.size() > static_cast<size_t>(kMostDots)) v.resize(static_cast<size_t>(kMostDots));
+    if (v.size() < 2 || std::all_of(v.begin(), v.end(), [](const Dot& d) { return d.x == d.y; })) v.clear();
+    return v;
+}
+/** A altura da curva em [x], de 0 a 1. */
+inline float bent(const Bend& v, float x) {
+    if (v.size() < 2) return x;
+    const size_t n = v.size();
+    x *= 255.f;
+    if (x <= static_cast<float>(v[0].x)) return static_cast<float>(v[0].y) / 255.f;
+    if (x >= static_cast<float>(v[n - 1].x)) return static_cast<float>(v[n - 1].y) / 255.f;
+    const auto rise = [&](size_t i) { return static_cast<float>(v[i + 1].y - v[i].y) / static_cast<float>(v[i + 1].x - v[i].x); };
+    const auto lean = [&](size_t i) {  // a inclinação num ponto: nenhuma num cimo ou num fundo
+        if (i == 0) return rise(0);
+        if (i + 1 == n) return rise(n - 2);
+        const float a = rise(i - 1), b = rise(i);
+        return a * b <= 0.f ? 0.f : 2.f * a * b / (a + b);
+    };
+    size_t i = 0;
+    while (static_cast<float>(v[i + 1].x) < x) ++i;
+    const float w = static_cast<float>(v[i + 1].x - v[i].x), t = (x - static_cast<float>(v[i].x)) / w, u = t * t, c = u * t;
+    const float y = (2.f * c - 3.f * u + 1.f) * static_cast<float>(v[i].y) + (c - 2.f * u + t) * w * lean(i) + (3.f * u - 2.f * c) * static_cast<float>(v[i + 1].y) + (c - u) * w * lean(i + 1);
+    return std::max(0.f, std::min(1.f, y / 255.f));
+}
+/** As quatro numa tabela só, para o ecrã e a CPU lerem a mesma. */
+struct Table {
+    std::array<float, kSteps * 3> v{};
+    bool any = false;
+    Table() = default;
+    explicit Table(const Curves& c) : any(std::any_of(c.begin(), c.end(), [](const Bend& b) { return !b.empty(); })) {
+        if (any) for (int i = 0; i < kSteps; ++i) for (size_t k = 0; k < 3; ++k) v[static_cast<size_t>(i) * 3 + k] = bent(c[k + 1], bent(c[0], static_cast<float>(i) / static_cast<float>(kSteps - 1)));
+    }
+    void operator()(float c[3]) const {
+        for (size_t k = 0; k < 3; ++k) {
+            const float x = std::max(0.f, std::min(1.f, c[k])) * static_cast<float>(kSteps - 1);
+            const int i = std::min(kSteps - 2, static_cast<int>(x));
+            const float t = x - static_cast<float>(i);
+            c[k] = v[static_cast<size_t>(i) * 3 + k] * (1.f - t) + v[static_cast<size_t>(i + 1) * 3 + k] * t;
+        }
+    }
+};
+
 struct Grade {
     int32_t look = 0, strength = 100;  // o filtro e a força dele, de 0 a 100
     std::array<int32_t, kKnobs> v{};
+    Curves curves;
+    bool curved() const { return std::any_of(curves.begin(), curves.end(), [](const Bend& b) { return !b.empty(); }); }
     bool filtered() const { return look > 0 && strength > 0; }
-    bool still() const { return !filtered() && std::all_of(v.begin(), v.end(), [](int32_t k) { return k == 0; }); }
-    bool operator==(const Grade& o) const { return look == o.look && strength == o.strength && v == o.v; }
+    bool still() const { return !filtered() && !curved() && std::all_of(v.begin(), v.end(), [](int32_t k) { return k == 0; }); }
+    bool operator==(const Grade& o) const { return look == o.look && strength == o.strength && v == o.v && curves == o.curves; }
     bool operator!=(const Grade& o) const { return !(*this == o); }
 };
 inline Grade tidy(Grade g) {
     if (g.look < 0 || g.look >= kLookCount) g.look = 0;
     g.strength = g.look ? std::max(0, std::min(100, g.strength)) : 100;
     for (int k = 0; k < kKnobs; ++k) g.v[static_cast<size_t>(k)] = std::max(oneWay(k) ? 0 : -100, std::min(100, g.v[static_cast<size_t>(k)]));
+    for (Bend& b : g.curves) b = tidy(std::move(b));
     return g;
 }
 
@@ -96,15 +154,17 @@ inline void tone(const Tone& t, float c[3]) {
         c[i] = c[i] * (1.f - 0.26f * k[7]) + 0.18f * k[7];
     }
 }
-/** O filtro, com a sua força, e depois a mão. */
+/** O filtro, com a sua força, depois a mão e no fim as curvas. */
 struct Colours {
     Tone look, hand;
+    Table table;
     float mix = 0.f;
     bool any = false, own = false;
-    explicit Colours(const Grade& g) : look(toneOf(kLooks[g.look])), hand(toneOf(g)), mix(g.filtered() ? static_cast<float>(g.strength) / 100.f : 0.f), own(!still(hand)) { any = mix > 0.f || own; }
+    explicit Colours(const Grade& g) : look(toneOf(kLooks[g.look])), hand(toneOf(g)), table(g.curves), mix(g.filtered() ? static_cast<float>(g.strength) / 100.f : 0.f), own(!still(hand)) { any = mix > 0.f || own || table.any; }
     void operator()(float c[3]) const {
         if (mix > 0.f) { float d[3] = {c[0], c[1], c[2]}; tone(look, d); for (int i = 0; i < 3; ++i) c[i] += (d[i] - c[i]) * mix; }
         if (own) tone(hand, c);
+        if (table.any) table(c);
     }
 };
 

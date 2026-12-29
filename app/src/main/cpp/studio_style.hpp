@@ -11,9 +11,9 @@
 
 namespace studio::style {
 
-enum Mode : int32_t { Normal, Darken, Multiply, ColorBurn, Lighten, ColorDodge, Overlay, SoftLight, HardLight, Difference, Exclusion };
-constexpr int kModes = 11;
-constexpr const char* kNames[kModes] = {"Normal", "Escurecer", "Multiplicar", "Escurecimento de cor", "Clarear", "Esquiva de cor", "Sobrepor", "Luz suave", "Luz dura", "Diferença", "Exclusão"};
+enum Mode : int32_t { Normal, Darken, Multiply, ColorBurn, Lighten, ColorDodge, Overlay, SoftLight, HardLight, Difference, Exclusion, Screen, Add, Subtract };
+constexpr int kModes = 14;  // gravam-se pelo número: um novo entra no fim
+constexpr const char* kNames[kModes] = {"Normal", "Escurecer", "Multiplicar", "Escurecimento de cor", "Clarear", "Esquiva de cor", "Sobrepor", "Luz suave", "Luz dura", "Diferença", "Exclusão", "Tela", "Somar", "Subtrair"};
 constexpr int kMostPixel = 64, kMostGlow = 200;
 
 struct Style {
@@ -57,6 +57,9 @@ inline float blend(int mode, float b, float s) {
         }
         case Difference: return std::fabs(b - s);
         case Exclusion: return b + s - 2.f * b * s;
+        case Screen: return b + s - b * s;
+        case Add: return std::min(1.f, b + s);
+        case Subtract: return std::max(0.f, b - s);
         default: return s;
     }
 }

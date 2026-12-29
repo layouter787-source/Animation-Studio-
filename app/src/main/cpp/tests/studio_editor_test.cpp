@@ -283,6 +283,58 @@ int main(int argc, char** argv) {
         R.seek(needle);
     }
 
+    // 5d. recortar, máscara, espelhar, curvas, misturar, congelar e a camada de ajuste, tudo com o dedo
+    {
+        const int64_t id = main_()[0].id, needle = R.needle();
+        const auto before = film::encode(R.film());
+        R.chosen = id;
+        R.seek(main_()[0].start + film::kRate);
+        const auto now = [&]() -> const film::Piece& { return *R.piece(id); };
+        const auto pull = [&](const ui::Box& b, float dx, float dy) {
+            const float x = b.x + b.w * 0.5f, y = b.y + b.h * 0.5f;
+            U.touch(S, app::Down, 0, x, y, t += 600);
+            for (int i = 1; i <= 8; ++i) U.touch(S, app::Move, 0, x + dx * static_cast<float>(i) / 8.f, y + dy * static_cast<float>(i) / 8.f, t += 16);
+            U.touch(S, app::Up, 0, x + dx, y + dy, t += 16);
+        };
+        const auto drawn = [&]() -> film::Part { for (const film::Part& p : Z.scene(S).parts) if (p.piece == id) return p; return {}; };
+        OK(act(Act::Crop) && Z.tinting() == 5 && now().crop.none());
+        pull(Z.corner(S), 40.f, 0.f);
+        OK(now().crop.l > 0 && now().crop.r == 0 && now().crop.t == 0 && now().crop.b == 0);
+        picture(S, "editor_recortar");
+        OK(act(Act::Undo) && now().crop.none() && act(Act::Redo) && !now().crop.none());  // o gesto todo é um passo
+        OK(act(Act::Pick, 1) && !now().crop.none() && act(Act::Swap) && now().crop.none());
+        OK(act(Act::Mask) && Z.tinting() == 6 && Z.boxOf(S, Act::Slider).w == 0 && act(Act::Pick, 3) && now().mask.shape == 3 && Z.boxOf(S, Act::Slider).w > 0);
+        const film::Mask was = now().mask;
+        pull(Z.middle(S), 30.f, 20.f);
+        OK(now().mask.x > was.x && now().mask.y > was.y && now().mask.w == was.w);
+        pull(Z.boxOf(S, Act::Slider), 60.f, 0.f);
+        OK(now().mask.soft > 0 && !drawn().effects.empty());
+        picture(S, "editor_mascara");
+        OK(act(Act::Flip));
+        OK(act(Act::Curves) && Z.tinting() == 7 && Z.channel() == 0 && now().grade.curves[0].empty());
+        const ui::Box graph = Z.boxOf(S, Act::Graph);
+        pull(graph, 0.f, -graph.h * 0.2f);
+        OK(!now().grade.curves[0].empty() && act(Act::Channel, 3) && Z.channel() == 3);
+        pull(graph, 0.f, graph.h * 0.2f);
+        OK(!now().grade.curves[3].empty() && now().grade.curves[1].empty());
+        picture(S, "editor_curvas");
+        OK(act(Act::Blend) && Z.tinting() == 8 && act(Act::Pick, 1) && now().mode > 0 && drawn().mode == now().mode);
+        picture(S, "editor_misturar");
+        OK(act(Act::Done) && Z.tinting() == 0 && R.chosen == id);
+        const size_t pieces = main_().size();
+        const int64_t long_ = R.length(), eye = R.needle();
+        OK(act(Act::Freeze) && main_().size() == pieces + 2 && R.length() == long_ + film::kRate * 3 && R.picked()->still >= 0 && R.picked()->start == eye);
+        OK(R.picked()->mask == now().mask);  // e parada continua como estava
+        R.chosen = 0;
+        OK(act(Act::Coat) && R.picked() && R.picked()->kind == film::Coat && !R.onMain() && R.picked()->end() == R.length());
+        OK(act(Act::Filter) && act(Act::Pick, 1) && R.picked()->grade.look > 0);
+        picture(S, "editor_ajuste");
+        { film::Film g; OK(film::decode(film::encode(R.film()), &g) && film::encode(g) == film::encode(R.film())); }
+        for (int i = 0; i < 40 && film::encode(R.film()) != before; ++i) act(Act::Undo);
+        OK(film::encode(R.film()) == before);  // desfaz-se tudo
+        R.seek(needle);
+    }
+
     // 6. sobrepor: fica noutra faixa, mais pequeno, sem empurrar ninguém
     phone.chosen = {{6, "c.mp4", 30, 3000}};
     const size_t had = main_().size();
