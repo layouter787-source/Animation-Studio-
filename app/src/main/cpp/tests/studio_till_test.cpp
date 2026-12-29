@@ -135,7 +135,23 @@ int main(int argc, char** argv) {
 
     enter();
     OK(h.page() == home::Page::Pro && c.stage() == Stage::Offer && c.plan() == 0 && apart(W, H));
+    run(700);
     ppm(h, W, H, "till_oferta");
+    // a montra: anda sozinha, e um toque num frame mostra essa ferramenta
+    for (int i = 0; i < showcase::kFeatures; ++i) {
+        OK(tap(Act::Show, i));
+        const auto look = [&] { std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4); h.draw(px.data(), W * 4); return px; };
+        run(600);
+        const auto a = look();
+        run(300);
+        OK(a != look());
+        ppm(h, W, H, ("till_cena" + std::to_string(i)).c_str());
+    }
+    OK(h.lively());
+    const auto t0 = std::chrono::steady_clock::now();
+    { std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4); for (int i = 0; i < 40; ++i) { run(200); h.draw(px.data(), W * 4); } }
+    const double each = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 40;
+    if (!shots.empty()) std::printf("cada imagem: %.1f ms\n", each);
 
     // sem internet, ou com a loja avariada: diz-se, e tenta-se outra vez
     s.down = 1;
@@ -152,8 +168,8 @@ int main(int argc, char** argv) {
     OK(c.boxOf(Act::Retry).w > 0 && glass.opened == 0);
     s.to = "https://sandbox.polar.sh/checkout/polar_c_segredo?theme=dark";
     OK(tap(Act::Retry));
-    ppm(h, H, W, "till_abrir");
     run(400);
+    ppm(h, H, W, "till_abrir");
     OK(glass.opened == 1 && glass.upright && glass.v.url == s.to && s.asked.find("theme=dark&locale=pt-PT") != std::string::npos);
     OK(glass.at.x == 0 && glass.at.y == 104 && glass.at.w == H && glass.at.h == W - 104);
     glass.v.ready = true; glass.v.load = 100;
@@ -185,10 +201,12 @@ int main(int argc, char** argv) {
     OK(s.fetches == 0);  // o passe só conta se vier da loja
     glass.v.url = "https://sandbox.polar.sh/checkout/polar_c_segredo/confirmation?customer_session_token=" + PASS + "&x=1"; run(4000);
     OK(s.fetches > 0 && c.stage() == Stage::Pay && !pro::on());
-    s.ready = true; run(4000);
+    s.ready = true; for (int i = 0; i < 40 && !pro::on(); ++i) run(100);
+    run(200);
     h.layout(W, H);
     OK(pro::on() && c.stage() == Stage::Mine && !glass.v.on && k.licence().key == KEY && s.seats == 1 && apart(W, H));  // a última chave que vale, e um só lugar
-    run(600);
+    ppm(h, W, H, "till_festa");
+    run(900);
     ppm(h, W, H, "till_tens");
     OK(tap(Act::Peek)); ppm(h, W, H, "till_chave_a_vista");
 

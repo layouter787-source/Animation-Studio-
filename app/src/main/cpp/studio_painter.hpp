@@ -126,6 +126,8 @@ public:
                 blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, 0xFF000000u | static_cast<uint32_t>(c[0] << 16 | c[1] << 8 | c[2]), m.cov[i]);
             }
     }
+    /** Uma forma que muda a cada imagem: não se guarda. */
+    void fresh(const std::vector<float>& p, uint32_t argb, uint32_t argb2 = 0) { mask(raster::fillNonZero(p, w_, h_), argb, argb2); }
     void polys(const std::vector<float>& p, uint32_t argb, uint32_t argb2 = 0) { mask(cache_->get(p, w_, h_), argb, argb2); }
 
     /** Retângulo de cantos redondos como polígono; [reverse] inverte o sentido (para fazer um buraco). */
@@ -279,7 +281,6 @@ public:
             }
     }
 
-private:
     static uint32_t mix(uint32_t a, uint32_t b, float t) {
         uint32_t o = 0;
         for (int s = 0; s < 32; s += 8) {
@@ -288,6 +289,7 @@ private:
         }
         return o;
     }
+private:
     static void blend(uint8_t* px, uint32_t argb, int cov) {
         const int a = static_cast<int>(((argb >> 24) & 255) * static_cast<uint32_t>(cov) / 255);
         if (a <= 0) return;

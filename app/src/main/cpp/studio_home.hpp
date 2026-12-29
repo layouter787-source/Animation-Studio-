@@ -182,7 +182,9 @@ public:
     media::Finder::Open takeSeek() { return std::exchange(seek_, nullptr); }
     Haul takeHaul() { return std::exchange(haul_, {}); }
     /** O próximo ecrã tem de vir já (a lista a deslizar)? */
-    bool moving() const { return slide_ != 0 || speed_ != 0 || edge() != 0 || (page_ == Page::Settings && settings_.moving()) || (page_ == Page::Pro && pro_.moving()); }
+    bool moving() const { return slide_ != 0 || speed_ != 0 || edge() != 0 || (page_ == Page::Settings && settings_.moving()); }
+    /** Há uma coisa a mexer devagar: basta acordar a cada imagem. */
+    bool lively() const { return page_ == Page::Pro && pro_.alive(); }
     bool waiting() const { return (page_ == Page::Settings && settings_.waiting()) || (page_ == Page::Pro && pro_.waiting()) || copying_.valid() || album_.waiting() || sheet_ == Sheet::Album || !toast_.empty() || (ptr_ >= 0 && (down_.b == Btn::Card || down_.b == Btn::Folder)); }
 
     /** O campo onde se está a escrever, ou nulo: enquanto houver um, o teclado do telemóvel está aberto. */
