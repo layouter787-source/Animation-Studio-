@@ -27,6 +27,7 @@ static Spot red(const std::vector<uint8_t>& px, int w, int h, const ui::Box& in)
 }
 
 int main(int argc, char** argv) {
+    studio::pro::flag() = true;
     int W = 1640, H = 720;
     const std::string path = "/tmp/studio_suite_" + std::to_string(::getpid()) + ".anp";
     app::Session S;
@@ -606,6 +607,10 @@ int main(int argc, char** argv) {
         const int64_t far = main()[0].id;
         R.seek(0);
         R.chosen = far;
+        pro::flag() = false;
+        press(Act::Depth);
+        CHECK(!Z.deep() && U.takeLocked() == pro::Camera && U.takeLocked() == -1);
+        pro::flag() = true;
         press(Act::Depth);
         CHECK(Z.deep());
         look("zd_distancia");
@@ -639,6 +644,11 @@ int main(int argc, char** argv) {
         R.chosen = 0;
         press(Act::Add);
         look("z3_menu");
+        pro::flag() = false;
+        press(Act::World);
+        CHECK(U.takeLocked() == pro::Solid && U.popup() == ui::Popup::None);
+        pro::flag() = true;
+        press(Act::Add);
         press(Act::World);
         CHECK(U.popup() == ui::Popup::Zip);
         look("z3_ajuda");

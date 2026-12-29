@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include "pro_on.hpp"
 #include "studio_desk.hpp"
 using namespace studio;
 using home::Btn;
@@ -57,6 +58,7 @@ int main(int argc, char** argv) {
     U.loadFont(argc > 1 ? argv[1] : "/system/fonts/Roboto-Regular.ttf");
     S.setViewport(W, H);
     U.layout(W, H);
+    proOn(root);
     auto D = std::make_unique<desk::Desk>(root, S, U);
     Out out;
     out.where = root;

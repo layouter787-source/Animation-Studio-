@@ -37,6 +37,13 @@ inline std::atomic<bool>& flag() { static std::atomic<bool> f{false}; return f; 
 /** O único sítio que diz se a pessoa tem o Pro. */
 inline bool on() { return flag().load(std::memory_order_relaxed); }
 
+/** O que só há no Pro, pela ordem da montra. Tudo o resto é de toda a gente. */
+enum Tool : int { Bones, Mesh, Camera, Solid, Video, Voice, Export, kTools };
+/** Está-se numa lição: a folha de treino não se guarda, e por isso nela não há nada fechado. */
+inline std::atomic<bool>& lesson() { static std::atomic<bool> f{false}; return f; }
+/** Pode-se usar o que é do Pro? Pergunta-se ao entrar numa ferramenta; abrir, tocar e exportar em vídeo o que já está feito não se pergunta. */
+inline bool may() { return on() || lesson().load(std::memory_order_relaxed); }
+
 /** A primeira chave que houver num texto qualquer (colado, ou de uma página); vazio = nenhuma. */
 inline std::string keyIn(const std::string& text) {
     static const std::string kHead = "ASPRO-";
@@ -105,6 +112,8 @@ public:
     }
     const Licence& licence() const { return mine_; }
     bool working() const { return job_.valid(); }
+    /** O pedido ainda vai a caminho? (Os testes esperam por ele em vez de contarem o tempo.) */
+    bool pending() const { return job_.valid() && job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready; }
     /** Há uma chave guardada, mas há tempo de mais que não se confirma? */
     bool stale() const { return mine_.good && !on() && !ended(); }
     /** O que se passou; lê-se uma vez. */

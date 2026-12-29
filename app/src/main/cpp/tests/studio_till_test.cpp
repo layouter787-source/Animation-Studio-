@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
             k.tick();
             if (const pro::News n = k.take(); n != pro::News::None) h.told(n, t);
             h.tick(t);
-            std::this_thread::sleep_for(std::chrono::microseconds(300));
+            for (int i = 0; i < 20000 && (k.pending() || c.till.pending()); ++i) std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
     };
     const auto tap = [&](Act a, int i = 0) {

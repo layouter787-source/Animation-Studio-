@@ -10,6 +10,7 @@
 #include <thread>
 #include <utime.h>
 
+#include "pro_on.hpp"
 #include "studio_desk.hpp"
 using namespace studio;
 using home::Btn;
@@ -81,6 +82,7 @@ int main(int argc, char** argv) {
         for (size_t i = 60; i < 90; ++i) b[i] = 'x';
         std::ofstream(root + "/projeto.studio.danificado-123", std::ios::binary) << b;
     }
+    proOn(root);
     auto D = std::make_unique<desk::Desk>(root, S, U);
     home::Home& h = D->home();
     h.layout(W, H);

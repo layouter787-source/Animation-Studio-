@@ -121,10 +121,16 @@ public:
         }
         redraw = deliver(t) || redraw;
         if (lesson_ >= 0) if (const learn::Ask a = ui_.takeLesson(); a != learn::Ask::None) {
-            const int next = lesson_ + 1;
+            const int next = learn::after(lesson_);
             const bool greeting = greeting_;
             leave(t);
             if (a == learn::Ask::Next) { greeting_ = greeting; teach(next, t); }
+            return true;
+        }
+        if (const int f = ui_.takeLocked(); f >= 0) {  // vai-se ver o Pro, e no fim volta-se ao projeto, onde se estava
+            home::Want back{home::Want::Open, id_, shelf_.known(id_)["name"], 0, 0, 0};
+            const Spot at{id_, session_.frame(), session_.layer(), session_.view()};
+            if (leave(t)) { home_.offer(f, back); spot_ = at; }
             return true;
         }
         if (ui_.takeLeaving()) { leave(t); redraw = true; }
@@ -321,7 +327,7 @@ private:
     bool tend(int64_t t) {
         bool redraw = workshop_.tick(t);
         if (lesson_ >= 0) if (const learn::Ask a = workshop_.takeLesson(); a != learn::Ask::None) {
-            const int next = lesson_ + 1;
+            const int next = learn::after(lesson_);
             leave(t);
             if (a == learn::Ask::Next) teach(next, t);
             return true;
@@ -355,6 +361,7 @@ private:
             return;
         }
         enter(w.id);
+        if (const Spot at = std::exchange(spot_, Spot{}); at.id == w.id) { session_.setFrame(at.frame); session_.setLayer(at.layer); session_.setView(at.view); }
         if (w.sharing) ui_.askExport(session_);
         if (session_.rescued().ok) ui_.announce(session_.rescued().text(), t, 9000);
     }
@@ -502,6 +509,8 @@ private:
     uint64_t kept_ = 0, seen_ = 0;                   // a revisão que está no disco, e a última que se viu
     int64_t changed_ = 0, retry_ = 0;
     home::Want job_;
+    struct Spot { std::string id; int frame = 0, layer = 0; app::ViewState view{}; };
+    Spot spot_;  // onde se estava no projeto que se deixou para ver o Pro
     bool shown_ = false;
     std::string id_;
     uint64_t shot_ = 0;

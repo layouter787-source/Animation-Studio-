@@ -59,15 +59,18 @@ public:
     Counter(const float& density, const font::Font& f) : density_(density), font_(f) {}
 
     void layout(int w, int h) { w_ = static_cast<float>(w); h_ = static_cast<float>(h); if (browsing() && browser) browser->place(webBox()); }
-    void open() {
+    /** [f]: a ferramenta que se quis usar, que é a primeira a mostrar-se. */
+    void open(int f = 0) {
         stage_ = home();
         note_.clear(); bad_ = typing_ = peek_ = bought_ = false;
         ptr_ = -1; down_ = {};
         enter();
-        show_.open(last_);
+        show_.open(last_, f);
         if (key_.empty() && licence && !pro::on()) key_ = licence->licence().key;  // uma que deixou de valer: basta confirmá-la
     }
     Stage stage() const { return stage_; }
+    /** A ferramenta que está no palco. */
+    int showing() const { return show_.shown(); }
     const std::string& key() const { return key_; }
     const std::string& note() const { return note_; }
     int plan() const { return plan_; }

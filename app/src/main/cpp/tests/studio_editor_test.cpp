@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 #include "fake_clip.hpp"
+#include "pro_on.hpp"
 #include "studio_desk.hpp"
 using namespace studio;
 using home::Btn;
@@ -96,6 +97,7 @@ int main(int argc, char** argv) {
     U.loadFont(argc > 1 ? argv[1] : "/system/fonts/Roboto-Regular.ttf");
     S.setViewport(W, H);
     U.layout(W, H);
+    proOn(dir);
     auto D = std::make_unique<desk::Desk>(dir, S, U);
     home::Home& h = D->home();
     h.layout(W, H);

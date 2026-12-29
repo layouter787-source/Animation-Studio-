@@ -8,6 +8,7 @@
 #include <string>
 #include <unistd.h>
 
+#include "pro_on.hpp"
 #include "studio_desk.hpp"
 using namespace studio;
 static int fails = 0;
@@ -26,6 +27,7 @@ int main(int argc, char** argv) {
     S.dp = 2.f;
     S.setViewport(W, H);
     U.layout(W, H);
+    proOn(root);
     desk::Desk d(root, S, U);
     d.home().layout(W, H);
     std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4, 90);
@@ -213,6 +215,7 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(root + "/treinos/velho/dentro");
         std::ofstream(root + "/treinos/velho/dentro/x") << "x";
         app::Session S2;
+        proOn(root);
         desk::Desk again(root, S2, U);
         CHECK(again.home().knows("passos") && again.home().knows("exportar"));
         safety::keeper().settle(root + "/treinos/velho");
@@ -225,6 +228,7 @@ int main(int argc, char** argv) {
             app::Session S3;
             S3.dp = 2.f;
             S3.setViewport(W, H);
+            proOn(fresh);
             desk::Desk first(fresh, S3, U);
             first.home().layout(W, H);
             CHECK(first.welcome(t) == (way == 0));

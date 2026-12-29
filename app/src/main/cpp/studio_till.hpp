@@ -30,6 +30,8 @@ inline bool ours(const std::string& host) { return host == "polar.sh" || (host.s
 
 class Till {
 public:
+    /** O pedido ainda vai a caminho? (Os testes esperam por ele em vez de contarem o tempo.) */
+    bool pending() const { return job_.valid() && job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready; }
     enum class Stage : int { Idle, Asking, Open, NoNet, Later };
     static constexpr int64_t kLook = 3000, kFetch = 1500;
 

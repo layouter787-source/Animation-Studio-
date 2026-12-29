@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "studio_painter.hpp"
+#include "studio_pro.hpp"
 
 namespace studio::ui {
 
@@ -45,6 +46,15 @@ inline void dashed(Painter& g, const std::vector<float>& xy, float on, float off
 }
 
 /** Desenha [what] ao centro de [b], com [s] de lado. */
+/** A marca do que é do Pro, para quem não o tem: uma etiqueta que acaba em [right], com o meio em [cy]. */
+inline float proMark(Painter& g, const font::Font& f, float right, float cy, float dp) {
+    if (pro::may()) return 0.f;
+    const float size = 8.f * dp, w = f.width("Pro", size) + 8.f * dp, h = 12.f * dp;
+    g.rrect(Box{right - w, cy - h * 0.5f, w, h}, 4.f * dp, theme::kBlue);
+    g.text(f, "Pro", right - w + 4.f * dp, cy + size * 0.36f, size, theme::kWhite);
+    return w;
+}
+
 inline void sign(Painter& g, Sign what, const Box& b, float s, uint32_t c) {
     const float x = b.x + (b.w - s) * 0.5f, y = b.y + (b.h - s) * 0.5f, t = std::max(1.f, s * 0.09f);
     const auto frame = [&](float l, float u, float r, float d) { return std::vector<float>{x + s * l, y + s * u, x + s * r, y + s * u, x + s * r, y + s * d, x + s * l, y + s * d, x + s * l, y + s * u}; };

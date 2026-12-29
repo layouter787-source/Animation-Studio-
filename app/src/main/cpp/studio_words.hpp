@@ -856,8 +856,6 @@ inline constexpr Word kWords[] = {
     {"Cortar, juntar, velocidade, texto e som", "Cut, join, speed, text and sound", "Cortar, unir, velocidad, texto y sonido"},
     {"Voz e boca", "Voice and mouth", "Voz y boca"},
     {"Gravas a voz e a boca acompanha", "Record your voice and the mouth follows", "Grabas la voz y la boca la sigue"},
-    {"Lápis, tinta, aquarela, óleo, neon e muito mais", "Pencil, ink, watercolour, oil, neon and much more", "Lápiz, tinta, acuarela, óleo, neón y mucho más"},
-    {"MP4, GIF, imagens e fundo transparente", "MP4, GIF, images and transparent background", "MP4, GIF, imágenes y fondo transparente"},
     {"Um só pagamento", "One payment", "Un solo pago"},
     {"Cancelas quando quiseres", "Cancel anytime", "Cancelas cuando quieras"},
     {"USD por mês", "USD per month", "USD al mes"},
@@ -865,6 +863,8 @@ inline constexpr Word kWords[] = {
     {"Loja de testes da Polar", "Polar test store", "Tienda de pruebas de Polar"},
     {"Pagamento seguro com a Polar", "Secure payment with Polar", "Pago seguro con Polar"},
     {"Está tudo desbloqueado neste telemóvel", "Everything is unlocked on this phone", "Todo está desbloqueado en este teléfono"},
+    {"GIF e fundo transparente", "GIF and transparent background", "GIF y fondo transparente"},
+    {"Leva o desenho sem o papel, em GIF ou PNG", "Take your drawing without the paper, as GIF or PNG", "Lleva el dibujo sin el papel, en GIF o PNG"},
 };
 
 }  // namespace studio::lang

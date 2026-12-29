@@ -9,6 +9,7 @@
 #include <string>
 #include <unistd.h>
 
+#include "pro_on.hpp"
 #include "studio_desk.hpp"
 #include "studio_workshop.hpp"
 using namespace studio;
@@ -91,6 +92,7 @@ int main(int argc, char** argv) {
         ui::Ui U;
         if (argc > 1) U.loadFont(argv[1]);
         U.density = 2.f;
+        proOn(root);
         desk::Desk d(root, S, U);
         home::Home& h = d.home();
         constexpr int W = 1640, H = 720;

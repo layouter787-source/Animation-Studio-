@@ -117,6 +117,7 @@ public:
     void teach(app::Session& S, int i) {
         const learn::Lesson* l = learn::find(i);
         if (!l || !S.isOpen()) return;
+        pro::lesson() = true;
         mine_ = habits(S);
         mine_.on = true;
         S.tool = app::Tool::Pen;
@@ -131,6 +132,7 @@ public:
     }
     /** Acabou a lição: o pincel, a cor e o resto voltam a ser os que a pessoa tinha. */
     void unteach(app::Session& S) {
+        pro::lesson() = false;
         coach_.stop();
         if (mine_.on) wear(S, mine_);
         mine_ = {};
@@ -379,6 +381,8 @@ public:
         if (w_ > 0) fit(S);
     }
     /** Pediu-se para voltar aos projetos? Lê-se uma vez. */
+    /** A ferramenta do Pro que se quis usar sem o ter; -1 = nenhuma. Lê-se uma vez. */
+    int takeLocked() { return std::exchange(locked_, -1); }
     bool takeLeaving() { const bool l = leaving_; leaving_ = false; return l; }
     /** O botão de voltar do telemóvel: fecha o que estiver aberto. false = não havia nada. */
     bool back(app::Session& S) {
@@ -445,6 +449,7 @@ public:
             popup_ = Popup::None;
             const std::shared_ptr<media::Reel> all = std::exchange(film_, nullptr);
             auto& s = static_cast<media::Space&>(*all);
+            if (locked(pro::Solid)) return;
             if (!s.opened.ready) { announce(tr(scenery::why(s.opened.trouble)), t, 5000); return; }
             openStudio(S, t);
             if (!suite_.on() || !suite_.space(S, s.name, std::move(s.file), s.opened.ready)) announce(tr("Não se conseguiu ler este cenário"), t, 4000);
@@ -533,7 +538,7 @@ public:
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, tMs - tickT_)));
         tickT_ = tMs;
         tintGlow(S);
-        if (std::exchange(waking_, false) && !suite_.on()) {
+        if (std::exchange(waking_, false) && !suite_.on() && pro::may()) {
             if (S.rig().empty()) announce(tr("Desenha cada parte do corpo na sua camada e toca em Animar"), tMs, 6000);
             else startMoving(S, app::Session::Moving::Bones, tMs);
             redraw = true;
@@ -1006,7 +1011,16 @@ private:
         return {all.begin(), all.end()};
     }
     /** Passa a marcar keyframes da camada ativa ou da câmara. */
+    /** É do Pro e a pessoa não o tem? Então vai-se mostrar-lho. */
+    bool locked(pro::Tool what) {
+        if (pro::may()) return false;
+        popup_ = Popup::None;
+        locked_ = what;
+        return true;
+    }
+    int locked_ = -1;
     void startMoving(app::Session& S, app::Session::Moving what, int64_t t) {
+        if ((what == app::Session::Moving::Bones && locked(pro::Bones)) || (what == app::Session::Moving::Net && locked(pro::Mesh))) return;
         if (S.playing()) S.play(false, t);
         frames_.clear();
         if (!S.beginMoving(what)) return;
@@ -2071,7 +2085,7 @@ private:
             case Btn::ExportKind: exportKind = static_cast<Out>(h.frame + 1); break;
             case Btn::ExportGuides: exportGuides = h.frame == 1; break;
             case Btn::ExportClear: exportClear = !exportClear; break;
-            case Btn::ExportGo: out_ = exportKind; break;
+            case Btn::ExportGo: if ((exportKind != Out::Gif && (exportKind != Out::Images || !clearOut())) || !locked(pro::Export)) out_ = exportKind; break;
             case Btn::ExportStop: stop_ = true; popup_ = Popup::None; break;
             case Btn::FilmProject: wantsProject_ = true; popup_ = Popup::None; break;
             case Btn::PhotoDone:
@@ -2213,7 +2227,7 @@ private:
                     if (h.frame == 4) leaving_ = true;
                 } else if (popup_ == Popup::LayerMenu) {
                     if (h.frame == kLayerSound) { openSongs(S, t); break; }
-                    if (h.frame == kLayerVoice) { openVoice(S, t); break; }
+                    if (h.frame == kLayerVoice) { if (!locked(pro::Voice)) openVoice(S, t); break; }
                     if (h.frame == 3) { popup_ = Popup::Onion; break; }
                     if (h.frame == 4) { popup_ = Popup::Dropper; break; }
                     if (h.frame == 5) { S.backdrop.shown = !S.backdrop.shown; fit(S); }
@@ -2332,7 +2346,7 @@ private:
     }
     void actSound(app::Session& S, int what, int64_t t) {
         const int64_t id = rows_.chosen;
-        if (what == 3) { lipsync(S, id, t); return; }
+        if (what == 3) { if (!locked(pro::Voice)) lipsync(S, id, t); return; }
         if (what == 0) {
             if (!splits(S)) { say(tr("Põe-te num frame a meio do som para o partir"), t); return; }
             S.editTracks([&](sound::Tracks& all) { return sound::split(all, id, sound::atFrame(S.frame(), S.fps()), S.freshId()); });
@@ -2375,6 +2389,7 @@ private:
             if (down_ == h && !dragging_) g.rrect(m.act[i], dp(theme::kKey), theme::kTintOn);
             sign(g, kActs[i], m.act[i], dp(18), i == 0 && !splits(S) ? theme::kDim : theme::kInk);
         }
+        mark(g, m.act[3]);
     }
     static constexpr float kSongRow = 36.f;
     Box songList(const Box& M) const { return Box{M.x + dp(6), M.y + dp(36), M.w - dp(12), M.h - dp(42)}; }
@@ -2994,7 +3009,8 @@ private:
                 break;
             }
             case suite::Ask::Picture: openPhotos(S, t, false); break;
-            case suite::Ask::World: forWorld_ = true; own_ = scenes && scene ? scenes() : decltype(own_){}; ownFrom_ = 0; popup_ = Popup::Zip; break;
+            case suite::Ask::Depth: locked(pro::Camera); break;
+            case suite::Ask::World: if (locked(pro::Solid)) break; forWorld_ = true; own_ = scenes && scene ? scenes() : decltype(own_){}; ownFrom_ = 0; popup_ = Popup::Zip; break;
             case suite::Ask::Sound: openSongs(S, t); break;
             case suite::Ask::Export: askExport(S); break;
             default: break;
@@ -3131,6 +3147,8 @@ private:
     Box askBox(const Box& M, int i) const { const Box b = guidesBox(M); return Box{b.x + static_cast<float>(i) * b.w * 0.5f, b.y, b.w * 0.5f, b.h}; }  // num vídeo pergunta-se
     Box goBox(const Box& M) const { return Box{M.x + dp(8), M.y + M.h - dp(38), M.w - dp(16), dp(30)}; }
     Box stopBox(const Box& M) const { return stopImportBox(M); }
+    /** A marca do Pro no canto de [b]. */
+    void mark(Painter& g, const Box& b) const { proMark(g, font_, b.x + b.w, b.y, density); }
     void drawExport(Painter& g, const app::Session& S, const Box& M) {
         const auto middle = [&](const std::string& text, const Box& b, float size, uint32_t color) {
             g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, color);
@@ -3172,11 +3190,12 @@ private:
                 under(r, outRateBox(M, kOutRateCount - 1));
                 for (int i = 0; i < kOutRateCount; ++i) part(std::to_string(kOutRates[i]), outRateBox(M, i), 12, rate == kOutRates[i]);
             }
+            mark(g, kindBox(M, 1));
             if (justVideo()) { button(tr("Exportar"), goBox(M), true); return; }
             const Box b = guidesBox(M), c = clearBox(M);
             under(b, b);
             if (exportKind == Out::Film) for (int i = 0; i < 2; ++i) part(i ? tr("Com guias") : tr("Sem guias"), askBox(M, i), 12, exportGuides == (i == 1));
-            else { part(tr("Guias"), b, 12, exportGuides); under(c, c); part(tr("Transparente"), c, 12, exportClear); }
+            else { part(tr("Guias"), b, 12, exportGuides); under(c, c); part(tr("Transparente"), c, 12, exportClear); mark(g, c); }
         }
         button(tr("Exportar"), goBox(M), true);
     }
@@ -4069,7 +4088,11 @@ private:
                 const bool words = popup_ == Popup::Main, dead = popup_ == Popup::LayerProps && z.hit.frame == 4 && S.layerCount() < 2;
                 const uint32_t c = dead ? theme::kDim : theme::kInk;
                 if (down_ == z.hit && !dragging_) g.rrect(z.box, dp(theme::kKey), theme::kTintOn);
-                if (layers) { g.text(font_, itemName(S, z.hit.frame), z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, c); continue; }
+                if (layers) {
+                    g.text(font_, itemName(S, z.hit.frame), z.box.x + dp(8), z.box.y + z.box.h * 0.5f + ts * 0.36f, ts, c);
+                    if (popup_ == Popup::LayerMenu ? z.hit.frame == kLayerVoice : z.hit.frame == kPropBones || z.hit.frame == kPropNet) mark(g, z.box);
+                    continue;
+                }
                 const Box at = words ? Box{z.box.x + dp(4), z.box.y, dp(28), z.box.h} : z.box;
                 sign(g, itemSign(z.hit.frame), at, dp(words ? 16 : 18), c);
                 if (words && z.hit.frame == 3 && S.field().shown) sign(g, Sign::Check, Box{z.box.x + z.box.w - dp(30), z.box.y, dp(28), z.box.h}, dp(16), theme::kAccent);

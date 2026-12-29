@@ -10,13 +10,15 @@
 
 #include "studio_lang.hpp"
 #include "studio_painter.hpp"
+#include "studio_pro.hpp"
 
 namespace studio::showcase {
 
 using ui::Box;
 using ui::Painter;
 
-enum Feature : int { Bones, Mesh, Camera, Solid, Video, Voice, Brushes, Export, kFeatures };
+enum Feature : int { Bones = pro::Bones, Mesh = pro::Mesh, Camera = pro::Camera, Solid = pro::Solid, Video = pro::Video, Voice = pro::Voice, Export = pro::Export, kFeatures = pro::kTools,
+                     Brushes = kFeatures, kScenes };  // os pincéis são de toda a gente: a cena deles é só para enquanto se espera
 struct Words { const char *tab, *title, *about; };
 inline Words words(int f) {
     switch (f) {
@@ -26,8 +28,7 @@ inline Words words(int f) {
         case Solid: return {"3D", tr("Modelar e esculpir em 3D"), tr("Dez pincéis de barro e exportar em GLB")};
         case Video: return {tr("Vídeo"), tr("Editor de vídeo"), tr("Cortar, juntar, velocidade, texto e som")};
         case Voice: return {tr("Voz"), tr("Voz e boca"), tr("Gravas a voz e a boca acompanha")};
-        case Brushes: return {tr("Pincéis"), tr("Pincéis"), tr("Lápis, tinta, aquarela, óleo, neon e muito mais")};
-        default: return {tr("Exportar"), tr("Exportar"), tr("MP4, GIF, imagens e fundo transparente")};
+        default: return {"GIF", tr("GIF e fundo transparente"), tr("Leva o desenho sem o papel, em GIF ou PNG")};
     }
 }
 
@@ -38,7 +39,7 @@ public:
     /** [live]: muda a cada imagem, e por isso não se guardam as formas. */
     Scene(Painter& g, const font::Font& f, const Box& b, bool live) : g_(g), f_(f), k_(b.h / 100.f), x_(b.x + b.w * 0.5f), y_(b.y), side_(50.f * b.w / b.h), live_(live) {}
     static uint32_t ground(int f) {
-        static constexpr uint32_t c[kFeatures] = {0xFF2B2F6Bu, 0xFF0F5C6Bu, 0xFF7CC8F8u, 0xFF3B2459u, 0xFF1C2338u, 0xFFE8563Fu, 0xFFFFF4ECu, 0xFF17614Fu};
+        static constexpr uint32_t c[kScenes] = {0xFF2B2F6Bu, 0xFF0F5C6Bu, 0xFF7CC8F8u, 0xFF3B2459u, 0xFF1C2338u, 0xFFE8563Fu, 0xFF17614Fu, 0xFFFFF4ECu};
         return c[f];
     }
     void draw(int f, float t) {
@@ -285,12 +286,12 @@ private:
         shape({pt(38, 3.6f), pt(43, 3.6f), pt(43, -3.6f), pt(38, -3.6f)}, kPink);
     }
     void leave(float t) {
-        static const char* const names[4] = {"MP4", "GIF", "PNG", "ZIP"};
-        static constexpr uint32_t c[4] = {0xFF5279F0u, 0xFFF2709Cu, 0xFFFF8A4Cu, 0xFF8E6BF0u};
+        static const char* const names[2] = {"GIF", "PNG"};
+        static constexpr uint32_t c[2] = {0xFFF2709Cu, 0xFF5279F0u};
         const float turn = t / 0.95f;
-        for (int k = 0; k < 4; ++k) {  // cada um sai do telemóvel, um de cada vez
-            const float u = frac((turn - static_cast<float>(k)) / 4.f) * 4.f, go = ease(std::min(1.f, u / 0.8f)), side = k % 2 ? -1.f : 1.f;
-            const float x = side * (6.f + (side_ - 24.f) * go), y = (k < 2 ? 30.f : 68.f) + (50.f - (k < 2 ? 30.f : 68.f)) * (1.f - go), s = (0.5f + 0.5f * go) * (u > 3.7f ? std::max(0.f, (4.f - u) / 0.3f) : 1.f);
+        for (int k = 0; k < 2; ++k) {  // cada um sai do telemóvel, um de cada vez
+            const float u = frac((turn - 2.f * static_cast<float>(k)) / 4.f) * 4.f, go = ease(std::min(1.f, u / 0.8f)), side = k ? 1.f : -1.f;
+            const float x = side * (6.f + (side_ - 24.f) * go), y = 50.f, s = (0.5f + 0.5f * go) * (u > 3.7f ? std::max(0.f, (4.f - u) / 0.3f) : 1.f);
             if (s < 0.05f) continue;
             card(x - 14 * s, y - 10 * s, 28 * s, 20 * s, 5 * s, c[k]);
             if (s > 0.6f) words(names[k], x, y, 9.5f * s, 0xFFFFFFFFu);
@@ -299,6 +300,8 @@ private:
         const float w = 25 * kick, h = 43 * kick;
         card(-w, 50 - h, 2 * w, 2 * h, 7, kNight);
         card(-w + 3, 53 - h, 2 * w - 6, 2 * h - 6, 5, kCream);
+        for (int j = 0; j < 10; ++j) for (int i = j % 2; i < 5; i += 2)  // o papel desapareceu: vê-se o xadrez
+            card(-20 + 8 * static_cast<float>(i), 10 + 8 * static_cast<float>(j), 8, 8, 0.1f, 0xFFDDD5CCu);
         const float a = t * 3.1f, jump = std::fabs(std::sin(a)) * 24.f, flat = 1.f + 0.28f * std::max(0.f, 1.f - jump / 5.f);
         oval(0, 76, 9.f - jump * 0.15f, 1.8f, 0x30000000u);
         oval(0, 66 - jump + 9 * (1 - 1 / flat), 9.5f * flat, 9.5f / flat, kOrange);
@@ -315,7 +318,7 @@ private:
 class Showcase {
 public:
     static constexpr int64_t kEach = 3800, kSwap = 420;
-    void open(int64_t t) { at_ = t; now_ = std::max(now_, t); shown_ = was_ = 0; swap_ = -100000; }
+    void open(int64_t t, int f = 0) { at_ = t; now_ = std::max(now_, t); shown_ = was_ = f; swap_ = -100000; }
     void pick(int f) { turn(f, now_); }
     int shown() const { return shown_; }
     void tick(int64_t t) { now_ = t; if (at_ < 0) at_ = t; if (t - at_ >= kEach) turn((shown_ + 1) % kFeatures, t); }
@@ -349,7 +352,7 @@ public:
             g.rrect(pic, 5 * dp, Scene::ground(i));
             const Box in = pic.inset(1.5f * dp);
             g.clip(in);
-            Scene(g, f, in, false).draw(i, i == Brushes ? 4.1f : i == Export ? 3.3f : 1.1f);
+            Scene(g, f, in, false).draw(i, i == Export ? 3.3f : 1.1f);
             g.unclip();
             if (on) g.border(Box{pic.x - 2 * dp, pic.y - 2 * dp, pic.w + 4 * dp, pic.h + 4 * dp}, 7 * dp, 2 * dp, ui::theme::kBlue);
             const char* const s = words(i).tab;

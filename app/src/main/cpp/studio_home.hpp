@@ -87,6 +87,13 @@ public:
     std::function<void(const settings::Choice&)> chooseLook;
     /** O balcão do Pro; sem licença nenhuma ligada, não se mostra. */
     counter::Counter& pro() { return pro_; }
+    /** Mostra o Pro a partir da ferramenta [f]. Quando se sair, volta-se à página onde se estava e, se for caso disso, faz-se [then]. */
+    void offer(int f, Want then = {}) {
+        if (page_ != Page::Pro) behind_ = page_;
+        then_ = std::move(then);
+        pro_.open(f);
+        turn(Page::Pro);
+    }
     /** O que se passou com a licença. */
     void told(pro::News n, int64_t t) {
         if (page_ == Page::Pro) pro_.told(n);
@@ -198,7 +205,7 @@ public:
         if (sheet_ != Sheet::None) { sheet_ = sheet_ == Sheet::Zip ? Sheet::From : Sheet::None; return true; }
         if (lifting_) { release(); return true; }
         if (page_ == Page::Settings) { settle(); return true; }
-        if (page_ == Page::Pro && pro_.back()) return true;
+        if (page_ == Page::Pro) { if (!pro_.back()) leavePro(); return true; }
         if (page_ != Page::Projects) { turn(Page::Projects); return true; }
         if (!folder_.empty()) { enter({}); return true; }
         return false;
@@ -273,7 +280,7 @@ public:
             return true;
         }
         if (page_ == Page::Pro && busy_.empty()) {
-            if (pro_.touch(action == app::Down ? 0 : action == app::Move ? 1 : action == app::Up ? 2 : 3, id, x, y)) turn(Page::Projects);
+            if (pro_.touch(action == app::Down ? 0 : action == app::Move ? 1 : action == app::Up ? 2 : 3, id, x, y)) leavePro();
             return true;
         }
         if (action == app::Down) {
@@ -628,6 +635,8 @@ private:
         turn(Page::Projects);
         if (folder_.empty()) { scroll_ = outside_; clampScroll(); }
     }
+    bool locked(pro::Tool f) { if (pro::may()) return false; offer(f); return true; }
+    void leavePro() { turn(behind_); if (then_.kind != Want::None) want_ = std::exchange(then_, Want{}); }
     void turn(Page p) { page_ = p; sheet_ = Sheet::None; scroll_ = speed_ = 0; cards_.clear(); refresh(); }
     void openMenu(int i, bool onFolder = false) {
         if (i < 0 || i >= static_cast<int>(onFolder ? folders_.size() : list_.size())) return;
@@ -729,6 +738,7 @@ private:
             }
             case Btn::Sector: go(static_cast<Sector>(h.i)); break;
             case Btn::New:
+                if (sector_ != Sector::Motion && locked(sector_ == Sector::Solid ? pro::Solid : pro::Video)) break;
                 if (sector_ == Sector::Solid) {  // uma cena 3D não tem nada para escolher: abre-se logo
                     want_ = Want{Want::Create, {}, shelf_.freeName(tr("Cena 3D")), 0, 0, 0};
                     want_.solid = true;
@@ -752,8 +762,8 @@ private:
             case Btn::Album: part(static_cast<album::Part>(h.i)); break;
             case Btn::Files: photos->browse(); break;
             case Btn::Learn: turn(Page::Learn); break;
-            case Btn::Pro: pro_.open(); turn(Page::Pro); break;
-            case Btn::Lesson: want_ = Want{Want::Learn, {}, {}, 0, 0, 0}; want_.lesson = h.i; break;
+            case Btn::Pro: offer(0); break;
+            case Btn::Lesson: if (const learn::Lesson* l = learn::find(h.i); l && learn::closed(*l)) { offer(learn::toolOf(*l)); break; } want_ = Want{Want::Learn, {}, {}, 0, 0, 0}; want_.lesson = h.i; break;
             case Btn::Bin: turn(Page::Bin); break;
             case Btn::Settings:
                 settings_.open(chosenLook ? chosenLook() : settings::Choice{});
@@ -782,14 +792,14 @@ private:
             case Btn::Format: format_ = h.i; break;
             case Btn::Paper: paper_ = h.i; break;
             case Btn::Rate: rate_ = kRates[h.i]; break;
-            case Btn::Mode: puppet_ = h.i == 1; break;
+            case Btn::Mode: if (h.i != 1 || !locked(pro::Bones)) puppet_ = h.i == 1; break;
             case Btn::Name: write(Btn::Name, name_); break;
             case Btn::OwnRate: write(Btn::OwnRate, std::to_string(rate_)); break;
             case Btn::Width: write(Btn::Width, std::to_string(customW_)); break;
             case Btn::Height: write(Btn::Height, std::to_string(customH_)); break;
             case Btn::Create:
                 want_ = Want{Want::Create, {}, name_, sheetW(), sheetH(), rate_, paper_};
-                want_.puppet = puppet_ && sector_ == Sector::Motion;
+                want_.puppet = puppet_ && sector_ == Sector::Motion && pro::may();
                 break;
             default: break;
         }
@@ -1038,7 +1048,7 @@ private:
             const std::string name = fitted(open ? *open : std::string(sectorName(sector_)), dp(20), room);
             g.text(font_, name, x, dp(34), dp(20), theme::kStrong);
             if (const int n = static_cast<int>(list_.size()); n && !open) g.text(font_, std::to_string(n), x + font_.width(name, dp(20)) + dp(9), dp(34), dp(13), theme::kSoft);
-            if (!bare()) button(g, newButton(), newName(), Btn::New, tint(sector_), ui::path::kAdd);
+            if (!bare()) { button(g, newButton(), newName(), Btn::New, tint(sector_), ui::path::kAdd); if (sector_ != Sector::Motion) mark(g, newButton()); }
             if (!bare() && sector_ == Sector::Motion) button(g, importButton(), tr("Importar"), Btn::Import, theme::kCell, ui::path::kImage);
             const auto corner = [&](const Box& b, const char* icon, Btn k) {  // só o desenho, sem caixa, como a seta de voltar
                 if (pressed(k)) g.rrect(b, dp(theme::kKey), theme::kAccent);
@@ -1059,6 +1069,7 @@ private:
         middle(g, sector_ == Sector::Solid ? tr("Modela aqui os teus cenários e usa-os nas animações") : sector_ == Sector::Cut ? tr("Junta vídeos, fotos, textos e música na mesma linha do tempo") : in ? tr("Cria aqui um projeto, ou traz um que já tenhas") : tr("Cria o primeiro e começa a desenhar"),
                Box{mid.x, mid.y + dp(30), mid.w, dp(24)}, dp(12.5f), theme::kSoft);
         button(g, firstButton(), newName(), Btn::New, tint(sector_), ui::path::kAdd);
+        if (sector_ != Sector::Motion) mark(g, firstButton());
         if (sector_ == Sector::Motion) button(g, secondButton(), tr("Importar"), Btn::Import, theme::kCell, ui::path::kImage);
     }
 
@@ -1131,7 +1142,7 @@ private:
             if (l.icon == ui::Tool::Swatch && !l.signed_) g.circle(pic.x + pic.w * 0.5f, pic.y + pic.h * 0.5f, dp(11), theme::kBlue);
             else if (l.signed_) ui::sign(g, l.sign, pic, dp(20), theme::kInk);
             else ui::glyph(g, l.icon, pic, dp(20), density, theme::kInk);
-            const float room = b.w - dp(knows(l.id) ? 60 + 34 : 60 + 8);
+            const float right = b.x + b.w - dp(knows(l.id) ? 40 : 10), tag = learn::closed(l) ? ui::proMark(g, font_, right, b.y + b.h * 0.5f, density) : 0.f, room = right - tag - b.x - dp(tag > 0 ? 68 : 60);
             g.text(font_, fitted(tr(l.name), dp(13.5f), room), b.x + dp(60), b.y + dp(26), dp(13.5f), theme::kStrong);
             g.text(font_, fitted(tr(l.about), dp(11), room), b.x + dp(60), b.y + dp(44), dp(11), theme::kSoft);
             if (knows(l.id)) {
@@ -1177,6 +1188,7 @@ private:
         }
         value(g, nameBox(), name_, Btn::Name);
         for (int i = 0; i < 2; ++i) choice(g, modeBox(i), i ? tr("Boneco (rig)") : tr("Quadro a quadro"), puppet_ == (i == 1));
+        mark(g, modeBox(1));
         for (int i = 0; i < kFormatCount; ++i) {  // cada formato com a forma dele
             const Box b = formatBox(i);
             const bool on = i == format_;
@@ -1192,6 +1204,8 @@ private:
         for (int i = 0; i <= kRateCount; ++i) choice(g, rateBox(i), i < kRateCount ? std::to_string(kRates[i]) : own ? std::to_string(rate_) : tr("Outro"), i < kRateCount ? kRates[i] == rate_ : own);
     }
     /** Uma opção dentro da linha dela. */
+    /** A marca do Pro no canto de [b]. */
+    void mark(Painter& g, const Box& b) const { ui::proMark(g, font_, b.x + b.w + dp(3), b.y + dp(1), density); }
     void choice(Painter& g, const Box& b, const std::string& name, bool on) const {
         if (on) g.rrect(b.inset(dp(3)), dp(theme::kKey), theme::kAccent);
         middle(g, name, b, std::min(dp(13), dp(13) * (b.w - dp(10)) / std::max(1.f, font_.width(name, dp(13)))), on ? theme::kDark : theme::kStrong);
@@ -1288,6 +1302,8 @@ private:
     settings::Settings settings_{density, font_};
     counter::Counter pro_{density, font_};
     media::Finder::Open seek_;
+    Page behind_ = Page::Projects;  // de onde se foi ver o Pro, e o que se faz ao voltar
+    Want then_;
     bool filming_ = false;  // o que se está a escolher é para um vídeo novo
     Haul haul_;
     typing::Field field_;

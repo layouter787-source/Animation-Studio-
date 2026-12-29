@@ -48,6 +48,7 @@ struct Book : out::Sink {
 };
 
 int main(int argc, char** argv) {
+    studio::pro::flag() = true;
     // 1. que imagem, e por onde se lá chega
     {
         FakeClip c(300, 8, 8);

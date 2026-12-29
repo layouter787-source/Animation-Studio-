@@ -36,7 +36,7 @@ constexpr uint32_t kWritten = 0xFF7A5CC8u;  // os pedaços de texto na fita
 constexpr uint32_t kRecord = 0xFFE5483Du;  // o vermelho de gravar, igual em todos os temas
 constexpr int kFirstAction = static_cast<int>(Act::Draw), kKeys = static_cast<int>(Act::kKeys);
 /** O que o ecrã pede a quem o tem: abrir uma animação para desenhar, voltar ao Desenho, ir buscar uma imagem ou um som. */
-enum class Ask : int { None, Draw, Leave, Picture, World, Sound, Export };
+enum class Ask : int { None, Draw, Leave, Picture, World, Sound, Export, Depth };
 
 class Suite {
 public:
@@ -1232,6 +1232,7 @@ private:
                 break;
             }
             case Act::Depth:
+                if (!pro::may()) { ask_ = Ask::Depth; break; }
                 open_ = Open::Depth;
                 sheet_ = 0; strip_ = 0.f;
                 single_ = sheetList(S).size() < 2;
@@ -1588,6 +1589,7 @@ private:
         if (main || on) g.rrect(b, dp(theme::kKey), main ? theme::kBlue : a == Act::Record ? kRecord : theme::kAccent);
         if (act_ == a && !fingers_.empty() && !roamed_) g.rrect(b, dp(theme::kKey), theme::kPress);
         const uint32_t c = !can(a) ? theme::kDim : main ? theme::kWhite : on ? theme::kDark : theme::kInk;
+        if (a == Act::Depth) proMark(g, font_, b.x + b.w + dp(4), b.y + dp(2), d_);
         if (named) label(g, briefOf(a), whole, !can(a) ? theme::kDim : theme::kInk);
         const float s = dp(18), cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f, w = dp(1.8f);
         const film::Piece* p = reel_.picked();
@@ -1722,6 +1724,7 @@ private:
                 case Act::World: cube(g, b, s); break;
                 default: glyph(g, Tool::Camera, b, s, d_, c); break;
             }
+            if (t.act == Act::World) proMark(g, font_, b.x + b.w + dp(4), b.y + dp(2), d_);
             label(g, tr(t.name), z, dim ? theme::kDim : theme::kInk);
         }
     }
@@ -1816,6 +1819,7 @@ private:
                 else if (i == 6) glyph(g, Tool::Camera, k, dp(18), d_, theme::kInk);
                 else sign(g, i == 3 ? Sign::Picture : Sign::Music, k, dp(18), theme::kInk);
                 g.text(font_, tr(kNames[i]), r.x + dp(48), mid, ts, theme::kInk);
+                if (i == 4) proMark(g, font_, r.x + r.w - dp(8), r.y + r.h * 0.5f, d_);
                 continue;
             }
             const pdoc::Animation& n = *v[static_cast<size_t>(i)];
