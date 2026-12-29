@@ -253,6 +253,32 @@ void presentHome(android_app* a, State& s, int w, int h) {
     ANativeWindow_unlockAndPost(a->window);
 }
 
+/** O ecrã de modelar em 3D. */
+void presentWorkshop(android_app* a, State& s, int w, int h) {
+    if (!s.redraw) return;
+    ui::workshop::Workshop& shop = s.desk->workshop();
+    shop.layout(w, h);
+    if (s.gpu) {
+        if (!s.egl.attached()) return;
+        s.overlay.assign(static_cast<size_t>(w) * h * 4, 0);
+        shop.draw(s.overlay.data(), w * 4);
+        s.gpu->setUi(s.overlay.data(), w, h);
+        s.uiStale = true;
+        s.gpu->drawBench(shop.sight(), w, h, ui::theme::kBack, 0, true);
+        if (gpu::Renderer::failed() || !s.egl.swap()) { gpuBroke(a, s); return; }
+        s.redraw = false;
+        return;
+    }
+    ANativeWindow_Buffer buf{};
+    if (ANativeWindow_lock(a->window, &buf, nullptr) != 0) return;
+    if (buf.width == w && buf.height == h) {
+        shop.drawPlain(static_cast<uint8_t*>(buf.bits), buf.stride * 4);
+        shop.draw(static_cast<uint8_t*>(buf.bits), buf.stride * 4);
+        s.redraw = false;
+    }
+    ANativeWindow_unlockAndPost(a->window);
+}
+
 /** Desenha um ecrã com a GPU; se ela falhar passa-se para a CPU. */
 void presentGpu(android_app* a, State& s, int w, int h) {
     if (!s.egl.attached()) return;
@@ -302,6 +328,10 @@ void present(android_app* a, State& s) {
         if (s.session.isOpen()) s.ui.fit(s.session);
         s.redraw = true;
     }
+    if (s.desk->making()) {
+        presentWorkshop(a, s, w, h);
+        return;
+    }
     if (s.desk->atHome()) {
         presentHome(a, s, w, h);
         return;
@@ -350,6 +380,11 @@ void reportZoom(State& s) {
 }
 
 void feed(State& s, int action, int id, float x, float y, float p, int64_t t) {
+    if (s.desk->making()) {
+        s.desk->workshop().touch(action, id, x, y, t);
+        s.redraw = true;
+        return;
+    }
     if (s.desk->atHome()) {
         if (s.desk->home().touch(action, id, x, y, t)) s.redraw = true;
         return;
@@ -401,7 +436,7 @@ int32_t onInput(android_app* a, AInputEvent* e) {
         case AMOTION_EVENT_ACTION_MOVE: {
             // as amostras intermédias dão um traço suave mesmo com gestos rápidos
             const size_t history = AMotionEvent_getHistorySize(e);
-            for (size_t h = 0; h < history; ++h) {
+            for (size_t h = s.desk->making() ? history : 0; h < history; ++h) {  // a modelar conta só onde o dedo está agora
                 const int64_t th = AMotionEvent_getHistoricalEventTime(e, h) / 1000000;
                 for (size_t i = 0; i < count; ++i)
                     feed(s, app::Move, AMotionEvent_getPointerId(e, i), AMotionEvent_getHistoricalX(e, i, h),
@@ -418,7 +453,7 @@ int32_t onInput(android_app* a, AInputEvent* e) {
             break;
         case AMOTION_EVENT_ACTION_CANCEL:
             s.fingers = 0;
-            if (s.desk->atHome()) { one(app::Cancel, 0); break; }
+            if (s.desk->atHome() || s.desk->making()) { one(app::Cancel, 0); break; }
             for (size_t i = 0; i < count; ++i) s.ui.touch(s.session, app::Cancel, AMotionEvent_getPointerId(e, i), 0, 0, t);
             s.session.pointer(app::Cancel, 0, 0, 0, 0, t);
             s.redraw = true;
@@ -569,7 +604,7 @@ void android_main(android_app* a) {
         const bool drawing = s.session.isOpen();
         const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working() || clip::booth().working());
         int timeout = s.redraw ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
-                      s.desk->typing() ? 30 : s.desk->waiting() || (drawing && s.ui.busy()) ? 60 : 500;
+                      s.desk->typing() || s.desk->workshop().lively() ? 30 : s.desk->waiting() || (drawing && s.ui.busy()) ? 60 : 500;
         int events = 0;
         android_poll_source* source = nullptr;
         while (ALooper_pollOnce(timeout, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {

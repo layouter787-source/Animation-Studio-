@@ -438,6 +438,17 @@ aumenta-se pelo canto, dois dedos ampliam a imagem, três opacidades. Fica em `r
 - Um projeto exportado é um ZIP com `projeto.studio` lá dentro: volta pelo mesmo caminho das sequências (Partilhar ou Abrir com) e fica
   como um projeto novo (`Desk::adopt`).
 
+## Setor 3D
+
+Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e leva-se para uma animação. Entra-se pelos separadores "Animação | 3D" no topo dos projetos (`Home::solid_`).
+- `studio_solid.hpp` (`solid::`): a malha (faces com qualquer número de cantos), as formas e as operações: extrudar, moldura, chanfrar, cortar em anel, dividir, juntar, fechar, virar, suavizar.
+  Só contas. Uma operação que não dá devolve falso e deixa a malha como estava.
+- `studio_maker.hpp` (`maker::`): a cena (objetos, tintas), o desfazer (`Bench`: cada gesto é um passo), gravar e ler (`cena.3d`; estragado, abre a cópia anterior) e passar para `world::World`.
+- `studio_workshop.hpp` (`Workshop`): o ecrã e os dedos. Não pinta a cena: diz o que se vê (`sight()`, `studio_wire.hpp`), e quem pinta é o `studio_glworld.hpp`, o mesmo do Studio, com as linhas do
+  `studio_glwire.hpp` por cima. A cena só se repinta quando muda ou a vista anda. Sem GPU, `drawPlain`.
+- `Desk` abre, guarda (1,5 s depois da última mudança, noutro fio), faz a capa e exporta GLB (`studio_glbout.hpp`). Para a animação vai uma cópia em GLB: +, Cenário 3D.
+- As lições dele (`Paper::Solid`, `SolidCube`) correm dentro do `Workshop`, com o mesmo `Coach`, e fazem-se no `studio_sector_test`. `studio_workgl_test` (GPU) corre à mão, fora do CI.
+
 ## Modo Studio
 
 O botão da claquete troca entre o Desenho e o Studio. Um projeto tem várias animações: `pdoc::Doc` **é** a que está aberta e guarda as outras em `parked`;

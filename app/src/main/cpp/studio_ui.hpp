@@ -48,7 +48,7 @@ namespace studio::ui {
 enum class Btn : int {
     None, Blank, Menu, More, Layer, LayerGrip, Frame, Hold, Camera, Fit, Studio, Reference, BarTab, Expand,
     PanelTab, Swatch, Brush, Eraser, Lasso, AddFrame, Undo, Redo, Play, Prev, Next, Item, Slider, OpenLibrary, Category, BrushItem, Swallow,
-    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, FilmLayer, FilmProject, ExportKind, ExportSide, ExportGuides, ExportClear, ExportGo, ExportStop,
+    Photo, PhotoDone, PhotoAsk, PhotoStop, ZipFiles, OwnScene, FilmLayer, FilmProject, ExportKind, ExportSide, ExportGuides, ExportClear, ExportGo, ExportStop,
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
     Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop, VoiceGo, VoiceQuit, Mouth, Between,
@@ -473,6 +473,9 @@ public:
     }
     /** Quanto espaço livre há no telemóvel (quem trata do disco diz). */
     std::function<int64_t()> room;
+    /** As cenas 3D feitas na app (quem é e como se chama), e como se abre uma. */
+    std::function<std::vector<std::pair<std::string, std::string>>()> scenes;
+    std::function<media::Finder::Open(const std::string& id, const std::string& name)> scene;
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
     bool waiting() const { return coach_.moving() || loader_.active() || (suite_.on() && clip::stills().working()) || thumbs_.working() || thumbs_.ready() || solids_.working(); }
     /** Espera por elas (para os testes). */
@@ -1115,6 +1118,12 @@ private:
     bool tinting_ = false;      // o painel das cores está aberto para o brilho da camada
     uint32_t inkBefore_ = 0;    // a cor do pincel, para a repor
     std::vector<media::Entry> films_;   // vídeos que ainda vão entrar no Studio
+    static constexpr int kOwn = 8;  // quantas cenas cabem no painel; havendo mais, a última casa passa às seguintes
+    std::vector<std::pair<std::string, std::string>> own_;
+    size_t ownFrom_ = 0;
+    Box ownBox(const Box& M, int i) const { const float w = (M.w - dp(16 + 6)) * 0.5f; return Box{M.x + dp(8) + static_cast<float>(i % 2) * (w + dp(6)), M.y + dp(34) + static_cast<float>(i / 2) * dp(34), w, dp(30)}; }
+    bool ownMore(int i) const { return i == kOwn - 1 && own_.size() > kOwn; }
+    size_t ownAt(int i) const { return ownFrom_ + static_cast<size_t>(i); }
     bool forWorld_ = false;  // a ajuda que se mostra é a de um cenário 3D, e não a de um ZIP
     std::shared_ptr<clip::Came> came_;  // o que está a entrar
     std::string layerName_;                    // a camada nova onde entra o que se importa; vazio = na camada atual
@@ -1423,7 +1432,10 @@ private:
             else if (popup_ == Popup::Photos)
                 photoZones(M, add);
             else if (popup_ == Popup::Zip)
+            {
                 add(zipFiles(M), Btn::ZipFiles);
+                if (forWorld_) for (int i = 0; i < std::min(kOwn, static_cast<int>(own_.size())); ++i) add(ownBox(M, i), Btn::OwnScene, -1, i);
+            }
             else if (popup_ == Popup::Film) {
                 if (film_ && !film_->project.empty()) add(zipFiles(M), Btn::FilmProject);
                 else if (film_) { add(filmButton(M, 0), Btn::FilmLayer); add(filmButton(M, 1), Btn::FilmProject); }
@@ -1691,7 +1703,7 @@ private:
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + dp(6)), w, h};
         }
         if (popup_ == Popup::Zip || popup_ == Popup::Film) {
-            w = std::min(w_ - dp(12), dp(244)); h = popup_ == Popup::Zip ? dp(142) : dp(116);
+            w = std::min(w_ - dp(12), dp(244)); h = popup_ != Popup::Zip ? dp(116) : forWorld_ && !own_.empty() ? dp(34 + 8 + 38) + static_cast<float>((std::min(kOwn, static_cast<int>(own_.size())) + 1) / 2) * dp(34) : dp(142);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Export || popup_ == Popup::Exporting) {
@@ -2040,6 +2052,10 @@ private:
             case Btn::PhotoStop: cancelImport(S); break;
             case Btn::Photo: if (album_.tap(photos, h.frame) == album::Step::Chosen) taken(S, t); break;
             case Btn::ZipFiles: if (photos) photos->browse(); break;
+            case Btn::OwnScene:
+                if (ownMore(h.frame)) { ownFrom_ += kOwn - 1; if (ownFrom_ >= own_.size()) ownFrom_ = 0; }
+                else if (ownAt(h.frame) < own_.size()) { const auto o = own_[ownAt(h.frame)]; seek_ = scene(o.first, o.second); reading(S); }
+                break;
             case Btn::FilmLayer: bring(S, std::move(film_), t, room ? room() : -1); break;
             case Btn::ExportSide: exportSide = h.frame ? 1080 : 720; break;
             case Btn::ExportKind: exportKind = static_cast<Out>(h.frame + 1); break;
@@ -2957,7 +2973,7 @@ private:
                 break;
             }
             case suite::Ask::Picture: openPhotos(S, t, false); break;
-            case suite::Ask::World: forWorld_ = true; popup_ = Popup::Zip; break;
+            case suite::Ask::World: forWorld_ = true; own_ = scenes && scene ? scenes() : decltype(own_){}; ownFrom_ = 0; popup_ = Popup::Zip; break;
             case suite::Ask::Sound: openSongs(S, t); break;
             case suite::Ask::Export: askExport(S); break;
             default: break;
@@ -3956,6 +3972,22 @@ private:
         if (popup_ == Popup::LayerStyle) { drawStyle(g, S, M); return; }
         if (popup_ == Popup::LayerMode) { drawModes(g, S, M); return; }
         if (popup_ == Popup::Photos) { drawPhotos(g, M); return; }
+        if (popup_ == Popup::Zip && forWorld_ && !own_.empty()) {
+            g.text(font_, tr("As tuas cenas 3D"), M.x + dp(14), M.y + dp(23), dp(theme::kText), theme::kSoft);
+            for (int i = 0; i < std::min(kOwn, static_cast<int>(own_.size())); ++i) {
+                const Box b = ownBox(M, i);
+                if (!ownMore(i) && ownAt(i) >= own_.size()) continue;
+                g.rrect(b, dp(theme::kKey), theme::kTint);
+                g.clip(b.inset(dp(6)));
+                g.text(font_, ownMore(i) ? tr("Mais…") : own_[ownAt(i)].second.c_str(), b.x + dp(10), b.y + b.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), ownMore(i) ? theme::kSoft : theme::kStrong);
+                g.unclip();
+            }
+            g.rrect(zipFiles(M), dp(theme::kKey), theme::kBlue);
+            const Box f = zipFiles(M);
+            const char* open = tr("Abrir os ficheiros");
+            g.text(font_, open, f.x + (f.w - font_.width(open, dp(13))) * 0.5f, f.y + f.h * 0.5f + dp(4.7f), dp(13), theme::kWhite);
+            return;
+        }
         if (popup_ == Popup::Zip) { album_.drawHelp(g, M, forWorld_); return; }
         if (popup_ == Popup::Film) { drawFilm(g, M); return; }
         if (popup_ == Popup::Export || popup_ == Popup::Exporting) { drawExport(g, S, M); return; }

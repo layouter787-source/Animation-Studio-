@@ -1,0 +1,359 @@
+// Uma cena 3D que se está a fazer: os objetos (cada um uma peça de studio_solid.hpp no seu lugar), os materiais, a vista, o desfazer e o ficheiro. Sem
+// ecrã. Uma cópia da cena é barata, porque as peças são partilhadas até alguém mexer nelas: é assim que se desfaz.
+#pragma once
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "studio_light.hpp"
+#include "studio_scenery.hpp"
+#include "studio_solid.hpp"
+#include "studio_world.hpp"
+
+namespace studio::maker {
+
+using solid::Mesh;
+using world::Mat;
+using world::Place;
+using world::Vec;
+
+/** De que é feita uma face. */
+struct Paint {
+    uint32_t color = 0xC9CCD6;                       // 0xRRGGBB, cor de ecrã
+    int metal = 0, rough = 55, glow = 0, clear = 0;  // 0 a 100
+    bool operator==(const Paint& o) const { return color == o.color && metal == o.metal && rough == o.rough && glow == o.glow && clear == o.clear; }
+    bool operator!=(const Paint& o) const { return !(*this == o); }
+};
+struct Thing {
+    int64_t id = 0;
+    std::string name;
+    Place place;
+    std::shared_ptr<const Mesh> mesh;
+    int soft = 0;        // quantas vezes se alisa ao mostrar (0 a 3): a peça que se mexe continua a simples
+    int mirror = 0;      // os eixos com espelho, um por bit (1 x, 2 y, 4 z)
+    bool round = false;  // luz contínua por cima das faces
+    bool hidden = false;
+};
+constexpr int kSoftest = 3;
+/** De onde se olha: à volta de um ponto. */
+struct Eye {
+    Vec to{0, 0.35f, 0};
+    float turn = -0.6f, tilt = 0.45f, far = 4.5f;  // de um lado onde o sol faz diferença entre as faces
+    bool flat = false;  // sem perspetiva
+};
+struct Scene {
+    std::vector<Thing> things;
+    std::vector<Paint> paints{Paint{}};
+    int64_t next = 1;
+    Thing* find(int64_t id) { for (Thing& t : things) if (t.id == id) return &t; return nullptr; }
+    const Thing* find(int64_t id) const { return const_cast<Scene*>(this)->find(id); }
+    /** O número deste material; se ainda não há, faz-se. */
+    int paint(const Paint& p) {
+        const auto it = std::find(paints.begin(), paints.end(), p);
+        if (it != paints.end()) return static_cast<int>(it - paints.begin());
+        paints.push_back(p);
+        return static_cast<int>(paints.size()) - 1;
+    }
+    Paint of(int i) const { return i >= 0 && static_cast<size_t>(i) < paints.size() ? paints[static_cast<size_t>(i)] : Paint{}; }
+};
+/** Deita fora os materiais que já ninguém usa. */
+inline void tidy(Scene& s) {
+    std::set<int> used;
+    for (const Thing& t : s.things) for (const solid::Face& f : t.mesh->faces) used.insert(f.paint);
+    if (used.size() == s.paints.size() || used.empty()) return;
+    std::map<int, int> to;
+    std::vector<Paint> now;
+    for (const int i : used) { to[i] = static_cast<int>(now.size()); now.push_back(s.of(i)); }
+    for (Thing& t : s.things) {
+        if (std::all_of(t.mesh->faces.begin(), t.mesh->faces.end(), [&](const solid::Face& f) { return to[f.paint] == f.paint; })) continue;
+        Mesh m = *t.mesh;
+        for (solid::Face& f : m.faces) f.paint = to[f.paint];
+        t.mesh = std::make_shared<const Mesh>(std::move(m));
+    }
+    s.paints = std::move(now);
+}
+
+// ---------- o que se vê ----------
+/** A peça com os espelhos e já alisada. */
+inline Mesh shown(const Thing& t) {
+    Mesh m = *t.mesh;
+    for (int a = 0; a < 3; ++a) if (t.mirror >> a & 1) m = solid::mirrored(m, a);
+    for (int i = 0; i < t.soft && m.faces.size() < 120000; ++i) m = solid::smoothed(m);
+    return m;
+}
+/** Em triângulos, uma parte por material. [round]: a luz passa de face em face, menos nas esquinas vivas. */
+inline world::Mesh drawn(const Mesh& m, bool round) {
+    std::vector<Vec> n(m.faces.size());
+    std::vector<float> area(m.faces.size());
+    std::vector<std::vector<int>> by(round ? m.at.size() : 0);
+    for (size_t f = 0; f < m.faces.size(); ++f) {
+        n[f] = solid::normal(m, m.faces[f], &area[f]);
+        if (round) for (const int i : m.faces[f].v) by[static_cast<size_t>(i)].push_back(static_cast<int>(f));
+    }
+    constexpr float kSharp = 0.72f;  // uma esquina de mais de uns 44 graus fica viva
+    std::map<int, world::Part> parts;
+    std::vector<std::array<int, 3>> tri;
+    std::map<int, uint32_t> corner;
+    for (size_t f = 0; f < m.faces.size(); ++f) {
+        world::Part& p = parts[m.faces[f].paint];
+        p.material = m.faces[f].paint;
+        corner.clear();
+        for (const int i : m.faces[f].v) {
+            Vec w = n[f];
+            if (round) { w = {}; for (const int g : by[static_cast<size_t>(i)]) if (dot(n[static_cast<size_t>(g)], n[f]) > kSharp) w = w + n[static_cast<size_t>(g)] * area[static_cast<size_t>(g)]; w = world::unit(w); }
+            corner[i] = static_cast<uint32_t>(p.at.size());
+            p.at.push_back(m.p(i));
+            p.normal.push_back(w);
+        }
+        tri.clear();
+        solid::triangles(m, m.faces[f], &tri);
+        for (const auto& t : tri) for (const int i : t) p.index.push_back(corner[i]);
+    }
+    world::Mesh o;
+    for (auto& p : parts) if (!p.second.index.empty()) o.parts.push_back(std::move(p.second));
+    return o;
+}
+inline world::Material material(const Paint& p) {
+    world::Material m;
+    for (size_t k = 0; k < 3; ++k) m.color[k] = world::light(static_cast<float>(p.color >> (16 - 8 * k) & 255) / 255.f);
+    m.metal = static_cast<float>(p.metal) / 100.f; m.rough = static_cast<float>(p.rough) / 100.f;
+    for (size_t k = 0; k < 3; ++k) m.glow[k] = m.color[k] * static_cast<float>(p.glow) / 100.f;
+    m.color[3] = 1.f - 0.92f * static_cast<float>(p.clear) / 100.f;
+    m.glass = p.clear > 0;
+    m.bothSides = true;  // uma folha vê-se dos dois lados
+    return m;
+}
+/** Faz de uma cena o que se pinta, e guarda as peças que não mudaram desde a última vez. */
+class Builder {
+public:
+    std::shared_ptr<const scenery::Ready> make(const Scene& s) {
+        auto r = std::make_shared<scenery::Ready>();
+        world::World& w = r->world;
+        for (const Paint& p : s.paints) w.materials.push_back(material(p));
+        std::map<int64_t, Held> now;
+        for (const Thing& t : s.things) {
+            if (t.hidden) continue;
+            Held h;
+            if (const auto it = held_.find(t.id); it != held_.end() && it->second.from == t.mesh && it->second.soft == t.soft && it->second.mirror == t.mirror && it->second.round == t.round) h = it->second;
+            else h = {t.mesh, t.soft, t.mirror, t.round, std::make_shared<const world::Mesh>(drawn(shown(t), t.round || t.soft > 0))};
+            now[t.id] = h;
+            if (h.is->parts.empty()) continue;
+            world::Node n;
+            n.name = t.name; n.mesh = static_cast<int>(w.meshes.size()); n.place = t.place;
+            w.meshes.push_back(*h.is);
+            w.meshes.back().name = t.name;
+            w.nodes.push_back(std::move(n));
+        }
+        held_ = std::move(now);
+        const world::World::Box b = w.box(w.pose(0));
+        if (!b.empty()) { r->middle = (b.low + b.high) * 0.5f; r->reach = std::max(1e-3f, solid::length(b.high - r->middle)); }
+        return r;
+    }
+
+private:
+    struct Held { std::shared_ptr<const Mesh> from; int soft = 0, mirror = 0; bool round = false; std::shared_ptr<const world::Mesh> is; };
+    std::map<int64_t, Held> held_;
+};
+
+// ---------- o ficheiro ----------
+namespace detail {
+struct Out {
+    std::vector<uint8_t> v;
+    void raw(const void* p, size_t n) { const uint8_t* b = static_cast<const uint8_t*>(p); v.insert(v.end(), b, b + n); }
+    void u32(uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>(x >> (8 * i))); }
+    void i32(int32_t x) { u32(static_cast<uint32_t>(x)); }
+    void i64(int64_t x) { u32(static_cast<uint32_t>(x)); u32(static_cast<uint32_t>(static_cast<uint64_t>(x) >> 32)); }
+    void f32(float x) { uint32_t u; std::memcpy(&u, &x, 4); u32(u); }
+    void vec(Vec p) { f32(p.x); f32(p.y); f32(p.z); }
+    void str(const std::string& s) { u32(static_cast<uint32_t>(s.size())); raw(s.data(), s.size()); }
+};
+struct In {
+    const uint8_t* p;
+    size_t n, at = 0;
+    bool ok = true;
+    bool has(size_t k) { if (!ok || n - at < k) ok = false; return ok; }
+    uint32_t u32() { if (!has(4)) return 0; uint32_t x = 0; for (int i = 0; i < 4; ++i) x |= static_cast<uint32_t>(p[at++]) << (8 * i); return x; }
+    int32_t i32() { return static_cast<int32_t>(u32()); }
+    int64_t i64() { const uint64_t a = u32(), b = u32(); return static_cast<int64_t>(a | b << 32); }
+    float f32() { const uint32_t u = u32(); float x; std::memcpy(&x, &u, 4); if (!std::isfinite(x)) ok = false; return x; }
+    Vec vec() { const float x = f32(), y = f32(), z = f32(); return {x, y, z}; }
+    std::string str() { const uint32_t k = u32(); if (!has(k)) return {}; std::string s(reinterpret_cast<const char*>(p + at), k); at += k; return s; }
+    /** Quantos vêm a seguir, com [each] bytes cada um pelo menos. */
+    size_t many(size_t each) { const uint32_t k = u32(); if (ok && static_cast<uint64_t>(k) * each > n - at) ok = false; return ok ? k : 0; }
+};
+inline uint32_t mark(const uint8_t* p, size_t n) { uint32_t h = 2166136261u; for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 16777619u; return h; }
+}  // namespace detail
+
+constexpr char kMark[8] = {'S', 'T', 'U', 'D', 'I', 'O', '3', 'D'};
+/** O ficheiro inteiro: a marca, a versão, quanto ocupa, a soma, e o que há. Cada objeto diz quantos bytes ocupa, para um dia poder trazer mais. */
+inline std::vector<uint8_t> encode(const Scene& s, const Eye& eye) {
+    detail::Out o;
+    o.u32(static_cast<uint32_t>(s.paints.size()));
+    for (const Paint& p : s.paints) { o.u32(p.color); o.i32(p.metal); o.i32(p.rough); o.i32(p.glow); o.i32(p.clear); }
+    o.u32(static_cast<uint32_t>(s.things.size()));
+    for (const Thing& t : s.things) {
+        detail::Out q;
+        q.i64(t.id); q.str(t.name);
+        q.vec(t.place.at); q.f32(t.place.turn.x); q.f32(t.place.turn.y); q.f32(t.place.turn.z); q.f32(t.place.turn.w); q.vec(t.place.size);
+        q.i32(t.soft); q.i32(t.mirror); q.u32((t.round ? 1u : 0u) | (t.hidden ? 2u : 0u));
+        q.u32(static_cast<uint32_t>(t.mesh->at.size()));
+        for (const Vec& p : t.mesh->at) q.vec(p);
+        q.u32(static_cast<uint32_t>(t.mesh->faces.size()));
+        for (const solid::Face& f : t.mesh->faces) { q.i32(f.paint); q.u32(static_cast<uint32_t>(f.v.size())); for (const int i : f.v) q.i32(i); }
+        o.u32(static_cast<uint32_t>(q.v.size()));
+        o.raw(q.v.data(), q.v.size());
+    }
+    o.i64(s.next);
+    o.vec(eye.to); o.f32(eye.turn); o.f32(eye.tilt); o.f32(eye.far); o.u32(eye.flat);
+    detail::Out all;
+    all.raw(kMark, 8);
+    all.u32(1); all.u32(static_cast<uint32_t>(o.v.size())); all.u32(detail::mark(o.v.data(), o.v.size()));
+    all.raw(o.v.data(), o.v.size());
+    return std::move(all.v);
+}
+inline bool decode(const std::vector<uint8_t>& file, Scene* out, Eye* eye) {
+    if (file.size() < 20 || std::memcmp(file.data(), kMark, 8) != 0) return false;
+    detail::In h{file.data() + 8, file.size() - 8};
+    if (h.u32() != 1) return false;
+    const uint32_t size = h.u32(), sum = h.u32();
+    if (size != file.size() - 20 || detail::mark(file.data() + 20, size) != sum) return false;
+    detail::In i{file.data() + 20, size};
+    Scene s;
+    s.paints.clear();
+    const auto part = [](int v) { return std::max(0, std::min(100, v)); };
+    for (size_t k = i.many(20); k-- > 0;) { Paint p; p.color = i.u32() & 0xFFFFFF; p.metal = part(i.i32()); p.rough = part(i.i32()); p.glow = part(i.i32()); p.clear = part(i.i32()); s.paints.push_back(p); }
+    if (s.paints.empty()) s.paints.push_back({});
+    for (size_t k = i.many(4); k-- > 0 && i.ok;) {
+        const uint32_t bytes = i.u32();
+        if (!i.has(bytes)) return false;
+        detail::In q{i.p + i.at, bytes};
+        i.at += bytes;
+        Thing t;
+        t.id = q.i64(); t.name = q.str();
+        t.place.at = q.vec();
+        t.place.turn.x = q.f32(); t.place.turn.y = q.f32(); t.place.turn.z = q.f32(); t.place.turn.w = q.f32();
+        t.place.turn = world::unit(t.place.turn);
+        t.place.size = q.vec();
+        t.soft = std::max(0, std::min(kSoftest, q.i32())); t.mirror = q.i32() & 7;
+        const uint32_t how = q.u32();
+        t.round = how & 1; t.hidden = how & 2;
+        Mesh m;
+        for (size_t n = q.many(12); n-- > 0;) m.at.push_back(q.vec());
+        for (size_t n = q.many(8); n-- > 0 && q.ok;) {
+            solid::Face f;
+            f.paint = q.i32();
+            if (f.paint < 0 || static_cast<size_t>(f.paint) >= s.paints.size()) f.paint = 0;
+            for (size_t c = q.many(4); c-- > 0;) f.v.push_back(q.i32());
+            m.faces.push_back(std::move(f));
+        }
+        if (!q.ok || t.id <= 0 || s.find(t.id) || !solid::sound(m)) return false;
+        s.next = std::max(s.next, t.id + 1);
+        t.mesh = std::make_shared<const Mesh>(std::move(m));
+        s.things.push_back(std::move(t));
+    }
+    s.next = std::max(s.next, i.i64());
+    Eye e;
+    e.to = i.vec(); e.turn = i.f32(); e.tilt = i.f32(); e.far = std::max(1e-3f, i.f32()); e.flat = i.u32() != 0;
+    if (!i.ok) return false;
+    *out = std::move(s);
+    if (eye) *eye = e;
+    return true;
+}
+
+inline std::vector<uint8_t> readAll(const std::string& path) {
+    std::vector<uint8_t> v;
+    if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
+        uint8_t b[1 << 16];
+        while (const size_t n = std::fread(b, 1, sizeof b, f)) v.insert(v.end(), b, b + n);
+        std::fclose(f);
+    }
+    return v;
+}
+/** Escreve ao lado, confirma no disco, e só então troca; a versão anterior fica guardada. Um corte de energia nunca deixa a cena estragada. */
+inline bool writeSafe(const std::string& path, const std::vector<uint8_t>& v) {
+    const std::string fresh = path + ".novo", old = path + ".antes";
+    std::FILE* f = std::fopen(fresh.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = std::fwrite(v.data(), 1, v.size(), f) == v.size() && std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0;
+    if (std::fclose(f) != 0 || !ok) { std::remove(fresh.c_str()); return false; }
+    std::remove(old.c_str());
+    if (::link(path.c_str(), old.c_str()) != 0) { /* a primeira vez, ou um disco que não o faz: a troca continua a ser de uma vez */ }
+    if (std::rename(fresh.c_str(), path.c_str()) != 0) return false;
+    if (const int d = ::open(path.substr(0, path.rfind('/')).c_str(), O_RDONLY); d >= 0) { ::fsync(d); ::close(d); }
+    return true;
+}
+/** Lê a cena; se o ficheiro estiver estragado, a versão anterior. */
+inline bool load(const std::string& path, Scene* s, Eye* eye) { return decode(readAll(path), s, eye) || decode(readAll(path + ".antes"), s, eye); }
+
+// ---------- a cena aberta ----------
+/** A cena com o desfazer. Cada gesto é preview … end, sempre a partir de como estava: um só passo. */
+class Bench {
+public:
+    const Scene& scene() const { return now_; }
+    uint64_t revision() const { return revision_; }
+    void open(Scene s) { now_ = std::move(s); undo_.clear(); redo_.clear(); held_ = false; ++revision_; }
+    const Scene& before() const { return held_ ? was_ : now_; }
+    bool holding() const { return held_; }
+    /** Muda a partir de como estava antes do gesto. [f] devolve falso se não há nada a mudar. */
+    template <class F> bool preview(F&& f) {
+        if (!held_) { was_ = now_; held_ = true; }
+        Scene s = was_;
+        if (!f(s)) return false;
+        now_ = std::move(s);
+        ++revision_;
+        return true;
+    }
+    void end(bool keep) {
+        if (!held_) return;
+        held_ = false;
+        if (!keep) { now_ = std::move(was_); ++revision_; return; }
+        tidy(now_);
+        undo_.push_back(std::move(was_));
+        if (undo_.size() > kSteps) undo_.pop_front();
+        redo_.clear();
+        ++revision_;
+    }
+    template <class F> bool edit(F&& f) { if (held_) end(true); const bool ok = preview(f); end(ok); return ok; }
+    bool canUndo() const { return !undo_.empty() || held_; }
+    bool canRedo() const { return !redo_.empty(); }
+    bool undo() {
+        if (held_) { end(false); return true; }
+        if (undo_.empty()) return false;
+        redo_.push_back(std::move(now_));
+        now_ = std::move(undo_.back());
+        undo_.pop_back();
+        ++revision_;
+        return true;
+    }
+    bool redo() {
+        if (held_ || redo_.empty()) return false;
+        undo_.push_back(std::move(now_));
+        now_ = std::move(redo_.back());
+        redo_.pop_back();
+        ++revision_;
+        return true;
+    }
+
+private:
+    static constexpr size_t kSteps = 200;
+    Scene now_, was_;
+    std::deque<Scene> undo_, redo_;
+    bool held_ = false;
+    uint64_t revision_ = 1;
+};
+
+}  // namespace studio::maker

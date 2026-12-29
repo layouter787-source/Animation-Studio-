@@ -38,7 +38,8 @@ struct Ready {
 };
 struct Shot;
 struct Pin;
-inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height, const std::vector<Pin>& pins = {});
+struct View;
+inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height, const std::vector<Pin>& pins = {}, const View* own = nullptr);
 inline void portrait(Ready& r);
 struct Opened { std::shared_ptr<const Ready> ready; world::Trouble trouble = world::Trouble::None; };
 
@@ -297,10 +298,10 @@ inline void sampleCard(const Pin& p, float u, float v, float out[4]) {
     const auto at = [&](int a, int b, int k) { return static_cast<float>(p.px[(static_cast<size_t>(b) * static_cast<size_t>(p.w) + static_cast<size_t>(a)) * 4 + static_cast<size_t>(k)]); };
     for (int k = 0; k < 4; ++k) out[k] = ((at(x0, y0, k) * (1 - fx) + at(x1, y0, k) * fx) * (1 - fy) + (at(x0, y1, k) * (1 - fx) + at(x1, y1, k) * fx) * fy) / 255.f;
 }
-inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height, const std::vector<Pin>& pins) {
+inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, int height, const std::vector<Pin>& pins, const View* own) {
     constexpr int kFine = 2;  // cada píxel são 2 x 2
     const int W = width * kFine, H = height * kFine;
-    const View v = view(r, shot);
+    const View v = own ? *own : view(r, shot);
     const Mat to = lens(v, shot, width, height, 1.f, 2.f) * v.back;  // a profundidade que conta é 1/w
     std::vector<float> near(static_cast<size_t>(W) * static_cast<size_t>(H), 0.f), ink(near.size() * 4, 0.f);
     struct Corner { float x, y, w; Vec at, normal; float uv[2], tint[4]; };

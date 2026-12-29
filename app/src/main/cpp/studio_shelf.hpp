@@ -38,6 +38,7 @@ struct Card {
     int64_t deleted = 0;  // quando foi apagado
     uint64_t bytes = 0;
     std::string folder;  // a pasta onde está; vazio = nenhuma
+    bool solid = false;  // é uma cena 3D; [frames] diz quantos objetos tem
 };
 /** Uma pasta de projetos. */
 struct Folder { std::string id, name; int64_t made = 0; };
@@ -71,6 +72,9 @@ public:
 
     std::string folder(const std::string& id) const { return root_ + "/projetos/" + id; }
     std::string file(const std::string& id) const { return folder(id) + "/projeto.studio"; }
+    /** Um projeto do setor 3D guarda-se aqui, em vez de no [file] (studio_maker.hpp). */
+    std::string scene(const std::string& id) const { return folder(id) + "/cena.3d"; }
+    bool solid(const std::string& id) const { return isSolid(folder(id)); }
     /** A imagem de referência, se houver. */
     std::string reference(const std::string& id) const { return folder(id) + "/referencia.img"; }
     std::string cover(const std::string& id, bool deleted = false) const { return (deleted ? bin(id) : folder(id)) + "/capa.img"; }
@@ -130,6 +134,12 @@ public:
         safety::copyFile(cover(id), cover(twin));
         put(twin, inside(folder(id)));
         if (exists(reference(id))) safety::copyFile(reference(id), reference(twin));
+        if (solid(id)) {
+            const std::string at = exists(scene(id)) ? scene(id) : scene(id) + ".antes";
+            if (safety::copyFile(at, scene(twin)) && label(folder(twin), {{"id", twin}, {"name", name}})) return twin;
+            wipe(folder(twin));
+            return {};
+        }
         bool all = true;
         for (const std::string& v : clip::filesIn(folder(id))) all = all && safety::copyFile(folder(id) + "/" + v, folder(twin) + "/" + v);
         if (all && safety::copyFile(from, file(twin)) && label(folder(twin), {{"id", twin}, {"name", name}})) return twin;
@@ -228,6 +238,7 @@ private:
         std::remove(fresh.c_str());
         return false;
     }
+    static bool isSolid(const std::string& dir) { return exists(dir + "/cena.3d") || exists(dir + "/cena.3d.antes"); }
     static bool exists(const std::string& p) { struct stat st{}; return ::stat(p.c_str(), &st) == 0; }
 
     static std::vector<std::string> names(const std::string& dir) {
@@ -247,12 +258,14 @@ private:
         std::vector<Card> out;
         for (const std::string& id : names(dir)) {
             const std::string path = dir + "/" + id + "/projeto.studio";
-            if (!rescue::possible(path)) {  // uma pasta que não chegou a ter projeto (só se tira se estiver vazia)
+            const bool drawn = rescue::possible(path), solid = !drawn && isSolid(dir + "/" + id);
+            if (!drawn && !solid) {  // uma pasta que não chegou a ter projeto (só se tira se estiver vazia)
                 if (!deleted) ::rmdir((dir + "/" + id).c_str());
                 continue;
             }
             Card c;
             c.id = id;
+            c.solid = solid;
             c.folder = inside(dir + "/" + id);
             std::map<std::string, std::string> m;
             pstore::Project::readInfo(path, &m);
@@ -269,7 +282,8 @@ private:
             c.fps = number("fps", 12, 1, 240);
             c.frames = number("frames", 1, 1, 1 << 30);
             struct stat st{};
-            if (::stat(path.c_str(), &st) == 0 || ::stat(safety::copyOf(path).c_str(), &st) == 0) {
+            const std::string own = dir + "/" + id + "/cena.3d";
+            if (solid ? ::stat(own.c_str(), &st) == 0 || ::stat((own + ".antes").c_str(), &st) == 0 : ::stat(path.c_str(), &st) == 0 || ::stat(safety::copyOf(path).c_str(), &st) == 0) {
                 c.touched = static_cast<int64_t>(st.st_mtime);
                 c.order = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
                 c.bytes = static_cast<uint64_t>(st.st_size);

@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -101,15 +102,19 @@ public:
      * Muda o alvo, a janela e os estados da profundidade: ao sair ficam desligados, mas o alvo é de quem chama voltar a pôr.
      */
     bool draw(int64_t id, const std::shared_ptr<const scenery::Ready>& r, const scenery::Shot& s, GLuint out, int width, int height, const std::vector<scenery::Pin>& pins = {}) {
+        return r && draw(id, r, s, scenery::view(*r, s), 1e30f, 0.f, out, width, height, pins);
+    }
+    /** Com a vista já feita ([v]); [closest], [farthest]: o que tem de caber, além das peças; [over]: o que se pinta ainda com a profundidade delas. */
+    bool draw(int64_t id, const std::shared_ptr<const scenery::Ready>& r, const scenery::Shot& s, const scenery::View& v, float closest, float farthest, GLuint out, int width, int height, const std::vector<scenery::Pin>& pins,
+              const std::function<void(const world::Mat&)>& over = {}) {
         if (!r || width < 1 || height < 1 || !size(width, height)) return false;
         const world::World* const w = &r->world;
         Held& h = send(id, r);
-        const scenery::View v = scenery::view(*r, s);
         const std::vector<world::Mat>& pose = v.pose;
         const world::Mat& back = v.back;
         mirrored_ = v.mirrored;
         // o mais perto e o mais longe que há: a profundidade gasta-se só entre os dois
-        float near = 1e30f, far = 0;
+        float near = closest, far = farthest;
         for (const Piece& p : h.pieces) {
             const world::Node& o = w->nodes[p.node];
             const world::Mat m = o.bones < 0 ? pose[p.node] : pose[static_cast<size_t>(w->bones[static_cast<size_t>(o.bones)].nodes.empty() ? static_cast<int>(p.node) : w->bones[static_cast<size_t>(o.bones)].nodes[0])];
@@ -158,6 +163,7 @@ public:
             }
             glDepthMask(GL_TRUE);
         }
+        if (over) over(look);
         glActiveTexture(GL_TEXTURE6);
         glBindTexture(GL_TEXTURE_2D, 0);  // na próxima imagem volta a ser onde se pinta
         glActiveTexture(GL_TEXTURE0);

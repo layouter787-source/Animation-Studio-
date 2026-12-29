@@ -1,0 +1,69 @@
+// O ecrã de modelar pintado na GPU: a cena é a mesma que se pinta sem ela, as linhas ficam tapadas pelo que está à frente, e mexer só nos botões não a
+// volta a pintar. [letra] [pasta das imagens]
+#include <EGL/egl.h>
+#include <chrono>
+#include <cstdio>
+#include "studio_gpu.hpp"
+#include "studio_workshop.hpp"
+using namespace studio;
+using namespace studio::ui::workshop;
+#define OK(x) do { if (!(x)) { std::printf("falhou na linha %d: %s\n", __LINE__, #x); return 1; } } while (0)
+int main(int argc, char** argv) {
+    const EGLDisplay dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    const EGLint want[] = {EGL_SURFACE_TYPE, 0, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE}, es3[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    EGLConfig cfg; EGLint n = 0;
+    if (!eglInitialize(dpy, nullptr, nullptr) || !eglChooseConfig(dpy, want, &cfg, 1, &n) || n < 1) { std::printf("sem EGL\n"); return 2; }
+    eglBindAPI(EGL_OPENGL_ES_API);
+    if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, es3))) { std::printf("sem contexto\n"); return 2; }
+    constexpr int W = 1640, H = 720;
+    gpu::Renderer R;
+    OK(R.init({}));
+    GLuint tex, fbo;
+    glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex); glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, W, H);
+    glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    float density = 2.f;
+    font::Font font;
+    if (argc > 1) OK(font.load(argv[1]));
+    Workshop w(density, font);
+    w.layout(W, H);
+    int64_t t = 1000;
+    const auto tap = [&](float x, float y) { w.touch(app::Down, 0, x, y, t += 400); w.touch(app::Up, 0, x, y, t += 30); };
+    const auto key = [&](Act a, int i = 0) { for (const auto& z : w.zones()) if (z.act == a && z.i == i) { tap(z.box.x + z.box.w * 0.5f, z.box.y + z.box.h * 0.5f); return true; } return false; };
+    std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4), ui(px.size());
+    const auto paint = [&](const char* name) {
+        std::fill(ui.begin(), ui.end(), 0);
+        w.draw(ui.data(), W * 4);
+        R.setUi(ui.data(), W, H);
+        R.drawBench(w.sight(), W, H, ui::theme::kBack, fbo, false);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        if (argc > 2 && name) if (std::FILE* f = std::fopen((std::string(argv[2]) + "/" + name + ".ppm").c_str(), "wb")) { std::fprintf(f, "P6\n%d %d\n255\n", W, H); for (size_t i = 0; i < px.size(); i += 4) std::fwrite(&px[i], 1, 3, f); std::fclose(f); }
+        return !gpu::Renderer::failed();
+    };
+    const auto at = [&](Vec p) { float x, y; w.lens().project(p, &x, &y); return &px[(static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4]; };
+    const auto orange = [](const uint8_t* c) { return c[0] > 170 && c[2] < 110 && c[0] > c[1] + 50; };
+    w.open({}, {});
+    OK(paint("g-vazio"));
+    OK(key(Act::Add) && key(Act::Shape, 0) && paint("g-cubo"));
+    OK(orange(at({0.5f, 0.25f, 0.5f})));    // a aresta da frente vê-se
+    OK(!orange(at({-0.5f, 0.35f, -0.5f})));  // a de trás está tapada pelo cubo
+    const uint8_t* arrow = at(Vec{0, 0.5f, 0} + Vec{w.lens().unit({0, 0.5f, 0}) * 100.f, 0, 0});
+    OK(arrow[0] > 180 && arrow[1] < 120);    // e a pega vê-se sempre
+    OK(key(Act::Mode, 1) && paint("g-pontos") && key(Act::Mode, 3));
+    { float x, y; w.lens().project({0, 1, 0}, &x, &y); tap(x, y); }
+    OK(w.picked().sides.size() == 1 && paint("g-face"));
+    OK(key(Act::Bevel) && paint("g-chanfrar") && w.back());
+    // sem nada escolhido, é a mesma cena que se pinta sem GPU
+    w.back();
+    tap(1200, 560);
+    OK(w.chosen().empty() && key(Act::Add) && key(Act::Shape, 1) && key(Act::Tool, 1) && paint("g-rodar") && key(Act::Soft) && key(Act::Level, 1) && paint("g-liso"));
+    const uint64_t was = w.sight().serial;
+    OK(key(Act::List) && paint("g-lista") && w.sight().serial == was);  // abrir um painel não pinta a cena
+    OK(key(Act::Flat) && key(Act::Fit) && paint("g-direito"));
+    // o tempo de andar à volta
+    const auto t0 = std::chrono::steady_clock::now();
+    w.touch(app::Down, 0, 1300, 600, t += 400);
+    for (int i = 0; i < 30; ++i) { w.touch(app::Move, 0, 1300.f - static_cast<float>(i) * 10.f, 600, t += 16); std::fill(ui.begin(), ui.end(), 0); w.draw(ui.data(), W * 4); w.sight(); }
+    std::printf("botoes e linhas: %.1f ms por imagem\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 30);
+    std::printf("studio_workgl_test OK\n");
+}

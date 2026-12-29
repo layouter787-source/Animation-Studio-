@@ -25,6 +25,7 @@
 #include "studio_blocks.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_glclip.hpp"
+#include "studio_glwire.hpp"
 #include "studio_glworld.hpp"
 #include "studio_glstyle.hpp"
 #include "studio_gldabs.hpp"
@@ -109,7 +110,7 @@ public:
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(gl::kBlockVs, fill.c_str());
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
-        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !worlds_.init() || !styles_.init() || !flexer_.init()) return false;
+        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !worlds_.init() || !wires_.init() || !styles_.init() || !flexer_.init()) return false;
         quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_); fillBend_.find(fill_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
@@ -174,6 +175,34 @@ public:
         quad(ui_, 0, 0, 0, flip ? static_cast<float>(h) : 0.f, 1.f, none);
     }
 
+    /** O ecrã de modelar: a cena, com as linhas e as pegas, e a interface por cima. Se só mudou a interface, a cena não se volta a pintar. */
+    void drawBench(const wire::Sight& s, int w, int h, uint32_t back, GLuint out, bool flip) {
+        if (!bench_ || benchW_ != w || benchH_ != h) {
+            if (bench_) glDeleteTextures(1, &bench_);
+            bench_ = makeTexture(w, h);
+            benchW_ = w; benchH_ = h; benchOf_ = 0;
+        }
+        if (benchOf_ != s.serial) {
+            if (worlds_.draw(-7, s.is, s.shot, s.view, s.near, s.far, bench_, w, h, {}, [&](const world::Mat& look) { wires_.draw(s, look, w, h); })) benchOf_ = s.serial;
+            worlds_.trim();
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, out);
+        glViewport(0, 0, w, h);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_BLEND);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(static_cast<float>(back >> 16 & 255) / 255.f, static_cast<float>(back >> 8 & 255) / 255.f, static_cast<float>(back & 255) / 255.f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        const float none[4] = {0, 0, 0, 0};
+        quad(bench_, 0, 0, 0, flip ? static_cast<float>(h) : 0.f, 1.f, none);
+        if (ui_ && uiW_ == w && uiH_ == h) quad(ui_, 0, 0, 0, flip ? static_cast<float>(h) : 0.f, 1.f, none);
+        glDisable(GL_BLEND);
+    }
+
     /** Desenha o ecrã no framebuffer [out]. [flip]: a primeira linha do alvo é a de baixo (janela). */
     void draw(app::Session& S, GLuint out, bool flip) {
         if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
@@ -218,6 +247,9 @@ public:
         images_.release();
         clips_.release();
         worlds_.release();
+        wires_.release();
+        if (bench_) glDeleteTextures(1, &bench_);
+        bench_ = 0; benchOf_ = 0;
         for (auto& t : words_) glDeleteTextures(1, &t.second.tex);
         words_.clear();
         styles_.release();
@@ -1984,6 +2016,10 @@ private:
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     gl::Clips clips_;
     gl::Worlds worlds_;
+    gl::Wires wires_;
+    GLuint bench_ = 0;       // a cena 3D que se está a modelar, já pintada
+    int benchW_ = 0, benchH_ = 0;
+    uint64_t benchOf_ = 0;
     uint64_t made_ = 0;    // quantos cenários 3D estavam abertos quando se pintou, e se faltava algum
     bool unmade_ = false;
     gl::Styles styles_;

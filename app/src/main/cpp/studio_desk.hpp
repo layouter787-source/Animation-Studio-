@@ -2,6 +2,8 @@
 // abrir (com recuperação, se for preciso), gravar, voltar à lista. Sem Android: os testes percorrem-na como quem usa a app.
 #pragma once
 #include <dirent.h>
+#include <chrono>
+#include <future>
 #include <memory>
 #include <string>
 
@@ -13,16 +15,25 @@
 #include "studio_safety.hpp"
 #include "studio_shelf.hpp"
 #include "studio_stills.hpp"
+#include "studio_glbout.hpp"
+#include "studio_space.hpp"
 #include "studio_ui.hpp"
+#include "studio_workshop.hpp"
 
 namespace studio::desk {
 
 class Desk {
 public:
     /** [root]: a pasta da aplicação. A [ui] já tem as letras e a densidade. */
-    Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()) { 
+    Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()), workshop_(u.density, u.letters()) {
         home_.density = u.density;
         u.room = [this] { return shelf_.room(); };
+        u.scenes = [this] {
+            std::vector<std::pair<std::string, std::string>> all;
+            for (const shelf::Card& c : shelf_.list()) if (c.solid && c.frames > 0) all.push_back({c.id, c.name});
+            return all;
+        };
+        u.scene = [this](const std::string& id, const std::string& name) -> media::Finder::Open { return [path = shelf_.scene(id), name] { return bringScene(path, name); }; };
         home_.readLearned(root + "/licoes.txt");
         welcomed_ = root + "/bemvindo.txt";
         practices_ = root + "/treinos";
@@ -44,7 +55,19 @@ public:
     /** Deixa de exportar (a app vai fechar). */
     void stopExport() { if (exporter_.active()) { exporter_.stop(); if (painted) painted(); } }
 
-    bool atHome() const { return !session_.isOpen(); }
+    bool atHome() const { return !session_.isOpen() && !making(); }
+    /** Está aberta uma cena 3D? */
+    bool making() const { return workshop_.on(); }
+    ui::workshop::Workshop& workshop() { return workshop_; }
+    /** Uma cena 3D da estante, pronta a entrar num filme. */
+    static std::shared_ptr<media::Reel> bringScene(const std::string& path, const std::string& name) {
+        auto s = std::make_shared<media::Space>();
+        s->name = name;
+        s->file = glbOf(path);
+        if (s->file.empty()) return nullptr;
+        s->opened = scenery::open(s->file);
+        return s;
+    }
     home::Home& home() { return home_; }
     shelf::Shelf& shelf() { return shelf_; }
     const std::string& current() const { return id_; }
@@ -63,6 +86,13 @@ public:
     /** Uma vez por volta. true = é preciso voltar a desenhar. */
     bool tick(int64_t t) {
         bool redraw = false;
+        if (covering_.valid() && covering_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) { covering_.get(); home_.recover(); redraw = true; }
+        if (sending_.valid() && sending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            home_.busy("");
+            say(sending_.get() ? tr("Cena 3D guardada nas Transferências") : tr("Não se conseguiu exportar"), t);
+            redraw = true;
+        }
+        if (making()) return tend(t) || redraw;
         if (std::shared_ptr<media::Reel> reel; (!atHome() || job_.kind == home::Want::None) && finder_.take(&reel)) {
             redraw = true;
             if (reel && reel->tune() && atHome()) { toHome_ = false; home_.busy(""); home_.say(tr("Abre primeiro o projeto e volta a mandar o som"), t, 5000); return true; }
@@ -98,6 +128,7 @@ public:
     }
     /** Chegou um vídeo ou um ZIP de fora da app: abre-se noutro fio, e depois ou se pergunta para onde vai ou, na lista, faz-se um projeto. */
     void receive(media::Finder::Open how, int64_t t) {
+        if (making() && !leave(t)) return;  // a cena 3D guarda-se e fecha-se: o ficheiro é para outra coisa
         if (finder_.busy() || ui_.waitingImport() || exporting()) { say(exporting() ? tr("Espera que acabe de exportar") : tr("Espera que acabe esta importação"), t); return; }
         finder_.start(std::move(how));
         toHome_ = atHome();
@@ -105,20 +136,31 @@ public:
     }
     /** Falta fazer algo já na próxima volta? */
     bool pressing() const { return exporting() || (atHome() && (job_.kind != home::Want::None || home_.moving())); }
-    bool waiting() const { return finder_.busy() || covers_.working() || (atHome() && home_.waiting()); }
+    bool waiting() const { return finder_.busy() || covers_.working() || covering_.valid() || sending_.valid() || (making() && (workshop_.waiting() || saving_.valid() || stale())) || (atHome() && home_.waiting()); }
 
     // ---------- escrever ----------
     /** O campo onde se está a escrever, ou nulo. */
-    typing::Field* typing() { return atHome() ? home_.typing() : ui_.typing(); }
+    typing::Field* typing() { return making() ? nullptr : atHome() ? home_.typing() : ui_.typing(); }
     void typed(const std::string& text, size_t caret, bool all) {
+        if (making()) return;
         if (!atHome()) ui_.typed(session_, text, caret, all);
         else if (typing::Field* f = home_.typing()) f->receive(text, caret, all);
     }
-    void endTyping() { if (atHome()) home_.endTyping(); else ui_.endTyping(session_); }
+    void endTyping() { if (making()) return; if (atHome()) home_.endTyping(); else ui_.endTyping(session_); }
 
     /** Guarda e volta à lista. Se não houver espaço para guardar, fica-se onde se está: nada se perde. */
     bool leave(int64_t t) {
         if (atHome()) return true;
+        if (making()) {
+            if (lesson_ >= 0) { endLesson(); return true; }
+            workshop_.rest();
+            if (!keep(true)) { workshop_.say(tr("Não foi possível guardar: liberta espaço no telemóvel"), t, 6000); return false; }
+            shoot();
+            workshop_.close();
+            id_.clear();
+            home_.show();
+            return true;
+        }
         ui_.rest(session_, t);
         if (session_.playing()) session_.play(false, t);
         session_.pointer(app::Cancel, 0, 0, 0, 0, t);
@@ -136,6 +178,7 @@ public:
     /** A app vai para trás: fica tudo no disco. */
     void pause(int64_t t) {
         if (atHome()) return;
+        if (making()) { workshop_.rest(); if (lesson_ >= 0) return; if (stale()) shoot(); keep(true); return; }
         ui_.rest(session_, t);
         session_.pointer(app::Cancel, 0, 0, 0, 0, t);
         if (session_.playing()) session_.play(false, t);
@@ -148,11 +191,12 @@ public:
     /** O botão de voltar. false = sai-se da app. */
     bool back(int64_t t) {
         if (atHome()) return home_.back();
+        if (making()) { if (!workshop_.back()) leave(t); return true; }
         if (!ui_.back(session_)) leave(t);
         return true;
     }
     /** Espera pelas capas (para os testes). */
-    void finish() { covers_.wait(); }
+    void finish() { covers_.wait(); if (covering_.valid()) covering_.wait(); if (sending_.valid()) sending_.wait(); }
 
 private:
     /** Exportar: o que se pediu na interface, uma imagem por volta, e o fim. */
@@ -208,7 +252,99 @@ private:
         if (w.kind == home::Want::Learn) teach(w.lesson, t); else if (w.kind == home::Want::Open) open(w, t); else create(w, t);
         return true;
     }
+    // ---------- as cenas 3D ----------
+    /** A cena guardada em [path], em GLB; vazio = não se consegue ler, ou não tem nada. */
+    static std::vector<uint8_t> glbOf(const std::string& path) {
+        maker::Scene s;
+        maker::Eye e;
+        if (!maker::load(path, &s, &e)) return {};
+        maker::Builder b;
+        const auto is = b.make(s);
+        return is->world.nodes.empty() ? std::vector<uint8_t>() : glb::write(is->world);
+    }
+    void model(const home::Want& w, int64_t t) {
+        maker::Scene s;
+        maker::Eye e;
+        if (w.kind == home::Want::Open) {
+            if (w.sharing) { sendOut(w, t); return; }
+            if (!maker::load(shelf_.scene(w.id), &s, &e)) { home_.say(lang::with(tr("Não foi possível abrir: %"), {tr("ficheiro ilegível")}), t, 6000); return; }
+            id_ = w.id;
+        } else {
+            id_ = shelf_.reserve();
+            if (id_.empty() || !maker::writeSafe(shelf_.scene(id_), maker::encode(s, e)) || !note(w.name, 0)) {
+                home_.say(tr("Não foi possível criar o projeto: liberta espaço no telemóvel"), t, 6000);
+                id_.clear();
+                return;
+            }
+            shelf_.put(id_, home_.folder());
+        }
+        home_.settle();
+        workshop_.open(std::move(s), e);
+        kept_ = seen_ = workshop_.bench().revision();
+        warnAt_ = 0;
+    }
+    /** A ficha: o nome e quantos objetos tem. */
+    bool note(const std::string& name, size_t things) const {
+        std::map<std::string, std::string> m = name.empty() ? shelf_.known(id_) : shelf::Shelf::birth(id_, name);
+        m["w"] = "1920"; m["h"] = "1080"; m["frames"] = std::to_string(things);
+        return pstore::Project::saveInfo(shelf_.file(id_), m);
+    }
+    bool stale() const { return making() && lesson_ < 0 && workshop_.bench().revision() != kept_; }
+    /** Guarda a cena. [now]: espera-se por ela; senão escreve-se noutro fio. */
+    bool keep(bool now) {
+        if (saving_.valid()) { if (!saving_.get()) kept_ = 0; }
+        if (!stale() && !now) return true;
+        std::vector<uint8_t> file = maker::encode(workshop_.bench().scene(), workshop_.eye());
+        const uint64_t r = workshop_.bench().revision();
+        note({}, workshop_.bench().scene().things.size());
+        const std::string to = shelf_.scene(id_);
+        if (now) { if (!maker::writeSafe(to, file)) return false; kept_ = r; return true; }
+        kept_ = r;
+        saving_ = std::async(std::launch::async, [to, file = std::move(file)] { return maker::writeSafe(to, file); });
+        return true;
+    }
+    void shoot() {
+        if (covering_.valid()) covering_.wait();
+        covering_ = std::async(std::launch::async, [paint = workshop_.portrait(480, 270), to = shelf_.cover(id_)] {
+            pool::solo();
+            cover::Picture p;
+            p.w = 480; p.h = 270; p.rgba = paint();
+            return cover::save(to, p);
+        });
+    }
+    /** Uma volta com uma cena aberta: guarda-se sozinha pouco depois de se parar de mexer. */
+    bool tend(int64_t t) {
+        bool redraw = workshop_.tick(t);
+        if (lesson_ >= 0) if (const learn::Ask a = workshop_.takeLesson(); a != learn::Ask::None) {
+            const int next = lesson_ + 1;
+            leave(t);
+            if (a == learn::Ask::Next) teach(next, t);
+            return true;
+        }
+        if (workshop_.takeLeaving()) { leave(t); return true; }
+        if (saving_.valid() && saving_.wait_for(std::chrono::seconds(0)) == std::future_status::ready && !saving_.get()) {
+            kept_ = 0;
+            retry_ = t + 20000;
+            workshop_.say(tr("Não foi possível guardar: liberta espaço no telemóvel"), t, 6000);
+            redraw = true;
+        }
+        if (const uint64_t r = workshop_.bench().revision(); r != seen_) { seen_ = r; changed_ = t; }
+        if (!saving_.valid() && stale() && !workshop_.busy() && t - changed_ > 1500 && t >= retry_) keep(false);
+        return redraw;
+    }
+    /** Uma cena para fora da app, em GLB. */
+    void sendOut(const home::Want& w, int64_t t) {
+        if (!device || sending_.valid()) return;
+        if (!device->ready()) { home_.say(tr("Autoriza e volta a exportar"), t, 5000); return; }
+        home_.busy(tr("A exportar…"));
+        sending_ = std::async(std::launch::async, [d = device, from = shelf_.scene(w.id), at = device->room() + "/cena.glb", name = out::fileName(w.name) + ".glb"] {
+            const std::vector<uint8_t> file = glbOf(from);
+            return !file.empty() && maker::writeSafe(at, file) && d->keep(at, name);
+        });
+    }
+
     void open(const home::Want& w, int64_t t) {
+        if (w.solid) { model(w, t); return; }
         if (!session_.open(shelf_.file(w.id), shelf_.known(w.id))) {
             home_.say(lang::with(tr("Não foi possível abrir: %"), {lang::reason(session_.rescued().err.empty() ? session_.error() : session_.rescued().err)}), t, 6000);
             return;
@@ -221,6 +357,13 @@ private:
     void teach(int lesson, int64_t t) {
         const learn::Lesson* l = learn::find(lesson);
         if (!l) return;
+        if (l->paper == learn::Paper::Solid || l->paper == learn::Paper::SolidCube) {
+            home_.settle();
+            id_.clear();
+            lesson_ = lesson;
+            workshop_.teach(lesson);
+            return;
+        }
         practice_ = practices_ + "/" + std::to_string(pfile::freshLineage());  // cada uma na sua pasta: a anterior apaga-se quando puder ser
         ::mkdir(practice_.c_str(), 0700);
         if (!session_.create(practice_ + "/projeto.studio", 1280, 720, 12, shelf::Shelf::birth("", tr("Treino")), l->paper == learn::Paper::Parts)) { home_.say(tr("Não foi possível abrir a folha de treino: liberta espaço no telemóvel"), t, 6000); forget(); return; }
@@ -230,6 +373,14 @@ private:
     }
     void endLesson() {
         const learn::Lesson* l = learn::find(lesson_);
+        if (making()) {
+            if (l && workshop_.coach().learned()) home_.learned(l->id);
+            workshop_.close();
+            lesson_ = -1;
+            greeting_ = false;
+            home_.teach();
+            return;
+        }
         if (l && ui_.coach().learned()) home_.learned(l->id);
         ui_.unteach(session_);
         ui_.enter(session_);
@@ -241,6 +392,7 @@ private:
     }
     void forget() const { safety::keeper().discard(practice_); }
     void create(const home::Want& w, int64_t t) {
+        if (w.solid) { model(w, t); return; }
         const std::string id = shelf_.reserve();
         const field::Field f = field::make(w.w, w.h, w.paper);
         std::map<std::string, std::string> about = shelf::Shelf::birth(id, w.name);
@@ -305,6 +457,10 @@ private:
     shelf::Shelf shelf_;
     home::Home home_;
     cover::Studio covers_;
+    ui::workshop::Workshop workshop_;
+    std::future<bool> saving_, covering_, sending_;  // guardar uma cena 3D, a capa dela, e mandá-la para fora
+    uint64_t kept_ = 0, seen_ = 0;                   // a revisão que está no disco, e a última que se viu
+    int64_t changed_ = 0, retry_ = 0;
     home::Want job_;
     bool shown_ = false;
     std::string id_;

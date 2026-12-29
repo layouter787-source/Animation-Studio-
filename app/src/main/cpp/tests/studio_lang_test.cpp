@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "studio_desk.hpp"
+#include "studio_workshop.hpp"
 using namespace studio;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FALHA linha %d: %s\n", __LINE__, #c); ++fails; } } while (0)
@@ -72,6 +73,7 @@ int main(int argc, char** argv) {
     for (const char* n : tune::kTabNames) need(n, "afinar");
     for (const auto& k : tune::kFields) need(k.name, "afinar");
     for (const auto& k : home::kFormats) need(k.name, "formatos");
+    for (const auto& k : ui::workshop::kShapes) need(k.name, "formas");
     for (const learn::Lesson& l : learn::lessons()) { need(l.name, "lições"); need(l.about, "lições"); for (const learn::Step& s : l.steps) need(s.text, "lições"); }
 
     CHECK(lang::spoken("pt") == lang::kPortuguese && lang::spoken("pt-BR") == lang::kPortuguese && lang::spoken("es") == lang::kSpanish);

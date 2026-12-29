@@ -1,0 +1,1332 @@
+// O ecrã de modelar em 3D: a cena (studio_maker.hpp) vista por uma câmara que anda à volta dela, os dedos, as pegas e os botões. Um dedo anda à volta, dois
+// levam e aproximam, tocar escolhe, e as pegas mexem no que está escolhido. Sem Android nem OpenGL: diz o que há para pintar (wire::Sight).
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "studio_app.hpp"
+#include "studio_colors.hpp"
+#include "studio_lang.hpp"
+#include "studio_learn.hpp"
+#include "studio_maker.hpp"
+#include "studio_painter.hpp"
+#include "studio_signs.hpp"
+#include "studio_solid.hpp"
+#include "studio_wire.hpp"
+
+namespace studio::ui::workshop {
+
+using maker::Scene;
+using maker::Thing;
+using solid::Edge;
+using solid::Mesh;
+using solid::Pick;
+using world::Mat;
+using world::Vec;
+
+/** No que se mexe. */
+enum class Mode : int { Whole, Point, Line, Side };
+enum class Tool : int { Move, Turn, Size };
+/** Os botões. De [Add] a [All] são os da tira de baixo. */
+enum class Act : int {
+    None, Card, Stage, Back, Undo, Redo, Mode, Tool, Many, Magnet, List, Color, Fit, Flat, Look,
+    Add, Twin, Soft, Mirror, Extrude, Inset, Bevel, Cut, Loop, Divide, Join, Fill, Flip, Trash, All,
+    Shape, Row, Eye, Swatch, Square, Hue, Slider, Level, Glow, Axis, Amount, Done
+};
+enum class Open : int { None, Add, Color, List, Soft, Mirror, Work };
+
+struct Shape { const char* name; Mesh (*make)(); float up; };  // [up]: quanto sobe para pousar no chão
+inline const Shape kShapes[] = {
+    {"Cubo", [] { return solid::cube(); }, 0.5f},
+    {"Esfera", [] { return solid::ball(24, 12); }, 0.5f},
+    {"Cilindro", [] { return solid::cylinder(24); }, 0.5f},
+    {"Cone", [] { return solid::cone(24); }, 0.5f},
+    {"Argola", [] { return solid::torus(32, 12); }, 0.14f},
+    {"Plano", [] { return solid::plane(2.f); }, 0.f},
+    {"Disco", [] { return solid::disc(24); }, 0.f},
+};
+constexpr int kShapeCount = 7;
+
+inline world::Turn times(world::Turn a, world::Turn b) {
+    return world::unit(world::Turn{a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z});
+}
+inline world::Turn about(Vec axis, float a) { const float s = std::sin(a * 0.5f); return {axis.x * s, axis.y * s, axis.z * s, std::cos(a * 0.5f)}; }
+inline Vec axisOf(int i) { return {i == 0 ? 1.f : 0.f, i == 1 ? 1.f : 0.f, i == 2 ? 1.f : 0.f}; }
+inline float& part(Vec& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
+
+/** A câmara, em píxeis do ecrã. */
+struct Lens {
+    Mat back, place;   // do mundo para diante dela, e o contrário
+    float k = 1.f, cx = 0.f, cy = 0.f, far = 1.f;  // [k]: píxeis por unidade a uma unidade de distância
+    Vec eye, ahead;
+    bool project(Vec p, float* x, float* y) const {
+        const Vec q = back.point(p);
+        const float d = std::max(1e-4f, -q.z);
+        *x = cx + q.x * k / d; *y = cy - q.y * k / d;
+        return -q.z > 1e-3f;
+    }
+    /** Para onde vai o que se vê em (x, y). */
+    Vec ray(float x, float y) const { return world::unit(place.way({(x - cx) / k, -(y - cy) / k, -1.f})); }
+    /** Quanto mede no mundo um píxel, ao pé de [p]. */
+    float unit(Vec p) const { return std::max(1e-4f, -back.point(p).z) / k; }
+};
+constexpr float kFov = 0.75f, kAfar = 40.f;  // sem perspetiva: vê-se de muito longe, com uma lente muito fechada
+inline scenery::View viewOf(const maker::Eye& e, const Mat& back, float yfov, float far) {
+    scenery::View v;
+    v.back = back; v.eye = world::inverse(back).point({}); v.yfov = yfov; v.plane = far;
+    (void)e;
+    return v;
+}
+
+class Workshop {
+public:
+    Workshop(const float& density, const font::Font& f) : d_(density), font_(f), coach_(density, f) {}
+
+    bool on() const { return on_; }
+    // ---------- os tutoriais ----------
+    /** Abre uma cena de treino e conduz a lição [i]. */
+    void teach(int i) {
+        const learn::Lesson* l = learn::find(i);
+        maker::Scene s;
+        maker::Eye e;
+        if (l && l->paper == learn::Paper::SolidCube) put(s, 0, {});
+        open(std::move(s), e);
+        if (!bench_.scene().things.empty()) { chosen_ = {bench_.scene().things[0].id}; changed(); }
+        coach_.start(i);
+    }
+    const learn::Coach& coach() const { return coach_; }
+    learn::Ask takeLesson() { return coach_.take(); }
+    /** O próximo ecrã tem de vir em pouco tempo? */
+    bool lively() const { return on_ && coach_.moving(); }
+    /** Onde está o que uma lição marca. */
+    Box spotBox(learn::Spot s) const {
+        using P = learn::Spot;
+        const auto key = [&](Act a, int i = 0) { for (const Zone& z : zones()) if (z.act == a && z.i == i) return z.box; return Box{}; };
+        const auto spot = [&](Vec p, float r) { float x, y; lens().project(p, &x, &y); return Box{x - r, y - r, 2 * r, 2 * r}; };
+        Vec at, ax[3];
+        switch (s) {
+            case P::SolidAdd: return key(Act::Add);
+            case P::SolidShape: return key(Act::Shape, 0);
+            case P::SolidArrow: return grip(&at, ax) ? spot(at + ax[0] * (lens().unit(at) * dp(kArm)), dp(13)) : Box{};
+            case P::SolidRound: {
+                if (!grip(&at, ax)) return Box{};
+                const Vec to = lens().eye - at;
+                return spot(at + world::unit(Vec{to.x, 0, to.z}) * (lens().unit(at) * dp(kArm)), dp(13));
+            }
+            case P::SolidTurn: return key(Act::Tool, 1);
+            case P::SolidFaces: return key(Act::Mode, 3);
+            case P::SolidTop: return spot({0, 1, 0}, dp(15));
+            case P::SolidExtrude: return key(Act::Extrude);
+            case P::SolidAmount: {
+                if (open_ != Open::Work) return Box{};
+                const Box t = trackBox();
+                return Box{t.x + t.w * (amount_ - drive_.least) / (drive_.most - drive_.least) - dp(12), t.y + t.h * 0.5f - dp(12), dp(24), dp(24)};
+            }
+            case P::SolidDone: return key(Act::Done);
+            case P::SolidColor: return key(Act::Color);
+            case P::SolidInk: return key(Act::Swatch, 2);
+            case P::SolidWhole: return key(Act::Mode, 0);
+            case P::SolidSoft: return key(Act::Soft);
+            case P::SolidLevel: return key(Act::Level, 2);
+            case P::SolidFit: return key(Act::Fit);
+            default: return Box{};
+        }
+    }
+    void open(maker::Scene s, const maker::Eye& e) {
+        bench_.open(std::move(s));
+        eye_ = e;
+        on_ = true; leaving_ = false;
+        mode_ = Mode::Whole; tool_ = Tool::Move; open_ = Open::None; many_ = false;
+        chosen_.clear(); pick_.clear(); toast_.clear(); drive_ = {}; work_ = Act::None;
+        build_ = {}; is_.reset(); body_.reset(); seen_ = 0;
+        release();
+        ++look_;
+    }
+    void close() { on_ = false; coach_.stop(); is_.reset(); body_.reset(); build_ = {}; bench_.open({}); }
+    void layout(int w, int h) { if (w != w_ || h != h_) { w_ = w; h_ = h; ++look_; } }
+    const maker::Bench& bench() const { return bench_; }
+    const maker::Eye& eye() const { return eye_; }
+    Mode mode() const { return mode_; }
+    Open panel() const { return open_; }
+    const std::set<int64_t>& chosen() const { return chosen_; }
+    const Pick& picked() const { return pick_; }
+    bool takeLeaving() { return std::exchange(leaving_, false); }
+    /** Uma mensagem pequena, uns segundos. */
+    void say(const std::string& s, int64_t t, int64_t ms = 2600) { toast_ = s; until_ = t + ms; }
+    /** true = é preciso voltar a desenhar. */
+    bool tick(int64_t t) {
+        const bool gone = !toast_.empty() && t >= until_;
+        if (gone) toast_.clear();
+        if (!coach_.on()) return gone;
+        learn::Now n;
+        n.solid.things = static_cast<int>(bench_.scene().things.size()); n.solid.mode = static_cast<int>(mode_); n.solid.panel = static_cast<int>(open_);
+        n.solid.picked = static_cast<int>(pick_.points.size() + pick_.lines.size() + pick_.sides.size());
+        n.solid.turn = eye_.turn; n.solid.far = eye_.far; n.solid.revision = bench_.revision();
+        n.touching = !fingers_.empty(); n.pressed = coach_.pressed();
+        return coach_.tick(n, t) || gone;
+    }
+    bool waiting() const { return !toast_.empty(); }
+    /** Há dedos no ecrã? (não se grava a meio de um gesto) */
+    bool busy() const { return !fingers_.empty() || bench_.holding(); }
+    /** Acaba o que estiver a meio (vai-se sair, ou a app vai para trás). */
+    void rest() { finish(true); release(); }
+
+    // ---------- os dedos ----------
+    void touch(int action, int id, float x, float y, int64_t t) {
+        if (coach_.on()) {
+            if (coach_.touch(action, id, x, y)) return;
+            coach_.watch(action == app::Down ? 0 : action == app::Move ? 1 : action == app::Up ? 2 : 3, id, x, y, action == app::Down && coach_.now() ? spotBox(coach_.now()->spot) : Box{});
+        }
+        if (action == app::Cancel) { if (drag_ != Drag::None) { bench_.end(false); drag_ = Drag::None; } release(); return; }
+        if (action == app::Down) {
+            fingers_[id] = {x, y, x, y};
+            if (fingers_.size() == 1) { press(x, y, t); return; }
+            most_ = std::max(most_, fingers_.size());
+            if (drag_ == Drag::Handle || drag_ == Drag::Value) return;  // está-se a mexer numa pega: o outro dedo não conta
+            if (act_ != Act::Stage) { act_ = Act::None; return; }
+            drag_ = Drag::None;
+            base();
+            return;
+        }
+        const auto it = fingers_.find(id);
+        if (it == fingers_.end()) return;
+        it->second.x = x; it->second.y = y;
+        if (action == app::Move) { move(t); return; }
+        const bool last = fingers_.size() == 1, tap = !roamed_ && t - down_ < 350;
+        const Finger f = it->second;
+        fingers_.erase(it);
+        if (!last) { base(); return; }
+        const Act act = act_;
+        const int i = item_;
+        const Drag was = drag_;
+        const size_t many = most_;
+        release();
+        if (was == Drag::Handle || was == Drag::Value) { if (!(was == Drag::Value && open_ == Open::Work)) bench_.end(true); note_.clear(); ++look_; return; }
+        if (many > 1) { if (tap && act == Act::Stage) { if (many == 2) undo(t); else redo(t); } return; }
+        if (act == Act::Stage) { if (tap) choose(f.x, f.y); return; }
+        if (!roamed_ && act != Act::None) for (const Zone& z : zones()) if (z.act == act && z.i == i && z.box.has(f.x, f.y)) { press(act, i, t); break; }
+    }
+    /** O botão de voltar do telemóvel. false = não havia nada para fechar. */
+    bool back() {
+        if (open_ == Open::Work) { finish(false); open_ = Open::None; return true; }
+        if (open_ != Open::None) { open_ = Open::None; return true; }
+        if (mode_ != Mode::Whole) { turnTo(Mode::Whole); return true; }
+        return false;
+    }
+
+    // ---------- o que se vê ----------
+    Lens lens() const {
+        Lens l;
+        const float wide = eye_.flat ? kAfar : 1.f, far = eye_.far * wide;
+        l.place = scenery::move(eye_.to) * scenery::spin({0, 1, 0}, eye_.turn) * scenery::spin({1, 0, 0}, -eye_.tilt) * scenery::move({0, 0, far});
+        l.back = world::inverse(l.place);
+        l.k = static_cast<float>(h_) * 0.5f / std::tan(kFov * 0.5f) * wide;
+        l.cx = static_cast<float>(w_) * 0.5f; l.cy = static_cast<float>(h_) * 0.5f;
+        l.far = far;
+        l.eye = l.place.point({});
+        l.ahead = world::unit(l.place.way({0, 0, -1}));
+        return l;
+    }
+    const wire::Sight& sight() {
+        refresh();
+        if (sight_.is && shownLook_ == look_ && shownRevision_ == bench_.revision() && shownTones_ == tones()) return sight_;
+        const Lens l = lens();
+        sight_.is = is_;
+        sight_.shot = {};
+        sight_.shot.fw = static_cast<float>(w_); sight_.shot.fh = static_cast<float>(h_);
+        sight_.view = viewOf(eye_, l.back, 2.f * std::atan(static_cast<float>(h_) * 0.5f / l.k), l.far);
+        sight_.view.pose = is_->world.pose(0);
+        const float ground = 60.f + eye_.far * 4.f;
+        sight_.near = eye_.flat ? std::max(l.far * 0.2f, l.far - eye_.far * 6.f - ground) : eye_.far * 0.03f;
+        sight_.far = l.far + ground;
+        if (!ground_ || groundOf_ != tones()) { ground_ = floor(); groundOf_ = tones(); }
+        if (!body_ || bodyRevision_ != bench_.revision() || bodyPick_ != picks_) { body_ = wires(); bodyRevision_ = bench_.revision(); bodyPick_ = picks_; }
+        sight_.ground = ground_; sight_.body = body_; sight_.tool = handles(l);
+        sight_.veil = mode_ == Mode::Whole ? 0.f : 0.16f;
+        ++sight_.serial;
+        shownLook_ = look_; shownRevision_ = bench_.revision(); shownTones_ = tones();
+        return sight_;
+    }
+    /** A cena em imagem, para a capa: pinta-se depois, noutro fio, com o que ela é agora. */
+    std::function<std::vector<uint8_t>()> portrait(int w, int h) {
+        refresh();
+        scenery::Shot s;
+        s.fw = static_cast<float>(w); s.fh = static_cast<float>(h);
+        maker::Eye e = eye_;
+        const std::set<int64_t> mine = std::exchange(chosen_, {});
+        frame(&e, static_cast<float>(w) / static_cast<float>(h));
+        chosen_ = mine;
+        const Mat place = scenery::move(e.to) * scenery::spin({0, 1, 0}, e.turn) * scenery::spin({1, 0, 0}, -e.tilt) * scenery::move({0, 0, e.far});
+        scenery::View v = viewOf(e, world::inverse(place), kFov, e.far);
+        v.pose = is_->world.pose(0);
+        return [is = is_, s, v, w, h] {
+            std::vector<uint8_t> px(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+            if (!is->world.nodes.empty()) px = scenery::paint(*is, s, w, h, {}, &v);
+            constexpr int back[3] = {0x34, 0x38, 0x40};
+            for (size_t i = 0; i < px.size(); i += 4) { for (size_t c = 0; c < 3; ++c) px[i + c] = static_cast<uint8_t>(px[i + c] + (back[c] * (255 - px[i + 3]) + 127) / 255); px[i + 3] = 255; }
+            return px;
+        };
+    }
+
+    /** Sem placa gráfica: a cena e as linhas, pintadas aqui. */
+    void drawPlain(uint8_t* dst, int stride) {
+        const wire::Sight& s = sight();
+        const int w = std::max(1, w_ / 3), h = std::max(1, h_ / 3);
+        const std::vector<uint8_t> px = s.is->world.nodes.empty() ? std::vector<uint8_t>(static_cast<size_t>(w) * static_cast<size_t>(h) * 4) : scenery::paint(*s.is, [&] { scenery::Shot q = s.shot; q.frame.scale = 1.f / 3.f; return q; }(), w, h, {}, &s.view);
+        const uint32_t back = theme::kBack;
+        for (int y = 0; y < h_; ++y) for (int x = 0; x < w_; ++x) {
+            const uint8_t* p = &px[(static_cast<size_t>(std::min(h - 1, y / 3)) * static_cast<size_t>(w) + static_cast<size_t>(std::min(w - 1, x / 3))) * 4];
+            uint8_t* o = dst + static_cast<size_t>(y) * static_cast<size_t>(stride) + static_cast<size_t>(x) * 4;
+            for (int c = 0; c < 3; ++c) o[c] = static_cast<uint8_t>(p[c] + (static_cast<int>(back >> (16 - 8 * c) & 255) * (255 - p[3]) + 127) / 255);
+            o[3] = 255;
+        }
+        MaskCache once;
+        Painter g(dst, stride, w_, h_, &once);
+        const Lens l = lens();
+        for (const auto& m : {s.ground, s.body, s.tool}) for (const wire::Line& i : m->lines) {
+            float ax, ay, bx, by;
+            Vec a = i.a, b = i.b;  // o que passa para trás de quem olha corta-se
+            const float e = l.far * 0.03f, p = -l.back.point(a).z - e, q = -l.back.point(b).z - e;
+            if (p <= 0 && q <= 0) continue;
+            if (p <= 0) a = a + (b - a) * (p / (p - q)); else if (q <= 0) b = b + (a - b) * (q / (q - p));
+            l.project(a, &ax, &ay); l.project(b, &bx, &by);
+            if (i.a.x == i.b.x && i.a.y == i.b.y && i.a.z == i.b.z) g.circle(ax, ay, i.wide * 0.5f, i.color); else g.line(ax, ay, bx, by, std::max(1.f, i.wide), i.color);
+        }
+    }
+    void draw(uint8_t* dst, int stride) {
+        Painter g(dst, stride, w_, h_, &cache_);
+        const Scene& s = bench_.scene();
+        if (s.things.empty() && open_ == Open::None) {
+            const char* say = tr("Toca em Adicionar para pôr a primeira forma");
+            g.text(font_, say, (static_cast<float>(w_) - font_.width(say, dp(14))) * 0.5f, static_cast<float>(h_) * 0.5f - dp(34), dp(14), theme::kSoft);
+        }
+        drawPanel(g);
+        std::map<Act, Box> group;
+        for (const Zone& z : zones()) button(g, z);
+        if (!note_.empty()) label(g, note_, dp(54));
+        else if (!toast_.empty()) label(g, toast_, dp(54));
+        if (coach_.on()) {
+            const learn::Step* const n = coach_.now();
+            const Box to = n ? spotBox(n->spot) : Box{};
+            coach_.draw(g, static_cast<float>(w_), static_cast<float>(h_), dp(46), dp(54), to, open_ == Open::None ? Box{} : panelBox(), Xform{}, static_cast<float>(w_), static_cast<float>(h_), [](Painter& p, const Box& b, float r) { p.rrect(b, r, theme::kBar); });
+        }
+    }
+
+    struct Zone { Box box; Act act = Act::None; int i = 0; };
+    /** O que se pode tocar, de cima para baixo. */
+    std::vector<Zone> zones() const {
+        std::vector<Zone> z;
+        const auto add = [&](const Box& b, Act a, int i = 0) { z.push_back({b, a, i}); };
+        const float k = dp(38), gap = dp(6), W = static_cast<float>(w_);
+        if (open_ != Open::None) inside(z);
+        add({dp(10), dp(8), k, k}, Act::Back);
+        add({dp(10) + k + gap, dp(8), k, k}, Act::Undo);
+        add({dp(10) + 2 * (k + gap), dp(8), k, k}, Act::Redo);
+        if (open_ == Open::Work) return z;  // a meio de uma ferramenta só se acerta a medida
+        for (int i = 0; i < 4; ++i) add(modeBox(i), Act::Mode, i);
+        const Act right[] = {Act::Color, Act::List, Act::Many, Act::Magnet};
+        for (int i = 0; i < 4; ++i) add({W - dp(10) - k - static_cast<float>(i) * (k + gap), dp(8), k, k}, right[i]);
+        for (int i = 0; i < 3; ++i) add(toolBox(i), Act::Tool, i);
+        for (int i = 0; i < 6; ++i) { const Box b = lookBox(i); if (b.w > 0) add(b, Act::Look, i); }
+        add({W - dp(10) - k, dp(136), k, k}, Act::Flat);
+        add({W - dp(10) - k, dp(136) + k + gap, k, k}, Act::Fit);
+        const std::vector<Act> keys = strip();
+        const float each = std::min(dp(66), (W - dp(16)) / static_cast<float>(keys.size())), x = std::round((W - each * static_cast<float>(keys.size())) * 0.5f);
+        for (size_t i = 0; i < keys.size(); ++i) add({x + static_cast<float>(i) * each + dp(2), static_cast<float>(h_) - dp(54), each - dp(4), dp(48)}, keys[i]);
+        return z;
+    }
+
+private:
+    struct Finger { float x0 = 0, y0 = 0, x = 0, y = 0; };
+    enum class Drag : int { None, Orbit, Hands, Handle, Value };
+    float dp(float v) const { return v * d_; }
+    static uint32_t tones() { return theme::kBack ^ theme::kBlue * 31u ^ theme::kInk * 7u; }
+
+    // ---------- quem está escolhido ----------
+    /** O objeto em que se modela: o único escolhido. */
+    const Thing* one() const { return chosen_.size() == 1 ? bench_.scene().find(*chosen_.begin()) : nullptr; }
+    /** Depois de desfazer, o que está escolhido pode já não existir. */
+    void check() {
+        for (auto it = chosen_.begin(); it != chosen_.end();) if (!bench_.scene().find(*it)) it = chosen_.erase(it); else ++it;
+        const Thing* t = one();
+        if (!t) { if (mode_ != Mode::Whole) mode_ = Mode::Whole; pick_.clear(); }
+        else {
+            const Mesh& m = *t->mesh;
+            const int points = static_cast<int>(m.at.size()), sides = static_cast<int>(m.faces.size());
+            for (auto it = pick_.points.begin(); it != pick_.points.end();) if (*it >= points) it = pick_.points.erase(it); else ++it;
+            for (auto it = pick_.sides.begin(); it != pick_.sides.end();) if (*it >= sides) it = pick_.sides.erase(it); else ++it;
+            if (!pick_.lines.empty()) { const solid::Web w(m); for (auto it = pick_.lines.begin(); it != pick_.lines.end();) if (w.of(*it).empty()) it = pick_.lines.erase(it); else ++it; }
+        }
+        changed();
+    }
+    void changed() { ++picks_; ++look_; }
+    void turnTo(Mode m) {
+        if (m == mode_) return;
+        const Thing* t = one();
+        if (m != Mode::Whole && t && !pick_.empty()) {  // o que estava escolhido passa para o outro modo
+            const std::set<int> p = solid::pointsOf(*t->mesh, pick_);
+            Pick n;
+            if (m == Mode::Point) n.points = p;
+            else for (size_t f = 0; f < t->mesh->faces.size(); ++f) {
+                const std::vector<int>& v = t->mesh->faces[f].v;
+                if (m == Mode::Side) { if (std::all_of(v.begin(), v.end(), [&](int i) { return p.count(i) != 0; })) n.sides.insert(static_cast<int>(f)); }
+                else for (size_t i = 0; i < v.size(); ++i) if (p.count(v[i]) && p.count(v[(i + 1) % v.size()])) n.lines.insert(solid::edge(v[i], v[(i + 1) % v.size()]));
+            }
+            pick_ = n;
+        } else if (m == Mode::Whole) pick_.clear();
+        mode_ = m;
+        changed();
+    }
+
+    // ---------- escolher ----------
+    /** O triângulo mais perto por onde passa a linha de vista. */
+    static float hit(Vec from, Vec to, Vec a, Vec b, Vec c) {
+        const Vec u = b - a, v = c - a, p = cross(to, v);
+        const float d = dot(u, p);
+        if (std::fabs(d) < 1e-12f) return -1.f;
+        const Vec s = from - a, q = cross(s, u);
+        const float x = dot(s, p) / d, y = dot(to, q) / d, t = dot(v, q) / d;
+        return x < -1e-5f || y < -1e-5f || x + y > 1.f + 1e-5f ? -1.f : t;
+    }
+    /** O que tapa a vista em (x, y): a que distância, e de que objeto. */
+    float wall(const Lens& l, float x, float y, int64_t* who) const {
+        const Vec to = l.ray(x, y);
+        float best = -1.f;
+        size_t n = 0;
+        for (const Thing& t : bench_.scene().things) {
+            if (t.hidden || n >= is_->world.nodes.size()) continue;
+            const world::Node& o = is_->world.nodes[n];
+            if (o.name != t.name) continue;  // uma peça sem faces não tem lugar aqui
+            ++n;
+            const Mat m = t.place.matrix(), back = world::inverse(m);
+            const Vec a = back.point(l.eye), w = back.way(to);
+            for (const world::Part& p : is_->world.meshes[static_cast<size_t>(o.mesh)].parts) for (size_t i = 0; i + 2 < p.index.size(); i += 3)
+                if (const float d = hit(a, w, p.at[p.index[i]], p.at[p.index[i + 1]], p.at[p.index[i + 2]]); d > 0 && (best < 0 || d < best)) { best = d; if (who) *who = t.id; }
+        }
+        return best;
+    }
+    bool open(const Lens& l, Vec p) const {  // vê-se, ou está atrás de alguma coisa?
+        float x, y;
+        if (!l.project(p, &x, &y)) return false;
+        const float d = wall(l, x, y, nullptr), far = solid::length(p - l.eye);
+        return d < 0 || d > far - std::max(eye_.far * 0.012f, l.unit(p) * dp(3));
+    }
+    void choose(float x, float y) {
+        refresh();
+        const Lens l = lens();
+        const Thing* t = one();
+        if (mode_ == Mode::Whole || !t) {
+            int64_t who = 0;
+            wall(l, x, y, &who);
+            if (!who) { if (!many_) chosen_.clear(); }
+            else if (many_) { if (!chosen_.erase(who)) chosen_.insert(who); }
+            else chosen_ = {who};
+            changed();
+            return;
+        }
+        const Mesh& m = *t->mesh;
+        const Mat place = t->place.matrix();
+        const float reach = dp(22);
+        const auto put = [&](auto& set, const auto& v) { const bool had = set.count(v) != 0; if (!many_) pick_.clear(); if (had && many_) set.erase(v); else set.insert(v); };
+        if (mode_ == Mode::Point) {
+            std::vector<std::pair<float, int>> near;
+            for (size_t i = 0; i < m.at.size(); ++i) { float px, py; if (l.project(place.point(m.at[i]), &px, &py)) if (const float d = std::hypot(px - x, py - y); d < reach) near.push_back({d, static_cast<int>(i)}); }
+            std::sort(near.begin(), near.end());
+            for (const auto& n : near) if (open(l, place.point(m.p(n.second)))) { put(pick_.points, n.second); changed(); return; }
+        } else if (mode_ == Mode::Line) {
+            std::vector<std::pair<float, std::pair<Edge, Vec>>> near;
+            for (const auto& e : solid::Web(m).sides) {
+                const Vec a = place.point(m.p(e.first.first)), b = place.point(m.p(e.first.second));
+                float ax, ay, bx, by;
+                if (!l.project(a, &ax, &ay) || !l.project(b, &bx, &by)) continue;
+                const float ux = bx - ax, uy = by - ay, n = ux * ux + uy * uy, k = n > 0 ? std::max(0.f, std::min(1.f, ((x - ax) * ux + (y - ay) * uy) / n)) : 0.f;
+                if (const float d = std::hypot(ax + ux * k - x, ay + uy * k - y); d < reach) near.push_back({d, {e.first, a + (b - a) * k}});
+            }
+            std::sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (const auto& n : near) if (open(l, n.second.second)) { put(pick_.lines, n.second.first); changed(); return; }
+        } else {
+            const Mat back = world::inverse(place);
+            const Vec a = back.point(l.eye), w = back.way(l.ray(x, y));
+            float best = -1.f;
+            int face = -1;
+            std::vector<std::array<int, 3>> tri;
+            for (size_t f = 0; f < m.faces.size(); ++f) {
+                tri.clear();
+                solid::triangles(m, m.faces[f], &tri);
+                for (const auto& k : tri) if (const float d = hit(a, w, m.p(k[0]), m.p(k[1]), m.p(k[2])); d > 0 && (best < 0 || d < best)) { best = d; face = static_cast<int>(f); }
+            }
+            if (face >= 0) { put(pick_.sides, face); changed(); return; }
+        }
+        if (!many_) pick_.clear();
+        changed();
+    }
+
+    // ---------- as pegas ----------
+    /** Há alguma coisa em que mexer? [at]: o meio dela; [axes]: para onde apontam as pegas. */
+    bool grip(Vec* at, Vec axes[3]) const {
+        for (int i = 0; i < 3; ++i) axes[i] = axisOf(i);
+        const Scene& s = bench_.scene();
+        if (open_ == Open::Work) return false;
+        if (mode_ == Mode::Whole) {
+            if (chosen_.empty()) return false;
+            Vec c;
+            for (const int64_t id : chosen_) c = c + s.find(id)->place.at;
+            *at = c * (1.f / static_cast<float>(chosen_.size()));
+        } else {
+            const Thing* t = one();
+            const std::set<int> p = t ? solid::pointsOf(*t->mesh, pick_) : std::set<int>();
+            if (p.empty()) return false;
+            Vec c;
+            for (const int i : p) c = c + t->mesh->p(i);
+            *at = t->place.matrix().point(c * (1.f / static_cast<float>(p.size())));
+        }
+        if (const Thing* t = one(); t && tool_ == Tool::Size) for (int i = 0; i < 3; ++i) { world::Place q; q.turn = t->place.turn; axes[i] = q.matrix().way(axes[i]); }
+        return true;
+    }
+    static constexpr float kArm = 74.f;  // o tamanho das pegas, em dp
+    static constexpr uint32_t kAxis[3] = {0xFFE5484D, 0xFF46A758, 0xFF3E7BFA};
+    std::shared_ptr<const wire::Marks> handles(const Lens& l) const {
+        auto m = std::make_shared<wire::Marks>();
+        Vec at, ax[3];
+        if (!grip(&at, ax)) return m;
+        const float r = l.unit(at) * dp(kArm);
+        const Vec to = world::unit(l.eye - at);
+        for (int i = 0; i < 3; ++i) {
+            const uint32_t c = drag_ == Drag::Handle && handle_ == i ? 0xFFFFD60A : drag_ == Drag::Handle ? (kAxis[i] & 0xFFFFFFu) | 0x50000000u : kAxis[i];
+            if (tool_ == Tool::Turn) {
+                const Vec u = ax[(i + 1) % 3], v = ax[(i + 2) % 3];
+                constexpr int n = 64;
+                for (int k = 0; k < n; ++k) {
+                    const float a = 6.2831853f * static_cast<float>(k) / n, b = 6.2831853f * static_cast<float>(k + 1) / n;
+                    const Vec p = u * std::cos(a) + v * std::sin(a), q = u * std::cos(b) + v * std::sin(b);
+                    const bool behind = dot(p, to) < -0.05f;  // a metade de trás vê-se menos
+                    m->line(at + p * r, at + q * r, behind ? (c & 0xFFFFFFu) | 0x38000000u : c, dp(behind ? 1.5f : 3.f));
+                }
+                continue;
+            }
+            const Vec end = at + ax[i] * r;
+            m->line(at, end, c, dp(3));
+            if (tool_ == Tool::Size) { m->line(end - ax[i] * (r * 0.05f), end + ax[i] * (r * 0.05f), c, dp(13)); continue; }
+            const Vec side = world::unit(cross(ax[i], to));  // a seta, virada para quem olha
+            if (std::fabs(dot(ax[i], to)) < 0.97f) m->fills.push_back({{end + ax[i] * (r * 0.24f), end + side * (r * 0.09f), end - side * (r * 0.09f)}, c});
+            else m->dot(end, c, dp(12));
+        }
+        if (tool_ != Tool::Turn) { m->dot(at, theme::kNight, dp(17)); m->dot(at, drag_ == Drag::Handle && handle_ == 3 ? 0xFFFFD60A : 0xFFFFFFFF, dp(13)); }
+        return m;
+    }
+    /** A pega debaixo do dedo: 0 a 2 os eixos, 3 o meio, -1 nenhuma. */
+    int grabbed(float x, float y) const {
+        Vec at, ax[3];
+        if (!grip(&at, ax)) return -1;
+        const Lens l = lens();
+        const float r = l.unit(at) * dp(kArm);
+        float cx, cy, best = dp(20);
+        l.project(at, &cx, &cy);
+        int who = -1;
+        if (tool_ != Tool::Turn && std::hypot(x - cx, y - cy) < dp(17)) return 3;
+        const Vec to = world::unit(l.eye - at);
+        for (int i = 0; i < 3; ++i) {
+            const auto near = [&](Vec a, Vec b) {
+                float px, py, qx, qy;
+                l.project(a, &px, &py); l.project(b, &qx, &qy);
+                const float ux = qx - px, uy = qy - py, n = ux * ux + uy * uy, k = n > 0 ? std::max(0.f, std::min(1.f, ((x - px) * ux + (y - py) * uy) / n)) : 0.f;
+                const float d = std::hypot(px + ux * k - x, py + uy * k - y);
+                if (d < best) { best = d; who = i; }
+            };
+            if (tool_ != Tool::Turn) { near(at + ax[i] * (r * 0.25f), at + ax[i] * (r * 1.24f)); continue; }
+            const Vec u = ax[(i + 1) % 3], v = ax[(i + 2) % 3];
+            for (int k = 0; k < 48; ++k) {
+                const float a = 6.2831853f * static_cast<float>(k) / 48, b = 6.2831853f * static_cast<float>(k + 1) / 48;
+                const Vec p = u * std::cos(a) + v * std::sin(a);
+                if (dot(p, to) > -0.05f) near(at + p * r, at + (u * std::cos(b) + v * std::sin(b)) * r);
+            }
+        }
+        return who;
+    }
+    /** Onde a linha de vista passa mais perto da reta que sai de [at] por [w]. */
+    static float along(const Lens& l, float x, float y, Vec at, Vec w) {
+        const Vec to = l.ray(x, y), s = at - l.eye;
+        const float b = dot(w, to), q = 1.f - b * b;
+        return q < 1e-3f ? 0.f : (b * dot(to, s) - dot(w, s)) / q;
+    }
+    static float snap(float v, float step, bool on) { return on ? std::round(v / step) * step : v; }
+    static std::string number(float v, int digits = 2) {
+        char b[32];
+        std::snprintf(b, sizeof b, "%.*f", digits, static_cast<double>(std::fabs(v) < 0.005f ? 0.f : v));
+        if (lang::now() != lang::kEnglish) for (char& c : b) if (c == '.') c = ',';
+        return b;
+    }
+    /** O dedo na pega: muda-se o que está escolhido, sempre a partir de como estava. */
+    void pull(float x, float y) {
+        const Lens l = lens();
+        const char name[3] = {'X', 'Y', 'Z'};
+        Vec by;
+        world::Turn turn;
+        float size[3] = {1, 1, 1};
+        float cx, cy;
+        l.project(hub_, &cx, &cy);
+        if (tool_ == Tool::Move) {
+            if (handle_ == 3) {
+                const float u = l.unit(hub_);
+                by = l.place.way({(x - gx_) * u, -(y - gy_) * u, 0});
+                for (int i = 0; i < 3; ++i) part(by, i) = snap(part(by, i), kStep, magnet_);
+                note_ = "X " + number(by.x) + "   Y " + number(by.y) + "   Z " + number(by.z);
+            } else {
+                const float d = snap(along(l, x, y, hub_, axes_[handle_]) - along(l, gx_, gy_, hub_, axes_[handle_]), kStep, magnet_);
+                by = axes_[handle_] * d;
+                note_ = std::string(1, name[handle_]) + " " + number(d);
+            }
+        } else if (tool_ == Tool::Turn) {
+            const Vec w = axes_[handle_], to = world::unit(l.eye - hub_);
+            float a;
+            if (const float face = dot(w, to); std::fabs(face) > 0.25f) a = -std::remainder(std::atan2(y - cy, x - cx) - std::atan2(gy_ - cy, gx_ - cx), 6.2831853f) * (face > 0 ? 1.f : -1.f);
+            else {  // de lado o aro é uma linha: conta o que se anda ao longo dela
+                const Vec go = world::unit(cross(w, to));
+                float ex, ey;
+                l.project(hub_ + go * (l.unit(hub_) * dp(kArm)), &ex, &ey);
+                const float n = std::max(1.f, std::hypot(ex - cx, ey - cy));
+                a = ((x - gx_) * (ex - cx) + (y - gy_) * (ey - cy)) / (n * dp(kArm));
+            }
+            turned_ += std::remainder(a - turned_, 6.2831853f);
+            const float q = snap(turned_, 0.2617994f, magnet_);
+            turn = about(w, q);
+            note_ = std::string(1, name[handle_]) + " " + number(q * 57.29578f, 0) + "°";
+        } else {
+            float k;
+            if (handle_ == 3) k = std::exp(((x - gx_) - (y - gy_)) / dp(120));
+            else { const float a = along(l, gx_, gy_, hub_, axes_[handle_]); k = std::fabs(a) > 1e-6f ? along(l, x, y, hub_, axes_[handle_]) / a : 1.f; }
+            k = std::max(handle_ == 3 ? 0.01f : mode_ == Mode::Whole ? 0.01f : -20.f, std::min(100.f, snap(k, 0.1f, magnet_)));
+            if (magnet_ && std::fabs(k) < 0.05f && mode_ == Mode::Whole) k = 0.1f;
+            for (int i = 0; i < 3; ++i) if (handle_ == 3 || handle_ == i) size[i] = k;
+            note_ = (handle_ == 3 ? std::string() : std::string(1, name[handle_]) + " ") + number(k * 100.f, 0) + "%";
+        }
+        const Vec hub = hub_;
+        if (mode_ == Mode::Whole) bench_.preview([&](Scene& s) {
+            for (const int64_t id : chosen_) {
+                Thing* t = s.find(id);
+                if (!t) continue;
+                world::Place& p = t->place;
+                if (tool_ == Tool::Move) p.at = p.at + by;
+                else if (tool_ == Tool::Turn) { world::Place q; q.turn = turn; p.at = hub + q.matrix().way(p.at - hub); p.turn = times(turn, p.turn); }
+                else { for (int i = 0; i < 3; ++i) { part(p.size, i) *= size[i]; if (chosen_.size() > 1) part(p.at, i) = part(hub_, i) + (part(p.at, i) - part(hub_, i)) * size[i]; } }
+            }
+            return true;
+        });
+        else shape([&](Mesh& m, const Mat& place) {
+            const Mat back = world::inverse(place);
+            world::Place q;
+            q.turn = turn;
+            const Mat spin = q.matrix();
+            for (const int i : solid::pointsOf(m, pick_)) {
+                Vec v = place.point(m.p(i));
+                if (tool_ == Tool::Move) v = v + by;
+                else if (tool_ == Tool::Turn) v = hub + spin.way(v - hub);
+                else { Vec o = v - hub, n = hub; for (int k = 0; k < 3; ++k) n = n + axes_[k] * (dot(o, axes_[k]) * size[k]); v = n; }
+                m.p(i) = back.point(v);
+            }
+            return true;
+        });
+        ++look_;
+    }
+    /** Muda a peça em que se modela, a partir de como estava antes do gesto. */
+    template <class F> bool shape(F&& f) {
+        const int64_t id = chosen_.empty() ? 0 : *chosen_.begin();
+        return bench_.preview([&](Scene& s) {
+            Thing* t = s.find(id);
+            if (!t) return false;
+            Mesh m = *t->mesh;
+            if (!f(m, t->place.matrix())) return false;
+            t->mesh = std::make_shared<const Mesh>(std::move(m));
+            return true;
+        });
+    }
+
+    // ---------- gestos ----------
+    void release() { fingers_.clear(); act_ = Act::None; item_ = 0; drag_ = Drag::None; most_ = 0; handle_ = -1; roamed_ = false; }
+    void press(float x, float y, int64_t t) {
+        down_ = t; roamed_ = false; most_ = 1; act_ = Act::None; drag_ = Drag::None;
+        for (const Zone& z : zones()) if (z.box.has(x, y)) { act_ = z.act; item_ = z.i; break; }
+        if (act_ == Act::None && open_ != Open::None && open_ != Open::Work && panelBox().has(x, y)) act_ = Act::Card;
+        if (act_ == Act::None) {
+            if (open_ != Open::None && open_ != Open::Work && open_ != Open::Color) open_ = Open::None;  // tocar fora fecha; a cor fica, para se ver
+            act_ = Act::Stage;
+            if (const int h = grabbed(x, y); h >= 0) {
+                drag_ = Drag::Handle; handle_ = h; gx_ = x; gy_ = y; turned_ = 0;
+                grip(&hub_, axes_);
+                ++look_;
+            } else base();
+            return;
+        }
+        if (act_ == Act::Square || act_ == Act::Hue || act_ == Act::Slider || act_ == Act::Amount) { drag_ = Drag::Value; value(x, y); }
+    }
+    void base() { eye0_ = eye_; for (auto& f : fingers_) { f.second.x0 = f.second.x; f.second.y0 = f.second.y; } }
+    void move(int64_t) {
+        const Finger& a = fingers_.begin()->second;
+        for (const auto& f : fingers_) if (std::hypot(f.second.x - f.second.x0, f.second.y - f.second.y0) > dp(7)) roamed_ = true;
+        if (drag_ == Drag::Value) { value(a.x, a.y); return; }
+        if (!roamed_) return;
+        if (drag_ == Drag::Handle) { pull(a.x, a.y); return; }
+        if (act_ != Act::Stage) return;
+        if (fingers_.size() == 1) {
+            if (most_ > 1) return;  // sobrou um dedo de dois: não roda
+            if (drag_ != Drag::Orbit) { drag_ = Drag::Orbit; base(); }
+            const float whole = 3.1415927f / static_cast<float>(h_);
+            eye_.turn = std::remainder(eye0_.turn - (a.x - a.x0) * whole, 6.2831853f);
+            eye_.tilt = std::max(-1.5707f, std::min(1.5707f, eye0_.tilt + (a.y - a.y0) * whole));
+            ++look_;
+        } else if (fingers_.size() == 2) {
+            drag_ = Drag::Hands;
+            const Finger& b = std::next(fingers_.begin())->second;
+            const float was = std::max(dp(20), std::hypot(b.x0 - a.x0, b.y0 - a.y0)), now = std::max(dp(20), std::hypot(b.x - a.x, b.y - a.y));
+            eye_ = eye0_;
+            const Lens l0 = lens();
+            const float grow = now / was, W = static_cast<float>(w_) * 0.5f, H = static_cast<float>(h_) * 0.5f;
+            eye_.far = std::max(0.05f, std::min(400.f, eye0_.far / grow));
+            // o que estava entre os dedos continua entre os dedos
+            const float mx = (a.x0 + b.x0) * 0.5f - W, my = (a.y0 + b.y0) * 0.5f - H, nx = (a.x + b.x) * 0.5f - W, ny = (a.y + b.y) * 0.5f - H;
+            const float u0 = l0.far / l0.k, u1 = u0 * eye_.far / eye0_.far;
+            eye_.to = eye0_.to + l0.place.way({mx * u0 - nx * u1, -(my * u0 - ny * u1), 0});
+            ++look_;
+        }
+    }
+    void undo(int64_t t) { if (open_ == Open::Work) { back(); check(); return; } if (bench_.undo()) check(); else say(tr("Não há nada para desfazer"), t, 1400); }
+    void redo(int64_t t) { if (open_ == Open::Work) return; if (bench_.redo()) check(); else say(tr("Não há nada para refazer"), t, 1400); }
+
+    // ---------- ferramentas ----------
+    std::vector<Act> strip() const {
+        std::vector<Act> k{Act::Add};
+        if (mode_ == Mode::Whole) { if (!chosen_.empty()) k.insert(k.end(), {Act::Twin, Act::Soft, Act::Mirror, Act::Trash}); return k; }
+        const bool some = !pick_.empty();
+        k = {Act::All};
+        if (!some) return k;
+        if (mode_ == Mode::Point) k.insert(k.end(), {Act::Join, Act::Fill, Act::Trash});
+        if (mode_ == Mode::Line) k.insert(k.end(), {Act::Loop, Act::Cut, Act::Bevel, Act::Extrude, Act::Fill, Act::Trash});
+        if (mode_ == Mode::Side) k.insert(k.end(), {Act::Extrude, Act::Inset, Act::Bevel, Act::Divide, Act::Flip, Act::Trash});
+        return k;
+    }
+    static const char* nameOf(Act a) {
+        switch (a) {
+            case Act::Add: return tr("Adicionar");
+            case Act::Twin: return tr("Duplicar");
+            case Act::Soft: return tr("Suavizar");
+            case Act::Mirror: return tr("Espelho");
+            case Act::Extrude: return tr("Extrudar");
+            case Act::Inset: return tr("Moldura");
+            case Act::Bevel: return tr("Chanfrar");
+            case Act::Cut: return tr("Cortar");
+            case Act::Loop: return tr("Em linha");
+            case Act::Divide: return tr("Dividir");
+            case Act::Join: return tr("Juntar");
+            case Act::Fill: return tr("Fechar");
+            case Act::Flip: return tr("Virar");
+            case Act::Trash: return tr("Apagar");
+            case Act::All: return tr("Tudo");
+            default: return "";
+        }
+    }
+    /** Começa uma ferramenta com medida: vê-se logo, acerta-se no cursor, e ✓ fica. */
+    template <class F> void work(Act a, int64_t t, const char* why, F&& f) {
+        solid::Drive d;
+        Pick next;
+        shape([&](Mesh& m, const Mat&) { d = f(m, &next); if (!d.ok()) return false; d.put(m, d.start); return true; });
+        if (!d.ok()) { bench_.end(false); say(why, t); return; }
+        drive_ = d; amount_ = d.start; work_ = a; was_ = pick_; after_ = next;
+        made_ = one()->mesh;
+        pick_ = next;
+        open_ = Open::Work;
+        changed();
+    }
+    void amount(float v) {
+        amount_ = v;
+        const auto made = made_;
+        shape([&](Mesh& m, const Mat&) { m = *made; drive_.put(m, amount_); return true; });
+        ++look_;
+    }
+    void finish(bool keep) {
+        if (open_ != Open::Work) { bench_.end(true); return; }
+        if (keep) {
+            // sem medida nenhuma, o que se criou ficou em cima do que já lá estava: não serve de nada
+            const bool same = std::fabs(amount_) < 1e-6f && work_ != Act::Cut;
+            if (same) { bench_.end(false); pick_ = was_; } else bench_.end(true);
+        } else { bench_.end(false); pick_ = was_; }
+        open_ = Open::None; work_ = Act::None; drive_ = {}; made_.reset();
+        changed();
+    }
+    void press(Act a, int i, int64_t t) {
+        if (open_ != Open::None && open_ != Open::Work && a < Act::Shape && a != Act::Color && a != Act::List && a != Act::Add && a != Act::Soft && a != Act::Mirror && a != Act::Undo && a != Act::Redo) open_ = Open::None;
+        const auto toggle = [&](Open o) { open_ = open_ == o ? Open::None : o; };
+        switch (a) {
+            case Act::Back: finish(true); open_ = Open::None; leaving_ = true; break;
+            case Act::Undo: undo(t); break;
+            case Act::Redo: redo(t); break;
+            case Act::Mode:
+                if (i && !one()) { say(tr("Escolhe primeiro um objeto"), t); break; }
+                turnTo(static_cast<Mode>(i));
+                break;
+            case Act::Tool: tool_ = static_cast<Tool>(i); ++look_; break;
+            case Act::Many: many_ = !many_; if (many_) say(tr("Cada toque junta ou tira"), t); break;
+            case Act::Magnet: magnet_ = !magnet_; if (magnet_) say(tr("Mexe-se aos passos certos"), t); break;
+            case Act::List: toggle(Open::List); break;
+            case Act::Color: if (chosen_.empty()) say(tr("Escolhe primeiro um objeto"), t); else { toggle(Open::Color); if (open_ == Open::Color) hsv_ = colors::hsv(paintNow().color, hsv_); } break;
+            case Act::Fit: frame(&eye_, static_cast<float>(w_) / static_cast<float>(h_)); ++look_; break;
+            case Act::Flat: eye_.flat = !eye_.flat; ++look_; break;
+            case Act::Look: {
+                constexpr float q = 1.5707963f;
+                const std::array<float, 2> to[6] = {{{q, 0}}, {{eye_.turn, q}}, {{0, 0}}, {{-q, 0}}, {{eye_.turn, -q}}, {{2 * q, 0}}};
+                eye_.turn = i % 3 == 1 ? std::round(eye_.turn / q) * q : to[i][0]; eye_.tilt = to[i][1];
+                ++look_;
+                break;
+            }
+            case Act::Add: toggle(Open::Add); break;
+            case Act::Shape: {
+                int64_t id = 0;
+                bench_.edit([&](Scene& s) { id = put(s, i, {snap(eye_.to.x, kStep, magnet_), 0, snap(eye_.to.z, kStep, magnet_)}); return true; });
+                open_ = Open::None;
+                mode_ = Mode::Whole; pick_.clear();
+                chosen_ = {id};
+                changed();
+                break;
+            }
+            case Act::Twin: {
+                std::set<int64_t> fresh;
+                bench_.edit([&](Scene& s) {
+                    std::vector<Thing> more;
+                    for (const Thing& o : s.things) if (chosen_.count(o.id)) { Thing n = o; n.id = s.next++; n.name = fresh_(s, o.name.substr(0, o.name.find_last_not_of("0123456789 ") + 1), more.size()); n.place.at = n.place.at + Vec{kStep * 2, 0, kStep * 2}; fresh.insert(n.id); more.push_back(std::move(n)); }
+                    s.things.insert(s.things.end(), more.begin(), more.end());
+                    return !more.empty();
+                });
+                chosen_ = fresh;
+                changed();
+                break;
+            }
+            case Act::Soft: toggle(Open::Soft); break;
+            case Act::Mirror: toggle(Open::Mirror); break;
+            case Act::Level: bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) o.soft = i; return true; }); changed(); break;
+            case Act::Glow: { const bool on = !first()->round; bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) o.round = on; return true; }); changed(); break; }
+            case Act::Axis: { const bool on = !(first()->mirror >> i & 1); bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) o.mirror = on ? o.mirror | 1 << i : o.mirror & ~(1 << i); return true; }); changed(); break; }
+            case Act::Row: if (const auto& all = bench_.scene().things; static_cast<size_t>(i) < all.size()) {
+                const int64_t id = all[static_cast<size_t>(i)].id;
+                if (mode_ != Mode::Whole) turnTo(Mode::Whole);
+                if (!many_) chosen_ = {id}; else if (!chosen_.erase(id)) chosen_.insert(id);
+                changed();
+                break;
+            } else break;
+            case Act::Eye: bench_.edit([&](Scene& s) { Thing& o = s.things[static_cast<size_t>(i)]; o.hidden = !o.hidden; return true; }); check(); break;
+            case Act::Swatch: hsv_ = colors::hsv(colors::kPalettes[0].c[i], hsv_); { maker::Paint p = paintNow(); p.color = colors::kPalettes[0].c[i]; cover(p); bench_.end(true); } break;
+            case Act::Trash:
+                if (mode_ == Mode::Whole) { bench_.edit([&](Scene& s) { s.things.erase(std::remove_if(s.things.begin(), s.things.end(), [&](const Thing& o) { return chosen_.count(o.id) != 0; }), s.things.end()); return true; }); chosen_.clear(); }
+                else { const int64_t id = *chosen_.begin(); shape([&](Mesh& m, const Mat&) { solid::erase(m, pick_); return true; }); if (const Thing* o = bench_.scene().find(id); o && o->mesh->faces.empty()) bench_.preview([&](Scene& s) { s.things.erase(std::remove_if(s.things.begin(), s.things.end(), [&](const Thing& q) { return q.id == id; }), s.things.end()); return true; }); bench_.end(true); pick_.clear(); }
+                check();
+                break;
+            case Act::All: {
+                const Mesh& m = *one()->mesh;
+                const bool had = !pick_.empty();
+                pick_.clear();
+                if (!had) {
+                    if (mode_ == Mode::Point) for (size_t k = 0; k < m.at.size(); ++k) pick_.points.insert(static_cast<int>(k));
+                    if (mode_ == Mode::Side) for (size_t k = 0; k < m.faces.size(); ++k) pick_.sides.insert(static_cast<int>(k));
+                    if (mode_ == Mode::Line) for (const auto& e : solid::Web(m).sides) pick_.lines.insert(e.first);
+                }
+                changed();
+                break;
+            }
+            case Act::Extrude:
+                if (mode_ == Mode::Side) work(a, t, tr("Escolhe primeiro uma face"), [&](Mesh& m, Pick* n) { *n = pick_; return solid::extrude(m, pick_.sides); });
+                else work(a, t, tr("Só se estica uma aresta da beira"), [&](Mesh& m, Pick* n) { return solid::extrude(m, pick_.lines, &n->lines); });
+                break;
+            case Act::Inset: work(a, t, tr("Estas faces não têm beira"), [&](Mesh& m, Pick* n) { *n = pick_; return solid::inset(m, pick_.sides); }); break;
+            case Act::Bevel: work(a, t, tr("Só se chanfra entre duas faces"), [&](Mesh& m, Pick* n) {
+                std::set<Edge> on = pick_.lines;
+                for (const int f : pick_.sides) { const std::vector<int>& v = m.faces[static_cast<size_t>(f)].v; for (size_t k = 0; k < v.size(); ++k) on.insert(solid::edge(v[k], v[(k + 1) % v.size()])); }
+                std::set<int> made;
+                const solid::Drive d = solid::bevel(m, on, &made);
+                if (mode_ == Mode::Side) n->sides = made;
+                return d;
+            }); break;
+            case Act::Cut: work(a, t, tr("Aqui não dá para cortar em anel"), [&](Mesh& m, Pick* n) { return pick_.lines.empty() ? solid::Drive{} : solid::loopCut(m, *pick_.lines.begin(), &n->lines); }); break;
+            case Act::Loop: { std::set<Edge> on; for (const Edge& e : pick_.lines) { const auto l = solid::loopOf(*one()->mesh, e); on.insert(l.begin(), l.end()); } pick_.lines = on; changed(); break; }
+            case Act::Divide: { std::set<int> n; shape([&](Mesh& m, const Mat&) { solid::divide(m, pick_.sides, &n); return true; }); bench_.end(true); pick_.clear(); pick_.sides = n; changed(); break; }
+            case Act::Flip: shape([&](Mesh& m, const Mat&) { solid::flip(m, pick_.sides); return true; }); bench_.end(true); changed(); break;
+            case Act::Join: {
+                int n = -1;
+                const bool ok = shape([&](Mesh& m, const Mat&) { n = solid::merge(m, pick_.points); return n >= 0 && !m.faces.empty(); });
+                bench_.end(ok);
+                if (!ok) { say(tr("Escolhe primeiro dois ou mais pontos"), t); break; }
+                pick_.points = {n};
+                check();
+                break;
+            }
+            case Act::Fill: {
+                const bool ok = shape([&](Mesh& m, const Mat&) { return solid::fill(m, pick_) >= 0; });
+                bench_.end(ok);
+                if (!ok) say(tr("Aqui não há nenhum buraco para fechar"), t);
+                changed();
+                break;
+            }
+            case Act::Done: finish(true); break;
+            default: break;
+        }
+    }
+    /** Uma forma nova no chão, em [at] ou no primeiro sítio livre ao lado. Devolve quem é. */
+    static int64_t put(Scene& s, int shape, Vec at) {
+        const Shape& k = kShapes[shape];
+        Thing n;
+        n.id = s.next++;
+        n.name = fresh_(s, tr(k.name));
+        at.y = k.up;
+        while (std::any_of(s.things.begin(), s.things.end(), [&](const Thing& o) { return std::hypot(o.place.at.x - at.x, o.place.at.z - at.z) < 0.6f; })) at.x += 1.5f;
+        n.place.at = at;
+        Mesh m = k.make();
+        const int p = s.paint({});
+        for (solid::Face& f : m.faces) f.paint = p;
+        n.round = shape > 0 && shape < 5;
+        n.mesh = std::make_shared<const Mesh>(std::move(m));
+        const int64_t id = n.id;
+        s.things.push_back(std::move(n));
+        return id;
+    }
+    /** "Cubo 3": o primeiro número livre. [more]: quantos ainda se vão juntar. */
+    static std::string fresh_(const Scene& s, const std::string& base, size_t more = 0) {
+        for (size_t n = 1;; ++n) {
+            const std::string name = base + " " + std::to_string(n);
+            if (std::none_of(s.things.begin(), s.things.end(), [&](const Thing& o) { return o.name == name; }) && more-- == 0) return name;
+        }
+    }
+    /** Um objeto escolhido, qualquer: é o dele que se mostra nos painéis. */
+    const Thing* first() const { return chosen_.empty() ? nullptr : bench_.scene().find(*chosen_.begin()); }
+
+    // ---------- a cor ----------
+    maker::Paint paintNow() const {
+        const Thing* t = first();
+        if (!t || t->mesh->faces.empty()) return {};
+        const int f = mode_ == Mode::Side && !pick_.sides.empty() ? *pick_.sides.begin() : 0;
+        return bench_.scene().of(t->mesh->faces[static_cast<size_t>(f)].paint);
+    }
+    /** Pinta o que está escolhido: as faces, ou os objetos inteiros. */
+    void cover(const maker::Paint& p) {
+        const bool faces = mode_ == Mode::Side && !pick_.sides.empty();
+        bench_.preview([&](Scene& s) {
+            const int n = s.paint(p);
+            for (Thing& t : s.things) if (chosen_.count(t.id)) {
+                Mesh m = *t.mesh;
+                for (size_t f = 0; f < m.faces.size(); ++f) if (!faces || pick_.sides.count(static_cast<int>(f))) m.faces[f].paint = n;
+                t.mesh = std::make_shared<const Mesh>(std::move(m));
+            }
+            return true;
+        });
+        ++look_;
+    }
+    static int& dial(maker::Paint& p, int i) { return i == 0 ? p.metal : i == 1 ? p.rough : i == 2 ? p.glow : p.clear; }
+    static const char* dialName(int i) { return i == 0 ? tr("Metal") : i == 1 ? tr("Rugosidade") : i == 2 ? tr("Luz própria") : tr("Transparência"); }
+    void value(float x, float y) {
+        const auto far = [](float v, float a, float w) { return std::max(0.f, std::min(1.f, (v - a) / w)); };
+        if (act_ == Act::Amount) {
+            const Box b = trackBox();
+            float v = drive_.least + (drive_.most - drive_.least) * far(x, b.x, b.w);
+            if (drive_.least < 0 && std::fabs(v) < (drive_.most - drive_.least) * 0.015f) v = 0;
+            amount(v);
+            return;
+        }
+        maker::Paint p = paintNow();
+        if (act_ == Act::Square) { const Box b = squareBox(); hsv_.s = far(x, b.x, b.w); hsv_.v = 1.f - far(y, b.y, b.h); p.color = colors::rgb(hsv_); }
+        else if (act_ == Act::Hue) { const Box b = hueBox(); hsv_.h = std::min(0.9999f, far(x, b.x, b.w)); p.color = colors::rgb(hsv_); }
+        else { const Box b = dialBox(item_); dial(p, item_) = static_cast<int>(std::lround(100.f * far(x, b.x, b.w))); }
+        cover(p);
+    }
+
+    // ---------- a vista ----------
+    void refresh() {
+        if (is_ && seen_ == bench_.revision()) return;
+        is_ = build_.make(bench_.scene());
+        seen_ = bench_.revision();
+    }
+    /** Mostra tudo, ou o que está escolhido. */
+    void frame(maker::Eye* e, float ratio) {
+        refresh();
+        world::World::Box b;
+        size_t n = 0;
+        const auto pose = is_->world.pose(0);
+        for (const Thing& t : bench_.scene().things) {
+            if (t.hidden || n >= pose.size() || is_->world.nodes[n].name != t.name) continue;
+            const size_t me = n++;
+            if (!chosen_.empty() && !chosen_.count(t.id)) continue;
+            for (const world::Part& p : is_->world.meshes[static_cast<size_t>(is_->world.nodes[me].mesh)].parts) for (const Vec& v : p.at) {
+                const Vec q = pose[me].point(v);
+                b.low = {std::min(b.low.x, q.x), std::min(b.low.y, q.y), std::min(b.low.z, q.z)};
+                b.high = {std::max(b.high.x, q.x), std::max(b.high.y, q.y), std::max(b.high.z, q.z)};
+            }
+        }
+        if (b.empty()) { const maker::Eye fresh; e->to = fresh.to; e->far = fresh.far; return; }
+        e->to = (b.low + b.high) * 0.5f;
+        const float narrow = 2.f * std::atan(std::tan(kFov * 0.5f) * std::min(1.f, ratio));
+        e->far = std::max(0.2f, solid::length(b.high - e->to) / std::sin(narrow * 0.5f) * 1.12f);
+    }
+    std::shared_ptr<const wire::Marks> floor() const {
+        auto m = std::make_shared<wire::Marks>();
+        constexpr int n = 20;
+        for (int i = -n; i <= n; ++i) {
+            const float a = static_cast<float>(i), e = static_cast<float>(n);
+            const uint32_t c = (theme::kInk & 0xFFFFFFu) | (i % 5 ? 0x1E000000u : 0x40000000u);
+            if (i) { m->line({a, 0, -e}, {a, 0, e}, c, 1.f); m->line({-e, 0, a}, {e, 0, a}, c, 1.f); }
+        }
+        m->line({-static_cast<float>(n), 0, 0}, {static_cast<float>(n), 0, 0}, (kAxis[0] & 0xFFFFFFu) | 0xA0000000u, dp(1));
+        m->line({0, 0, -static_cast<float>(n)}, {0, 0, static_cast<float>(n)}, (kAxis[2] & 0xFFFFFFu) | 0xA0000000u, dp(1));
+        return m;
+    }
+    /** O contorno do que está escolhido; a modelar, as arestas, os pontos e as faces acesas. */
+    std::shared_ptr<const wire::Marks> wires() const {
+        auto m = std::make_shared<wire::Marks>();
+        const uint32_t lit = 0xFFFF9F2E, faint = 0xB0101318;
+        for (const Thing& t : bench_.scene().things) {
+            if (t.hidden || !chosen_.count(t.id)) continue;
+            const Mesh& k = *t.mesh;
+            std::vector<Vec> at;
+            const Mat place = t.place.matrix();
+            for (const Vec& v : k.at) at.push_back(place.point(v));
+            const auto p = [&](int i) { return at[static_cast<size_t>(i)]; };
+            const solid::Web web(k);
+            if (mode_ == Mode::Whole) {
+                // só as esquinas: uma bola com todas as linhas não deixava ver a bola
+                for (const auto& e : web.sides) {
+                    const bool flat = e.second.size() == 2 && dot(solid::normal(k, k.faces[static_cast<size_t>(e.second[0])]), solid::normal(k, k.faces[static_cast<size_t>(e.second[1])])) > (t.round || t.soft ? 0.72f : 0.999f);
+                    m->line(p(e.first.first), p(e.first.second), flat ? (lit & 0xFFFFFFu) | 0x48000000u : lit, dp(flat ? 0.75f : 1.75f));
+                }
+                continue;
+            }
+            const std::set<int> on = solid::pointsOf(k, pick_);
+            for (const auto& e : web.sides) {
+                const bool hot = mode_ == Mode::Line ? pick_.lines.count(e.first) != 0 : mode_ == Mode::Side ? std::any_of(e.second.begin(), e.second.end(), [&](int f) { return pick_.sides.count(f) != 0; }) : on.count(e.first.first) && on.count(e.first.second);
+                m->line(p(e.first.first), p(e.first.second), hot ? lit : faint, dp(hot ? 2.5f : 1.1f));
+            }
+            std::vector<std::array<int, 3>> tri;
+            for (const int f : pick_.sides) solid::triangles(k, k.faces[static_cast<size_t>(f)], &tri);
+            for (const auto& c : tri) m->fills.push_back({{p(c[0]), p(c[1]), p(c[2])}, (lit & 0xFFFFFFu) | 0x70000000u});
+            if (mode_ == Mode::Point) for (size_t i = 0; i < at.size(); ++i) { const bool hot = pick_.points.count(static_cast<int>(i)) != 0; m->dot(at[i], hot ? lit : 0xFF101318, dp(hot ? 10 : 7)); }
+        }
+        return m;
+    }
+
+    // ---------- os botões ----------
+    Box modeBox(int i) const { const float w = dp(66), x = std::round((static_cast<float>(w_) - 4 * w) * 0.5f); return {x + static_cast<float>(i) * w, dp(8), w, dp(38)}; }
+    Box toolBox(int i) const { return {dp(10), dp(70) + static_cast<float>(i) * dp(44), dp(38), dp(38)}; }
+    /** As bolas que dizem para que lado se está a olhar; tocar numa olha de lá. 0 a 2: X, Y, Z; 3 a 5: os contrários. */
+    Box lookBox(int i) const {
+        const Lens l = lens();
+        const Vec q = l.back.way(axisOf(i % 3) * (i < 3 ? 1.f : -1.f));
+        const float cx = static_cast<float>(w_) - dp(10 + 38), cy = dp(94), r = dp(i < 3 ? 9 : 6);
+        return {cx + q.x * dp(28) - r, cy - q.y * dp(28) - r, 2 * r, 2 * r};
+    }
+    Box panelBox() const {
+        const float W = static_cast<float>(w_), bottom = static_cast<float>(h_) - dp(62);
+        float w = dp(300), h = dp(60);
+        switch (open_) {
+            case Open::Add: w = dp(66 * kShapeCount + 8); h = dp(74); break;
+            case Open::Color: w = dp(452); h = dp(158); break;
+            case Open::List: w = dp(250); h = dp(12) + dp(34) * static_cast<float>(std::max<size_t>(1, std::min<size_t>(6, bench_.scene().things.size()))); break;
+            case Open::Soft: w = dp(330); h = dp(50); break;
+            case Open::Mirror: w = dp(210); h = dp(50); break;
+            case Open::Work: w = dp(430); h = dp(50); return {std::round((W - w) * 0.5f), static_cast<float>(h_) - dp(58), w, h};
+            default: break;
+        }
+        w = std::min(w, W - dp(16));
+        return {std::round((W - w) * 0.5f), bottom - h, w, h};
+    }
+    Box squareBox() const { const Box p = panelBox(); return {p.x + dp(10), p.y + dp(10), dp(190), dp(82)}; }
+    Box hueBox() const { const Box s = squareBox(); return {s.x, s.y + s.h + dp(8), s.w, dp(14)}; }
+    Box dialBox(int i) const { const Box p = panelBox(); return {p.x + dp(318), p.y + dp(12) + static_cast<float>(i) * dp(36), p.w - dp(318 + 18), dp(28)}; }
+    Box swatchBox(int i) const { const Box p = panelBox(); const float each = dp(190) / 12.f; return {p.x + dp(10) + static_cast<float>(i) * each, p.y + dp(124), each, dp(24)}; }
+    Box trackBox() const { const Box p = panelBox(); return {p.x + dp(108), p.y + dp(5), p.w - dp(108 + 122), p.h - dp(10)}; }
+    void inside(std::vector<Zone>& z) const {
+        const Box p = panelBox();
+        const auto add = [&](const Box& b, Act a, int i = 0) { z.push_back({b, a, i}); };
+        const auto cell = [&](float from, float w, int i) { return Box{p.x + dp(from) + static_cast<float>(i) * dp(w), p.y + dp(6), dp(w - 4), p.h - dp(12)}; };
+        if (open_ == Open::Add) for (int i = 0; i < kShapeCount; ++i) add(cell(6, 66, i), Act::Shape, i);
+        if (open_ == Open::Soft) { for (int i = 0; i <= maker::kSoftest; ++i) add(cell(6, 48, i), Act::Level, i); add({p.x + dp(204), p.y + dp(6), p.w - dp(210), p.h - dp(12)}, Act::Glow); }
+        if (open_ == Open::Mirror) for (int i = 0; i < 3; ++i) add(cell(6, 67, i), Act::Axis, i);
+        if (open_ == Open::Color) {
+            add(squareBox(), Act::Square);
+            add(hueBox().inset(-dp(5)), Act::Hue);
+            for (int i = 0; i < 12; ++i) add(swatchBox(i), Act::Swatch, i);
+            for (int i = 0; i < 4; ++i) add(dialBox(i), Act::Slider, i);
+        }
+        if (open_ == Open::List) {
+            const auto& all = bench_.scene().things;
+            for (size_t i = 0; i < std::min<size_t>(6, all.size()); ++i) {
+                const Box r{p.x + dp(6), p.y + dp(6) + static_cast<float>(i) * dp(34), p.w - dp(12), dp(32)};
+                add({r.x + r.w - dp(36), r.y, dp(36), r.h}, Act::Eye, static_cast<int>(rowAt(i)));
+                add(r, Act::Row, static_cast<int>(rowAt(i)));
+            }
+        }
+        if (open_ == Open::Work) { add(trackBox().inset(-dp(8)), Act::Amount); add({p.x + p.w - dp(48), p.y + dp(6), dp(42), p.h - dp(12)}, Act::Done); }
+    }
+    /** Que objeto está nesta linha: os mais novos em cima. */
+    size_t rowAt(size_t i) const { return bench_.scene().things.size() - 1 - i; }
+
+    // ---------- pintar os botões ----------
+    void label(Painter& g, const std::string& s, float y) const {
+        const float w = font_.width(s, dp(theme::kText)) + dp(24);
+        const Box b{std::round((static_cast<float>(w_) - w) * 0.5f), y, w, dp(28)};
+        g.rrect(b, dp(theme::kPanel), theme::kBar);
+        g.text(font_, s, b.x + dp(12), b.y + dp(18.5f), dp(theme::kText), theme::kStrong);
+    }
+    void middle(Painter& g, const std::string& s, const Box& b, float y, float size, uint32_t c) const {
+        const float k = std::min(size, size * (b.w - dp(3)) / std::max(1.f, font_.width(s, size)));
+        g.text(font_, s, b.x + (b.w - font_.width(s, k)) * 0.5f, y, k, c);
+    }
+    /** Uma peça em ponto pequeno, vista de cima e de lado; [hot]: as faces de outra cor. */
+    void model(Painter& g, const Mesh& m, const Box& b, float size, uint32_t ink, const std::set<int>& hot = {}, uint32_t mark = 0) const {
+        const Mat t = scenery::spin({1, 0, 0}, 0.5f) * scenery::spin({0, 1, 0}, -0.62f);
+        std::vector<Vec> at;
+        Vec lo{1e9f, 1e9f, 0}, hi{-1e9f, -1e9f, 0};
+        for (const Vec& v : m.at) { at.push_back(t.point(v)); lo = {std::min(lo.x, at.back().x), std::min(lo.y, at.back().y), 0}; hi = {std::max(hi.x, at.back().x), std::max(hi.y, at.back().y), 0}; }
+        const float k = size / std::max(1e-3f, std::max(hi.x - lo.x, hi.y - lo.y)), cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
+        std::vector<std::pair<float, size_t>> order;
+        for (size_t f = 0; f < m.faces.size(); ++f) { float z = 0; for (const int i : m.faces[f].v) z += at[static_cast<size_t>(i)].z; order.push_back({z / static_cast<float>(m.faces[f].v.size()), f}); }
+        std::sort(order.begin(), order.end());
+        const Vec sun = world::unit(Vec{-0.35f, 0.85f, 0.45f});
+        for (const auto& o : order) {
+            const solid::Face& f = m.faces[o.second];
+            const Vec n = t.way(solid::normal(m, f));
+            if (n.z < 0.02f && f.v.size() > 0 && m.faces.size() > 1) continue;
+            const uint32_t c = hot.count(static_cast<int>(o.second)) ? mark : ink;
+            const float s = 0.45f + 0.55f * std::max(0.f, dot(n, sun));
+            const auto mix = [&](int q) { const float back = static_cast<float>(theme::kBar >> q & 255); return static_cast<uint32_t>(back + (static_cast<float>(c >> q & 255) - back) * s) << q; };
+            std::vector<float> p{static_cast<float>(f.v.size())};
+            for (const int i : f.v) { p.push_back(cx + (at[static_cast<size_t>(i)].x - (lo.x + hi.x) * 0.5f) * k); p.push_back(cy - (at[static_cast<size_t>(i)].y - (lo.y + hi.y) * 0.5f) * k); }
+            g.polys(p, 0xFF000000u | mix(16) | mix(8) | mix(0));
+        }
+    }
+    /** O desenho de cada ferramenta: o cubo depois de ela lhe ter mexido, com a parte nova acesa. */
+    void icon(Painter& g, Act a, const Box& b, uint32_t ink) const {
+        Mesh m = solid::cube();
+        std::set<int> hot;
+        const float s = dp(22);
+        const auto go = [&](solid::Drive d, float k) { d.put(m, k); };
+        switch (a) {
+            case Act::Extrude: m = solid::cube(); for (Vec& v : m.at) v.y *= 0.55f; go(solid::extrude(m, {4}), 0.42f); hot = {4}; for (int i = 6; i < 10; ++i) hot.insert(i); break;
+            case Act::Inset: go(solid::inset(m, {4}), 0.22f); hot = {4}; break;
+            case Act::Bevel: go(solid::bevel(m, {{6, 7}, {2, 3}, {2, 6}, {3, 7}}, &hot), 0.24f); break;
+            case Act::Cut: go(solid::loopCut(m, {5, 7}), 0.f); hot = {0, 2, 3, 1}; break;
+            case Act::Divide: solid::divide(m, {4}, &hot); { std::set<int> two; int n = 0; for (const int f : hot) if (n++ % 2 == 0) two.insert(f); hot = two; } break;
+            case Act::Fill: hot = {4}; break;
+            case Act::Flip: hot = {4, 0}; break;
+            case Act::Soft: m = solid::ball(12, 8); break;
+            default: break;
+        }
+        model(g, m, b, s, ink, hot, theme::kBlue);
+    }
+    void key(Painter& g, const Box& b, bool on, bool down) const {
+        g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kBar);
+        if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+    }
+    void drawPanel(Painter& g) const {
+        if (open_ != Open::Work) g.rrect({modeBox(0).x, modeBox(0).y, dp(66 * 4), dp(38)}, dp(theme::kKey), theme::kBar);
+        if (open_ == Open::None) return;
+        const Box p = panelBox();
+        g.rrect(p, dp(theme::kPanel), theme::kBar);
+        const float ts = dp(theme::kText);
+        if (open_ == Open::List && bench_.scene().things.empty()) middle(g, tr("Ainda não há objetos"), p, p.y + p.h * 0.5f + ts * 0.36f, ts, theme::kSoft);
+        if (open_ == Open::Work) {
+            const Box t = trackBox();
+            const float y = t.y + t.h * 0.5f, zero = drive_.least < 0 ? t.x + t.w * (-drive_.least / (drive_.most - drive_.least)) : t.x, at = t.x + t.w * (amount_ - drive_.least) / (drive_.most - drive_.least);
+            g.text(font_, nameOf(work_), p.x + dp(16), y + ts * 0.36f, ts, theme::kStrong);
+            g.rrect({t.x, y - dp(2), t.w, dp(4)}, dp(2), theme::kTintOn);
+            g.rrect({std::min(zero, at), y - dp(2), std::fabs(at - zero), dp(4)}, dp(2), theme::kBlue);
+            g.circle(at, y, dp(9), theme::kStrong);
+            const std::string n = work_ == Act::Cut ? number((amount_ + 1.f) * 50.f, 0) + "%" : number(amount_);
+            g.text(font_, n, p.x + p.w - dp(58) - font_.width(n, ts), y + ts * 0.36f, ts, theme::kInk);
+        }
+        if (open_ == Open::Color) {
+            const Box s = squareBox(), h = hueBox();
+            const int w = static_cast<int>(s.w), H = static_cast<int>(s.h), hh = static_cast<int>(h.h);
+            std::vector<uint32_t> px(static_cast<size_t>(w) * static_cast<size_t>(H)), bar(static_cast<size_t>(w) * static_cast<size_t>(hh));
+            for (int y = 0; y < H; ++y) for (int x = 0; x < w; ++x) px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = 0xFF000000u | colors::rgb({hsv_.h, static_cast<float>(x) / s.w, 1.f - static_cast<float>(y) / s.h});
+            for (int x = 0; x < w; ++x) { const uint32_t c = 0xFF000000u | colors::rgb({static_cast<float>(x) / s.w, 1, 1}); for (int y = 0; y < hh; ++y) bar[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)] = c; }
+            g.pixels(px, w, H, static_cast<int>(s.x), static_cast<int>(s.y));
+            g.pixels(bar, w, hh, static_cast<int>(h.x), static_cast<int>(h.y));
+            const float sx = s.x + hsv_.s * s.w, sy = s.y + (1.f - hsv_.v) * s.h, hx = h.x + hsv_.h * h.w;
+            g.circle(sx, sy, dp(8), theme::kNight); g.circle(sx, sy, dp(7), theme::kWhite); g.circle(sx, sy, dp(5), 0xFF000000u | colors::rgb(hsv_));
+            g.rrect({hx - dp(4), h.y - dp(3), dp(8), h.h + dp(6)}, dp(3), theme::kNight); g.rrect({hx - dp(3), h.y - dp(2), dp(6), h.h + dp(4)}, dp(2), theme::kWhite);
+            maker::Paint now = paintNow();
+            for (int i = 0; i < 4; ++i) {
+                const Box d = dialBox(i);
+                const float y = d.y + d.h * 0.5f, at = d.x + d.w * static_cast<float>(dial(now, i)) / 100.f;
+                g.text(font_, dialName(i), p.x + dp(216), y + dp(12) * 0.36f, std::min(dp(12), dp(12) * dp(92) / std::max(1.f, font_.width(dialName(i), dp(12)))), theme::kInk);
+                g.rrect({d.x, y - dp(2), d.w, dp(4)}, dp(2), theme::kTintOn);
+                g.rrect({d.x, y - dp(2), at - d.x, dp(4)}, dp(2), theme::kBlue);
+                g.circle(at, y, dp(8), theme::kStrong);
+            }
+        }
+    }
+    void button(Painter& g, const Zone& z) const {
+        const Box& b = z.box;
+        const bool down = act_ == z.act && item_ == z.i && !fingers_.empty() && !roamed_;
+        const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f, ts = dp(theme::kText);
+        const auto plain = [&](const char* d, bool on, bool able = true) { key(g, b, on, down); g.icon(d, b, dp(21), !able ? theme::kDim : on ? theme::kDark : theme::kInk); };
+        switch (z.act) {
+            case Act::Back: plain("M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z", false); break;
+            case Act::Undo: plain(path::kUndo, false, bench_.canUndo()); break;
+            case Act::Redo: plain(path::kRedo, false, bench_.canRedo()); break;
+            case Act::Mode: {
+                const bool on = static_cast<int>(mode_) == z.i;
+                const char* const names[4] = {tr("Objeto"), tr("Ponto"), tr("Aresta"), tr("Face")};
+                if (on || down) g.rrect(b.inset(dp(3)), dp(theme::kKey), on ? theme::kAccent : theme::kPress);
+                middle(g, names[z.i], b, cy + ts * 0.36f, ts, on ? theme::kDark : z.i && !one() ? theme::kSoft : theme::kStrong);
+                break;
+            }
+            case Act::Tool: {
+                const bool on = static_cast<int>(tool_) == z.i;
+                key(g, b, on, down);
+                const uint32_t c = on ? theme::kDark : theme::kInk;
+                const float r = dp(9), w = dp(1.75f), a = dp(3.5f);
+                if (z.i == 0) for (int k = 0; k < 4; ++k) {  // quatro setas
+                    const float ux = k == 0 ? 1.f : k == 1 ? -1.f : 0.f, uy = k == 2 ? 1.f : k == 3 ? -1.f : 0.f, ex = cx + ux * r, ey = cy + uy * r;
+                    g.capsule(cx, cy, ex, ey, w, c); g.capsule(ex, ey, ex - ux * a + uy * a, ey - uy * a + ux * a, w, c); g.capsule(ex, ey, ex - ux * a - uy * a, ey - uy * a - ux * a, w, c);
+                } else if (z.i == 1) g.icon("M12 6v3l4-4-4-4v3c-4.42 0-8 3.58-8 8 0 1.57.46 3.03 1.24 4.26L6.7 14.8c-.45-.83-.7-1.79-.7-2.8 0-3.31 2.69-6 6-6zm6.76 1.74L17.3 9.2c.44.84.7 1.79.7 2.8 0 3.31-2.69 6-6 6v-3l-4 4 4 4v-3c4.42 0 8-3.58 8-8 0-1.57-.46-3.03-1.24-4.26z", b, dp(22), c);
+                else { g.border({cx - r, cy - dp(1), r + dp(1), r + dp(1)}, dp(1.5f), w, c); g.capsule(cx + dp(1), cy - dp(1), cx + r, cy - r, w, c); g.capsule(cx + r, cy - r, cx + r - dp(5.5f), cy - r, w, c); g.capsule(cx + r, cy - r, cx + r, cy - r + dp(5.5f), w, c); }
+                break;
+            }
+            case Act::Many: plain("M18 7l-1.41-1.41-6.34 6.34 1.41 1.41L18 7zm4.24-1.41L11.66 16.17 7.48 12l-1.41 1.41L11.66 19l12-12-1.42-1.41zM.41 13.41L6 19l1.41-1.41L1.83 12 .41 13.41z", many_); break;
+            case Act::Magnet: plain("M3 7v6c0 4.97 4.03 9 9 9s9-4.03 9-9V7h-6v6c0 1.66-1.34 3-3 3s-3-1.34-3-3V7H3zm0-5h6v3H3V2zm12 0h6v3h-6V2z", magnet_); break;
+            case Act::List: plain("M4 5h2v2H4V5zm4 0h12v2H8V5zM4 11h2v2H4v-2zm4 0h12v2H8v-2zM4 17h2v2H4v-2zm4 0h12v2H8v-2z", open_ == Open::List); break;
+            case Act::Color: {
+                key(g, b, open_ == Open::Color, down);
+                g.circle(cx, cy, dp(12), theme::kStrong);
+                g.circle(cx, cy, dp(10.5f), chosen_.empty() ? theme::kCell : 0xFF000000u | paintNow().color);
+                break;
+            }
+            case Act::Fit: plain(path::kFit, false); break;
+            case Act::Flat: {  // um cubo com linhas a direito, ou a fugir
+                key(g, b, eye_.flat, down);
+                const uint32_t c = eye_.flat ? theme::kDark : theme::kInk;
+                const float w = dp(1.75f), r = dp(9), q = eye_.flat ? r : dp(4.5f);
+                g.capsule(cx - q, cy - r * 0.8f, cx + q, cy - r * 0.8f, w, c); g.capsule(cx - r, cy + r * 0.8f, cx + r, cy + r * 0.8f, w, c);
+                g.capsule(cx - q, cy - r * 0.8f, cx - r, cy + r * 0.8f, w, c); g.capsule(cx + q, cy - r * 0.8f, cx + r, cy + r * 0.8f, w, c); g.capsule(cx, cy - r * 0.8f, cx, cy + r * 0.8f, w, c);
+                break;
+            }
+            case Act::Look: {
+                const float mx = static_cast<float>(w_) - dp(10 + 38), my = dp(94);
+                const uint32_t c = kAxis[z.i % 3];
+                if (z.i < 3) { g.capsule(mx, my, cx, cy, dp(2), c); g.circle(cx, cy, b.w * 0.5f, c); const char s[2] = {static_cast<char>('X' + z.i), 0}; middle(g, s, b, cy + dp(3.6f), dp(10), theme::kWhite); }
+                else g.circle(cx, cy, b.w * 0.5f, (c & 0xFFFFFFu) | 0x60000000u);
+                break;
+            }
+            case Act::Shape: {
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                static const Mesh small[kShapeCount] = {solid::cube(), solid::ball(14, 8), solid::cylinder(16), solid::cone(16), solid::torus(18, 8), solid::plane(), solid::disc(18)};
+                model(g, small[z.i], {b.x, b.y + dp(2), b.w, dp(38)}, dp(z.i < 4 ? 28 : 36), theme::kInk);
+                middle(g, tr(kShapes[z.i].name), b, b.y + b.h - dp(7), dp(11), theme::kStrong);
+                break;
+            }
+            case Act::Level: case Act::Axis: case Act::Glow: {
+                const Thing* t = first();
+                if (!t) break;
+                const bool on = z.act == Act::Level ? t->soft == z.i : z.act == Act::Axis ? t->mirror >> z.i & 1 : t->round;
+                g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                const char s[2] = {static_cast<char>('X' + z.i), 0};
+                middle(g, z.act == Act::Level ? (z.i ? "× " + std::to_string(z.i) : std::string(tr("Nada"))) : z.act == Act::Axis ? std::string(s) : std::string(tr("Liso")), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Row: {
+                const Thing& t = bench_.scene().things[static_cast<size_t>(z.i)];
+                const bool on = chosen_.count(t.id) != 0;
+                if (on) g.rrect(b, dp(theme::kKey), theme::kAccent);
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                g.circle(b.x + dp(16), cy, dp(8), on ? theme::kDark : theme::kOutline);
+                g.circle(b.x + dp(16), cy, dp(7), 0xFF000000u | (t.mesh->faces.empty() ? 0u : bench_.scene().of(t.mesh->faces[0].paint).color));
+                g.text(font_, t.name, b.x + dp(32), cy + ts * 0.36f, ts, on ? theme::kDark : t.hidden ? theme::kSoft : theme::kStrong);
+                eyeSign(g, {b.x + b.w - dp(36), b.y, dp(36), b.h}, !t.hidden, on ? theme::kDark : theme::kInk);
+                break;
+            }
+            case Act::Swatch: g.circle(cx, cy, std::min(b.w * 0.5f - dp(1), dp(8)), 0xFF000000u | colors::kPalettes[0].c[z.i]); break;
+            case Act::Done: g.rrect(b, dp(theme::kKey), theme::kBlue); sign(g, Sign::Check, b, dp(20), theme::kWhite); break;
+            case Act::Eye: case Act::Square: case Act::Hue: case Act::Slider: case Act::Amount: break;  // já se pintaram com o painel
+            default: {
+                const bool on = (z.act == Act::Add && open_ == Open::Add) || (z.act == Act::Soft && open_ == Open::Soft) || (z.act == Act::Mirror && open_ == Open::Mirror);
+                key(g, b, on, down);
+                const Box pic{b.x, b.y + dp(3), b.w, dp(27)};
+                const uint32_t c = on ? theme::kDark : theme::kInk;
+                switch (z.act) {
+                    case Act::Add: g.icon(path::kAdd, pic, dp(24), c); break;
+                    case Act::Twin: sign(g, Sign::Twice, pic, dp(20), c); break;
+                    case Act::Mirror: sign(g, Sign::FlipH, pic, dp(20), c); break;
+                    case Act::Trash: sign(g, Sign::Trash, pic, dp(20), c); break;
+                    case Act::All: sign(g, pick_.empty() ? Sign::All : Sign::None_, pic, dp(20), c); break;
+                    case Act::Join: {
+                        const float y = pic.y + pic.h * 0.5f, x = pic.x + pic.w * 0.5f;
+                        for (const float s : {-1.f, 1.f}) { g.capsule(x + s * dp(12), y, x + s * dp(6), y, dp(1.75f), c); g.capsule(x + s * dp(6), y, x + s * dp(9), y - dp(3), dp(1.75f), c); g.capsule(x + s * dp(6), y, x + s * dp(9), y + dp(3), dp(1.75f), c); }
+                        g.circle(x, y, dp(3.5f), theme::kBlue);
+                        break;
+                    }
+                    case Act::Loop: {
+                        const float y = pic.y + pic.h * 0.5f, x = pic.x + pic.w * 0.5f;
+                        for (const float s : {-1.f, 0.f, 1.f}) g.capsule(x + s * dp(8), y - dp(9), x + s * dp(8), y + dp(9), dp(1.25f), c);
+                        g.capsule(x - dp(12), y, x + dp(12), y, dp(3), theme::kBlue);
+                        break;
+                    }
+                    default: icon(g, z.act, pic, on ? 0xFF7A818Eu : c);
+                }
+                middle(g, z.act == Act::All && !pick_.empty() ? tr("Largar") : nameOf(z.act), b, b.y + b.h - dp(6.5f), dp(10.5f), on ? theme::kDark : theme::kStrong);
+            }
+        }
+    }
+    void eyeSign(Painter& g, const Box& b, bool on, uint32_t c) const {
+        g.icon(on ? "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"
+                  : "M12 9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z", b, dp(18), on ? c : theme::kSoft);
+    }
+
+    static constexpr float kStep = 0.1f;
+    const float& d_;
+    const font::Font& font_;
+    mutable MaskCache cache_;
+    learn::Coach coach_;
+    maker::Bench bench_;
+    maker::Builder build_;
+    maker::Eye eye_, eye0_;
+    bool on_ = false, leaving_ = false;
+    int w_ = 1, h_ = 1;
+    Mode mode_ = Mode::Whole;
+    Tool tool_ = Tool::Move;
+    Open open_ = Open::None;
+    bool many_ = false, magnet_ = false;
+    std::set<int64_t> chosen_;
+    Pick pick_;
+    // o que se pinta, e de quando é
+    std::shared_ptr<const scenery::Ready> is_;
+    std::shared_ptr<const wire::Marks> ground_, body_;
+    wire::Sight sight_;
+    uint64_t seen_ = 0, look_ = 1, picks_ = 1, shownLook_ = 0, shownRevision_ = 0, bodyRevision_ = 0, bodyPick_ = 0;
+    uint32_t shownTones_ = 0, groundOf_ = 0;
+    // os dedos
+    std::map<int, Finger> fingers_;
+    Act act_ = Act::None;
+    int item_ = 0;
+    Drag drag_ = Drag::None;
+    size_t most_ = 0;                // quantos dedos já estiveram neste gesto
+    bool roamed_ = false;
+    int64_t down_ = 0;
+    int handle_ = -1;
+    float gx_ = 0, gy_ = 0, turned_ = 0;
+    Vec hub_, axes_[3];
+    // a ferramenta a meio
+    solid::Drive drive_;
+    float amount_ = 0;
+    Act work_ = Act::None;
+    std::shared_ptr<const Mesh> made_;
+    Pick was_, after_;
+    colors::Hsv hsv_;
+    std::string note_, toast_;
+    int64_t until_ = 0;
+};
+
+}  // namespace studio::ui::workshop

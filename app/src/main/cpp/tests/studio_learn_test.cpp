@@ -82,6 +82,7 @@ int main(int argc, char** argv) {
         const learn::Lesson& lesson = all[static_cast<size_t>(l)];
         const std::string id = lesson.id;
         if (!only.empty() && id != only) continue;
+        if (lesson.paper == learn::Paper::Solid || lesson.paper == learn::Paper::SolidCube) continue;  // fazem-se no studio_sector_test
         CHECK(!d.home().knows(id));
         d.home().tick(t);
         ui::Box card = d.home().boxOf(home::Btn::Lesson, l);

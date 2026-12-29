@@ -249,12 +249,12 @@ public:
     /** Na galeria (Filmes ou Imagens) ou nas Transferências, sempre na pasta Animation Studio. */
     bool keep(const std::string& path, const std::string& name) override {
         const std::string end = name.substr(std::min(name.size(), name.rfind('.')));
-        const bool film = end == ".mp4", picture = end == ".gif";
+        const bool film = end == ".mp4", picture = end == ".gif", solid = end == ".glb";
         JNIEnv* e = java::here();
         java::Frame frame(e, 64);
         if (!frame.ok) return false;
         java::Java j{e};
-        const std::string mime = film ? "video/mp4" : picture ? "image/gif" : "application/zip", where = std::string(film ? "Movies" : picture ? "Pictures" : "Download") + "/Animation Studio";
+        const std::string mime = film ? "video/mp4" : picture ? "image/gif" : solid ? "model/gltf-binary" : "application/zip", where = std::string(film ? "Movies" : picture ? "Pictures" : "Download") + "/Animation Studio";
         const bool modern = activity_->sdkVersion >= 29;
         jobject r = j.get(activity_->clazz, "getContentResolver", "()Landroid/content/ContentResolver;");
         jobject values = j.make(j.cls("android/content/ContentValues"), "()V");
