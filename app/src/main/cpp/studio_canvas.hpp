@@ -277,6 +277,13 @@ public:
             }
         return changed;
     }
+    /** Um píxel premultiplicado por cima do que lá está. */
+    void over(int x, int y, const uint8_t s[4]) {
+        if (!s[3]) return;
+        uint8_t* d = touch(x / kTile, y / kTile)->data() + ((y % kTile) * kTile + x % kTile) * 4;
+        const int k = 255 - s[3];
+        for (int c = 0; c < 4; ++c) d[c] = static_cast<uint8_t>(std::min(255, s[c] + (d[c] * k + 127) / 255));
+    }
     int tileRows() const { return ty_; }
 
     const Rect& dirty() const { return dirty_; }

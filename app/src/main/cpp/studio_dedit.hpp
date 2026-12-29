@@ -549,6 +549,7 @@ public:
         const int32_t* start = nullptr;
         const bool* keep = nullptr;
         const motion::Motion* move = nullptr;
+        const bones::Rig* bones = nullptr;
         const style::Style* style = nullptr;
     };
     bool setLayerProps(size_t index, const Props& p) {
@@ -564,6 +565,7 @@ public:
         if (p.start) l.start = std::max(0, std::min(pdoc::kMostStart, *p.start));
         if (p.keep) l.keep = *p.keep;
         if (p.move) l.move = *p.move;
+        if (p.bones) l.bones = *p.bones;
         if (p.style) l.style = style::tidy(*p.style);
         finishStructure(std::move(before), {});
         return true;

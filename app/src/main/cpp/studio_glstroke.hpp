@@ -213,7 +213,10 @@ public:
             if (mark_ == kHidden - 1) {
                 glStencilMask(kHidden - 1);  // o recorte, se há, fica
                 glClearStencil(0);
+                const GLboolean cut = glIsEnabled(GL_SCISSOR_TEST);  // a marca é do alvo todo
+                glDisable(GL_SCISSOR_TEST);
                 glClear(GL_STENCIL_BUFFER_BIT);
+                if (cut) glEnable(GL_SCISSOR_TEST);
                 glStencilMask(0xFF);
                 mark_ = 0;
             }
@@ -232,8 +235,8 @@ public:
         glBindVertexArray(0);
     }
 
-private:
-    static bool offScreen(const Stroke& k, const Xform& X, int w, int h) {
+    /** Não toca na caixa [x0, x1) x [y0, y1). */
+    static bool misses(const Stroke& k, const Xform& X, float x0, float y0, float x1, float y1) {
         float lx = 1e30f, ly = 1e30f, hx = -1e30f, hy = -1e30f;
         for (int i = 0; i < 4; ++i) {
             float x, y;
@@ -241,8 +244,11 @@ private:
             lx = std::min(lx, x); hx = std::max(hx, x);
             ly = std::min(ly, y); hy = std::max(hy, y);
         }
-        return hx < 0.f || hy < 0.f || lx > static_cast<float>(w) || ly > static_cast<float>(h);
+        return hx < x0 || hy < y0 || lx > x1 || ly > y1;
     }
+
+private:
+    static bool offScreen(const Stroke& k, const Xform& X, int w, int h) { return misses(k, X, 0.f, 0.f, static_cast<float>(w), static_cast<float>(h)); }
     GLuint prog_ = 0, grainProg_ = 0, toneProg_ = 0;
     BendAt bendAt_[3];
     GLint tm_ = -1, to_ = -1, tSize_ = -1, tColor_ = -1;

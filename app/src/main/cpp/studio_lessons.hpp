@@ -17,7 +17,7 @@ using ui::Tool;
 
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
-    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Layer, Effects, Motion, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
+    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
     Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
@@ -51,6 +51,8 @@ enum class Paper : int {
 /** O que se passa na app, num instante. */
 struct Now {
     int ink = 0, rubbed = 0, fills = 0;  // no desenho do frame atual
+    int bones = 0;       // na camada ativa
+    bool building = false;  // a pô-los
     int layers = 0, frames = 0, frame = 0, keys = 0, sounds = 0, pieces = 0, drops = 0;
     size_t picked = 0;
     uint64_t placed = 0;
@@ -341,6 +343,18 @@ inline const std::vector<Lesson>& lessons() {
             {"Puxa: neste frame ela vê-se menos.", P::MoveSlider, Show::Back, {}, did},
             {"Vê.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
             {"Quando estiver bem, toca aqui.", P::MoveDone, Tap, {}, [](N, N b) { return !b.moving; }},
+        }},
+        {"ossos", "Ossos", "Dobrar um desenho como um boneco", Tool::Camera, Sign::Check, false, Paper::Blank, {
+            {"Desenha um braço comprido.", P::None, Show::Draw, {0.28f, 0.58f, 0.5f, 0.5f, 0.72f, 0.56f}, drew},
+            {"Toca na camada escolhida.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Escolhe \"Ossos\".", P::Bones, Tap, {}, [](N, N b) { return b.building; }},
+            {"Arrasta do ombro ao cotovelo: fica um osso.", P::None, Show::Draw, {0.28f, 0.58f, 0.5f, 0.5f}, [](N a, N b) { return !b.touching && b.bones > a.bones; }},
+            {"Da ponta dele, arrasta até à mão. Os dois ficam presos.", P::None, Show::Draw, {0.5f, 0.5f, 0.72f, 0.56f}, [](N a, N b) { return !b.touching && b.bones > a.bones; }},
+            {"Já tem ossos. Toca aqui para os mexeres.", P::MoveFade, Tap, {}, [](N, N b) { return !b.building; }},
+            {"Puxa a mão: o braço dobra e fica marcado neste frame.", P::None, Show::Draw, {0.72f, 0.56f, 0.62f, 0.34f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Desliza a régua até outro frame.", P::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
+            {"Puxa a mão para outro lado.", P::None, Show::Draw, {0.62f, 0.34f, 0.7f, 0.6f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Vê o braço a mexer-se.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
         }},
         {"camara2d", "Câmara do desenho", "Mexer o quadro e gravar com o dedo", Tool::Camera, Sign::Check, false, Paper::Long, {
             {"Esta câmara mexe a folha toda. Toca nela.", P::Camera, Tap, {}, [](N, N b) { return b.moving; }},

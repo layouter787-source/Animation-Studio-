@@ -454,8 +454,12 @@ public:
         dedit::Editor::Props p;
         p.timing = &timing; p.repeats = &repeats; p.start = &start;
         motion::Motion move = y.move;  // quando muda o frame em que ela começa, os keyframes dela vão atrás
-        motion::shift(move, (timing == pdoc::TimeFree ? start : 0) - static_cast<int32_t>(pdoc::Doc::startOf(y)));
+        const int32_t by = (timing == pdoc::TimeFree ? start : 0) - static_cast<int32_t>(pdoc::Doc::startOf(y));
+        motion::shift(move, by);
         p.move = &move;
+        bones::Rig rig = y.bones;
+        for (bones::Bone& b : rig) motion::shift(b.move, by);
+        p.bones = &rig;
         if (!ed_->setLayerProps(static_cast<size_t>(l), p)) return false;
         frame_ = std::min(frame_, length() - 1);
         touched();
@@ -546,6 +550,7 @@ public:
     /** Porque não se pode desenhar aqui. */
     std::string refusal() const {
         if (!P_ || hidden()) return tr("A camada está escondida");
+        if (bentOut_) return tr("Desenho em repouso: já podes desenhar. Noutro frame volta a dobrar");
         if (lockedOut_) return tr("Alpha bloqueado: não se apaga nesta camada");
         const pdoc::Layer& l = P_->doc.layers[static_cast<size_t>(layer_)];
         return pdoc::Doc::loops(l) ? lang::with(tr("O loop acaba no frame %"), l.repeats * static_cast<int64_t>(l.frames.size())) : lang::with(tr("A camada começa no frame %"), P_->doc.startOf(l) + 1);
@@ -761,6 +766,7 @@ public:
         const bool ghosts = onion && !playing_;
         vrend_->compositor().onionBefore = ghosts ? onionBefore : 0;
         vrend_->compositor().onionAfter = ghosts ? onionAfter : 0;
+        vrend_->resting = restingLayer();
         canvas::Rect r = vrend_->render(frame_);
         if (screenInvalid_) r = canvas::Rect{0, 0, vw_, vh_};
         if (liveDirty_) {
@@ -776,6 +782,7 @@ public:
     const std::vector<uint8_t>& screen() const { return screen_; }
     /** Pixéis da folha (frame atual) à resolução da folha; só se compõe quando alguém pede. */
     const std::vector<uint8_t>& sheetPixels() {
+        rend_->resting = restingLayer();
         rend_->render(frame_);
         return rend_->pixels();
     }
@@ -815,7 +822,7 @@ public:
     uint64_t placedSerial() const { return placed_; }
     /** Há traços escolhidos no desenho que está à vista? */
     bool picked() const {
-        return P_ && tool == Tool::Lasso && !playing_ && moving_ == Moving::Off && pick_.drawing >= 0 && !hidden() && pick_.drawing == drawingHere() && pick_.version == drawingVersion(pick_.drawing);
+        return P_ && tool == Tool::Lasso && !playing_ && moving_ == Moving::Off && pick_.drawing >= 0 && !hidden() && !posed() && pick_.drawing == drawingHere() && pick_.version == drawingVersion(pick_.drawing);
     }
     /** O desenho do frame atual na camada ativa; -1 = não há. */
     int64_t drawingShown() const { return P_ ? drawingHere() : -1; }
@@ -961,7 +968,7 @@ public:
 
     // ---------- a área da varinha ----------
     /** A área marcada neste frame (nula se não há). Fica até se largar: noutra camada é a mesma. */
-    const wand::Area* area() const { return P_ && area_ && areaFrame_ == frame_ && !playing_ && moving_ == Moving::Off && shoot_ == Shoot::Off ? area_.get() : nullptr; }
+    const wand::Area* area() const { return P_ && area_ && areaFrame_ == frame_ && !playing_ && !posed() && moving_ == Moving::Off && shoot_ == Shoot::Off ? area_.get() : nullptr; }
     /** Enche a área com a cor. */
     bool fillArea() {
         if (!idle() || !area()) return false;
@@ -1026,7 +1033,7 @@ public:
         if (!P_) return out;
         if (field_.shown) field::show(out, field_, view_, dp, static_cast<float>(vw_), static_cast<float>(vh_));
         if (shoot_ != Shoot::Off) { showShot(out); return out; }
-        if (moving_ != Moving::Off) { if (!playing_) showMotion(out); return out; }
+        if (moving_ != Moving::Off) { if (playing_) return out; if (moving_ == Moving::Bones) showBones(out); else showMotion(out); return out; }
         if (const wand::Area* a = area()) {
             const Xform to = dragging_ ? view_.after(onSheet(lifted_.move)) : view_;
             for (const pdoc::Loop& l : a->edge) {
@@ -1083,15 +1090,18 @@ public:
 
     // ---------- movimento por keyframes (studio_motion.hpp): da camada ativa ou da câmara ----------
     /** Enquanto está ligado, o dedo na folha move, aumenta e roda; cada mudança fica marcada no frame em que se está. */
-    enum class Moving : int { Off, Layer, Camera };
+    enum class Moving : int { Off, Layer, Camera, Bones };  // Bones: os da camada ativa (studio_bones.hpp)
     Moving moving() const { return moving_; }
     bool beginMoving(Moving what) {
         if (!idle() || what == Moving::Off) return false;
-        if (what == Moving::Layer && hidden()) { refused_ = true; return false; }
+        if (what != Moving::Camera && hidden()) { refused_ = true; return false; }
         endMotion(true);
         unpick();
         moving_ = what;
         cameFrom_ = frame_;
+        rest_ = {};
+        bone_ = -1;
+        building_ = what == Moving::Bones && rig().empty();  // sem ossos, começa-se por os pôr
         screenInvalid_ = true;
         return true;
     }
@@ -1100,11 +1110,13 @@ public:
         aim(false);
         endMotion(true);
         moving_ = Moving::Off;
+        building_ = false;
         frame_ = std::min(frame_, length() - 1);
         screenInvalid_ = true;
     }
     /** O movimento em que se está a mexer; sem keyframes, roda à volta do meio do que se vê. */
     motion::Motion motionNow() const {
+        if (moving_ == Moving::Bones) return bones::timeline(rig());  // estão todos marcados nos mesmos frames
         motion::Motion m = moving_ == Moving::Camera ? P_->doc.camera : P_->doc.layers[static_cast<size_t>(layer_)].move;
         if (m.empty()) { const pick::Frame f = contents(); m.px = (f.x0 + f.x1) * 0.5f; m.py = (f.y0 + f.y1) * 0.5f; }
         return m;
@@ -1114,9 +1126,9 @@ public:
     /** Marca este frame tal como está, ou desmarca-o. */
     void toggleKey() {
         if (!canMove()) return;
-        motion::Motion m = motionNow();
-        if (!motion::remove(m, frame_)) motion::put(m, frame_, poseNow());
-        previewMotion(std::move(m));
+        const float t = static_cast<float>(frame_);
+        const bool off = keyHere();
+        change([&](motion::Motion& m) { if (off) motion::remove(m, frame_); else motion::put(m, frame_, motion::at(m, t)); });
         endMotion(true);
     }
     /** O keyframe a seguir (1) ou o de trás (-1). */
@@ -1133,22 +1145,20 @@ public:
     int easeNow() const { const motion::Motion m = motionNow(); const int i = m.segment(frame_); return i < 0 ? -1 : m.keys[static_cast<size_t>(i)].ease; }
     void setEase(int ease) {
         if (!canMove() || easeNow() < 0) return;
-        motion::Motion m = motionNow();
-        m.keys[static_cast<size_t>(m.segment(frame_))].ease = std::max(0, std::min(motion::kEases - 1, ease));
-        previewMotion(std::move(m));
+        change([&](motion::Motion& m) { m.keys[static_cast<size_t>(m.segment(frame_))].ease = std::max(0, std::min(motion::kEases - 1, ease)); });
         endMotion(true);
     }
     /** Tira os keyframes todos: volta ao sítio de sempre. */
     bool resetMotion() {
         if (!canMove() || motionNow().empty()) return false;
         cameFrom_ = frame_;
-        previewMotion({});
+        change([](motion::Motion& m) { m = {}; });
         endMotion(true);
         return true;
     }
     /** Enquanto se arrasta vê-se logo, e só conta como um passo em [endMotion]. */
     void previewFade(float alpha) {
-        if (!canMove()) return;
+        if (!canMove() || moving_ == Moving::Bones) return;
         motion::Motion m = started(motionNow());
         motion::Pose p = poseNow();
         p.alpha = alpha;
@@ -1158,14 +1168,26 @@ public:
     /** O keyframe [i] vai para o frame [to] (não passa pelos vizinhos), e o frame atual vai com ele. */
     void previewSlide(int i, int to) {
         if (!canMove() || i < 0) return;
-        motion::Motion m = motionNow();
-        if (static_cast<size_t>(i) >= m.keys.size()) return;
-        frame_ = std::max(0, motion::slide(m, i, to));
-        previewMotion(std::move(m));
+        if (static_cast<size_t>(i) >= motionNow().keys.size()) return;
+        int at = frame_;
+        change([&](motion::Motion& m) { at = std::max(0, motion::slide(m, i, to)); });
+        frame_ = at;
     }
     void endMotion(bool keep) {
         if (!moveHeld_ || !P_) return;
         moveHeld_ = false;
+        if (moving_ == Moving::Bones) {
+            bones::Rig& r = P_->doc.layers[static_cast<size_t>(layer_)].bones;
+            bones::Rig now = std::move(r);
+            r = std::move(rigFrom_);
+            screenInvalid_ = true;
+            if (!keep || now == r) return;
+            dedit::Editor::Props p;
+            p.bones = &now;
+            ed_->setLayerProps(static_cast<size_t>(layer_), p);
+            touched();
+            return;
+        }
         motion::Motion& at = moving_ == Moving::Camera ? P_->doc.camera : P_->doc.layers[static_cast<size_t>(layer_)].move;
         motion::Motion now = std::move(at);
         at = std::move(moveFrom_);
@@ -1178,6 +1200,41 @@ public:
             ed_->setLayerProps(static_cast<size_t>(layer_), p);
         }
         touched();
+    }
+
+    // ---------- os ossos (studio_bones.hpp) ----------
+    /** Como os ossos dobram a camada [l] no frame [frame]. Em repouso enquanto se desenha nela ([rest]). */
+    bones::Ref skinOf(const pdoc::Layer& l, int64_t frame) const { return l.id == restingLayer() ? nullptr : bones::skinAt(l.bones, static_cast<float>(frame)); }
+    /** A camada que se vê sem os ossos a dobrarem: a pô-los, ou a desenhar nela neste frame. -1 = nenhuma. */
+    int64_t restingLayer() const {
+        if (!P_ || playing_ || layer_ < 0 || layer_ >= layerCount()) return -1;
+        const int64_t id = P_->doc.layers[static_cast<size_t>(layer_)].id;
+        return building() || (rest_.layer == id && rest_.frame == frame_) ? id : -1;
+    }
+    /** Volta a ver-se tudo dobrado (antes de exportar). */
+    void unrest() { if (rest_.layer >= 0) { rest_ = {}; screenInvalid_ = true; } }
+    /** O desenho em que se está vê-se dobrado: aqui não se desenha. */
+    bool posed() const { return P_ && layer_ >= 0 && layer_ < layerCount() && skinOf(P_->doc.layers[static_cast<size_t>(layer_)], frame_) != nullptr; }
+    /** A pô-los: o desenho e os ossos vêem-se em repouso, e o dedo faz um osso novo. Se não, o dedo mexe-os. */
+    bool building() const { return moving_ == Moving::Bones && (building_ || rig().empty()); }
+    void build(bool on) {
+        if (!canMove() || moving_ != Moving::Bones || (!on && rig().empty())) return;
+        building_ = on;
+        if (!on) bone_ = -1;
+        screenInvalid_ = true;
+    }
+    const bones::Rig& rig() const { static const bones::Rig none; return P_ ? P_->doc.layers[static_cast<size_t>(layer_)].bones : none; }
+    /** O osso escolhido ao pô-los; -1 = nenhum. */
+    int bone() const { return building() && bones::find(rig(), bone_) >= 0 ? bone_ : -1; }
+    /** Tira o osso escolhido; os que saíam dele ficam. */
+    bool removeBone() {
+        if (!canMove() || bone() < 0) return false;
+        bones::Rig r = rig();
+        bones::remove(r, bone_);
+        previewRig(std::move(r));
+        endMotion(true);
+        bone_ = -1;
+        return true;
     }
 
     // ---------- a câmara em tempo real ----------
@@ -1272,6 +1329,7 @@ private:
         return r;
     }
     bool idle() const { return P_ && !strokeActive_ && !playing_; }
+
 
     /** Por onde se desenha na camada ativa: a vista e o sítio para onde o movimento a levou neste frame. */
     Xform lens() const {
@@ -1405,6 +1463,149 @@ private:
         grab_ = pick::Hinge;
         screenInvalid_ = true;
     }
+    /** Muda o movimento em que se está a mexer: o da camada, o da câmara, ou o de cada osso. */
+    template <class F> void change(const F& f) {
+        if (moving_ == Moving::Bones) {
+            bones::Rig r = rig();
+            for (bones::Bone& b : r) f(b.move);
+            previewRig(std::move(r));
+            return;
+        }
+        motion::Motion m = motionNow();
+        f(m);
+        previewMotion(std::move(m));
+    }
+    void previewRig(bones::Rig r) {
+        bones::Rig& at = P_->doc.layers[static_cast<size_t>(layer_)].bones;
+        if (!moveHeld_) { moveHeld_ = true; rigFrom_ = at; }
+        at = std::move(r);
+        screenInvalid_ = true;
+    }
+    /** Onde se vêem os ossos: em repouso a pô-los, na pose do frame a mexê-los. */
+    std::vector<bones::Place> bonesNow() const { const bones::Rig& r = rig(); return building() ? bones::places(r, std::vector<motion::Pose>(r.size())) : bones::placesAt(r, static_cast<float>(frame_)); }
+    enum class Hold : int { None, New, Joint, Turn, Reach, Carry };
+    static constexpr float kGrab = 20.f;  // dp
+    /** O que está debaixo do dedo: a ponta de um osso, onde começa um que não sai de outro, ou o meio dele. */
+    struct Grip { int bone = -1; Hold what = Hold::None; };
+    Grip gripAt(float x, float y) const {
+        const bones::Rig& r = rig();
+        const std::vector<bones::Place> at = bonesNow();
+        const Xform X = lens();
+        Grip g;
+        float near = kGrab * dp;
+        const auto spot = [&](float px, float py, int i, Hold what, float more) {
+            X.apply(px, py, &px, &py);
+            const float d = std::hypot(px - x, py - y) + more;
+            if (d < near) { near = d; g = {i, what}; }
+        };
+        for (size_t i = 0; i < r.size(); ++i) {
+            spot(at[i].x1, at[i].y1, static_cast<int>(i), Hold::Reach, 0.f);
+            if (r[i].parent < 0) spot(at[i].x0, at[i].y0, static_cast<int>(i), Hold::Carry, 0.f);
+        }
+        if (g.bone >= 0) return g;
+        for (size_t i = 0; i < r.size(); ++i) {
+            float ax, ay, bx, by;
+            X.apply(at[i].x0, at[i].y0, &ax, &ay); X.apply(at[i].x1, at[i].y1, &bx, &by);
+            const float dx = bx - ax, dy = by - ay, u = std::max(0.f, std::min(1.f, ((x - ax) * dx + (y - ay) * dy) / std::max(1e-3f, dx * dx + dy * dy)));
+            const float d = std::hypot(ax + u * dx - x, ay + u * dy - y);
+            if (d < near) { near = d; g = {static_cast<int>(i), Hold::Turn}; }
+        }
+        return g;
+    }
+    void beginBone(int id, float x, float y) {
+        const Grip g = gripAt(x, y);
+        rigBase_ = rig();
+        hold_ = Hold::None;
+        if (building()) {
+            // da ponta de um osso sai outro, preso a ele; no início de um osso mexe-se a junta; no meio escolhe-se; no vazio começa um solto
+            hold_ = g.what == Hold::Carry ? Hold::Joint : g.what == Hold::Turn ? Hold::None : Hold::New;
+            grabbed_ = g.bone < 0 ? -1 : rigBase_[static_cast<size_t>(g.bone)].id;
+            toLayer(x, y, &fromX_, &fromY_);
+            if (g.what == Hold::Reach) { fromX_ = rigBase_[static_cast<size_t>(g.bone)].x1; fromY_ = rigBase_[static_cast<size_t>(g.bone)].y1; }
+        } else if (g.bone >= 0) {
+            hold_ = g.what;
+            grabbed_ = rigBase_[static_cast<size_t>(g.bone)].id;
+            bone_ = grabbed_;
+            if (rigBase_.front().move.empty() && cameFrom_ != frame_) bones::put(rigBase_, cameFrom_, std::vector<motion::Pose>(rigBase_.size()));
+            bent_ = bones::posesAt(rigBase_, static_cast<float>(frame_));
+            toLayer(x, y, &fromX_, &fromY_);
+        }
+        used_ = Tool::Move;
+        strokeId_ = id;
+        strokeActive_ = true;
+        roamed_ = false;
+        downX_ = x; downY_ = y;
+        turned_ = turnedAt_ = 0.f;
+        screenInvalid_ = true;
+    }
+    void followBone(float x, float y) {
+        if (!roamed_) {
+            if (std::hypot(x - downX_, y - downY_) <= 4.f * dp) return;
+            roamed_ = true;
+        }
+        float px, py;
+        toLayer(x, y, &px, &py);
+        bones::Rig r = rigBase_;
+        if (building()) {
+            if (hold_ == Hold::New) {
+                bone_ = bones::add(r, grabbed_, fromX_, fromY_, px, py);
+                if (bone_ < 0) r = rigBase_;
+            } else if (hold_ == Hold::Joint) {
+                bones::Bone& b = r[static_cast<size_t>(bones::find(r, grabbed_))];
+                if (std::hypot(b.x1 - px, b.y1 - py) >= bones::kShortest) { b.x0 = px; b.y0 = py; }
+            }
+            previewRig(std::move(r));
+            return;
+        }
+        if (hold_ == Hold::None) return;
+        const size_t i = static_cast<size_t>(bones::find(r, grabbed_));
+        std::vector<motion::Pose> p = bent_;
+        const bones::Place at = bones::places(r, bent_)[i];
+        if (hold_ == Hold::Carry) bones::carry(r, p, i, at.x0 + px - fromX_, at.y0 + py - fromY_);
+        else if (hold_ == Hold::Reach && r[i].parent >= 0) bones::reach(r, p, i, at.x1 + px - fromX_, at.y1 + py - fromY_);
+        else {  // roda com o dedo, contando as voltas todas
+            const float now = std::atan2(py - at.y0, px - at.x0) - std::atan2(fromY_ - at.y0, fromX_ - at.x0);
+            turned_ += std::remainder(now - turnedAt_, 6.2831853f);
+            turnedAt_ = now;
+            p[i].angle += turned_;
+        }
+        bones::put(r, frame_, p);
+        previewRig(std::move(r));
+    }
+    void endBone(float x, float y) {
+        followBone(x, y);
+        if (building() && !roamed_) { const Grip g = gripAt(x, y); bone_ = g.bone < 0 || rig()[static_cast<size_t>(g.bone)].id == bone_ ? -1 : rig()[static_cast<size_t>(g.bone)].id; }
+        if (!building()) bone_ = -1;
+        hold_ = Hold::None;
+        endMotion(true);
+    }
+    /** Cada osso é uma forma larga onde começa e fina na ponta, com uma bola em cada junta. */
+    void showBones(std::vector<marks::Mark>& out) const {
+        const bones::Rig& r = rig();
+        const std::vector<bones::Place> at = bonesNow();
+        const Xform X = lens();
+        const auto shape = [&](size_t i, float more, uint32_t c) {
+            float ax, ay, bx, by;
+            X.apply(at[i].x0, at[i].y0, &ax, &ay); X.apply(at[i].x1, at[i].y1, &bx, &by);
+            const float len = std::max(1e-3f, std::hypot(bx - ax, by - ay)), ux = (bx - ax) / len, uy = (by - ay) / len, wide = std::min(5.f * dp, len * 0.2f), k = std::min(12.f * dp, len * 0.25f);
+            const float kx = ax + ux * k, ky = ay + uy * k;
+            for (const float s : {-1.f, 1.f}) {
+                out.push_back({ax, ay, kx - uy * wide * s, ky + ux * wide * s, 0.6f * dp + more, c});
+                out.push_back({kx - uy * wide * s, ky + ux * wide * s, bx, by, 0.6f * dp + more, c});
+            }
+        };
+        for (size_t i = 0; i < r.size(); ++i) shape(i, 0.7f * dp, 0xD0101318u);
+        for (size_t i = 0; i < r.size(); ++i) shape(i, 0.f, r[i].id == bone_ ? 0xFFFFFFFFu : 0xFF6E96FFu);
+        for (size_t i = 0; i < r.size(); ++i) {
+            float x, y;
+            X.apply(at[i].x1, at[i].y1, &x, &y);
+            marks::dot(out, x, y, 3.5f * dp, 0.8f * dp);
+            if (r[i].parent >= 0) continue;
+            X.apply(at[i].x0, at[i].y0, &x, &y);
+            marks::dot(out, x, y, 5.f * dp, 0.8f * dp);
+            out.push_back({x, y, x, y, 3.f * dp, 0xFF6E96FFu});
+        }
+    }
     void previewMotion(motion::Motion m) {
         motion::Motion& at = moving_ == Moving::Camera ? P_->doc.camera : P_->doc.layers[static_cast<size_t>(layer_)].move;
         if (!moveHeld_) { moveHeld_ = true; moveFrom_ = at; }
@@ -1478,8 +1679,9 @@ private:
     }
     void beginMove(int id, float x, float y, int64_t t) {
         if (playing_) return;
-        if (moving_ == Moving::Layer && hidden()) { refusing_ = true; return; }
+        if (moving_ != Moving::Camera && hidden()) { refusing_ = true; return; }
         endMotion(true);
+        if (moving_ == Moving::Bones) { beginBone(id, x, y); return; }
         used_ = Tool::Move;
         moveBox_ = moveFrame();
         grab_ = pick::hit(moveBox_, view_, dp, x, y);
@@ -1495,6 +1697,7 @@ private:
         movePose_ = poseNow();
     }
     void followMove(float x, float y) {
+        if (moving_ == Moving::Bones) { followBone(x, y); return; }
         if (!roamed_) {
             if (std::hypot(x - downX_, y - downY_) <= 4.f * dp) return;
             roamed_ = true;
@@ -2068,6 +2271,7 @@ private:
         if (it == ptrs_.end()) return;
         dropper_.warm = false;
         if (dropper_.on && id == dropper_.id) { dropper_.x = x; dropper_.y = y; dropper_.on = false; dropper_.done = true; }
+        if (refusing_ && !ignoreSingle_ && bentOut_ && P_) { rest_ = {P_->doc.layers[static_cast<size_t>(layer_)].id, frame_}; screenInvalid_ = true; }
         if (refusing_ && !ignoreSingle_) refused_ = true;  // um dedo só: queria desenhar, não mexer a vista
         refusing_ = false;
         if (strokeActive_ && id == strokeId_ && !ignoreSingle_) {
@@ -2100,8 +2304,9 @@ private:
     // ---------- ferramentas ----------
     void beginTool(int id, float x, float y, float p, int64_t t) {
         if (moving_ != Moving::Off) { beginMove(id, x, y, t); return; }
-        lockedOut_ = false;
+        lockedOut_ = bentOut_ = false;
         if (blocked()) { refusing_ = true; return; }  // não se desenha às cegas
+        if (posed()) { refusing_ = bentOut_ = true; return; }  // dobrado, o traço não ficava onde o dedo passou: mostra-se em repouso
         used_ = tool;
         if (alphaLocked() && (used_ == Tool::Eraser || used_ == Tool::EraseStroke)) { refusing_ = lockedOut_ = true; return; }  // apagar mudava a transparência
         if (used_ == Tool::Lasso) { beginLasso(id, x, y); return; }
@@ -2288,7 +2493,7 @@ private:
         if (!strokeActive_) return;
         if (used_ == Tool::Pen || used_ == Tool::Eraser) dropLive();
         if (used_ == Tool::Lasso) cancelLasso();
-        if (used_ == Tool::Move) endMotion(false);
+        if (used_ == Tool::Move) { endMotion(false); hold_ = Hold::None; if (moving_ == Moving::Bones) bone_ = -1; }
         strokeActive_ = false;
         liveDirty_ = false;
         cur_ = pdoc::Stroke{};
@@ -2310,6 +2515,7 @@ private:
 
     void endTool(float x, float y) {
         if (used_ == Tool::Lasso) { endLasso(x, y); return; }
+        if (used_ == Tool::Move && moving_ == Moving::Bones) { endBone(x, y); strokeActive_ = false; screenInvalid_ = true; return; }
         if (used_ == Tool::Move) { followMove(x, y); strokeActive_ = false; grab_ = pick::None; screenInvalid_ = true; endMotion(true); return; }
         strokeActive_ = false;
         bool done = false;
@@ -2488,6 +2694,14 @@ private:
     Tool used_ = Tool::Pen;  // a ferramenta com que o gesto em curso começou (outro dedo pode trocá-la a meio)
     // movimento
     Moving moving_ = Moving::Off;
+    struct Rest { int64_t layer = -1; int frame = -1; };
+    Rest rest_;              // onde se está a desenhar numa camada que os ossos dobrariam
+    bool bentOut_ = false;   // foi por isso que não se desenhou
+    bool building_ = false;
+    int32_t bone_ = -1;      // o osso na mão, ou o escolhido ao pô-los
+    Hold hold_ = Hold::None;
+    bones::Rig rigFrom_, rigBase_;
+    std::vector<motion::Pose> bent_;  // a pose quando se pegou
     Shoot shoot_ = Shoot::Off;
     std::vector<Finger> shotFingers_;
     std::vector<motion::Key> shot_;  // onde a câmara esteve em cada frame, desde que se começou
@@ -2498,6 +2712,8 @@ private:
     bool shotTurning_ = false, shotMoved_ = false;
     bool moveHeld_ = false;            // o documento mostra um movimento que ainda não conta
     motion::Motion moveFrom_, moveBase_;
+    int32_t grabbed_ = -1;           // o osso em que se pegou
+    float fromX_ = 0.f, fromY_ = 0.f;  // e onde, na camada
     motion::Pose movePose_;
     pick::Frame moveBox_;
     float turned_ = 0.f, turnedAt_ = 0.f;

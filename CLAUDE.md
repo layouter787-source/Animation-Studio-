@@ -1,6 +1,6 @@
 # Animation Studio: passagem de trabalho
 
-App Android de animação 2D (quadro a quadro e, no futuro, com ossos) para animadores sem computador. A meta do dono: ser a
+App Android de animação 2D (quadro a quadro e com ossos) para animadores sem computador. A meta do dono: ser a
 primeira ou a segunda melhor app de animação no telemóvel, ao nível de Toon Boom Harmony / Blender no que faz, com a rapidez
 do RoughAnimator. Fala com o dono em português.
 
@@ -313,7 +313,7 @@ tem ícone e uma palavra curta. **Os menus das camadas ficam só com os nomes es
 
 ## Movimento por keyframes
 
-Um motor só (`studio_motion.hpp`) para as camadas e a câmara; os ossos entram depois no mesmo. Pedido do dono: "bem feito e fácil de usar".
+Um motor só (`studio_motion.hpp`) para as camadas, a câmara e os ossos. Pedido do dono: "bem feito e fácil de usar".
 - Keyframes em frames **da animação** (não do desenho): um loop também atravessa o ecrã. Ficam em `Layer::move` e `Doc::camera`; um projeto sem eles grava-se igual.
 - Uma camada vê-se por `vista.after(motion::xformAt(...))` em todo o lado: GPU (`Shown::view`), CPU (`DocRenderer::seen`), vídeo e capa. A
   opacidade é `Doc::opacityAt`. Desenhar numa camada que anda passa por `Session::lens()`; quem ler o dedo para desenhar usa `toLayer`, não `screenToSheet`.
@@ -326,6 +326,17 @@ Um motor só (`studio_motion.hpp`) para as camadas e a câmara; os ossos entram 
 - **Câmara em tempo real** (`Session::Shoot`): o botão vermelho, na câmara. Vê-se por ela; ao pousar o dedo a animação anda, um dedo arrasta o que se vê, dois
   aproximam e rodam. Pára no fim da animação (uma imagem parada não tem fim) ou 450 ms depois de levantar. O gesto fica em poucos keyframes (`motion::record`).
 - Falta o dono ver no telemóvel.
+
+## Ossos
+
+`studio_bones.hpp` (contas), `studio_flex.hpp` (a malha), `Session::Moving::Bones` (o dedo), a barra do movimento (os botões). Vivem na camada (`Layer::bones`).
+
+- Todos os ossos estão marcados nos mesmos frames: `bones::timeline` é a linha do tempo deles. Mudar um por fora de `Session::change` desalinha-os.
+- O desenho nunca se estica como imagem: cada osso pinta a sua zona já rodada, à resolução do ecrã, numa página (`flex::pages`), e a malha junta-as.
+  A GPU (`Renderer::posed`) e a CPU (`dpaint::paintPosed`) partem da mesma malha; `studio_gpu_test` compara as duas e o filme. O que se guarda pintado leva a pose
+  (`Cel::pose`, `film::Sheet::skin`, `export::Seen::skin`).
+- Numa camada dobrada não se desenha: o primeiro toque mostra-a em repouso nesse frame (`rest_`), e daí em diante desenha-se. `S.unrest()` antes de exportar.
+- Abre-se em Ossos, na mesma linha do Movimento no menu da camada (o menu não cresce). O botão do osso troca entre pô-los e mexê-los; a pô-los, o lixo tira o osso escolhido.
 
 ## Som
 
@@ -417,5 +428,4 @@ pedaço, com 3 imagens à frente da agulha; a saltar mostra logo a mais perto e 
 um para o ecrã e outro para exportar; o pedaço seguinte abre-se um segundo antes. Quem descodifica é `video::Reel` (o mesmo da importação). `studio_glclip.hpp`: a luz e a
 cor vão cruas para a GPU e a conta da cor é a de `yuv::weights`, igual na CPU. O filme vê-se e exporta-se a `film::rate` (a do vídeo mais rápido). O som vem dentro do pedaço
 (`Piece::video.voice`) e "Separar o som" faz dele um pedaço de som no mesmo instante.
-Keyframes dos ossos, no motor que já serve a camada e a câmara.
-Medir abertura, muitas camadas, reprodução, importar e exportar; ossos. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".
+Medir abertura, muitas camadas, reprodução, importar e exportar. Nas fases finais, tirar o aviso da versão, o medidor de zoom e a bolha "até ao frame N".

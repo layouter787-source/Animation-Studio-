@@ -516,6 +516,20 @@ inline constexpr Word kWords[] = {
     {"E em PNG saem as imagens, uma por frame.", "And PNG gives you the images, one per frame.", "Y en PNG salen las imágenes, una por frame."},
     {"Com isto saem sem fundo.", "With this they come out without a background.", "Con esto salen sin fondo."},
     {"Música", "Music", "Música"},
+    {"Pôr ou tirar ossos", "Add or remove bones", "Poner o quitar huesos"},
+    {"Tirar este osso", "Remove this bone", "Quitar este hueso"},
+    {"Arrasta para fazer um osso. Da ponta dele sai o seguinte", "Drag to make a bone. The next one starts at its tip", "Arrastra para hacer un hueso. De su punta sale el siguiente"},
+    {"Arrasta as pontas dos ossos para dobrar", "Drag the bone tips to bend", "Arrastra las puntas de los huesos para doblar"},
+    {"Desenho em repouso: já podes desenhar. Noutro frame volta a dobrar", "Drawing at rest: you can draw now. It bends again on another frame", "Dibujo en reposo: ya puedes dibujar. En otro frame vuelve a doblarse"},
+    {"Dobrar um desenho como um boneco", "Bend a drawing like a puppet", "Doblar un dibujo como un muñeco"},
+    {"Desenha um braço comprido.", "Draw a long arm.", "Dibuja un brazo largo."},
+    {"Escolhe \"Ossos\".", "Choose \"Bones\".", "Elige \"Huesos\"."},
+    {"Arrasta do ombro ao cotovelo: fica um osso.", "Drag from shoulder to elbow: that makes a bone.", "Arrastra del hombro al codo: queda un hueso."},
+    {"Da ponta dele, arrasta até à mão. Os dois ficam presos.", "From its tip, drag to the hand. The two stay joined.", "Desde su punta, arrastra hasta la mano. Los dos quedan unidos."},
+    {"Já tem ossos. Toca aqui para os mexeres.", "The bones are in. Tap here to move them.", "Ya tiene huesos. Toca aquí para moverlos."},
+    {"Puxa a mão: o braço dobra e fica marcado neste frame.", "Pull the hand: the arm bends and is marked on this frame.", "Tira de la mano: el brazo se dobla y queda marcado en este frame."},
+    {"Puxa a mão para outro lado.", "Pull the hand somewhere else.", "Tira de la mano hacia otro lado."},
+    {"Vê o braço a mexer-se.", "Watch the arm move.", "Mira cómo se mueve el brazo."},
 };
 
 }  // namespace studio::lang

@@ -83,18 +83,18 @@ struct Take { int64_t frame = 0; int hold = 1; };
 inline std::vector<Take> takesOf(const pdoc::Doc& doc) {
     std::vector<Take> out;
     struct Seen {
-        size_t layer; int64_t drawing; motion::Pose pose;
-        bool operator==(const Seen& o) const { return layer == o.layer && drawing == o.drawing && pose == o.pose; }
+        size_t layer; int64_t drawing; motion::Pose pose; bones::Ref skin;
+        bool operator==(const Seen& o) const { return layer == o.layer && drawing == o.drawing && pose == o.pose && bones::same(skin, o.skin); }
     };
     std::vector<Seen> last, now;
     for (int64_t f = 0; f < doc.length(); ++f) {
         now.clear();
-        if (!doc.camera.empty()) now.push_back({doc.layers.size(), 0, motion::at(doc.camera, static_cast<float>(f))});
+        if (!doc.camera.empty()) now.push_back({doc.layers.size(), 0, motion::at(doc.camera, static_cast<float>(f)), nullptr});
         for (size_t i = 0; i < doc.layers.size(); ++i) {
             const pdoc::Layer& l = doc.layers[i];
             const int64_t d = pdoc::Doc::opacityAt(l, f) > 0 ? doc.drawingAt(l, f) : -1;
             const auto it = doc.drawings.find(d);
-            if (d >= 0 && it != doc.drawings.end() && !it->second.strokes.empty()) now.push_back({i, d, motion::at(l.move, static_cast<float>(f))});
+            if (d >= 0 && it != doc.drawings.end() && !it->second.strokes.empty()) now.push_back({i, d, motion::at(l.move, static_cast<float>(f)), bones::skinAt(l.bones, static_cast<float>(f))});
         }
         if (f > 0 && now == last) ++out.back().hold;
         else out.push_back({f, 1});
@@ -133,6 +133,7 @@ public:
     /** [guides]: com as guias por cima. */
     void film(app::Session& S, int side, std::unique_ptr<Sink> to, bool guides = false) {
         stop();
+        S.unrest();
         takes_ = takesOf(S.project()->doc);
         montage_ = false;
         size_ = frameFor(S.field().fw, S.field().fh, side);

@@ -150,6 +150,7 @@ public:
             case P::AddLayer: return when(Popup::LayerMenu, Btn::Item, -1, 0);
             case P::AddSound: return when(Popup::LayerMenu, Btn::Item, -1, 2);
             case P::Effects: return when(Popup::LayerProps, Btn::Item, -1, kPropStyle);
+            case P::Bones: return when(Popup::LayerProps, Btn::Item, -1, kPropBones);
             case P::Motion: return when(Popup::LayerProps, Btn::Item, -1, kPropMove);
             case P::Clip: return when(Popup::LayerStyle, Btn::StyleRow, -1, 2);
             case P::Export: return when(Popup::Main, Btn::Item, -1, kMainOut);
@@ -764,6 +765,7 @@ private:
             for (const pdoc::Stroke& k : d->second.strokes) ++(k.erase ? n.rubbed : k.fillBlob >= 0 ? n.fills : n.ink);
         n.layers = S.layerCount(); n.frames = S.length(); n.frame = S.frame();
         n.keys = S.moving() != app::Session::Moving::Off ? static_cast<int>(S.motionNow().keys.size()) : 0;
+        n.bones = static_cast<int>(S.rig().size()); n.building = S.building();
         n.sounds = static_cast<int>(doc.tracks.size());
         n.film = suite_.on();
         if (n.film) for (const film::Lane& l : suite_.reel().film().lanes) n.pieces += static_cast<int>(l.pieces.size());
@@ -895,7 +897,9 @@ private:
         viewFrom_ = S.view();
         framed_ = what == app::Session::Moving::Camera;
         if (framed_) S.fitView(dp(8), bottomReserve() + dp(4), topReserve() + dp(34));  // o quadro todo e a pega de rodar à vista
-        if (S.motionNow().empty() && !coach_.on()) announce(framed_ ? tr("Vai a outro frame e arrasta o quadro") : tr("Vai a outro frame e arrasta o desenho"), t, 3500);
+        if (what == app::Session::Moving::Bones) {
+            if (!coach_.on()) announce(S.building() ? tr("Arrasta para fazer um osso. Da ponta dele sai o seguinte") : tr("Arrasta as pontas dos ossos para dobrar"), t, 3500);
+        } else if (S.motionNow().empty() && !coach_.on()) announce(framed_ ? tr("Vai a outro frame e arrasta o quadro") : tr("Vai a outro frame e arrasta o desenho"), t, 3500);
     }
     /** Acabou-se com a câmara: a folha volta a ver-se como estava. */
     void unframe(app::Session& S) { if (framed_ && S.moving() == app::Session::Moving::Off) { framed_ = false; S.setView(viewFrom_); } }
@@ -1219,7 +1223,8 @@ private:
                 add(Box{M.x + dp(46), M.y + dp(40), M.w - dp(92), dp(32)}, Btn::Slider, 0);
                 add(Box{M.x + M.w - dp(64), M.y + M.h - dp(38), dp(54), dp(30)}, Btn::Item, -1, 2);              // OK
             } else if (popup_ == Popup::LayerProps) {
-                for (int i = 0; i < kPropCount; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(kPropRow) + (i > 1 ? dp(36) : 0.f), dp(kProps - 8), dp(kPropRow)}, Btn::Item, -1, kPropOrder[i]);
+                for (int i = 0; i < kPropCount; ++i) add(Box{M.x + dp(4), M.y + dp(4) + i * dp(kPropRow) + (i > 1 ? dp(36) : 0.f), dp(kPropOrder[i] == kPropMove ? kProps * 0.5f : kProps - 8), dp(kPropRow)}, Btn::Item, -1, kPropOrder[i]);
+                add(Box{M.x + dp(4 + kProps * 0.5f), M.y + dp(4 + kPropRow * 3 + 36), dp(kProps * 0.5f - 8), dp(kPropRow)}, Btn::Item, -1, kPropBones);  // na mesma linha do movimento: o menu não cresce
                 add(Box{M.x + dp(8), M.y + dp(kPropRow * 2 + 21), dp(kProps - 16), dp(22)}, Btn::Slider, 2);
                 for (int i = 0; i < (counted(S) ? 4 : timed(S) ? 1 : 0); ++i) add(timeBox(M, i), Btn::Time, -1, i);
                 add(keepBox(S, M), Btn::Time, -1, kKeep);
@@ -1291,7 +1296,7 @@ private:
     // ---------- o tempo da camada (no menu dela) ----------
     /** Uma coluna ao lado das outras opções; o cenário só tem nela o "Manter". */
     static constexpr float kProps = 180.f, kTime = 140.f, kPropRow = 26.f, kPropsTall = 226.f;  // baixo, por pedido do dono
-    static constexpr int kPropCount = 7, kPropMove = 5, kPropStyle = 6, kPropOrder[kPropCount] = {0, 1, kPropStyle, kPropMove, 2, 3, 4};  // o movimento logo a seguir à opacidade
+    static constexpr int kPropCount = 7, kPropMove = 5, kPropStyle = 6, kPropBones = 7, kPropOrder[kPropCount] = {0, 1, kPropStyle, kPropMove, 2, 3, 4};  // o movimento logo a seguir à opacidade
     static bool timed(const app::Session& S) { return S.document().layers[static_cast<size_t>(S.layer())].kind == 0; }
     /** Um vídeo importado pode começar noutro frame; as outras camadas começam sempre no primeiro. */
     static bool placed(const pdoc::Layer& l) { return l.timing == pdoc::TimeFree || (l.timing == pdoc::TimeNormal && l.tail == pdoc::TailEmpty); }
@@ -2000,6 +2005,7 @@ private:
                     const pdoc::Layer& layer = S.project()->doc.layers[static_cast<size_t>(l)];
                     if (h.frame == 0) { name_.set(layer.name); popup_ = Popup::Rename; break; }
                     if (h.frame == kPropStyle) { popup_ = Popup::LayerStyle; break; }
+                    if (h.frame == kPropBones) { startMoving(S, app::Session::Moving::Bones, t); break; }
                     if (h.frame == kPropMove) { startMoving(S, app::Session::Moving::Layer, t); break; }
                     if (h.frame == 1) S.showLayer(l, !layer.visible);
                     if (h.frame == 2 || h.frame == 3) S.duplicateLayer(l, h.frame == 3);
@@ -3315,7 +3321,7 @@ private:
         }
         lay();
         for (size_t i = 0; i < doc.layers.size(); ++i)  // onde o movimento de cada camada está marcado
-            for (const motion::Key& k : doc.layers[i].move.keys) {
+            for (const motion::Motion& m : {doc.layers[i].move, bones::timeline(doc.layers[i].bones)}) for (const motion::Key& k : m.keys) {
                 const float x = L.strip.x + (static_cast<float>(k.at) + 0.5f) * cellW() - scroll_, y = L.y[i] + dp(25), r = dp(4);
                 if (k.at < 0 || x < L.strip.x - r || x > L.strip.x + L.strip.w + r) continue;
                 g.polys({4.f, x, y - r - dp(1), x + r + dp(1), y, x, y + r + dp(1), x - r - dp(1), y}, theme::kDark);
@@ -3394,7 +3400,7 @@ private:
         static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
         const char* const kLayer[kLayerCount] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Apagar", "Novo", "Colar"};
-        const char* const props[kPropCount] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos"};
+        const char* const props[kPropCount + 1] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos", "Ossos"};
         return tr(popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i]);
     }
     /** O nome do que se está a segurar; nulo se segurar serve para outra coisa ou se já está escrito. */

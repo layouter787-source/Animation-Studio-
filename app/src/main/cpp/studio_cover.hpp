@@ -72,7 +72,7 @@ inline bool load(const std::string& path, Picture* p) {
 struct Scene {
     int w = 0, h = 0;
     Xform view;
-    struct Sheet { std::vector<dpaint::Item> items; int opacity = 100; Xform view; style::Style style; bool clip = false; };
+    struct Sheet { std::vector<dpaint::Item> items; int opacity = 100; Xform view; style::Style style; bool clip = false; bones::Ref skin; };
     std::vector<Sheet> sheets;  // de baixo para cima
 };
 
@@ -93,6 +93,7 @@ inline Scene sceneAt(app::Session& S, int64_t frame, const Xform& view, int w, i
         s.style = l.style; s.clip = clip;
         s.opacity = pdoc::Doc::opacityAt(l, frame);
         s.view = view.after(motion::xformAt(l.move, frame));
+        s.skin = S.skinOf(l, frame);
         dpaint::loadDrawing(*S.project(), shownAt(doc, frame, l), &s.items);
         c.sheets.push_back(std::move(s));
     });
@@ -111,10 +112,10 @@ inline Scene sceneOf(app::Session& S) {
 }
 
 /** Uma camada pintada na CPU, com o aspeto dela: ver studio_style.hpp. [base]: a folha, sem o movimento da camada. */
-inline style::Leaf leafOf(const std::vector<dpaint::Item>& items, const Xform& view, const Xform& base, const style::Style& style, bool clip, int opacity, int w, int h) {
+inline style::Leaf leafOf(const std::vector<dpaint::Item>& items, const Xform& view, const Xform& base, const style::Style& style, bool clip, int opacity, int w, int h, const bones::Ref& skin = nullptr) {
     const auto painted = [&](const Xform& X, int pw, int ph) {
         canvas::Layer L(pw, ph);
-        dpaint::paintLoaded(L, items, &X);
+        dpaint::paintPosed(L, items, &X, skin);
         style::Plane p(pw, ph);
         for (int y = 0; y < ph; ++y) for (int x = 0; x < pw; ++x)
             if (const canvas::Tile* t = L.tile(x / canvas::kTile, y / canvas::kTile))
@@ -140,7 +141,7 @@ inline Picture paint(const Scene& c, bool clear = false) {
     p.rgba.assign(static_cast<size_t>(c.w) * c.h * 4, clear ? 0 : 255);
     if (std::any_of(c.sheets.begin(), c.sheets.end(), [](const Scene::Sheet& s) { return !s.style.plain(); })) {
         std::vector<style::Leaf> list;
-        for (const Scene::Sheet& s : c.sheets) list.push_back(leafOf(s.items, s.view, c.view, s.style, s.clip, s.opacity, c.w, c.h));
+        for (const Scene::Sheet& s : c.sheets) list.push_back(leafOf(s.items, s.view, c.view, s.style, s.clip, s.opacity, c.w, c.h, s.skin));
         style::Plane all(c.w, c.h);
         std::fill(all.px.begin(), all.px.end(), clear ? 0.f : 1.f);
         style::stack(list, all, [](int, int) { return true; });
@@ -149,7 +150,7 @@ inline Picture paint(const Scene& c, bool clear = false) {
     }
     for (const Scene::Sheet& s : c.sheets) {
         canvas::Layer L(c.w, c.h);
-        dpaint::paintLoaded(L, s.items, &s.view);
+        dpaint::paintPosed(L, s.items, &s.view, s.skin);
         for (int y = 0; y < c.h; ++y)
             for (int x = 0; x < c.w; ++x) {
                 const canvas::Tile* t = L.tile(x / canvas::kTile, y / canvas::kTile);
@@ -284,7 +285,7 @@ inline void paintFilm(const Shot& given, uint8_t* out, int stride, int w, int h)
             static const std::vector<dpaint::Item> nothing;
             for (const film::Sheet& s : p.sheets) {
                 const auto items = shot.items.find(s.drawing);
-                list.push_back(leafOf(items == shot.items.end() ? nothing : items->second, to.after(s.view), to.after(s.base), s.style, s.clip, s.opacity, x1 - x0, y1 - y0));
+                list.push_back(leafOf(items == shot.items.end() ? nothing : items->second, to.after(s.view), to.after(s.base), s.style, s.clip, s.opacity, x1 - x0, y1 - y0, s.skin));
             }
             style::Plane all(x1 - x0, y1 - y0);
             style::stack(list, all, [&](int x, int y) { return inside(p.frame, static_cast<float>(x + x0) + 0.5f, static_cast<float>(y + y0) + 0.5f) > 0.5f; });

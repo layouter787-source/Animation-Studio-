@@ -32,6 +32,8 @@
 #include "studio_glimage.hpp"
 #include "studio_glmarks.hpp"
 #include "studio_glstroke.hpp"
+#include "studio_glflex.hpp"
+#include "studio_flex.hpp"
 #include "studio_pool.hpp"
 
 namespace studio::gpu {
@@ -107,7 +109,7 @@ public:
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(gl::kBlockVs, fill.c_str());
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
-        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !worlds_.init() || !styles_.init()) return false;
+        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !worlds_.init() || !styles_.init() || !flexer_.init()) return false;
         quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_); fillBend_.find(fill_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
@@ -219,6 +221,7 @@ public:
         for (auto& t : words_) glDeleteTextures(1, &t.second.tex);
         words_.clear();
         styles_.release();
+        flexer_.release();
         dabs_.papers.release();
         dabs_.release();
         if (quad_) glDeleteProgram(quad_);
@@ -239,12 +242,12 @@ public:
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
     /** Só para os testes: false pinta tudo pelo caminho comprido (sem quadradinhos, em dois grupos). A imagem tem de ser a mesma. */
     bool shortcuts = true;
-    int fullPaints = 0, appendPaints = 0, liftPaints = 0, glows = 0, inherited = 0;
+    int fullPaints = 0, appendPaints = 0, liftPaints = 0, posedPaints = 0, glows = 0, inherited = 0;
     Stats stats;
 
 private:
     /** O que se está a pintar: o ecrã, ou uma imagem para exportar. */
-    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; bool bare = false, behind = false; };  // [bare]: sem papel; [behind]: com o 3D do filme por trás da folha
+    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; bool bare = false, behind = false; bones::Ref skin{}; };  // [bare]: sem papel; [behind]: com o 3D do filme por trás da folha
 
     void begin(app::Session& S) {
         resize(at_.w, at_.h);
@@ -345,24 +348,24 @@ private:
         if (seated) { moved = given; pins = seat::settle(moved, [&](size_t i) { return worlds[i]; }, w_, h_); }
         const film::Scene& now = seated ? moved : given;
         const float none[4] = {0, 0, 0, 0};
-        const auto painted = [&](const film::Sheet& s) { at_.view = s.view; return cel(S, s.drawing).tex; };
+        const auto painted = [&](const film::Sheet& s) { at_.view = s.view; at_.skin = s.skin; return cel(S, s.drawing).tex; };
         const size_t n = now.parts.size();
         std::vector<GLuint> apart(n, 0);
-        std::map<int64_t, Xform> at;
+        std::map<int64_t, const film::Sheet*> at;
         size_t used = 0;
         for (size_t i = 0; i < n; ++i) {
             const film::Part& p = now.parts[i];
             if (p.world >= 0) continue;
             const bool styled = std::any_of(p.sheets.begin(), p.sheets.end(), [](const film::Sheet& s) { return !s.style.plain(); });
             bool alone = styled || ((!p.whole || p.mixed) && p.sheets.size() > 1);
-            for (const film::Sheet& s : p.sheets) { const auto had = at.emplace(s.drawing, s.view); alone = alone || (!had.second && had.first->second != s.view); }
+            for (const film::Sheet& s : p.sheets) { const auto had = at.emplace(s.drawing, &s); alone = alone || (!had.second && (had.first->second->view != s.view || !bones::same(had.first->second->skin, s.skin))); }
             if (!alone) continue;
             std::vector<std::pair<GLuint, float>> list;
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
             const GLuint t = parts_[used++];
             if (styled) {
                 std::vector<Leaf> list;
-                for (const film::Sheet& s : p.sheets) list.push_back(leaf(S, s.drawing, s.opacity, s.style, s.clip, s.view, s.base, nullptr, {p.frame, now.w, now.h}));
+                for (const film::Sheet& s : p.sheets) list.push_back(leaf(S, s.drawing, s.opacity, s.style, s.clip, s.view, s.base, s.skin, nullptr, {p.frame, now.w, now.h}));
                 clear(aim(t), 0.f);
                 stack(list, t, 0.f, 0.f);
                 apart[i] = t;
@@ -378,6 +381,7 @@ private:
         std::vector<std::vector<GLuint>> direct(n);
         for (size_t i = 0; i < n; ++i) if (!apart[i]) for (const film::Sheet& s : now.parts[i].sheets) direct[i].push_back(painted(s));
         at_.view = now.view;
+        at_.skin = nullptr;
         missing_ = waiting_;
         std::vector<int64_t> next;
         for (const film::Scene& c : soon) for (const film::Part& p : c.parts) for (const film::Sheet& s : p.sheets) next.push_back(s.drawing);
@@ -519,22 +523,26 @@ private:
         const bool ghosting = S.onion && !S.playing() && !at_.film;
         const auto ghosts = dcomp::Compositor::onionGhosts(doc, frame, ghosting ? S.onionBefore : 0, ghosting ? S.onionAfter : 0);
         const Xform seen = at_.view;
-        struct Shown { int64_t drawing; int opacity; uint32_t tint; GLuint tex; Xform view; style::Style style; bool clip; };  // [view]: cada camada vê-se de onde ela está neste frame
+        struct Shown { int64_t drawing; int opacity; uint32_t tint; GLuint tex; Xform view; style::Style style; bool clip; bones::Ref skin; };  // [view]: cada camada vê-se de onde ela está neste frame
         std::vector<Shown> list;
         bool placed = false;
         const auto where = [&](int64_t id) {
             const auto l = std::find_if(doc.layers.begin(), doc.layers.end(), [&](const pdoc::Layer& y) { return y.id == id; });
             return l == doc.layers.end() || l->move.empty() ? seen : seen.after(motion::xformAt(l->move, frame));
         };
+        const auto bent = [&](int64_t id) {
+            const auto l = std::find_if(doc.layers.begin(), doc.layers.end(), [&](const pdoc::Layer& y) { return y.id == id; });
+            return l == doc.layers.end() ? nullptr : S.skinOf(*l, frame);
+        };
         auto place = [&]() {
             placed = true;
-            for (const auto& g : ghosts) list.push_back({g.drawing, g.opacity, g.tint, 0, where(g.layerId), {}, false});
+            for (const auto& g : ghosts) list.push_back({g.drawing, g.opacity, g.tint, 0, where(g.layerId), {}, false, bent(g.layerId)});
         };
         const auto shown = [&](const pdoc::Layer& l) { return pdoc::Doc::opacityAt(l, frame) > 0 && doc.drawingAt(l, frame) >= 0; };
         bool styled = false;
         style::visible(doc.layers, shown, [&](const pdoc::Layer& l, bool clip) {
             if (!placed && l.kind == 0) place();
-            list.push_back({doc.drawingAt(l, frame), pdoc::Doc::opacityAt(l, frame), 0, 0, where(l.id), l.style, clip});
+            list.push_back({doc.drawingAt(l, frame), pdoc::Doc::opacityAt(l, frame), 0, 0, where(l.id), l.style, clip, S.skinOf(l, frame)});
             styled = styled || !l.style.plain();
         });
         if (!placed) place();
@@ -544,11 +552,12 @@ private:
         std::vector<Leaf> leaves;
         for (Shown& s : list) {
             if (styled && !s.tint) {
-                leaves.push_back(leaf(S, s.drawing, s.opacity, s.style, s.clip, s.view, seen, live && s.drawing == S.liveDrawing() ? live : nullptr,
+                leaves.push_back(leaf(S, s.drawing, s.opacity, s.style, s.clip, s.view, seen, s.skin, live && s.drawing == S.liveDrawing() ? live : nullptr,
                                       at_.paper.w > 0.f ? at_.paper : app::Paper{{}, static_cast<float>(w), static_cast<float>(h)}));
                 continue;
             }
             at_.view = s.view;
+            at_.skin = s.skin;
             Cel& c = cel(S, s.drawing);
             s.tex = c.tex;
             if (live && !s.tint && s.drawing == S.liveDrawing()) s.tex = liveTexture(S, c, *live);
@@ -556,6 +565,7 @@ private:
         }
 
         at_.view = seen;
+        at_.skin = nullptr;
         setBehind(S);
         if (styled) for (size_t i = behind_.size(); i-- > 0;) { Leaf f; f.tex = behind_[i].tex; f.opacity = behind_[i].opacity; leaves.insert(leaves.begin(), f); }
         if (!S.lifted() && hold_.drawing >= 0) dropHold();
@@ -597,8 +607,9 @@ private:
         return plainFbo_;
     }
     /** Pinta a camada, com os quadradinhos e o brilho dela. [paper]: a folha no alvo; o que está fora dela não brilha. */
-    Leaf leaf(app::Session& S, int64_t drawing, int opacity, const style::Style& style, bool clip, const Xform& view, const Xform& base, const dpaint::Item* live, const app::Paper& paper) {
+    Leaf leaf(app::Session& S, int64_t drawing, int opacity, const style::Style& style, bool clip, const Xform& view, const Xform& base, const bones::Ref& skin, const dpaint::Item* live, const app::Paper& paper) {
         Leaf l;
+        at_.skin = skin;
         l.opacity = static_cast<float>(opacity) / 100.f;
         l.style = style; l.clip = clip;
         const style::Cells c = style::cellsOf(style, base, w_, h_);
@@ -679,7 +690,7 @@ private:
                 Xform fit;
                 fit.scale = away;
                 const GLuint t = spare();
-                whole(k, t, fit.after(on));
+                if (k.pose) posed(k, t, fit.after(on), *k.pose); else whole(k, t, fit.after(on));
                 clear(aim(far), 0.f); glDisable(GL_BLEND);
                 styles_.fold(t, 1, empty_, true);
                 --spared_;
@@ -831,6 +842,9 @@ private:
         bool waiting = false;  // tem imagens ainda por abrir
         bool plain = true;    // toda a tinta é normal: nem borrachas nem tinta presa à que já lá está
         Xform painted;
+        bones::Ref pose;     // e dobrado assim
+        float box[4] = {0.f, 0.f, 0.f, 0.f};  // o que há nele, na folha (só se faz com ossos)
+        bool boxed = false;
         bool valid = false;  // a textura está certa para [painted]
         uint64_t used = 0, generation = 0;
         uint64_t ink = 0;  // muda com o que está desenhado, e não com a vista
@@ -996,6 +1010,7 @@ private:
         glBindTexture(GL_TEXTURE_2D, c.tex);
         glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w_, h_);
         c.painted = o.painted;
+        c.pose = o.pose;
         c.valid = true;
         c.ink = c.generation = ++generation_;
         ++inherited;
@@ -1111,16 +1126,20 @@ private:
         }
         if (!c.tex) { c.tex = makeTexture(w_, h_); c.valid = false; }
         const Xform& X = at_.view;
-        const bool sameView = c.valid && c.painted == X;
-        if (!c.valid || fresh < c.items.size()) c.ink = generation_ + 1;
+        const bones::Ref& skin = at_.skin;
+        const bool sameView = c.valid && c.painted == X && bones::same(c.pose, skin);
+        if (!c.valid || fresh < c.items.size()) c.boxed = false;
+        if (!c.valid || fresh < c.items.size() || !bones::same(c.pose, skin)) c.ink = generation_ + 1;
         if (sameView && fresh == c.items.size()) return c;
         // Com baldes o desenho tem dois grupos, os baldes por baixo de toda a tinta. Se a tinta é toda normal, é o mesmo que pintar
         // primeiro uns e depois a outra; se não (uma borracha apaga cada grupo à parte), os grupos pintam-se em separado e juntam-se.
         // Tinta acabada de fazer junta-se ao que está pintado, seja ele qual for: normal, só dentro ou por trás, as contas são as mesmas.
         bool onTop = !c.anyFill;
         if (!onTop && shortcuts) onTop = std::none_of(c.items.begin() + static_cast<std::ptrdiff_t>(fresh), c.items.end(), [](const dpaint::Item& it) { return isFill(it) || dpaint::erases(it) || it.set; });
-        if (sameView && onTop) {
-            paint(c, c.tex, true, X, fresh, c.items.size(), All);
+        if (skin) {
+            posed(c, c.tex, X, *skin);
+        } else if (sameView && onTop) {
+            paint(c, c.tex, true, looking(X), fresh, c.items.size(), All);
             ++appendPaints;
         } else if (lift) {
             paintLifted(c, id, X, *lift);
@@ -1129,17 +1148,50 @@ private:
             ++fullPaints;
         }
         c.painted = X;
+        c.pose = skin;
         c.valid = true;
         c.generation = ++generation_;
         return c;
     }
 
     /** O desenho todo, do princípio, na textura [target]. */
-    void whole(Cel& c, GLuint target, const Xform& X) {
+    /** Uma coisa a pintar: um item do desenho, ou uma textura que já o traz pintado. */
+    struct Step {
+        size_t item = 0;
+        GLuint tex = 0;
+        size_t look = 0;  // por onde se vê, dos de [Looks]
+    };
+    /** Por onde se vê o desenho: a vista. Dobrado pelos ossos, os bocados de uma página (studio_flex.hpp), cada um só dentro da sua caixa. */
+    struct Looks {
+        std::vector<flex::Look> all;
+        bool cut = false;
+        const Xform& view(const Step& s) const { return all[s.look].view; }
+        gl::Box box(const Step& s) const { const flex::Look& l = all[s.look]; return {l.x0, l.y0, l.x1, l.y1}; }
+    };
+    Looks looking(const Xform& X) const { return {{{X, 0, 0, w_, h_}}, false}; }
+    static gl::Box meet(const gl::Box& a, const gl::Box& b) { return {std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)}; }
+    void whole(Cel& c, GLuint target, const Xform& X) { whole(c, target, looking(X)); }
+    void whole(Cel& c, GLuint target, const Looks& X) {
         if (!c.anyFill || c.plain) { paint(c, target, false, X, 0, c.items.size(), c.anyFill ? Ordered : All); return; }
         if (!group_) group_ = makeTexture(w_, h_);
         paint(c, group_, false, X, 0, c.items.size(), Ink);
         paint(c, target, false, X, 0, c.items.size(), Fills, group_);
+    }
+    /** O desenho dobrado pelos ossos, na textura dele. */
+    void posed(Cel& c, GLuint target, const Xform& X, const bones::Skin& skin) {
+        if (!c.boxed) { c.boxed = true; if (!dpaint::boundsOf(c.items, c.box)) c.box[2] = c.box[0] = 0.f; }
+        const std::vector<flex::Page> list = c.box[2] > c.box[0] ? flex::pages(skin, X, c.box, w_, h_) : std::vector<flex::Page>{};
+        if (!page_) page_ = makeTexture(w_, h_);
+        for (size_t i = 0; i < std::max<size_t>(1, list.size()); ++i) {
+            if (i < list.size()) whole(c, page_, Looks{list[i].looks, true});
+            aim(target);
+            glViewport(0, 0, w_, h_);
+            if (i == 0) clear(plainFbo_, 0.f);
+            if (i >= list.size()) break;
+            gl::blendFor(canvas::Layer::OVER);
+            flexer_.draw(page_, list[i].tri, w_, h_);
+        }
+        ++posedPaints;
     }
     GLuint liveTexture(app::Session& S, const Cel& base, const dpaint::Item& it) {
         if (!live_) live_ = makeTexture(w_, h_);
@@ -1153,7 +1205,7 @@ private:
         clearLive(it);
         liveCel_.mesh.assign(1, join(prepare(it), liveCel_));  // a mesma geometria de quando ficar no desenho
         upload(liveCel_);
-        paint(liveCel_, live_, false, at_.view, 0, 1, All, 0, base.tex);
+        paint(liveCel_, live_, false, looking(at_.view), 0, 1, All, 0, base.tex);
         return live_;
     }
 
@@ -1291,7 +1343,7 @@ private:
                 glDisable(GL_STENCIL_TEST);
                 glDisable(GL_SCISSOR_TEST);
             }
-            if (!near.empty()) items(liveCel_, X, {Step{}}, 0, 1, std::vector<gl::Slot>(1));
+            if (!near.empty()) items(liveCel_, looking(X), {Step{}}, 0, 1, std::vector<gl::Slot>(1));
             endTarget(live_);
         }
         tip_ = Tip{};
@@ -1307,11 +1359,19 @@ private:
 
     enum Group { All, Ink, Fills, Ordered };  // Ordered: os baldes e depois a tinta
 
-    /** Uma coisa a pintar: um item do desenho, ou uma textura que já o traz pintado. */
-    struct Step {
-        size_t item = 0;
-        GLuint tex = 0;
-    };
+    /** O item [i] toca no bocado [k]? Na dúvida, sim. */
+    bool reaches(const Cel& c, size_t i, const Looks& V, size_t k) const {
+        const dpaint::Item& it = c.items[i];
+        const Shape& m = c.mesh[i];
+        const flex::Look& l = V.all[k];
+        const gl::Box b{l.x0, l.y0, l.x1, l.y1};
+        const Xform X = it.seen(&l.view);
+        if (dabbed(it)) return !meet(gl::screenBox(m.dabs, X, w_, h_), b).empty();
+        if (meshed(it) && m.parts) return !gl::Strokes::misses(m.part[m.parts - 1], X, static_cast<float>(b.x0), static_cast<float>(b.y0), static_cast<float>(b.x1), static_cast<float>(b.y1)) ||
+                                          !gl::Strokes::misses(m.part[0], X, static_cast<float>(b.x0), static_cast<float>(b.y0), static_cast<float>(b.x1), static_cast<float>(b.y1));
+        if (isFill(it)) { const render::FillView v = render::fillViewBox(it.el, X, w_, h_); return !v.empty() && !meet({v.x0, v.y0, v.x1, v.y1}, b).empty(); }
+        return true;
+    }
     /** Os itens [from, to) da lista escolhida: um solto, ou um conjunto (pdoc::Stroke::set), que se pinta à parte. */
     struct Unit { size_t from, to; };
 
@@ -1339,29 +1399,30 @@ private:
     }
 
     /** Junta a [out] os passos das peças [from, to); cada conjunto pinta-se já numa textura das de [used]. */
-    void stepsOf(Cel& c, const Xform& X, const std::vector<size_t>& pick, const std::vector<Unit>& units, size_t from, size_t to, size_t* used, std::vector<Step>* out) {
+    void stepsOf(Cel& c, const Looks& V, const std::vector<size_t>& pick, const std::vector<Unit>& units, size_t from, size_t to, size_t* used, std::vector<Step>* out) {
         for (size_t u = from; u < to; ++u) {
-            if (!c.items[pick[units[u].from]].set) { out->push_back({pick[units[u].from], 0}); continue; }
             std::vector<Step> mine;
-            for (size_t k = units[u].from; k < units[u].to; ++k) mine.push_back({pick[k], 0});
+            for (size_t k = units[u].from; k < units[u].to; ++k) for (size_t n = 0; n < V.all.size(); ++n) if (!V.cut || reaches(c, pick[k], V, n)) mine.push_back({pick[k], 0, n});
+            if (!c.items[pick[units[u].from]].set) { out->insert(out->end(), mine.begin(), mine.end()); continue; }
+            if (mine.empty()) continue;
             if (sets_.size() <= *used) sets_.push_back(makeTexture(w_, h_));
             const GLuint t = sets_[(*used)++];
-            run(c, t, false, X, mine);
+            run(c, t, false, V, mine);
             out->push_back({0, t});
         }
     }
 
     /** Pinta os itens [from, to) do grupo na textura [target] (ver [run]). */
-    void paint(Cel& c, GLuint target, bool load, const Xform& X, size_t from, size_t to, Group group, GLuint over = 0, GLuint base = 0) {
+    void paint(Cel& c, GLuint target, bool load, const Looks& V, size_t from, size_t to, Group group, GLuint over = 0, GLuint base = 0) {
         std::vector<Step> steps;
         size_t used = 0;
         for (const Group g : group == Ordered ? std::vector<Group>{Fills, Ink} : std::vector<Group>{group}) {
             const std::vector<size_t> pick = pickOf(c, from, to, g);
             const std::vector<Unit> units = unitsOf(c, pick);
-            stepsOf(c, X, pick, units, 0, units.size(), &used, &steps);
+            stepsOf(c, V, pick, units, 0, units.size(), &used, &steps);
         }
         if (over) steps.push_back({0, over});
-        run(c, target, load, X, steps, base);
+        run(c, target, load, V, steps, base);
         while (sets_.size() > 2) { glDeleteTextures(1, &sets_.back()); sets_.pop_back(); }
     }
 
@@ -1369,14 +1430,14 @@ private:
      * Pinta os passos na textura [target]. [load]: por cima do que lá está; [base]: começa com esta textura. Primeiro acumulam-se
      * os toques nas páginas, depois pinta-se tudo pela ordem; se as páginas não chegam para todos, continua-se noutra volta.
      */
-    void run(Cel& c, GLuint target, bool load, const Xform& X, const std::vector<Step>& steps, GLuint base = 0) {
+    void run(Cel& c, GLuint target, bool load, const Looks& V, const std::vector<Step>& steps, GLuint base = 0) {
         std::vector<gl::Slot> slots(steps.size());
         size_t at = 0;
         do {
-            const size_t end = pages(c, X, steps, at, slots);
+            const size_t end = pages(c, V, steps, at, slots);
             beginTarget(target, load || at > 0, at > 0 ? 0 : base);
             ++stats.rounds;
-            items(c, X, steps, at, end, slots);
+            items(c, V, steps, at, end, slots);
             endTarget(target);
             at = end;
         } while (at < steps.size());
@@ -1401,6 +1462,7 @@ private:
         hold_ = Hold{};
     }
     void paintLifted(Cel& c, int64_t id, const Xform& X, const app::Lifted& lift) {
+        const Looks V = looking(X);
         if (hold_.drawing != id || hold_.strokes != lift.strokes || hold_.view != X || hold_.rewrite != c.rewrite || hold_.count != c.items.size()) {
             dropHold();
             hold_.drawing = id; hold_.strokes = lift.strokes; hold_.view = X; hold_.rewrite = c.rewrite; hold_.count = c.items.size();
@@ -1421,9 +1483,9 @@ private:
                         --room;
                         std::vector<Step> steps;
                         size_t used = 0;
-                        stepsOf(c, X, p.pick, p.units, from, to, &used, &steps);
+                        stepsOf(c, V, p.pick, p.units, from, to, &used, &steps);
                         tex = makeTexture(w_, h_);
-                        run(c, tex, false, X, steps);
+                        run(c, tex, false, V, steps);
                     }
                     p.runs.push_back({{from, to}, tex});
                 }
@@ -1436,17 +1498,17 @@ private:
             size_t used = 0;
             for (const auto& r : p.runs) {
                 if (r.second) steps.push_back({0, r.second});
-                else stepsOf(c, X, p.pick, p.units, r.first.from, r.first.to, &used, &steps);
+                else stepsOf(c, V, p.pick, p.units, r.first.from, r.first.to, &used, &steps);
             }
             if (!last && !group_) group_ = makeTexture(w_, h_);
             if (last && hold_.parts.size() > 1) steps.push_back({0, group_});
-            run(c, last ? c.tex : group_, false, X, steps);
+            run(c, last ? c.tex : group_, false, V, steps);
         }
         ++liftPaints;
     }
 
     /** Acumula nas páginas os toques dos passos a partir de [at]; devolve até onde couberam. */
-    size_t pages(const Cel& c, const Xform& X, const std::vector<Step>& steps, size_t at, std::vector<gl::Slot>& slots) {
+    size_t pages(const Cel& c, const Looks& V, const std::vector<Step>& steps, size_t at, std::vector<gl::Slot>& slots) {
         slots_.clear();
         std::vector<size_t> on[gl::Slots::kPages];
         size_t end = at;
@@ -1454,7 +1516,7 @@ private:
             if (steps[end].tex) continue;
             const dpaint::Item& it = c.items[steps[end].item];
             const gl::DabStroke& d = c.mesh[steps[end].item].dabs;
-            const gl::Box box = gl::screenBox(d, it.seen(&X), w_, h_);
+            const gl::Box box = meet(gl::screenBox(d, it.seen(&V.view(steps[end])), w_, h_), V.box(steps[end]));
             if (box.empty()) continue;  // não é de toques, ou está fora do ecrã
             if (!slots_.place(box, &slots[end], tone::perPiece(stroke::dyeKind(it.el.spec)))) break;
             on[slots[end].page].push_back(end);
@@ -1463,16 +1525,24 @@ private:
             if (on[p].empty() || !dabs_.beginPage(p)) continue;
             for (size_t k : on[p]) {
                 const dpaint::Item& it = c.items[steps[k].item];
-                dabs_.cover(c.dabBuf, c.mesh[steps[k].item].dabs, slots[k], it.seen(&X), it.el.spec.width);
+                if (V.cut) within(slots[k].box);
+                dabs_.cover(c.dabBuf, c.mesh[steps[k].item].dabs, slots[k], it.seen(&V.view(steps[k])), it.el.spec.width);
             }
+            glDisable(GL_SCISSOR_TEST);
         }
         return end;
     }
 
-    void items(Cel& c, const Xform& view, const std::vector<Step>& steps, size_t from, size_t to, const std::vector<gl::Slot>& slots) {
+    static void within(const gl::Box& b) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(b.x0, b.y0, std::max(0, b.x1 - b.x0), std::max(0, b.y1 - b.y0));
+    }
+
+    void items(Cel& c, const Looks& V, const std::vector<Step>& steps, size_t from, size_t to, const std::vector<gl::Slot>& slots) {
         // carimbos, borracha de cerdas e imagens calculam-se na CPU (em paralelo) e enviam-se como textura, pela ordem
         constexpr size_t kBatch = 32;
         const dpaint::Item* cutOf = nullptr;  // de quem é o recorte que está no stencil
+        size_t cutAt = 0;                     // e em que bocado
         const auto same = [](const dpaint::Item* was, const dpaint::Item& it) {
             return was ? was->cuts == it.cuts && (it.cuts.empty() || was->place == it.place) : it.cuts.empty();
         };
@@ -1482,9 +1552,10 @@ private:
             pool::parallelFor(n, [&](size_t k) {
                 if (steps[at + k].tex) return;
                 const dpaint::Item& it = c.items[steps[at + k].item];
-                if (!meshed(it) && !dabbed(it) && !gridFill(it) && !pictured(it)) ready[k] = rasterize(it, view);
+                if (!meshed(it) && !dabbed(it) && !gridFill(it) && !pictured(it)) ready[k] = rasterize(it, V.view(steps[at + k]));
             });
             for (size_t k = 0; k < n; ++k) {
+                glDisable(GL_SCISSOR_TEST);
                 if (steps[at + k].tex) {
                     glDisable(GL_STENCIL_TEST);
                     gl::blendFor(canvas::Layer::OVER);
@@ -1494,13 +1565,16 @@ private:
                 }
                 const size_t i = steps[at + k].item;
                 const dpaint::Item& it = c.items[i];
-                const Xform X = it.seen(&view);
+                const Xform X = it.seen(&V.view(steps[at + k]));
+                const gl::Box box = V.box(steps[at + k]);
                 // o recorte fica no stencil; os traços seguidos com o mesmo (os que o laço cortou de uma vez) fazem-no uma só vez
-                if (!same(cutOf, it)) {
+                if (!same(cutOf, it) || (steps[at + k].look != cutAt && !it.cuts.empty())) {
                     if (it.cuts.empty()) cutter_.clear(); else cutter_.hide(it.cuts, X, w_, h_);
                     strokes_.newTarget();
                     cutOf = &it;
+                    cutAt = steps[at + k].look;
                 }
+                if (V.cut) within(box);
                 if (!it.cuts.empty() && !meshed(it)) cutter_.guard();
                 if (meshed(it)) {
                     const stroke::Spec& S = it.el.spec;
@@ -1520,18 +1594,19 @@ private:
                     dabs_.ink(slots[at + k], it.el.spec, X, dpaint::inkOp(it.el.spec), shortcuts ? &c.cellBuf : nullptr, &c.mesh[i].dabs);
                     ++stats.textured;
                 } else if (gridFill(it)) {
-                    fillItem(c, i, view);
+                    fillItem(c, i, X, box);
                     ++stats.fills;
                 } else if (pictured(it)) {
                     imageItem(c, i, X);
                     ++stats.images;
                 } else {
-                    send(ready[k]);
+                    send(ready[k], box);
                     ++stats.cpu;
                 }
                 glDisable(GL_STENCIL_TEST);
             }
         }
+        glDisable(GL_SCISSOR_TEST);
     }
 
     /** Um balde cuja grelha cabe numa textura desta GPU (senão vai pela CPU). */
@@ -1560,9 +1635,8 @@ private:
         return *p;
     }
 
-    void fillItem(Cel& c, size_t i, const Xform& view) {
+    void fillItem(Cel& c, size_t i, const Xform& X, const gl::Box& box) {
         const render::Element& e = c.items[i].el;
-        const Xform X = c.items[i].seen(&view);
         const render::FillView v = render::fillViewBox(e, X, w_, h_);
         if (v.empty() || e.alpha <= 0.f) return;
         if (c.grids.size() < c.items.size()) c.grids.resize(c.items.size());
@@ -1625,8 +1699,7 @@ private:
             fillAt_.some(G.edge, 0, G.edge.count, side, fx, fy, m, X, w_, h_);
             return;
         }
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(v.x0, v.y0, v.x1 - v.x0, v.y1 - v.y0);
+        within(meet({v.x0, v.y0, v.x1, v.y1}, box));
         fillAt_.whole(empty_);
         glDisable(GL_SCISSOR_TEST);
     }
@@ -1674,7 +1747,7 @@ private:
         return out;
     }
 
-    void send(const Pixels& p) {
+    void send(const Pixels& p, const gl::Box& box) {
         if (p.w <= 0 || p.h <= 0 || p.data.empty()) return;
         GLuint t = 0;
         glGenTextures(1, &t);
@@ -1684,8 +1757,7 @@ private:
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexImage2D(GL_TEXTURE_2D, 0, p.image ? GL_RGBA8 : GL_R8, p.w, p.h, 0, p.image ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, p.data.data());
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(p.x0, p.y0, p.w, p.h);
+        within(meet({p.x0, p.y0, p.x0 + p.w, p.y0 + p.h}, box));
         gl::blendFor(p.op);
         const float none[4] = {0, 0, 0, 0};
         quad(t, p.image ? 0 : 1, p.x0, p.y0, 0.f, 1.f, p.image ? none : p.color);
@@ -1765,7 +1837,8 @@ private:
         if (color_) glDeleteRenderbuffers(1, &color_);
         if (live_) glDeleteTextures(1, &live_);
         if (group_) glDeleteTextures(1, &group_);
-        stencil_ = color_ = live_ = group_ = 0;
+        if (page_) glDeleteTextures(1, &page_);
+        stencil_ = color_ = live_ = group_ = page_ = 0;
         w_ = h_ = 0;
         liveSerial_ = ~uint64_t{0};
     }
@@ -1894,7 +1967,7 @@ private:
     Msaa ext_;
     int samples_ = 0, w_ = 0, h_ = 0, uiW_ = 0, uiH_ = 0;
     std::map<int64_t, Words> words_;
-    GLuint fill_ = 0, flat_ = 0, quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0;
+    GLuint fill_ = 0, flat_ = 0, quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0, page_ = 0;
     gl::BlockProgram quadAt_, fillAt_, flatAt_;
     gl::BlockBuffer uiAt_;  // onde a interface tem alguma coisa
     GLint flatColor_ = -1;
@@ -1914,6 +1987,7 @@ private:
     uint64_t made_ = 0;    // quantos cenários 3D estavam abertos quando se pintou, e se faltava algum
     bool unmade_ = false;
     gl::Styles styles_;
+    gl::Flexer flexer_;
     std::list<Light> lights_;
     std::vector<GLuint> spare_;  // texturas para juntar camadas com aspeto
     size_t spared_ = 0;          // quantas esta imagem já usou

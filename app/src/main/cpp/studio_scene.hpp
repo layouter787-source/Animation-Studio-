@@ -20,7 +20,8 @@ struct Sheet {
     style::Style style;  // o aspeto da camada
     bool clip = false;   // presa à última que não o esteja
     Xform base;          // a folha, sem o movimento da camada
-    bool operator==(const Sheet& o) const { return drawing == o.drawing && opacity == o.opacity && view == o.view && style == o.style && clip == o.clip && base == o.base; }
+    bones::Ref skin;     // como os ossos dela dobram o desenho
+    bool operator==(const Sheet& o) const { return drawing == o.drawing && opacity == o.opacity && view == o.view && style == o.style && clip == o.clip && base == o.base && bones::same(skin, o.skin); }
 };
 /** Um pedaço: os desenhos dele, de baixo para cima, dentro do seu quadro. */
 struct Part {
@@ -140,7 +141,7 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& fi
             }
             if (!clip && host < 0 && !p->depths.empty()) sheet = sheetAt(by.after(seenFrom(cam, cx, cy, depthOf(*p, l.id), &left).after(home)));  // uma camada presa vai com a de baixo
             tied = tied || clip || !l.style.plain();
-            part.sheets.push_back({a->drawingAt(l, frame), static_cast<int>(std::lround(static_cast<float>(pdoc::Doc::opacityAt(l, frame)) * left)), l.move.empty() ? sheet : sheet.after(motion::xformAt(l.move, frame)), l.style, clip, sheet});
+            part.sheets.push_back({a->drawingAt(l, frame), static_cast<int>(std::lround(static_cast<float>(pdoc::Doc::opacityAt(l, frame)) * left)), l.move.empty() ? sheet : sheet.after(motion::xformAt(l.move, frame)), l.style, clip, sheet, bones::skinAt(l.bones, static_cast<float>(frame))});
         });
         if (!tied) part.sheets.erase(std::remove_if(part.sheets.begin(), part.sheets.end(), [](const Sheet& q) { return q.opacity <= 0; }), part.sheets.end());
         s.parts.push_back(std::move(part));

@@ -879,6 +879,81 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- os ossos: o desenho dobrado é o mesmo na GPU, na CPU e no filme, com qualquer pincel, balde, borracha e zoom ----
+    {
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        s.brush = "caneta-b"; s.width = 40; s.color = 0xFFC07030u;
+        swipe(s, 80, 160, 400, 160, t);
+        s.brush = "hb"; s.width = 24; s.color = 0xFF3060A0u;
+        swipe(s, 90, 130, 390, 130, t);
+        s.brush = "caneta-b"; s.width = 6; s.color = 0xFF202020u;
+        swipe(s, 90, 185, 390, 185, t);
+        s.tool = app::Tool::Eraser; s.eraserWidth = 10;
+        swipe(s, 200, 120, 200, 200, t);
+        s.tool = app::Tool::Pen;
+        const Image flat = out.shot(R, s);
+        CHECK(s.beginMoving(app::Session::Moving::Bones) && s.building());
+        swipe(s, 90, 160, 240, 160, t);
+        CHECK(s.rig().size() == 1);
+        swipe(s, 240, 160, 390, 160, t);
+        CHECK(s.rig().size() == 2 && s.rig()[1].parent == s.rig()[0].id);
+        s.endMoving();
+        CHECK(out.shot(R, s) == flat);  // com ossos mas sem pose, nada muda
+        CHECK(s.beginMoving(app::Session::Moving::Bones) && !s.building());
+        swipe(s, 390, 160, 300, 60, t);  // dobra
+        CHECK(s.motionNow().keys.size() == 1);
+        s.setFrame(8);
+        swipe(s, 300, 60, 330, 230, t);
+        CHECK(s.motionNow().keys.size() == 2);
+        s.endMoving();
+        const auto same = [&](const char* what) {
+            for (const int f : {0, 4, 8}) {
+                s.setFrame(f);
+                s.render();
+                const Image g = out.shot(R, s);
+                CHECK(out.shot(R, s) == g);
+                CHECK(g != flat);
+                const cover::Picture c = cover::paint(cover::sceneAt(s, f, s.seen(), W, H));
+                Image film;
+                gpu::Renderer F;
+                CHECK(F.init(gpu::Msaa{}) && F.film(s, f, s.seen(), W, H, &film));
+                F.release();
+                const Diff a = compare(averaged(film, W, H), averaged(c.rgba, W, H));
+                std::printf("ossos, %s, frame %d: GPU e CPU, diferença média %.2f\n", what, f, a.mean);
+                CHECK(a.mean < 6);
+                if (argc > 1) { std::ofstream o(std::string(argv[1]) + "/ossos-" + what + std::to_string(f) + ".ppm", std::ios::binary); o << "P6 " << 2 * W << " " << H << " 255\n"; for (int y = 0; y < H; ++y) for (const uint8_t* p : {static_cast<const uint8_t*>(film.data()), c.rgba.data()}) for (int x = 0; x < W; ++x) o.write(reinterpret_cast<const char*>(p + (static_cast<size_t>(y) * W + x) * 4), 3); }
+            }
+        };
+        same("inteiro");
+        const Xform before = s.view();
+        s.setView(Xform{3.f, 0.4f, -300.f, -420.f});
+        same("perto");
+        s.setView(before);
+        // desenhar: dobrado não se desenha; o primeiro toque mostra-o em repouso, o segundo desenha
+        s.setFrame(8);
+        const auto strokes = [&] { size_t n = 0; for (const auto& d : s.document().drawings) n += d.second.strokes.size(); return n; };
+        const size_t had = strokes();
+        CHECK(s.posed());
+        swipe(s, 100, 260, 380, 260, t);
+        CHECK(strokes() == had && s.takeRefused() && !s.posed());
+        CHECK(compare(averaged(out.shot(R, s), W, H), averaged(flat, W, H)).mean < 0.5);
+        swipe(s, 100, 260, 380, 260, t);
+        CHECK(strokes() == had + 1);
+        s.setFrame(4);
+        CHECK(s.posed());
+        s.setFrame(8);
+        s.unrest();
+        CHECK(s.posed());
+        same("com-traco-novo");
+        for (int i = 0; i < 3; ++i) CHECK(s.undo());  // o traço, o desenho novo desse frame e a pose
+        CHECK(s.document().layers[static_cast<size_t>(s.layer())].bones[0].move.keys.size() == 1);
+        for (int i = 0; i < 3; ++i) CHECK(s.redo());
+        CHECK(s.rig()[0].move.keys.size() == 2);
+        CHECK(s.duplicateLayer(s.layer(), false) && s.rig().size() == 2);
+    }
+
     // ---- o aspeto das camadas: cada modo, a máscara de corte, os quadradinhos e o brilho, iguais na GPU e na CPU ----
     {
         app::Session s;

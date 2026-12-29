@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "studio_bones.hpp"
 #include "studio_motion.hpp"
 #include "studio_pfile.hpp"
 #include "studio_tune.hpp"
@@ -136,6 +137,7 @@ struct Layer {
     bool keep = false;         // cada frame continua do desenho do anterior: o que se muda num vale daí para a frente (Editor::continueFrame)
     style::Style style;        // como se vê: mistura, máscara, quadradinhos, brilho (studio_style.hpp)
     motion::Motion move;       // para onde a camada anda (studio_motion.hpp); os keyframes são frames da animação
+    bones::Rig bones;          // os ossos, que dobram os desenhos dela (studio_bones.hpp); os keyframes também
     std::vector<int64_t> frames;           // desenho de cada frame desta camada (por índice); -1 = frame vazio
     std::vector<int64_t> drawingIds;       // desenhos da camada (podem ser partilhados por vários frames)
 
@@ -206,7 +208,7 @@ struct Animation {
     /** Número de frames da animação: até ao último de qualquer camada, ou ao último keyframe. */
     int32_t length() const {
         int64_t n = std::max<int64_t>(sceneLength, motion::length(camera));
-        for (const Layer& l : layers) n = std::max({n, motion::length(l.move), loops(l) ? std::max(1, l.repeats) * static_cast<int64_t>(l.frames.size()) : startOf(l) + static_cast<int64_t>(l.frames.size())});
+        for (const Layer& l : layers) n = std::max({n, motion::length(l.move), bones::length(l.bones), loops(l) ? std::max(1, l.repeats) * static_cast<int64_t>(l.frames.size()) : startOf(l) + static_cast<int64_t>(l.frames.size())});
         return static_cast<int32_t>(std::max<int64_t>(n, 1));
     }
 };
@@ -372,6 +374,7 @@ constexpr uint32_t kTimeMagic = 0x454D4954u;   // "TIME"
 constexpr uint32_t kStyleMagic = 0x4C4F4F4Bu;  // "LOOK"
 constexpr uint32_t kKeepMagic = 0x5045454Bu;   // "KEEP"
 constexpr uint32_t kMoveMagic = 0x45564F4Du;   // "MOVE"
+constexpr uint32_t kBonesMagic = 0x454E4F42u;  // "BONE"
 
 inline void writeMotion(Out& o, const motion::Motion& m) {
     o.f32(m.px); o.f32(m.py);
@@ -391,6 +394,25 @@ inline motion::Motion readMotion(In& in) {
     }
     motion::tidy(m);
     return m;
+}
+inline void writeBones(Out& o, const bones::Rig& r) {
+    o.u32(static_cast<uint32_t>(r.size()));
+    for (const bones::Bone& b : r) {
+        o.i32(b.id); o.i32(b.parent);
+        for (const float v : {b.x0, b.y0, b.x1, b.y1}) o.f32(v);
+        writeMotion(o, b.move);
+    }
+}
+inline bones::Rig readBones(In& in) {
+    bones::Rig r(in.count(36));
+    for (bones::Bone& b : r) {
+        b.id = in.i32(); b.parent = in.i32();
+        for (float* v : {&b.x0, &b.y0, &b.x1, &b.y1}) *v = in.f32();
+        b.move = readMotion(in);
+    }
+    if (!in.ok()) return {};
+    bones::tidy(r);
+    return r;
 }
 constexpr uint64_t kCameraKey = 2;         // o registo Extra da câmara
 inline std::vector<uint8_t> encodeCamera(const Animation& d) {
@@ -422,6 +444,7 @@ inline std::vector<uint8_t> encodeLayer(const Layer& l) {
     // Blocos opcionais: numa camada normal e parada não se escreve nada, e o registo fica igual ao de sempre.
     if (l.timing != TimeNormal || l.repeats != 1 || l.start != 0) { o.u32(kTimeMagic); o.i32(l.timing); o.i32(l.repeats); o.i32(l.start); }
     if (!l.move.empty()) { o.u32(kMoveMagic); writeMotion(o, l.move); }
+    if (!l.bones.empty()) { o.u32(kBonesMagic); writeBones(o, l.bones); }
     if (const style::Style& s = l.style; s != style::Style{}) {
         o.u32(kStyleMagic); o.i32(s.mode); o.u8(static_cast<uint8_t>((s.lock ? 1 : 0) | (s.clip ? 2 : 0) | (s.glow ? 4 : 0)));
         o.i32(s.pixel); o.i32(s.size); o.i32(s.solid); o.i32(s.alpha); o.u32(s.color);
@@ -445,6 +468,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
     for (uint32_t i = 0; i < n && in.ok(); ++i) l->drawingIds.push_back(in.i64());
     l->timing = TimeNormal; l->repeats = 1; l->start = 0; l->keep = false;
     l->move = {};
+    l->bones = {};
     l->style = {};
     while (in.ok() && in.left() >= 16) {
         const uint32_t magic = in.u32();
@@ -454,6 +478,7 @@ inline bool decodeLayer(const std::vector<uint8_t>& v, Layer* l) {
             l->repeats = std::max(0, std::min(kMostRepeats, in.i32()));
             l->start = std::max(0, std::min(kMostStart, in.i32()));
         } else if (magic == kMoveMagic) l->move = readMotion(in);
+        else if (magic == kBonesMagic) l->bones = readBones(in);
         else if (magic == kKeepMagic) { l->keep = in.i32() != 0; in.i64(); }
         else if (magic == kStyleMagic) {
             style::Style s;

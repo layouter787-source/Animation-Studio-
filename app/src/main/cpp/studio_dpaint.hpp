@@ -14,6 +14,7 @@
 #include <memory>
 #include <vector>
 
+#include "studio_flex.hpp"
 #include "studio_brushspec.hpp"
 #include "studio_canvas.hpp"
 #include "studio_cut.hpp"
@@ -410,6 +411,75 @@ inline void paintLoaded(canvas::Layer& L, const std::vector<Item>& items, const 
     });
 }
 
+/** A caixa, na folha, do que há em [items] (com folga: o que a tinta espalha à volta do risco). false = nada. */
+inline bool boundsOf(const std::vector<Item>& items, float box[4]) {
+    box[0] = box[1] = 1e30f; box[2] = box[3] = -1e30f;
+    const auto add = [&](const Xform& at, float x0, float y0, float x1, float y1) {
+        for (int i = 0; i < 4; ++i) {
+            float x, y;
+            at.apply(i & 1 ? x1 : x0, i & 2 ? y1 : y0, &x, &y);
+            box[0] = std::min(box[0], x); box[1] = std::min(box[1], y); box[2] = std::max(box[2], x); box[3] = std::max(box[3], y);
+        }
+    };
+    for (const Item& it : items) {
+        if (it.isImage) {
+            const float w = static_cast<float>(it.img.w), h = static_cast<float>(it.img.h);
+            for (int i = 0; i < 4; ++i) { const float x = i & 1 ? w : 0.f, y = i & 2 ? h : 0.f, u = it.m.a * x + it.m.c * y + it.m.tx, v = it.m.b * x + it.m.d * y + it.m.ty; add(it.place, u, v, u, v); }
+        } else if (it.el.kind == render::Element::INK) {
+            if (it.el.pts.empty()) continue;
+            float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f, more = it.el.spec.width * 2.f + 8.f;
+            for (const auto& p : it.el.pts) { x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y); }
+            if (it.el.spec.kind == stroke::SHAPES && shapes::scattered(it.el.spec.tip)) for (const shapes::Cast& c : stroke::shapeCasts(it.el.spec, it.el.pts)) more = std::max(more, c.reach() + it.el.spec.width);
+            add(it.place, x0 - more, y0 - more, x1 + more, y1 + more);
+        } else {
+            const auto& f = it.el.fill;
+            add(it.place, static_cast<float>(f.x) * f.unit, static_cast<float>(f.y) * f.unit, static_cast<float>(f.x + f.w) * f.unit, static_cast<float>(f.y + f.h) * f.unit);
+        }
+    }
+    return box[2] > box[0] && box[3] > box[1];
+}
+
+/** O mesmo que [paintLoaded] com os ossos a dobrar o desenho (studio_flex.hpp). */
+inline void paintPosed(canvas::Layer& L, const std::vector<Item>& items, const Xform* X, const bones::Ref& skin) {
+    if (!skin) { paintLoaded(L, items, X); return; }
+    float box[4];
+    if (!boundsOf(items, box)) return;
+    const int w = L.width(), h = L.height();
+    for (const flex::Page& page : flex::pages(*skin, X ? *X : Xform{}, box, w, h)) {
+        std::vector<uint8_t> px(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 0);
+        for (const flex::Look& k : page.looks) {
+            canvas::Layer one(w, h);
+            paintLoaded(one, items, &k.view);
+            for (int y = k.y0; y < k.y1; ++y) for (int x = k.x0; x < k.x1; ++x)
+                if (const canvas::Tile* t = one.tile(x / canvas::kTile, y / canvas::kTile)) std::memcpy(&px[(static_cast<size_t>(y) * w + x) * 4], t->data() + ((y % canvas::kTile) * canvas::kTile + x % canvas::kTile) * 4, 4);
+        }
+        const auto at = [&](int x, int y) { return &px[(static_cast<size_t>(std::max(0, std::min(h - 1, y))) * w + std::max(0, std::min(w - 1, x))) * 4]; };
+        for (size_t i = 0; i + 11 < page.tri.size(); i += 12) {
+            const float *a = &page.tri[i], *b = a + 4, *c = a + 8;
+            const double area = (static_cast<double>(b[0]) - a[0]) * (static_cast<double>(c[1]) - a[1]) - (static_cast<double>(b[1]) - a[1]) * (static_cast<double>(c[0]) - a[0]);
+            if (area == 0.) continue;
+            if (area < 0.) std::swap(b, c);
+            // um píxel no meio de dois triângulos é só de um: numa beira conta a de cima ou a da esquerda
+            const auto side = [](const float* p, const float* q, double x, double y) { return (static_cast<double>(q[0]) - p[0]) * (y - p[1]) - (static_cast<double>(q[1]) - p[1]) * (x - p[0]); };
+            const auto owns = [](const float* p, const float* q, double e) { return e > 0. || (e == 0. && (p[1] > q[1] || (p[1] == q[1] && p[0] < q[0]))); };
+            const int x0 = std::max(0, static_cast<int>(std::floor(std::min({a[0], b[0], c[0]})))), x1 = std::min(w - 1, static_cast<int>(std::ceil(std::max({a[0], b[0], c[0]}))));
+            const int y0 = std::max(0, static_cast<int>(std::floor(std::min({a[1], b[1], c[1]})))), y1 = std::min(h - 1, static_cast<int>(std::ceil(std::max({a[1], b[1], c[1]}))));
+            for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
+                const double e0 = side(b, c, x + 0.5, y + 0.5), e1 = side(c, a, x + 0.5, y + 0.5), e2 = side(a, b, x + 0.5, y + 0.5);
+                if (!owns(b, c, e0) || !owns(c, a, e1) || !owns(a, b, e2)) continue;
+                const double k = 1. / std::fabs(area);
+                const float u = static_cast<float>((e0 * a[2] + e1 * b[2] + e2 * c[2]) * k) - 0.5f, v = static_cast<float>((e0 * a[3] + e1 * b[3] + e2 * c[3]) * k) - 0.5f;
+                const int iu = static_cast<int>(std::floor(u)), iv = static_cast<int>(std::floor(v));
+                const float fu = u - static_cast<float>(iu), fv = v - static_cast<float>(iv);
+                const uint8_t *p = at(iu, iv), *q = at(iu + 1, iv), *r = at(iu, iv + 1), *s = at(iu + 1, iv + 1);
+                uint8_t o[4];
+                for (int n = 0; n < 4; ++n) o[n] = static_cast<uint8_t>((p[n] * (1.f - fu) + q[n] * fu) * (1.f - fv) + (r[n] * (1.f - fu) + s[n] * fu) * fv + 0.5f);
+                L.over(x, y, o);
+            }
+        }
+    }
+}
+
 /** Pinta o desenho [drawingId] em [L] (vazia). false se o desenho não existe. */
 inline bool paintDrawing(pstore::Project& P, int64_t drawingId, canvas::Layer& L, bool taperEnds = true, const Xform* X = nullptr) {
     std::vector<Item> items;
@@ -429,16 +499,17 @@ public:
     canvas::Rect render(int64_t frame) {
         // cada camada vê-se de onde está neste frame, e os fantasmas dela também: um desenho pintado noutro sítio pinta-se de novo
         for (const pdoc::Layer& l : P_->doc.layers) {
-            const Xform to = motion::xformAt(l.move, frame);
+            const Seen to{motion::xformAt(l.move, frame), l.id == resting ? nullptr : bones::skinAt(l.bones, static_cast<float>(frame))};
             for (const int64_t id : l.drawingIds) {
                 const auto was = moved_.find(id);
-                if (was == moved_.end() ? to.identity() : was->second == to) continue;
-                if (to.identity()) moved_.erase(was); else moved_[id] = to;
+                if (was == moved_.end() ? to.plain() : was->second == to) continue;
+                if (to.plain()) moved_.erase(was); else moved_[id] = to;
                 comp_.invalidateDrawing(id);
             }
         }
         return comp_.compose(P_->doc, frame, [this](int64_t id, canvas::Layer& L) { return paint(id, L); });
     }
+    int64_t resting = -1;  // a camada que se vê sem os ossos a dobrarem (está-se a desenhar nela)
     /** O desenho foi editado. */
     void drawingChanged(int64_t id) {
         items_.erase(id);
@@ -464,14 +535,14 @@ public:
     /** Os traços do fim do desenho (a partir de [newSize]) foram tirados. */
     void strokesTruncated(int64_t id, size_t newSize) {
         items_.erase(id);
-        if (!comp_.unpatchDrawing(id, newSize)) comp_.invalidateDrawing(id);
+        if (posed(id) || !comp_.unpatchDrawing(id, newSize)) comp_.invalidateDrawing(id);
     }
     /** Traços [first, first+count) foram acrescentados no fim do desenho: pinta só esses por cima da cache (se existir). */
     void strokesAppended(int64_t id, size_t first, size_t count) {
         items_.erase(id);
         // Com preenchimentos, o desenho pinta-os por baixo da tinta (ver paintDrawing): acrescentar não é só pintar por cima.
         auto d = P_->doc.drawings.find(id);
-        if (d == P_->doc.drawings.end()) { comp_.invalidateDrawing(id); return; }
+        if (d == P_->doc.drawings.end() || posed(id)) { comp_.invalidateDrawing(id); return; }
         for (size_t i = 0; i < d->second.strokes.size(); ++i)
             if (d->second.strokes[i].fillBlob >= 0 || (i >= first && (d->second.strokes[i].set || !d->second.strokes[i].cuts.empty()))) { comp_.invalidateDrawing(id); return; }
         Xform v;
@@ -493,14 +564,15 @@ private:
         const auto it = load(id);
         if (it == items_.end()) return false;
         Xform v;
-        paintLoaded(L, it->second, seen(id, &v));
+        const auto m = moved_.find(id);
+        paintPosed(L, it->second, seen(id, &v), m == moved_.end() ? nullptr : m->second.pose);
         return true;
     }
     /** Por onde se vê o desenho [id]: a vista e o movimento da camada dele ([v] é onde se faz a conta). */
     const Xform* seen(int64_t id, Xform* v) const {
         const auto m = moved_.find(id);
         if (m == moved_.end()) return view_;
-        *v = view_ ? view_->after(m->second) : m->second;
+        *v = view_ ? view_->after(m->second.at) : m->second.at;
         return v;
     }
     std::map<int64_t, std::vector<Item>>::iterator load(int64_t id) {
@@ -511,7 +583,15 @@ private:
     }
 
     std::map<int64_t, std::vector<Item>> items_;
-    std::map<int64_t, Xform> moved_;  // onde está cada desenho cuja camada anda
+    /** Onde está um desenho, e como está dobrado. */
+    struct Seen {
+        Xform at;
+        bones::Ref pose;
+        bool plain() const { return at.identity() && !pose; }
+        bool operator==(const Seen& o) const { return at == o.at && bones::same(pose, o.pose); }
+    };
+    bool posed(int64_t id) const { const auto m = moved_.find(id); return m != moved_.end() && m->second.pose; }
+    std::map<int64_t, Seen> moved_;  // os das camadas que andam ou que os ossos dobram
     pstore::Project* P_;
     const Xform* view_;
     dcomp::Compositor comp_;
