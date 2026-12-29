@@ -662,19 +662,13 @@ inline const std::vector<Lesson>& lessons() {
     };
     return all;
 }
-/** A ferramenta do Pro que a lição ensina; -1 = é de toda a gente. */
+/** A ferramenta do Pro que a lição ensina; -1 = é de toda a gente. As lições são todas abertas: experimentar é que dá vontade. */
 inline int toolOf(const Lesson& l) {
     static const std::pair<const char*, int> all[] = {{"ossos", pro::Bones}, {"ikfk", pro::Bones}, {"boneco", pro::Bones}, {"malha", pro::Mesh}, {"malhamao", pro::Mesh},
                                                       {"voz", pro::Voice}, {"boca", pro::Voice}, {"camara", pro::Camera}, {"modelar", pro::Solid}, {"faces", pro::Solid}, {"esculpir", pro::Solid}};
     for (const auto& a : all) if (std::string(l.id) == a.first) return a.second;
     return -1;
 }
-inline bool closed(const Lesson& l) { return toolOf(l) >= 0 && !pro::on(); }
 inline const Lesson* find(int i) { return i < 0 || i >= static_cast<int>(lessons().size()) ? nullptr : &lessons()[static_cast<size_t>(i)]; }
-/** A lição a seguir a [i] que se pode fazer. */
-inline int after(int i) {
-    do ++i; while (find(i) && closed(*find(i)));
-    return i;
-}
 
 }  // namespace studio::learn

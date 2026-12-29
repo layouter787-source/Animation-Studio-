@@ -121,7 +121,7 @@ public:
         }
         redraw = deliver(t) || redraw;
         if (lesson_ >= 0) if (const learn::Ask a = ui_.takeLesson(); a != learn::Ask::None) {
-            const int next = learn::after(lesson_);
+            const int next = lesson_ + 1;
             const bool greeting = greeting_;
             leave(t);
             if (a == learn::Ask::Next) { greeting_ = greeting; teach(next, t); }
@@ -327,7 +327,7 @@ private:
     bool tend(int64_t t) {
         bool redraw = workshop_.tick(t);
         if (lesson_ >= 0) if (const learn::Ask a = workshop_.takeLesson(); a != learn::Ask::None) {
-            const int next = learn::after(lesson_);
+            const int next = lesson_ + 1;
             leave(t);
             if (a == learn::Ask::Next) teach(next, t);
             return true;

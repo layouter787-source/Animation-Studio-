@@ -184,6 +184,8 @@ public:
     const std::vector<Group>& folders() const { return folders_; }
     /** A pasta aberta; vazio = nenhuma. O que se cria ou importa fica nela. */
     const std::string& folder() const { return folder_; }
+    /** Pede [w], como se se tivesse tocado no ecrã. */
+    void ask(Want w) { want_ = std::move(w); }
     Want take() { Want w = std::move(want_); want_ = Want{}; return w; }
     /** O que se quer importar para um projeto novo; vazio = nada. Lê-se uma vez. */
     media::Finder::Open takeSeek() { return std::exchange(seek_, nullptr); }
@@ -763,7 +765,7 @@ private:
             case Btn::Files: photos->browse(); break;
             case Btn::Learn: turn(Page::Learn); break;
             case Btn::Pro: offer(0); break;
-            case Btn::Lesson: if (const learn::Lesson* l = learn::find(h.i); l && learn::closed(*l)) { offer(learn::toolOf(*l)); break; } want_ = Want{Want::Learn, {}, {}, 0, 0, 0}; want_.lesson = h.i; break;
+            case Btn::Lesson: want_ = Want{Want::Learn, {}, {}, 0, 0, 0}; want_.lesson = h.i; break;
             case Btn::Bin: turn(Page::Bin); break;
             case Btn::Settings:
                 settings_.open(chosenLook ? chosenLook() : settings::Choice{});
@@ -1142,7 +1144,7 @@ private:
             if (l.icon == ui::Tool::Swatch && !l.signed_) g.circle(pic.x + pic.w * 0.5f, pic.y + pic.h * 0.5f, dp(11), theme::kBlue);
             else if (l.signed_) ui::sign(g, l.sign, pic, dp(20), theme::kInk);
             else ui::glyph(g, l.icon, pic, dp(20), density, theme::kInk);
-            const float right = b.x + b.w - dp(knows(l.id) ? 40 : 10), tag = learn::closed(l) ? ui::proMark(g, font_, right, b.y + b.h * 0.5f, density) : 0.f, room = right - tag - b.x - dp(tag > 0 ? 68 : 60);
+            const float right = b.x + b.w - dp(knows(l.id) ? 40 : 10), tag = learn::toolOf(l) >= 0 ? ui::proMark(g, font_, right, b.y + b.h * 0.5f, density) : 0.f, room = right - tag - b.x - dp(tag > 0 ? 68 : 60);
             g.text(font_, fitted(tr(l.name), dp(13.5f), room), b.x + dp(60), b.y + dp(26), dp(13.5f), theme::kStrong);
             g.text(font_, fitted(tr(l.about), dp(11), room), b.x + dp(60), b.y + dp(44), dp(11), theme::kSoft);
             if (knows(l.id)) {

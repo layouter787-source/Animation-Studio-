@@ -69,9 +69,9 @@ int main(int argc, char** argv) {
         if (sector == 1) for (int i = 0; learn::find(i); ++i) if (std::string(learn::find(i)->id) == "modelar") {
             OK(tap(Btn::Learn));
             shot("lock_licoes");
-            OK(tap(Btn::Lesson, i) && shown(pro::Solid));
-            shot("lock_montra");
-            OK(D->back(t) && h.page() == home::Page::Learn && D->back(t) && h.page() == home::Page::Projects);
+            OK(tap(Btn::Lesson, i));
+            run();
+            OK(D->making() && D->leave(t) && h.page() == home::Page::Learn && D->back(t) && h.page() == home::Page::Projects);
         }
         OK(tap(Btn::New) && shown(f));
         OK(D->back(t) && h.page() == home::Page::Projects && static_cast<int>(h.sector()) == sector && h.cards().empty());
@@ -79,14 +79,23 @@ int main(int argc, char** argv) {
     OK(tap(Btn::Sector, 0));
     run(40);
 
-    // as lições: as do Pro levam à montra e volta-se às lições; as outras fazem-se, e a seguinte salta as que estão fechadas
-    int closed = 0;
+    // as lições do Pro fazem-se todas sem ele, com a ferramenta a sério; fora da lição ela volta a estar fechada
+    int tools = 0;
+    OK(tap(Btn::Learn));
     for (int i = 0; learn::find(i); ++i) {
         const learn::Lesson& l = *learn::find(i);
-        closed += learn::closed(l);
-        OK(!learn::find(learn::after(i)) || !learn::closed(*learn::find(learn::after(i))));
+        if (learn::toolOf(l) < 0) continue;
+        ++tools;
+        if (l.paper != learn::Paper::Puppet && l.paper != learn::Paper::Face) continue;
+        home::Want w{home::Want::Learn, {}, {}, 0, 0, 0};
+        w.lesson = i;
+        h.ask(w);
+        run();
+        OK(S.isOpen() && pro::may() && !pro::on());
+        if (l.paper == learn::Paper::Puppet) OK(S.moving() == app::Session::Moving::Bones);
+        OK(D->leave(t) && !pro::may() && h.page() == home::Page::Learn);
     }
-    OK(closed == 11);
+    OK(tools == 11 && D->back(t) && h.page() == home::Page::Projects);
 
     // um projeto novo: o modo Boneco é do Pro, e o que já se escolheu fica
     OK(tap(Btn::New) && tap(Btn::Format, 1));
