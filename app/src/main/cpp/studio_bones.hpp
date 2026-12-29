@@ -479,27 +479,6 @@ inline std::vector<motion::Pose> swapped(const Rig& r, const std::vector<motion:
     }
     return out;
 }
-/** Um esqueleto de pessoa inteiro, de frente, do tamanho da caixa: a bacia é a raiz, e dela saem o tronco e as duas pernas. */
-inline int add(Rig& r, int parent, float x0, float y0, float x1, float y1);
-inline Rig person(float x0, float y0, float x1, float y1) {
-    const float h = std::max(40.f, y1 - y0), cx = (x0 + x1) * 0.5f, side = std::max(h * 0.14f, std::min(h * 0.5f, (x1 - x0) * 0.5f));
-    Rig r;
-    const auto X = [&](float u) { return cx + u * h; };
-    const auto Y = [&](float v) { return y0 + v * h; };
-    const int hip = add(r, -1, X(0), Y(0.52f), X(0), Y(0.57f));
-    const int waist = add(r, hip, X(0), Y(0.52f), X(0), Y(0.36f)), chest = add(r, waist, X(0), Y(0.36f), X(0), Y(0.2f));
-    add(r, chest, X(0), Y(0.2f), X(0), Y(0.02f));
-    for (const float s : {-1.f, 1.f}) {
-        const float hand = cx + s * side * 0.95f, arm = cx + s * h * 0.09f;
-        const int up = add(r, chest, arm, Y(0.23f), arm + (hand - arm) * 0.5f, Y(0.385f)), low = add(r, up, arm + (hand - arm) * 0.5f, Y(0.385f), arm + (hand - arm) * 0.86f, Y(0.52f));
-        add(r, low, arm + (hand - arm) * 0.86f, Y(0.52f), hand, Y(0.58f));
-    }
-    for (const float s : {-1.f, 1.f}) {
-        const int thigh = add(r, hip, X(s * 0.055f), Y(0.55f), X(s * 0.075f), Y(0.755f)), shin = add(r, thigh, X(s * 0.075f), Y(0.755f), X(s * 0.07f), Y(0.95f));
-        add(r, shin, X(s * 0.07f), Y(0.95f), X(s * 0.13f), Y(0.985f));
-    }
-    return r;
-}
 /** Um osso novo, com os keyframes dos outros (quieto em todos). Devolve o id; -1 = não coube ou é pequeno de mais. */
 inline int32_t add(Rig& r, int32_t parent, float x0, float y0, float x1, float y1) {
     if (r.size() >= kMost || std::hypot(x1 - x0, y1 - y0) < kShortest) return -1;

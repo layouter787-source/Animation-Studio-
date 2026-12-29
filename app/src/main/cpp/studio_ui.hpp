@@ -39,6 +39,7 @@
 #include "studio_suite.hpp"
 #include "studio_tuning.hpp"
 #include "studio_tones.hpp"
+#include "studio_solidrow.hpp"
 #include "studio_thumbs.hpp"
 #include "studio_tracks.hpp"
 
@@ -51,7 +52,7 @@ enum class Btn : int {
     LibraryTab, Search, SearchClear, Done, KeepBrush, MyBrush, ForgetBrush,
     ColorTab, Wheel, ColorBack, KeepColor, RecentColor, MyColor, Picked,
     Sound, SoundAct, SoundFollow, Song, SongAsk, SongStop, VoiceGo, VoiceQuit, Mouth, Between,
-    Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode, Loose, Rig
+    Time, Frames, StyleRow, StyleMode, SizeStep, Advanced, Tune, TuneStep, TuneTab, TuneReset, DrawMode, Loose, Rig, Solid
 };
 /** As três vistas da biblioteca. */
 enum class LibraryTab : int { All, Recent, Mine };
@@ -90,7 +91,7 @@ public:
     float topReserve() const { return timelineBottom ? insetTop_ : insetTop_ + dp(79) + heard_; }
     float bottomReserve() const { return timelineBottom ? insetBottom_ + dp(79) + heard_ : insetBottom_; }
     bool ready() const { return w_ > 0; }
-    void fit(app::Session& S) { heard_ = rows_.height(S, false); S.fitView(dp(8), bottomReserve(), topReserve()); }
+    void fit(app::Session& S) { heard_ = under(S, false); S.fitView(dp(8), bottomReserve(), topReserve()); }
 
     /** De onde o conta-gotas lê o ecrã (a GPU); sem isto pinta-o ele. */
     void readsScreen(std::function<bool(app::Session&, cover::Picture*)> how) { dropper_.shot = std::move(how); }
@@ -157,7 +158,6 @@ public:
             case P::RigFK: return rigs_.boxOf(rigs::Key::FK);
             case P::RigPin: return rigs_.boxOf(rigs::Key::Pin);
             case P::RigMirror: return rigs_.boxOf(rigs::Key::Mirror);
-            case P::RigPerson: return rigs_.boxOf(rigs::Key::Person);
             case P::RigTie: return rigs_.boxOf(rigs::Key::Tie);
             case P::RigAuto: return rigs_.boxOf(rigs::Key::Auto);
             case P::VoiceGo: return when(Popup::Voice, Btn::VoiceGo, -1, -1);
@@ -165,6 +165,7 @@ public:
             case P::Effects: return when(Popup::LayerProps, Btn::Item, -1, kPropStyle);
             case P::Bones: return when(Popup::LayerProps, Btn::Item, -1, kPropBones);
             case P::Mesh: return when(Popup::LayerProps, Btn::Item, -1, kPropNet);
+            case P::SolidCell: return boxOf(S, Btn::Solid, 1, S.frame());
             case P::NetAuto: return nets_.boxOf(nets::Key::Auto);
             case P::NetCut: return nets_.boxOf(nets::Key::Cut);
             case P::NetLoop: return nets_.boxOf(nets::Key::Loop);
@@ -473,9 +474,9 @@ public:
     /** Quanto espaço livre há no telemóvel (quem trata do disco diz). */
     std::function<int64_t()> room;
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
-    bool waiting() const { return coach_.moving() || loader_.active() || (suite_.on() && clip::stills().working()) || thumbs_.working() || thumbs_.ready(); }
+    bool waiting() const { return coach_.moving() || loader_.active() || (suite_.on() && clip::stills().working()) || thumbs_.working() || thumbs_.ready() || solids_.working(); }
     /** Espera por elas (para os testes). */
-    void finishThumbs() { thumbs_.wait(); }
+    void finishThumbs() { thumbs_.wait(); solids_.wait(); }
     /** Está uma camada levantada, à espera de lugar. */
     bool lifting() const { return lifted_ >= 0; }
     bool expanded() const { return expanded_; }
@@ -558,7 +559,7 @@ public:
         }
         if (lifted_ >= 0) redraw = carry(S, dt) || redraw;
         else if (settling_) settle(dt);
-        if (!S.strokeActive() && !S.navigating() && thumbs_.ready()) redraw = true;  // mostram-se quando a mão levanta
+        if (!S.strokeActive() && !S.navigating() && (thumbs_.ready() || solids_.ready(S))) redraw = true;  // mostram-se quando a mão levanta
         if (dropper_.tick(S, [&](uint32_t was, uint32_t now) { inks.used(was); inks.used(now); })) redraw = true;
         if (S.takeMissed()) { say(S.lassoWand ? tr("Toca dentro da folha") : tr("O laço não apanhou nada"), tMs); redraw = true; }
         if (S.wandTuning()) {
@@ -896,7 +897,7 @@ private:
             return;
         }
         if (what == learn::Paper::Puppet || what == learn::Paper::Parts) {  // um boneco de riscos, por cima do esqueleto que vai ter
-            const bones::Rig r = bones::person(w * 0.40625f, h * 0.0972f, w * 0.59375f, h * 0.9028f);
+            const bones::Rig r = learn::dummy(w * 0.40625f, h * 0.0972f, w * 0.59375f, h * 0.9028f);
             const std::vector<std::vector<size_t>> limbs{{4, 5, 6}, {7, 8, 9}, {10, 11, 12}, {13, 14, 15}, {0, 1, 2}, {3}};
             static constexpr uint32_t kInks[] = {0xFF3B7DE0u, 0xFF3B7DE0u, 0xFF2F3A56u, 0xFF2F3A56u, 0xFFE0563Bu, 0xFFE8A31Cu};
             for (size_t k = 0; k < limbs.size(); ++k) {
@@ -1097,6 +1098,7 @@ private:
     sound::Recorder voice_;               // a voz que se está a gravar
     int64_t voiceFrom_ = -1;              // a que horas a animação começou a andar; -1 = o microfone ainda se está a ligar
     tracks::Rows rows_{density, font_};
+    solids::Row solids_{density, font_};
     frames::Pick frames_{density, font_};  // vários frames escolhidos na timeline
     media::List songs_;                   // os sons do telemóvel
     float songAt_ = 0.f, heard_ = 0.f;    // [heard_]: a altura das faixas de som na barra
@@ -1124,6 +1126,7 @@ private:
         std::vector<Zone> zones;  // por ordem de desenho: a última ganha o toque
         std::vector<float> y;     // onde começa a linha de cada camada (de baixo para cima)
         int rows = 2, frames = 1;
+        int64_t span = 1;         // quantas células tem a fita: o cenário 3D pode durar mais do que a animação
     };
 
     float dp(float v) const { return v * density; }
@@ -1136,14 +1139,14 @@ private:
         if (gripPad() > 0 && S.holdEnd() + 1 < S.length()) return dp(6);
         return std::max(dp(10), std::min(dp(14), cellW() * 0.55f));
     }
-    float maxScroll(const Layout& L) const { return std::max(0.f, (L.frames + spare()) * cellW() + gripPad() - L.strip.w); }
+    float maxScroll(const Layout& L) const { return std::max(0.f, (static_cast<float>(L.span) + spare()) * cellW() + gripPad() - L.strip.w); }
     /** Com frames na mão, a fita cresce para lá do fim: também se pode pousar aí. */
     float spare() const { return frames_.carrying() ? static_cast<float>(frames_.count() + 3) : 0.f; }
 
     // ---------- dois dedos na linha do tempo ----------
     bool startPinch(app::Session& S, int id, float x, float y) {
         if (ptr2_ >= 0 || id == ptr_) return false;
-        const bool onStrip = (down_.b == Btn::Frame && !frames_.holding()) || down_.b == Btn::Blank || (down_.b == Btn::Hold && !dragging_) || (down_.b == Btn::Sound && !rows_.holding());
+        const bool onStrip = (down_.b == Btn::Frame && !frames_.holding()) || down_.b == Btn::Blank || down_.b == Btn::Solid || (down_.b == Btn::Hold && !dragging_) || (down_.b == Btn::Sound && !rows_.holding());
         if (!onStrip) return false;
         const Layout L = arrange(S);
         const Box area{L.bar.x, L.bar.y - dp(24), L.bar.w, L.bar.h + dp(48)};
@@ -1237,12 +1240,13 @@ private:
         const int n = S.layerCount();
         L.rows = rowsFor(S);
         L.frames = S.length();
-        const float barH = dp(4 + 4) + std::max(2, L.rows) * dp(33) - dp(3) + rows_.height(S, expanded_);
+        L.span = std::max<int64_t>(L.frames, solids_.frames(S));
+        const float barH = dp(4 + 4) + std::max(2, L.rows) * dp(33) - dp(3) + under(S, expanded_);
         const float fixed = dp(4 + 30 + 3 + 92 + 3 + 3 + 63 + 4);
         // enquanto se arrasta a pega, a barra não se recentra (a pega fica debaixo do dedo) e cresce só para a direita
         const bool held = down_.b == Btn::Hold || (down_.b == Btn::Sound && rows_.holding()) || frames_.carrying();
         const float room = held ? w_ - holdBarX_ - fixed - dp(8) : w_ - fixed - dp(16);
-        const float stripW = std::max(dp(41), std::min((L.frames + spare()) * cellW() + gripPad(), room));
+        const float stripW = std::max(dp(41), std::min((static_cast<float>(L.span) + spare()) * cellW() + gripPad(), room));
         const float barW = fixed + stripW;
         const float off = dragging_ && down_.b == Btn::BarTab ? ly_ - dy0_ : 0.f;
         L.bar = Box{held ? holdBarX_ : (w_ - barW) * 0.5f, (timelineBottom ? h_ - insetBottom_ - dp(4) - barH : insetTop_ + dp(4)) + off, barW, barH};
@@ -1276,6 +1280,10 @@ private:
         };
         for (int i = n - 1; i >= 0; --i) if (i != held_) line(i);
         if (held_ >= 0) line(held_);  // por cima das outras
+        if (const Box r = solidRow(S, L); r.h > 0) {  // o cenário 3D do filme, frame a frame
+            add(Box{L.names.x, r.y, L.names.w, r.h}, Btn::Solid, 0);
+            solids::Row::cells(r, cellW(), scroll_, L.span, dp(3), [&](const Box& b, int64_t i) { add(inside(b, r), Btn::Solid, 1, static_cast<int>(i)); });
+        }
         rows_.zones(S, soundView(S, L), [&](const Box& b, tracks::Part p, int i) { add(b, Btn::Sound, static_cast<int>(p), i); });
         const auto button = [&](size_t slot, const Box& b) { add(b, kMovable[static_cast<size_t>(places[slot])]); };
         const auto barSlots = organize::slots(B, Box{}, density);
@@ -1307,7 +1315,7 @@ private:
 
         // painel de ferramentas: centrado no espaço que a barra deixa
         const float pw = dp(organize::kPanelW), ph = dp(organize::kPanelH);
-        const float taken = dp(79) + rows_.height(S, expanded_);
+        const float taken = dp(79) + under(S, expanded_);
         const float areaTop = insetTop_ + (timelineBottom ? 0.f : taken), areaBot = h_ - insetBottom_ - (timelineBottom ? taken : 0.f);
         const float poff = dragging_ && down_.b == Btn::PanelTab ? lx_ - dx0_ : 0.f;
         L.panel = Box{(toolsRight ? w_ - dp(6) - pw : dp(6)) + poff, std::max(insetTop_ + dp(17), std::min(h_ - insetBottom_ - dp(4) - ph, std::max(areaTop + dp(13), areaTop + (areaBot - areaTop - ph) * 0.5f))), pw, ph};
@@ -1753,6 +1761,7 @@ private:
                 else scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(L)));
                 break;
             }
+            case Btn::Solid: scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(arrange(S)))); break;
             case Btn::LayerGrip:  // pela pega a camada levanta-se logo
                 if (lifted_ < 0) lift(S, down_.layer);
                 break;
@@ -2016,6 +2025,11 @@ private:
             case Btn::Menu: popup_ = Popup::Main; break;
             case Btn::Camera: startMoving(S, app::Session::Moving::Camera, t); break;
             case Btn::Studio: openStudio(S, t); break;
+            case Btn::Solid:  // o nome leva ao Studio, onde se marcam os keyframes dele; um frame leva a esse frame
+                if (h.layer == 0) { openStudio(S, t); break; }
+                S.setFrame(std::min<int64_t>(h.frame, S.length() - 1));
+                if (h.frame >= S.length()) say(tr("A animação acaba antes. Cria frames ou puxa a pega do último até aqui."), t);
+                break;
             case Btn::Reference:  // mostra e esconde; sem nenhuma, escolhe-se
                 if (ref_.loading()) break;
                 if (ref_.has()) ref_.show(!ref_.shown());
@@ -2176,7 +2190,7 @@ private:
                     if (h.frame == kLayerVoice) { openVoice(S, t); break; }
                     if (h.frame == 3) { popup_ = Popup::Onion; break; }
                     if (h.frame == 4) { popup_ = Popup::Dropper; break; }
-                    if (h.frame == 5) S.backdrop.shown = !S.backdrop.shown;
+                    if (h.frame == 5) { S.backdrop.shown = !S.backdrop.shown; fit(S); }
                     else if (h.frame == 0) S.addLayer(); else S.addScenery();
                 }
                 else if (popup_ == Popup::LayerProps) {
@@ -2239,9 +2253,14 @@ private:
         for (int i = 0; i < 4; ++i) m.act[i] = Box{M.x + dp(6) + static_cast<float>(i) * w, M.y + dp(178), w, dp(36)};
         return m;
     }
+    /** O que há por baixo das camadas: a linha do cenário 3D e as faixas de som. */
+    float under(const app::Session& S, bool open) const { return solids_.height(S) + rows_.height(S, open); }
+    Box solidRow(const app::Session& S, const Layout& L) const {
+        return solids_.height(S) > 0.f ? Box{L.strip.x, L.bar.y + dp(4) + static_cast<float>(std::max(2, L.rows)) * rowH(), L.strip.w, dp(solids::Row::kLine)} : Box{};
+    }
     tracks::View soundView(const app::Session& S, const Layout& L) const {
         tracks::View v;
-        const float y = L.bar.y + dp(4) + static_cast<float>(std::max(2, L.rows)) * rowH();
+        const float y = L.bar.y + dp(4) + static_cast<float>(std::max(2, L.rows)) * rowH() + solids_.height(S);
         const float h = rows_.height(S, expanded_);
         v.names = Box{L.bar.x + dp(4), y, dp(125), h};
         v.strip = Box{L.strip.x, y, L.strip.w, h};
@@ -2549,7 +2568,7 @@ private:
             const Box& m = L.mouths;
             g.rrect(m, dp(theme::kPanel), theme::kBlue);
             if (down_.b == Btn::Rig && !dragging_) g.rrect(m, dp(theme::kPanel), theme::kPress);
-            rigs::Strip::face(g, font_, density, rigs::Key::Person, Box{m.x + dp(6), m.y, dp(30), m.h}, theme::kWhite);
+            rigs::Strip::face(g, font_, density, rigs::Key::Figure, Box{m.x + dp(6), m.y, dp(30), m.h}, theme::kWhite);
             g.text(font_, tr("Animar"), m.x + dp(8 + 34), m.y + m.h * 0.5f + dp(4.7f), dp(13), theme::kWhite);
             return;
         }
@@ -2784,7 +2803,7 @@ private:
 
     /** A fita acompanha o frame atual e a lista a camada ativa, quando mudam. */
     void follow(app::Session& S) {
-        heard_ = rows_.height(S, false);
+        heard_ = under(S, false);
         if (S.frame() != seenFrame_ || S.length() != seenLength_) {
             seenFrame_ = S.frame();
             seenLength_ = S.length();
@@ -3740,6 +3759,8 @@ private:
                     g.circle(b.x + b.w - dp(i % 2 ? 7.f : 11.f), b.y + b.h * 0.5f + static_cast<float>(i / 2 - 1) * dp(4.5f), dp(1.1f), up ? theme::kStrong : theme::kSoft);
         }
         g.clip(L.strip);
+        if (L.span > L.frames)  // para lá do fim da animação, só o cenário 3D: um fundo seguido
+            for (size_t i = 0; i < L.y.size(); ++i) if (const float x = std::max(L.strip.x, L.strip.x + static_cast<float>(L.frames) * cellW() + dp(1.5f) - scroll_); x < L.strip.x + L.strip.w) g.rrect(Box{x, L.y[i], L.strip.x + L.strip.w - x, dp(30)}, dp(theme::kCel), theme::kTrack);
         int64_t backed = -1;
         Box track{};  // o resto da linha da camada, para lá dos frames dela: um fundo seguido, sem divisões, para não parecer que há lá frames
         const auto lay = [&] { if (track.w > 0) g.rrect(track, dp(theme::kCel), theme::kTrack); track.w = 0; };
@@ -3800,6 +3821,7 @@ private:
                 g.rrect(Box{bar.x + bar.w * 0.5f + k * dp(2) - dp(0.75f), bar.y + bar.h * 0.3f, dp(1.5f), bar.h * 0.4f}, dp(0.75f), theme::kWhite);
         }
         g.unclip();
+        if (const Box r = solidRow(S, L); r.h > 0) solids_.draw(g, S, Box{L.names.x, r.y, L.names.w, r.h}, r, cellW(), scroll_);
         rows_.draw(g, S, soundView(S, L));
         moveTab(g, L.barTab, true);
     }

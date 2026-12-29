@@ -15,7 +15,7 @@
 
 namespace studio::ui::rigs {
 
-enum class Key : int { None = -1, IK, FK, Stretch, Pin, Flip, Copy, Paste, Swap, Mirror, Rest, Mesh, New, Joints, Own, Tie, Person, kCount, Grip, Spring, Limits, Elastic, Below, Name, Above, Auto, Loose, Card };
+enum class Key : int { None = -1, IK, FK, Stretch, Pin, Flip, Copy, Paste, Swap, Mirror, Rest, Mesh, New, Joints, Own, Tie, kCount, Figure, Grip, Spring, Limits, Elastic, Below, Name, Above, Auto, Loose, Card };
 
 class Strip {
 public:
@@ -24,7 +24,8 @@ public:
         w_ = w; h_ = h; top_ = top; bottom_ = bottom; below_ = below;
         shown_ = S.moving() == app::Session::Moving::Bones && !S.playing();
         build_ = S.building();
-        bare_ = S.rig().empty(); puppet_ = S.puppet();
+        puppet_ = S.puppet();
+        if (S.building() && S.rig().empty()) shown_ = false;                   // sem ossos não há nada para escolher: arrasta-se na folha
         if (!shown_ || !build_ || !S.chosenBone() || S.tying) own_ = false;
         tie_ = shown_ && build_ && S.tying;
     }
@@ -83,7 +84,7 @@ public:
         if (!word_.empty()) { *say = word_; word_.clear(); return true; }
         if (ptr_ < 0 || roamed_ || told_ || t - t0_ < 420 || (key_ >= Key::kCount && key_ != Key::Auto && key_ != Key::Loose)) return false;
         told_ = true;
-        static constexpr const char* kNames[] = {"Levar a ponta: dobra a cadeia toda", "Rodar só este osso", "Esticar o osso", "Prender a ponta à folha", "Dobrar para o outro lado", "Copiar a pose", "Colar a pose", "Trocar os lados do corpo", "Espelhar a pose", "Pose de repouso", "Malha: dobrar esta camada", "Osso novo", "Ajustar as juntas", "Definições do osso", "Que ossos mexem cada camada", "Esqueleto de pessoa"};
+        static constexpr const char* kNames[] = {"Levar a ponta: dobra a cadeia toda", "Rodar só este osso", "Esticar o osso", "Prender a ponta à folha", "Dobrar para o outro lado", "Copiar a pose", "Colar a pose", "Trocar os lados do corpo", "Espelhar a pose", "Pose de repouso", "Malha: dobrar esta camada", "Osso novo", "Ajustar as juntas", "Definições do osso", "Que ossos mexem cada camada"};
         *say = key_ == Key::Auto ? tr("Ligar as camadas sozinho") : key_ == Key::Loose ? tr("Camada solta do esqueleto") : tr(kNames[static_cast<int>(key_)]);
         return true;
     }
@@ -195,7 +196,7 @@ public:
             case Key::Tie:  // duas folhas e um osso a prendê-las
                 g.border(Box{cx - dp(9), cy - dp(8), dp(11), dp(11)}, dp(2), t, c); g.border(Box{cx - dp(2), cy - dp(3), dp(11), dp(11)}, dp(2), t, c); g.circle(cx, cy, dp(2.6f), c);
                 break;
-            case Key::Person: {
+            case Key::Figure: {  // só no botão que leva aos ossos
                 const auto d = [&](float x, float y) { g.circle(cx + dp(x), cy + dp(y), dp(1.9f), c); };
                 const auto l = [&](float x0, float y0, float x1, float y1) { g.line(cx + dp(x0), cy + dp(y0), cx + dp(x1), cy + dp(y1), dp(1.4f), c); };
                 g.circle(cx, cy - dp(7.5f), dp(2.8f), c); l(0, -5, 0, 1); l(0, -3, -5, 0); l(0, -3, 5, 0); l(0, 1, -3.5f, 8.5f); l(0, 1, 3.5f, 8.5f);
@@ -210,8 +211,8 @@ private:
     static constexpr float kKeyW = 38.f, kRow = 30.f, kMostGrip = 3.f;
     float dp(float v) const { return v * d_; }
     const std::vector<Key>& keys() const {
-        static const std::vector<Key> first{Key::New, Key::Person}, build{Key::New, Key::Joints, Key::Own}, whole{Key::New, Key::Joints, Key::Own, Key::Tie}, pose{Key::IK, Key::FK, Key::Stretch, Key::Pin, Key::Flip, Key::Copy, Key::Paste, Key::Swap, Key::Mirror, Key::Rest, Key::Mesh};
-        return !build_ ? pose : bare_ ? first : puppet_ ? whole : build;
+        static const std::vector<Key> build{Key::New, Key::Joints, Key::Own}, whole{Key::New, Key::Joints, Key::Own, Key::Tie}, pose{Key::IK, Key::FK, Key::Stretch, Key::Pin, Key::Flip, Key::Copy, Key::Paste, Key::Swap, Key::Mirror, Key::Rest, Key::Mesh};
+        return !build_ ? pose : puppet_ ? whole : build;
     }
     Box bar() const {
         const float w = static_cast<float>(keys().size()) * dp(kKeyW) + dp(5), h = dp(40);
@@ -288,7 +289,6 @@ private:
             case Key::New: S.jointing = S.tying = false; break;
             case Key::Joints: S.jointing = true; S.tying = false; break;
             case Key::Tie: S.tying = !S.tying; if (S.tying) word_ = tr("Toca nos ossos que mexem esta camada"); break;
-            case Key::Person: if (S.addPerson()) word_ = tr("Arrasta as juntas para o sítio certo"); break;
             case Key::Below: S.stepPart(-1); break;
             case Key::Above: S.stepPart(1); break;
             case Key::Auto: word_ = S.autoTie() ? tr("Cada camada ficou com os ossos que tem em cima") : tr("Desenha cada parte do corpo na sua camada"); break;
@@ -300,7 +300,7 @@ private:
     const float& d_;
     const font::Font& font_;
     float w_ = 0.f, h_ = 0.f, top_ = 0.f, bottom_ = 0.f, x0_ = 0.f, y0_ = 0.f;
-    bool below_ = false, shown_ = false, build_ = false, own_ = false, bare_ = false, puppet_ = false, tie_ = false, mesh_ = false, told_ = false, roamed_ = false, high_ = false;
+    bool below_ = false, shown_ = false, build_ = false, own_ = false, puppet_ = false, tie_ = false, mesh_ = false, told_ = false, roamed_ = false, high_ = false;
     int ptr_ = -1;
     Key key_ = Key::None;
     int64_t t0_ = 0;

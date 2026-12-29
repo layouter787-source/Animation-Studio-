@@ -30,11 +30,11 @@ public:
         if (!shown || !any(doc)) return s;
         const pdoc::Animation* const a = doc.animation(doc.number);
         if (!a) return s;
-        const int64_t frames = a->length();
-        follow(film_, doc.number, frames > 1 ? sound::atFrame(frames, fps) : 0);  // pode ter crescido desde que se saiu do Studio
+        const int64_t frames = grown(doc.number, *a, fps);
         int64_t t = 0;
-        const Piece* const p = where(doc.number, sound::atFrame(frame, fps), &t);
+        const Piece* const p = where(doc.number, sound::atFrame(std::min(frame, std::max<int64_t>(0, frames - 1)), fps), &t);
         if (!p) return s;
+        if (frame >= frames) if (const int64_t on = beyond(*p, sound::atFrame(frame, fps)); on < last()) t = std::max(t, on);  // a animação já acabou, o cenário ainda não
         // da folha para o filme, tal como o filme a mostra; a vista da folha desfaz esse caminho
         const float cx = static_cast<float>(field.fw) * 0.5f, cy = static_cast<float>(field.fh) * 0.5f;
         const bool in = p->seat.on;  // plantado no cenário: desenha-se de frente, como quando lá foi posto, por onde quer que a câmara ande
@@ -51,10 +51,57 @@ public:
         return s;
     }
 
+    /** Muda quando muda o filme. */
+    uint64_t serial(const pdoc::Doc& doc) const { read(doc); return serial_; }
+    /** Quantos frames há para mostrar: os da animação, e os que o cenário ainda tem depois dela. */
+    int64_t frames(const pdoc::Doc& doc, int fps) const {
+        const pdoc::Animation* const a = any(doc) ? doc.animation(doc.number) : nullptr;
+        if (!a) return 0;
+        const int64_t many = grown(doc.number, *a, fps);
+        int64_t t = 0;
+        const Piece* const p = where(doc.number, sound::atFrame(std::max<int64_t>(0, many - 1), fps), &t);
+        return !p || last() <= p->start ? many : std::max(many, sound::frameAt(fromOf(*p) + toSource(last() - 1 - p->start, p->speed), fps) + 1);
+    }
+    /** Em que frames da animação calham os keyframes do cenário e os da câmara do filme. */
+    std::vector<int64_t> marks(const pdoc::Doc& doc, int fps) const {
+        std::vector<int64_t> out;
+        const pdoc::Animation* const a = any(doc) ? doc.animation(doc.number) : nullptr;
+        if (!a) return out;
+        const int64_t many = grown(doc.number, *a, fps);
+        int64_t was = 0;
+        const Piece* const end = where(doc.number, sound::atFrame(std::max<int64_t>(0, many - 1), fps), &was);
+        const auto mark = [&](int64_t t) {
+            for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) {
+                if ((p.kind != Animation && p.kind != Picture) || p.source != doc.number || t < p.start || (t >= p.end() && &p != end)) continue;
+                const int64_t f = sound::frameAt(fromOf(p) + toSource(t - p.start, p.speed), fps);
+                int64_t back = 0;
+                if (f < 0 || (f < many ? where(doc.number, sound::atFrame(f, fps), &back) != &p : &p != end)) continue;
+                out.push_back(f);
+            }
+        };
+        const auto keys = [&](const Piece& p, int64_t from, int64_t to) { for (const motion::Key& k : p.move.keys) if (const int64_t t = timeOf(p, k.at); t >= from && t < to) mark(t); };
+        for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == World) keys(p, p.start, p.end());
+        keys(film_.camera, 0, last());
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
+    }
+
 private:
+    /** A animação pode ter crescido desde que se saiu do Studio. Devolve quantos frames tem. */
+    int64_t grown(int64_t number, const pdoc::Animation& a, int fps) const {
+        const int64_t frames = a.length();
+        follow(film_, number, frames > 1 ? sound::atFrame(frames, fps) : 0);
+        return frames;
+    }
+    static int64_t fromOf(const Piece& p) { return p.kind == Animation ? p.from : 0; }
+    static int64_t beyond(const Piece& p, int64_t from) { return p.start + toFilm(from - fromOf(p), p.speed); }
+    /** Até quando há cenário. */
+    int64_t last() const { int64_t t = 0; for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == World) t = std::max(t, p.end()); return t; }
     void read(const pdoc::Doc& doc) const {
         if (doc.film == bytes_) return;
         bytes_ = doc.film;
+        ++serial_;
         film_ = {};
         if (!bytes_.empty() && !decode(bytes_, &film_)) film_ = {};
         solid_ = false;
@@ -78,6 +125,7 @@ private:
 
     mutable std::vector<uint8_t> bytes_;
     mutable Film film_;
+    mutable uint64_t serial_ = 0;
     mutable bool solid_ = false;
 };
 

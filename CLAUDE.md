@@ -299,6 +299,9 @@ Uma camada mais curta do que a animação segura o último frame. Na fita só os
 seguidos abrem as configurações (tamanho com −/+, opacidade, suavização e corda, numa caixa baixa de duas colunas junto da ferramenta). A biblioteca abre logo ao primeiro
 toque, sem esperar pelo segundo. Dali escolhe-se também desenhar Normal, Dentro ou Por trás. Do Kotlin falta o pixelado.
 
+**Novo projeto** (`Home::drawNew`; o dono achou a anterior desorganizada): à esquerda a folha tal como vai ficar; à direita uma linha por escolha, alinhadas, com as opções numa só faixa. Uma escolha nova é uma linha
+nova (`lineBox`), nunca caixas soltas.
+
 **Folha** (`studio_field.hpp`): Simples, Com guias ou Animação, escolhida em Novo projeto. Na de animação a folha (`w`×`h`) é maior do que o quadro
 (`fx fy fw fh`): desenha-se na folha toda, mas vídeo, capa e miniaturas são só o quadro (`field::onFrame`). As guias (quadro, zona segura, cruz, furos) são
 marcas por cima (`Session::marks`), nunca desenho: não param o balde, ficam à vista ao reproduzir, e só vão para o vídeo se ao exportar se disser que sim. Menu, Guias mostra-as ou esconde-as em qualquer projeto.
@@ -376,7 +379,7 @@ Um motor só (`studio_motion.hpp`) para as camadas, a câmara e os ossos. Pedido
 Escolhe-se em Novo projeto (Modo: Quadro a quadro ou Boneco). `Animation::puppet` e `skeleton`: um esqueleto só, e `Layer::binds` diz que ossos mexem cada camada (vazio = todos, um = vai presa a ele, `kLoose` = nenhum).
 - **`Doc::skinOf` é o único sítio que diz como uma camada se dobra**: ecrã, vídeo e filme perguntam-lhe. Nunca chamar `bones::skinAt` com `l.bones` fora dele.
 - No Desenho vê-se tudo em repouso e desenha-se logo; "Animar" leva ao esqueleto. Um projeto que já tem ossos abre lá.
-- Ao acabar de pôr os ossos pela primeira vez, `autoTie` liga cada parte aos ossos que tem em cima. `bones::person` é o esqueleto pronto.
+- Ao acabar de pôr os ossos pela primeira vez, `autoTie` liga cada parte aos ossos que tem em cima. **Não há esqueletos prontos** (pedido do dono): os ossos põe-os sempre a pessoa; `learn::dummy` é só para as folhas de treino.
 - No ficheiro: registo Extra 4 (o 3 é o do filme) e o bloco `BIND`; os ossos profissionais são o bloco `JINT`. Projetos sem isto gravam-se como antes.
 - Teste: `studio_puppet_test`.
 
@@ -458,6 +461,9 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
   (pedido do dono: não se adivinha onde está a cadeira). É só para ver: não sai ao exportar a animação sozinha, nem entra no balde. Liga-se e
   desliga-se nos 3 pontos das camadas, linha que só existe com cenários. Só com GPU (sem ela, o Desenho fica com o papel branco); a GPU só o volta
   a pintar quando ele muda (`setBehind`), para o traço não abrandar.
+  **Os frames dele estão na linha do tempo do Desenho** (pedido do dono; `studio_solidrow.hpp`): uma linha por baixo das camadas com o que se vê do cenário em cada frame, e losangos azuis nos
+  keyframes dele e da câmara do filme (`Backdrop::marks`). Os que passam do fim da animação ficam escurecidos (`Backdrop::frames`). As miniaturas pintam-se noutro fio. Um frame leva a esse frame; o nome leva
+  ao Studio, onde os keyframes se marcam.
   Os materiais são **PBR** (`studio_light.hpp`: metal, rugosidade, relevo, sombra dos cantos, brilho próprio; um sol com sombras e um estúdio de luz à volta para os reflexos).
   As contas estão lá duas vezes, em C++ e em GLSL (`kGlsl`): mexer sempre nas duas. As imagens que são números (`Picture::plain`) não se leem como cores. As sombras só se
   refazem quando o cenário mexe; andar à volta não as refaz.

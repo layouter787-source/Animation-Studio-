@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "studio_bones.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_signs.hpp"
 
@@ -27,13 +28,13 @@ enum class Spot : int {
     // o laço
     RectPick, CopyPick, PastePick, AllPick, NonePick, LeanPick, FlipAcross, FlipDown, AreaErase, AreaInvert, Loose,
     // camadas
-    AddScenery, OnionMenu, DropperMenu, World3D, LayerName, LayerHide, LayerTwin, LayerErase, LayerOpacity, LoopOn, LoopMore, LoopEnd, Keep, NameDone,
+    AddScenery, OnionMenu, DropperMenu, World3D, SolidCell, LayerName, LayerHide, LayerTwin, LayerErase, LayerOpacity, LoopOn, LoopMore, LoopEnd, Keep, NameDone,
     Blend, BlendMode, LockAlpha, Pixels, Glow, GlowSize, GlowInk, OnionOn, OnionBefore, OnionAfter, OnionDone, DropperSlider, DropperDone,
     // frames, menu e som
     FrameTwice, FrameCopy, FramePaste, FrameNew, FrameErase, FrameMany, Import, ImportZip, Guides, ExportGif, ExportPng, ExportClear,
     SoundClip, SoundMute, SoundVolume, SoundFade, SoundFollow, SoundSplit, SoundTwin, SoundErase,
     // movimento
-    MovePrev, MoveCurve, MoveEase, MoveFade, MoveSlider, RigGo, RigFK, RigPin, RigMirror, RigPerson, RigTie, RigAuto, Mesh, NetAuto, NetLoop, NetCut, NetReady, NetSmudge, NetBloat, NetHold, NetRestore,
+    MovePrev, MoveCurve, MoveEase, MoveFade, MoveSlider, RigGo, RigFK, RigPin, RigMirror, RigTie, RigAuto, Mesh, NetAuto, NetLoop, NetCut, NetReady, NetSmudge, NetBloat, NetHold, NetRestore,
     // Studio
     FilmRuler, FilmOther, FilmMove, FilmCut, FilmTwice, FilmLift, FilmMany, FilmGroup, FilmTrash, FilmUndo, FilmPrev, FilmEase, FilmRhythm, FilmFade,
     FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat
@@ -106,6 +107,26 @@ inline bool did(const Now& a, const Now& b) { return !b.touching && b.pressed > 
 inline bool drew(const Now& a, const Now& b) { return b.ink > a.ink; }
 }  // namespace detail
 
+/** O boneco das folhas de treino (na app cada um põe os seus ossos): a bacia é a raiz, e dela saem o tronco e as duas pernas. */
+inline bones::Rig dummy(float x0, float y0, float x1, float y1) {
+    const float h = std::max(40.f, y1 - y0), cx = (x0 + x1) * 0.5f, side = std::max(h * 0.14f, std::min(h * 0.5f, (x1 - x0) * 0.5f));
+    bones::Rig r;
+    const auto X = [&](float u) { return cx + u * h; };
+    const auto Y = [&](float v) { return y0 + v * h; };
+    const int hip = bones::add(r, -1, X(0), Y(0.52f), X(0), Y(0.57f));
+    const int waist = bones::add(r, hip, X(0), Y(0.52f), X(0), Y(0.36f)), chest = bones::add(r, waist, X(0), Y(0.36f), X(0), Y(0.2f));
+    bones::add(r, chest, X(0), Y(0.2f), X(0), Y(0.02f));
+    for (const float s : {-1.f, 1.f}) {
+        const float hand = cx + s * side * 0.95f, arm = cx + s * h * 0.09f;
+        const int up = bones::add(r, chest, arm, Y(0.23f), arm + (hand - arm) * 0.5f, Y(0.385f)), low = bones::add(r, up, arm + (hand - arm) * 0.5f, Y(0.385f), arm + (hand - arm) * 0.86f, Y(0.52f));
+        bones::add(r, low, arm + (hand - arm) * 0.86f, Y(0.52f), hand, Y(0.58f));
+    }
+    for (const float s : {-1.f, 1.f}) {
+        const int thigh = bones::add(r, hip, X(s * 0.055f), Y(0.55f), X(s * 0.075f), Y(0.755f)), shin = bones::add(r, thigh, X(s * 0.075f), Y(0.755f), X(s * 0.07f), Y(0.95f));
+        bones::add(r, shin, X(s * 0.07f), Y(0.95f), X(s * 0.13f), Y(0.985f));
+    }
+    return r;
+}
 inline const std::vector<Lesson>& lessons() {
     using N = const Now&;
     using detail::ring;
@@ -410,13 +431,15 @@ inline const std::vector<Lesson>& lessons() {
         }},
         {"boneco", "Modo Boneco", "Um esqueleto para o corpo todo", Tool::Camera, Sign::Check, false, Paper::Parts, {
             {"Cada parte do corpo está na sua camada. Toca em \"Animar\".", P::RigGo, Tap, {}, [](N, N b) { return b.building; }},
-            {"Põe um esqueleto de pessoa inteiro.", P::RigPerson, Tap, {}, [](N, N b) { return b.bones > 5; }},
+            {"Os ossos és tu que os pões. Arrasta da bacia ao pescoço.", P::None, Show::Draw, {0.5f, 0.5f, 0.5f, 0.27f}, [](N a, N b) { return !b.touching && b.bones > a.bones; }},
+            {"Da ponta dele, arrasta até ao cotovelo.", P::None, Show::Draw, {0.5f, 0.27f, 0.565f, 0.407f}, [](N a, N b) { return !b.touching && b.bones > a.bones; }},
+            {"E do cotovelo até à mão.", P::None, Show::Draw, {0.565f, 0.407f, 0.589f, 0.564f}, [](N a, N b) { return !b.touching && b.bones > a.bones; }},
             {"Aqui vês que ossos mexem cada camada.", P::RigTie, Tap, {}, [](N, N b) { return b.tying; }},
             {"Liga tudo sozinho: cada camada fica com os ossos que tem em cima.", P::RigAuto, Tap, {}, did},
             {"Já está ligado. Toca aqui para o mexeres.", P::MoveFade, Tap, {}, [](N, N b) { return !b.building; }},
             {"Puxa a mão.", P::None, Show::Draw, {0.589f, 0.564f, 0.61f, 0.36f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
             {"Desliza a régua até outro frame.", P::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
-            {"Puxa a outra mão.", P::None, Show::Draw, {0.411f, 0.564f, 0.39f, 0.36f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Puxa-a para outro lado.", P::None, Show::Draw, {0.61f, 0.36f, 0.62f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
             {"Vê o boneco a mexer-se.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
         }},
         {"camara2d", "Câmara do desenho", "Mexer o quadro e gravar com o dedo", Tool::Camera, Sign::Check, false, Paper::Long, {
@@ -556,6 +579,7 @@ inline const std::vector<Lesson>& lessons() {
             {"E escolhe \"Cenário 3D\". Aceita GLB, OBJ e outros.", P::FilmWorld, Tap, {}, did},
             {"Toca fora para fechar.", P::None, Show::None, {}, [](N, N b) { return !b.zip; }},
             {"Volta ao desenho.", P::FilmBack, Tap, {}, [](N, N b) { return !b.film; }},
+            {"Aqui está ele frame a frame. Toca num frame para veres o cenário nesse momento.", P::SolidCell, Tap, {}, did},
             {"O cenário também se vê aqui. Abre os 3 pontos.", P::More, Tap, {}, [](N, N b) { return b.layerMenu; }},
             {"Escondes e mostras o 3D neste botão.", P::World3D, Tap, {}, did},
         }},

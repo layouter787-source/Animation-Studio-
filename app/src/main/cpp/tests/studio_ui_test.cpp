@@ -245,6 +245,26 @@ int main(int argc, char** argv) {
         const auto at = [&](int64_t frame) { film::Backdrop q; q.piece = 11; pdoc::Doc d; d.number = S.document().number; d.film = S.document().film; d.sceneLength = 4; d.layers.resize(1); return q.at(d, S.field(), S.fps(), frame, {}); };
         CHECK(at(1).parts.size() == 1 && at(1).parts[0].us == film::microseconds(one) && std::fabs(at(1).view.ox) < 1e-3f);
         CHECK(at(3).parts.size() == 1 && at(3).parts[0].us == film::microseconds(one * 11) && std::fabs(at(3).view.ox + 50.f) < 1e-3f);
+        {   // os frames dele na linha do tempo: também os que há depois do fim da animação, e os keyframes onde calham
+            film::Film k = f;
+            const auto key = [&](film::Piece& p, int64_t t, float turn) { motion::Key q; q.at = static_cast<int32_t>(t / film::kStep); q.pose.turn = turn; p.move.keys.push_back(q); };
+            key(k.lanes[0].pieces[0], one, 0.f); key(k.lanes[0].pieces[0], one * 5, 0.5f); key(k.lanes[0].pieces[0], one * 14, 1.f);
+            S.keepFilm(film::encode(k), {});
+            film::Backdrop q; q.piece = 11;
+            pdoc::Doc d; d.number = S.document().number; d.film = S.document().film; d.sceneLength = 4; d.layers.resize(1);
+            CHECK(q.marks(d, S.fps()) == (std::vector<int64_t>{1, 6}));     // o que calha onde a animação não está não se mostra
+            CHECK(q.frames(d, S.fps()) == 20 * S.fps() - 10 + 2);
+            CHECK(q.at(d, S.field(), S.fps(), 6, {}).parts[0].us == film::microseconds(one * 14));
+            CHECK(q.at(d, S.field(), S.fps(), 100000, {}).parts.size() == 1);  // muito para lá do fim: o último que há
+            CHECK(U.boxOf(S, Btn::Solid, 0).w > 0.f && U.boxOf(S, Btn::Solid, 1, 0).w > 0.f && U.boxOf(S, Btn::Solid, 1, 3).w > 0.f);
+            CHECK(tap(U, S, Btn::Solid, 1, 3) && S.frame() == std::min<int64_t>(3, S.length() - 1));
+            const ui::Box row = U.boxOf(S, Btn::Solid, 1, 1);
+            S.backdrop.shown = false;
+            CHECK(U.boxOf(S, Btn::Solid, 0).w <= 0.f && row.w > 0.f);
+            S.backdrop.shown = true;
+            S.keepFilm(film::encode(f), {});
+            S.setFrame(0);
+        }
         CHECK(tap(U, S, Btn::More) && U.boxOf(S, Btn::Item, -1, 5).w > 0.f && U.boxOf(S, Btn::Item, -1, 5).y > tall);
         CHECK(tap(U, S, Btn::Item, -1, 5) && !S.backdrop.shown && U.popup() == ui::Popup::None);
         CHECK(tap(U, S, Btn::More) && tap(U, S, Btn::Item, -1, 5) && S.backdrop.shown);

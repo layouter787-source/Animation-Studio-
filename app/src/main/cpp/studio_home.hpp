@@ -31,14 +31,14 @@ using ui::Box;
 using ui::Painter;
 namespace theme = ui::theme;
 
-struct Format { const char* name; const char* ratio; int w, h; };
+struct Format { const char* name; const char* brief; const char* ratio; int w, h; };
 /** Os formatos mais usados; o último fica com as medidas que se escreverem. */
 constexpr Format kFormats[] = {
-    {"YouTube", "16:9", 1920, 1080},
-    {"TikTok, Reels, Shorts", "9:16", 1080, 1920},
-    {"Quadrado", "1:1", 1080, 1080},
-    {"Retrato", "4:5", 1080, 1350},
-    {"À medida", "largura e altura", 0, 0},
+    {"YouTube", "YouTube", "16:9", 1920, 1080},
+    {"TikTok, Reels, Shorts", "TikTok", "9:16", 1080, 1920},
+    {"Quadrado", "Quadrado", "1:1", 1080, 1080},
+    {"Retrato", "Retrato", "4:5", 1080, 1350},
+    {"À medida", "À medida", "", 0, 0},
 };
 constexpr int kFormatCount = 5, kCustom = 4;
 constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};  // e, a seguir, a que a pessoa escrever
@@ -406,20 +406,24 @@ private:
     // projeto novo
     Box createButton() const { return Box{w_ - dp(16 + 110), dp(10), dp(110), dp(34)}; }
     Box backButton() const { return Box{dp(10), dp(9), dp(36), dp(36)}; }
-    Box formatBox(int i) const {
-        const float w = std::floor((w_ - dp(32) - 4 * dp(10)) / 5.f);
-        return Box{std::floor(dp(16) + static_cast<float>(i) * (w + dp(10))), dp(62), w, std::min(dp(142), h_ - dp(62 + 150))};
+    // à esquerda, a folha tal como vai ficar; à direita, uma linha por escolha: o nome dela e, alinhadas, as opções
+    static constexpr float kLabel = 104.f, kLine = 36.f, kShapes = 64.f;
+    Box previewBox() const { return Box{dp(16), dp(62), std::floor(static_cast<float>(w_) * 0.33f), lineBox(4).y + dp(kLine) - dp(62)}; }
+    /** As linhas: nome, modo, formato, folha, velocidade. */
+    Box lineBox(int row) const {
+        const float gap = std::max(dp(4), std::min(dp(18), (static_cast<float>(h_) - dp(62 + 16) - dp(4 * kLine + kShapes)) / 4.f));
+        const float x = std::floor(dp(16) + std::floor(static_cast<float>(w_) * 0.33f) + dp(20 + kLabel));
+        return Box{x, std::floor(dp(62) + static_cast<float>(row) * (dp(kLine) + gap) + (row > 2 ? dp(kShapes - kLine) : 0.f)), static_cast<float>(w_) - dp(16) - x, dp(row == 2 ? kShapes : kLine)};
     }
-    float below() const { const Box f = formatBox(0); return f.y + f.h + dp(14); }
-    Box nameBox() const { return Box{dp(16), below() + dp(18), dp(format_ == kCustom ? 236 : 320), dp(38)}; }
-    Box widthBox() const { const Box n = nameBox(); return Box{n.x + n.w + dp(14), n.y, dp(96), n.h}; }
-    Box heightBox() const { const Box n = widthBox(); return Box{n.x + n.w + dp(24), n.y, n.w, n.h}; }
-    Box rateBox(int i) const { const float w = std::min(dp(62), (modeBox(0).x - dp(16 + 14) - kRateCount * dp(8)) / static_cast<float>(kRateCount + 1)); return Box{dp(16) + static_cast<float>(i) * (w + dp(8)), nameBox().y + nameBox().h + dp(32), w, dp(36)}; }
-    Box paperBox(int i) const {  // à direita, na linha do nome
-        const float from = dp(16 + 236 + 14 + 96 + 24 + 96 + 18), gap = dp(8), w = std::min(dp(104), (static_cast<float>(w_) - dp(16) - from - 2 * gap) / 3.f);
-        return Box{static_cast<float>(w_) - dp(16) - static_cast<float>(field::kPapers - i) * w - static_cast<float>(field::kPapers - 1 - i) * gap, nameBox().y, w, nameBox().h};
-    }
-    Box modeBox(int i) const { const Box p = paperBox(i + 1); return Box{p.x, nameBox().y + nameBox().h + dp(32), p.w, dp(36)}; }  // quadro a quadro ou Boneco, por baixo da folha
+    static Box partOf(const Box& line, int i, int many) { const float w = line.w / static_cast<float>(many); return Box{line.x + static_cast<float>(i) * w, line.y, w, line.h}; }
+    Box nameBox() const { return lineBox(0); }
+    Box modeBox(int i) const { return partOf(lineBox(1), i, 2); }
+    Box formatBox(int i) const { return partOf(lineBox(2), i, kFormatCount); }
+    Box paperBox(int i) const { return partOf(lineBox(3), i, field::kPapers); }
+    Box rateBox(int i) const { return partOf(lineBox(4), i, kRateCount + 1); }
+    // à medida: a largura e a altura escrevem-se por baixo da folha
+    Box widthBox() const { const Box p = previewBox(); return Box{p.x + p.w * 0.5f - dp(12 + 84), p.y + p.h - dp(46), dp(84), dp(34)}; }
+    Box heightBox() const { const Box p = previewBox(); return Box{p.x + p.w * 0.5f + dp(12), p.y + p.h - dp(46), dp(84), dp(34)}; }
     int sheetW() const { return format_ == kCustom ? customW_ : kFormats[format_].w; }
     int sheetH() const { return format_ == kCustom ? customH_ : kFormats[format_].h; }
 
@@ -973,59 +977,52 @@ private:
         g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
         g.text(font_, tr("Novo projeto"), dp(54), dp(33), dp(18), theme::kStrong);
         button(g, createButton(), tr("Criar"), Btn::Create, theme::kBlue);
-        for (int i = 0; i < kFormatCount; ++i) {
-            const Box b = formatBox(i);
-            const bool on = i == format_;
-            const Format& f = kFormats[i];
-            g.rrect(b, dp(theme::kKey), on ? theme::kActive : theme::kBar);
-            if (on) g.border(b, dp(theme::kKey), dp(2), theme::kAccent);
-            // a folha desenhada à escala
-            const int fw = f.w ? f.w : customW_, fh = f.h ? f.h : customH_;
-            const field::Field paper = field::make(fw, fh, on ? paper_ : field::Plain);
-            const float pw = static_cast<float>(paper.w), ph = static_cast<float>(paper.h), room = b.h - dp(60), k = std::min((b.w - dp(40)) / pw, room / ph);
-            const Box s{b.x + (b.w - pw * k) * 0.5f, b.y + dp(8) + (room - ph * k) * 0.5f, pw * k, ph * k};
-            if (i == kCustom && !paper.shown) { g.border(s, dp(3), dp(1.5f), theme::kInk); g.icon(ui::path::kAdd, s, dp(16), theme::kInk); }
-            else { g.rrect(s, dp(3), theme::kWhite); g.border(s, dp(3), dp(1), theme::kOutline); }
-            if (paper.shown) guides(g, paper, s, k);
-            const Box l{b.x, b.y + b.h - dp(50), b.w, dp(16)};
-            middle(g, fitted(tr(f.name), dp(12.5f), b.w - dp(8)), l, dp(12.5f), theme::kStrong);
-            middle(g, tr(f.ratio), Box{l.x, l.y + dp(16), l.w, l.h}, dp(10), theme::kSoft);
-            middle(g, std::to_string(fw) + " × " + std::to_string(fh), Box{l.x, l.y + dp(30), l.w, l.h}, dp(10), theme::kSoft);
-        }
-        title(g, tr("Nome"), nameBox().x + dp(2), nameBox().y - dp(6));
-        value(g, nameBox(), name_, Btn::Name);
+        const Format& f = kFormats[format_];
+        const Box p = previewBox();
+        g.rrect(p, dp(theme::kPanel), theme::kBar);
+        const field::Field sheet = field::make(sheetW(), sheetH(), paper_);
+        const float pw = static_cast<float>(sheet.w), ph = static_cast<float>(sheet.h), room = p.h - dp(16 + 66), k = std::min((p.w - dp(32)) / pw, room / ph);
+        const Box s{p.x + (p.w - pw * k) * 0.5f, p.y + dp(16) + (room - ph * k) * 0.5f, std::max(dp(2), pw * k), std::max(dp(2), ph * k)};
+        g.rrect(s, dp(2), theme::kWhite);
+        g.border(s, dp(2), dp(1), theme::kOutline);
+        if (sheet.shown) guides(g, sheet, s, k);
         if (format_ == kCustom) {
-            title(g, tr("Largura"), widthBox().x + dp(2), widthBox().y - dp(6));
-            title(g, tr("Altura"), heightBox().x + dp(2), heightBox().y - dp(6));
             value(g, widthBox(), std::to_string(customW_), Btn::Width);
             value(g, heightBox(), std::to_string(customH_), Btn::Height);
             middle(g, "×", Box{widthBox().x + widthBox().w, widthBox().y, dp(24), widthBox().h}, dp(14), theme::kSoft);
+        } else {
+            middle(g, tr(f.name), Box{p.x, p.y + p.h - dp(50), p.w, dp(18)}, dp(13), theme::kStrong);
+            middle(g, std::string(f.ratio) + "   " + std::to_string(f.w) + " × " + std::to_string(f.h), Box{p.x, p.y + p.h - dp(31), p.w, dp(16)}, dp(11), theme::kSoft);
         }
-        title(g, tr("Folha"), paperBox(0).x + dp(2), paperBox(0).y - dp(6));
-        for (int i = 0; i < field::kPapers; ++i) {
-            const Box b = paperBox(i);
-            g.rrect(b, dp(theme::kKey), i == paper_ ? theme::kAccent : theme::kBar);
-            const float size = std::min(dp(13), b.w * 0.15f);
-            middle(g, tr(field::kNames[i]), b, size, i == paper_ ? theme::kDark : theme::kStrong);
+
+        const char* names[5] = {tr("Nome"), tr("Modo"), tr("Formato"), tr("Folha"), tr("Velocidade")};
+        for (int i = 0; i < 5; ++i) {
+            const Box b = lineBox(i);
+            const float x = b.x - dp(kLabel), y = b.y + b.h * 0.5f;
+            g.text(font_, names[i], x, y + dp(i == 4 ? -2.f : 13 * 0.36f), dp(13), theme::kInk);
+            if (i == 4) g.text(font_, fitted(tr("frames por segundo"), dp(9.5f), dp(kLabel - 6)), x, y + dp(11), dp(9.5f), theme::kSoft);
+            if (i) g.rrect(b, dp(theme::kKey), theme::kBar);
         }
-        title(g, tr("Modo"), modeBox(0).x + dp(2), modeBox(0).y - dp(8));
-        for (int i = 0; i < 2; ++i) {
-            const Box b = modeBox(i);
-            const bool on = puppet_ == (i == 1);
-            const char* name = i ? tr("Boneco (rig)") : tr("Quadro a quadro");
-            g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kBar);
-            const float size = std::min(dp(13), dp(13) * (b.w - dp(8)) / std::max(1.f, font_.width(name, dp(13))));
-            middle(g, name, b, size, on ? theme::kDark : theme::kStrong);
+        value(g, nameBox(), name_, Btn::Name);
+        for (int i = 0; i < 2; ++i) choice(g, modeBox(i), i ? tr("Boneco (rig)") : tr("Quadro a quadro"), puppet_ == (i == 1));
+        for (int i = 0; i < kFormatCount; ++i) {  // cada formato com a forma dele
+            const Box b = formatBox(i);
+            const bool on = i == format_;
+            if (on) g.rrect(b.inset(dp(3)), dp(theme::kKey), theme::kAccent);
+            const uint32_t ink = on ? theme::kDark : theme::kInk;
+            const float fw = i == kCustom ? 1.f : static_cast<float>(kFormats[i].w), fh = i == kCustom ? 1.f : static_cast<float>(kFormats[i].h), z = dp(26) / std::max(fw, fh);
+            const Box shape{b.x + (b.w - fw * z) * 0.5f, b.y + dp(9) + (dp(26) - fh * z) * 0.5f, fw * z, fh * z};
+            if (i == kCustom) g.icon(ui::path::kAdd, shape, dp(22), ink); else g.border(shape, dp(2), dp(1.75f), ink);
+            middle(g, fitted(tr(kFormats[i].brief), dp(11), b.w - dp(8)), Box{b.x, b.y + b.h - dp(24), b.w, dp(14)}, dp(11), on ? theme::kDark : theme::kStrong);
         }
-        title(g, tr("Frames por segundo"), rateBox(0).x + dp(2), rateBox(0).y - dp(8));
+        for (int i = 0; i < field::kPapers; ++i) choice(g, paperBox(i), tr(field::kNames[i]), i == paper_);
         const bool own = std::find(std::begin(kRates), std::end(kRates), rate_) == std::end(kRates);
-        for (int i = 0; i <= kRateCount; ++i) {
-            const Box b = rateBox(i);
-            const bool on = i < kRateCount ? kRates[i] == rate_ : own;
-            const std::string name = i < kRateCount ? std::to_string(kRates[i]) : own ? std::to_string(rate_) : tr("Outro");
-            g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kBar);
-            middle(g, name, b, i < kRateCount || own ? dp(14) : std::min(dp(13), dp(13) * (b.w - dp(6)) / std::max(1.f, font_.width(name, dp(13)))), on ? theme::kDark : theme::kStrong);
-        }
+        for (int i = 0; i <= kRateCount; ++i) choice(g, rateBox(i), i < kRateCount ? std::to_string(kRates[i]) : own ? std::to_string(rate_) : tr("Outro"), i < kRateCount ? kRates[i] == rate_ : own);
+    }
+    /** Uma opção dentro da linha dela. */
+    void choice(Painter& g, const Box& b, const std::string& name, bool on) const {
+        if (on) g.rrect(b.inset(dp(3)), dp(theme::kKey), theme::kAccent);
+        middle(g, name, b, std::min(dp(13), dp(13) * (b.w - dp(10)) / std::max(1.f, font_.width(name, dp(13)))), on ? theme::kDark : theme::kStrong);
     }
 
     void drawSheet(Painter& g) const {

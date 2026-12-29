@@ -11,6 +11,7 @@
 
 #include "studio_app.hpp"
 #include "studio_bones.hpp"
+#include "studio_lessons.hpp"
 #include "studio_pdoc.hpp"
 using namespace studio;
 using namespace studio::bones;
@@ -251,11 +252,13 @@ int main() {
         CHECK(S.save());
         S.close();
         CHECK(S.open(path) && S.document().parked.size() == 1 && pdoc::canonical(S.document()) == two);
-        // o esqueleto de pessoa
+        // os pares esquerda/direita num corpo inteiro
         S.close();
         CHECK(S.create(path + "2", 1280, 720, 12, {}, true));
         S.setViewport(1280, 720);
-        CHECK(S.beginMoving(app::Session::Moving::Bones) && S.addPerson() && S.rig().size() == 16 && !S.addPerson());
+        CHECK(S.beginMoving(app::Session::Moving::Bones) && S.rig().empty());  // um Boneco novo não traz ossos: é a pessoa que os põe
+        S.adopt(learn::dummy(500.f, 80.f, 780.f, 640.f));
+        CHECK(S.rig().size() == 16);
         const std::vector<size_t> w = pairs(S.rig());
         CHECK(w[4] == 7 && w[5] == 8 && w[6] == 9 && w[10] == 13 && w[12] == 15 && w[3] == 3 && w[2] == 2);
         S.close();

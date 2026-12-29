@@ -1595,18 +1595,6 @@ public:
     }
     /** Os ossos passam a ser estes. */
     void adopt(bones::Rig r) { if (canMove() && moving_ == Moving::Bones) keepRig(std::move(r)); }
-    /** Põe um esqueleto de pessoa inteiro, do tamanho do que está desenhado. */
-    bool addPerson() {
-        if (!canMove() || !building() || !rig().empty()) return false;
-        dlasso::Box all;
-        for (const auto& p : parts()) { all.x0 = std::min(all.x0, p.second.x0); all.y0 = std::min(all.y0, p.second.y0); all.x1 = std::max(all.x1, p.second.x1); all.y1 = std::max(all.y1, p.second.y1); }
-        const float w = static_cast<float>(W_), h = static_cast<float>(H_);
-        if (all.empty()) { all.x0 = w * 0.5f - h * 0.2f; all.x1 = w * 0.5f + h * 0.2f; all.y0 = h * 0.12f; all.y1 = h * 0.88f; }
-        keepRig(bones::person(all.x0, all.y0, all.x1, all.y1));
-        jointing = true;
-        building_ = true;
-        return true;
-    }
     /** O osso escolhido (o id); -1 = nenhum. */
     int bone() const { return moving_ == Moving::Bones && bones::find(rig(), bone_) >= 0 ? bone_ : -1; }
     const bones::Bone* chosenBone() const { const int i = bones::find(rig(), bone()); return i < 0 ? nullptr : &rig()[static_cast<size_t>(i)]; }
