@@ -25,6 +25,7 @@
 #include "studio_blocks.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_glclip.hpp"
+#include "studio_glgrade.hpp"
 #include "studio_glwire.hpp"
 #include "studio_glworld.hpp"
 #include "studio_glstyle.hpp"
@@ -110,7 +111,7 @@ public:
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(gl::kBlockVs, fill.c_str());
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
-        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !worlds_.init() || !wires_.init() || !styles_.init() || !flexer_.init()) return false;
+        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !grades_.init() || !worlds_.init() || !wires_.init() || !styles_.init() || !flexer_.init()) return false;
         quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_); fillBend_.find(fill_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
@@ -208,6 +209,7 @@ public:
         if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
         for (GLuint& t : parts_) glDeleteTextures(1, &t);  // eram do modo Studio
         parts_.clear();
+        grades_.rest();
         clips_.trim();
         late_ = unmade_ = false;
         at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper(), false, true};
@@ -246,6 +248,7 @@ public:
         cutter_.release();
         images_.release();
         clips_.release();
+        grades_.release();
         worlds_.release();
         wires_.release();
         if (bench_) glDeleteTextures(1, &bench_);
@@ -425,7 +428,7 @@ private:
         late_ = false;
         videos.turn();
         std::vector<bool> inside(n, false);
-        const auto put = [&](size_t i, float turned) {
+        const auto plainly = [&](size_t i, float turned) {
             const film::Part& p = now.parts[i];
             if (inside[i]) return;
             if (p.plain) {
@@ -446,12 +449,26 @@ private:
             for (size_t k = 0; k < p.sheets.size(); ++k)
                 if (direct[i][k]) quad(direct[i][k], p.whole ? 0 : 4, 0, 0, turned, p.opacity * static_cast<float>(p.sheets[k].opacity) / 100.f, none);
         };
+        // [to]: a textura do alvo, ou 0 se for [out]; [add]: soma-se ao que lá está. Um pedaço com cor pinta-se sozinho, e só depois se junta
+        const auto put = [&](size_t i, float turned, GLuint to, bool add = false) {
+            const film::Part& p = now.parts[i];
+            if (p.grade.still() || inside[i]) { if (add) glBlendFunc(GL_ONE, GL_ONE); plainly(i, turned); return; }
+            if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            const GLuint alone = parts_[used];
+            clear(aim(alone), 0.f);
+            plainly(i, 0.f);
+            if (to) aim(to); else glBindFramebuffer(GL_FRAMEBUFFER, out);
+            gl::blendFor(canvas::Layer::OVER);
+            if (add) glBlendFunc(GL_ONE, GL_ONE);
+            grades_.draw(alone, p.grade, cover::whereOf(p, now), w_, h_, turned, empty_);
+            gl::blendFor(canvas::Layer::OVER);
+        };
         for (scenery::Pin& p : pins) {
             if (p.opacity <= 0.f) continue;
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
-            clear(aim(parts_[used]), 0.f);
-            put(p.part, 0.f);
             p.tex = parts_[used++];
+            clear(aim(p.tex), 0.f);
+            put(p.part, 0.f, p.tex);
         }
         for (size_t i = 0; i < n; ++i) if (worlds[i]) {
             std::vector<scenery::Pin> mine;
@@ -467,14 +484,13 @@ private:
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
             pair[i] = parts_[used++];
             clear(aim(pair[i]), 0.f);
-            put(i - 1, 0.f);
-            glBlendFunc(GL_ONE, GL_ONE);
-            put(i, 0.f);
+            put(i - 1, 0.f, pair[i]);
+            put(i, 0.f, pair[i], true);
         }
         clear(out, at_.bare ? 0.f : 1.f);
         for (size_t i = 0; i < n; ++i) {
             if (i + 1 < n && pair[i + 1]) continue;
-            if (pair[i]) quad(pair[i], 0, 0, 0, fh, 1.f, none); else put(i, fh);
+            if (pair[i]) quad(pair[i], 0, 0, 0, fh, 1.f, none); else put(i, fh, 0);
         }
         clips_.trim();
         worlds_.trim();
@@ -1861,6 +1877,7 @@ private:
         sets_.clear();
         for (GLuint& t : parts_) glDeleteTextures(1, &t);
         parts_.clear();
+        grades_.rest();
         dropBehind();
         for (GLuint& t : spare_) glDeleteTextures(1, &t);
         spare_.clear();
@@ -2015,6 +2032,7 @@ private:
     Hold hold_;
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     gl::Clips clips_;
+    gl::Grades grades_;
     gl::Worlds worlds_;
     gl::Wires wires_;
     GLuint bench_ = 0;       // a cena 3D que se está a modelar, já pintada

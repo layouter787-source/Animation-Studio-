@@ -397,8 +397,33 @@ inline Drive inset(Mesh& m, const std::set<int>& sides) {
     return d;
 }
 
-/** Corta as arestas escolhidas a direito: no lugar de cada uma nasce uma face. [out]: as faces novas. */
-inline Drive bevel(Mesh& m, const std::set<Edge>& lines, std::set<int>* out = nullptr) {
+/** A bola que passa por estes pontos, pelos mínimos quadrados; falso se estão todos num plano ou se não fazem bola. */
+inline bool sphere(const std::vector<Vec>& at, Vec* middle, float* radius) {
+    double a[4][5] = {};
+    for (const Vec& p : at) {
+        const double q[5] = {2.0 * p.x, 2.0 * p.y, 2.0 * p.z, 1.0, static_cast<double>(dot(p, p))};
+        for (size_t i = 0; i < 4; ++i) for (size_t k = 0; k < 5; ++k) a[i][k] += q[i] * q[k];
+    }
+    double big = 0;
+    for (size_t i = 0; i < 4; ++i) big = std::max(big, std::fabs(a[i][i]));
+    for (size_t i = 0; i < 4; ++i) {
+        size_t top = i;
+        for (size_t k = i + 1; k < 4; ++k) if (std::fabs(a[k][i]) > std::fabs(a[top][i])) top = k;
+        if (std::fabs(a[top][i]) < big * 1e-5) return false;
+        std::swap(a[i], a[top]);
+        for (size_t k = 0; k < 4; ++k) if (k != i) { const double f = a[k][i] / a[i][i]; for (size_t j = i; j < 5; ++j) a[k][j] -= f * a[i][j]; }
+    }
+    *middle = {static_cast<float>(a[0][4] / a[0][0]), static_cast<float>(a[1][4] / a[1][1]), static_cast<float>(a[2][4] / a[2][2])};
+    *radius = static_cast<float>(std::sqrt(std::max(0.0, a[3][4] / a[3][3] + static_cast<double>(dot(*middle, *middle)))));
+    for (const Vec& p : at) if (std::fabs(length(p - *middle) - *radius) > *radius * 0.2f) return false;
+    return *radius > 0;
+}
+
+/**
+ * Corta as arestas escolhidas: no lugar de cada uma nasce uma face, ou, com mais [steps] (1, ou um número par), uma curva com tantos degraus. Onde três ou mais
+ * se encontram, o canto fica redondo. [out]: as faces novas.
+ */
+inline Drive bevel(Mesh& m, const std::set<Edge>& lines, std::set<int>* out = nullptr, int steps = 1) {
     Drive d;
     const Web web(m);
     std::set<Edge> cut;
@@ -456,11 +481,44 @@ inline Drive bevel(Mesh& m, const std::set<Edge>& lines, std::set<int>* out = nu
         now.push_back(std::move(g));
     }
     const int first = static_cast<int>(now.size());
+    // com degraus: os pontos da curva entre os dois lados do corte. Andam a direito com a medida, como os outros
+    std::map<Edge, std::vector<int>> curves;
+    std::set<size_t> caps;  // cantos que se fecham com uma face só
+    std::map<int, Vec> ways;
+    if (steps > 1) for (size_t i = 0; i < d.points.size(); ++i) ways[d.points[i]] = d.way[i];
+    const auto spring = [&](int v, Vec w) { const int i = fresh(v, w); ways[i] = w; return i; };
+    /** De [p] a [q], com as pontas. */
+    const auto curve = [&](int v, int p, int q, const Edge& along_) {
+        std::vector<int> o{p};
+        if (p != q && steps > 1) {
+            auto it = curves.find(edge(p, q));
+            if (it == curves.end()) {
+                const int a = std::min(p, q), b = std::max(p, q);
+                const Vec wa = ways[a], wb = ways[b], u = way(m.p(along_.second) - m.p(along_.first)), k = u * ((dot(wa, u) + dot(wb, u)) * 0.5f);
+                const float leg = 0.5f * (length(wa - k) + length(wb - k)), w = std::max(0.05f, std::min(1.f, 0.5f * length(wa - wb) / std::max(1e-9f, leg)));
+                std::vector<int> in;
+                for (int s = 1; s < steps; ++s) {
+                    const float t = static_cast<float>(s) / static_cast<float>(steps), r = 1.f - t, x = r * r, y = 2.f * r * t * w, z = t * t;
+                    in.push_back(spring(v, (wa * x + k * y + wb * z) * (1.f / (x + y + z))));
+                }
+                it = curves.emplace(edge(p, q), std::move(in)).first;
+            }
+            if (p < q) o.insert(o.end(), it->second.begin(), it->second.end()); else o.insert(o.end(), it->second.rbegin(), it->second.rend());
+        }
+        o.push_back(q);
+        return o;
+    };
     for (const Edge& e : cut) {
         const auto x = beside.find({e.first, e.second}), y = beside.find({e.second, e.first});
         if (x == beside.end() || y == beside.end()) continue;  // duas faces viradas ao contrário uma da outra
         const int a = x->second[0], b = x->second[1], c = y->second[1], z = y->second[0];
-        now.push_back({{b, a, c, z}, was[static_cast<size_t>(web.of(e)[0])].paint});
+        const int paint = was[static_cast<size_t>(web.of(e)[0])].paint;
+        const std::vector<int> near = curve(e.first, a, c, e), far = curve(e.second, b, z, e);
+        const size_t n = std::max(near.size(), far.size());
+        for (size_t i = 0; i + 1 < n; ++i) {  // de um lado pode não haver curva nenhuma, só um ponto
+            const auto on = [&](const std::vector<int>& l, size_t k) { return l.size() == n ? l[k] : l[k == 0 ? 0 : l.size() - 1]; };
+            now.push_back({{on(far, i), on(near, i), on(near, i + 1), on(far, i + 1)}, paint});
+        }
         loose[e.first].push_back({a, c});
         loose[e.second].push_back({z, b});
     }
@@ -474,8 +532,52 @@ inline Drive bevel(Mesh& m, const std::set<Edge>& lines, std::set<int>* out = nu
             const int start = next.begin()->first;
             int at = start;
             while (true) { const auto it = next.find(at); if (it == next.end()) break; f.v.push_back(at); at = it->second; next.erase(it); if (at == start) break; }
-            if (at == start && f.v.size() > 2 && std::set<int>(f.v.begin(), f.v.end()).size() == f.v.size()) now.push_back(std::move(f));
+            if (at != start || f.v.size() < 3 || std::set<int>(f.v.begin(), f.v.end()).size() != f.v.size()) continue;
+            const size_t k = f.v.size();
+            bool round = steps > 1 && steps % 2 == 0;
+            for (size_t i = 0; i < k && round; ++i) round = curves.count(edge(f.v[i], f.v[(i + 1) % k])) != 0;
+            if (!round) { caps.insert(now.size()); now.push_back(std::move(f)); continue; }
+            // o canto: uma grelha por cada ponta, que se encontram no meio, em cima da bola que passa pela beira
+            const size_t h = static_cast<size_t>(steps) / 2;
+            std::vector<std::vector<int>> side(k), spoke(k);
+            std::vector<Vec> rim_;
+            for (size_t i = 0; i < k; ++i) { side[i] = curve(l.first, f.v[i], f.v[(i + 1) % k], {0, 0}); for (const int q : side[i]) rim_.push_back(ways[q]); }
+            Vec c, centre;
+            for (size_t i = 0; i < k; ++i) c = c + ways[side[i][h]] * (1.f / static_cast<float>(k));
+            float radius = 0;
+            const bool ball = sphere(rim_, &centre, &radius) && length(c - centre) > radius * 0.05f;
+            const auto out_ = [&](Vec w) { return ball ? centre + way(w - centre) * radius : w; };
+            const int heart = spring(l.first, out_(c));
+            const auto mix = [](Vec a, Vec b, float t) { return a * (1.f - t) + b * t; };
+            for (size_t i = 0; i < k; ++i) { spoke[i] = {side[i][h]}; for (size_t s = 1; s < h; ++s) spoke[i].push_back(spring(l.first, out_(mix(ways[side[i][h]], ways[heart], static_cast<float>(s) / static_cast<float>(h))))); spoke[i].push_back(heart); }
+            for (size_t i = 0; i < k; ++i) {
+                const size_t j = (i + k - 1) % k;
+                std::vector<std::vector<int>> grid(h + 1, std::vector<int>(h + 1));
+                for (size_t s = 0; s <= h; ++s) { grid[s][0] = side[i][s]; grid[0][s] = side[j][2 * h - s]; grid[h][s] = spoke[i][s]; grid[s][h] = spoke[j][s]; }
+                for (size_t x = 1; x < h; ++x) for (size_t y = 1; y < h; ++y) {
+                    const float u = static_cast<float>(x) / static_cast<float>(h), w = static_cast<float>(y) / static_cast<float>(h);
+                    const Vec flat = mix(ways[grid[0][y]], ways[grid[h][y]], u) + mix(ways[grid[x][0]], ways[grid[x][h]], w) - mix(mix(ways[grid[0][0]], ways[grid[h][0]], u), mix(ways[grid[0][h]], ways[grid[h][h]], u), w);
+                    grid[x][y] = spring(l.first, out_(flat));
+                }
+                for (size_t x = 0; x < h; ++x) for (size_t y = 0; y < h; ++y) now.push_back({{grid[x][y], grid[x + 1][y], grid[x + 1][y + 1], grid[x][y + 1]}, f.paint});
+            }
         }
+    }
+    // as faces que acabam numa curva ganham os pontos dela
+    if (!curves.empty()) for (size_t at = 0; at < now.size(); ++at) {
+        if (at >= static_cast<size_t>(first) && !caps.count(at)) continue;  // as da curva e as dos cantos redondos já os têm
+        Face& f = now[at];
+        const size_t n = f.v.size();
+        bool any = false;
+        for (size_t i = 0; i < n && !any; ++i) any = curves.count(edge(f.v[i], f.v[(i + 1) % n])) != 0;
+        if (!any) continue;
+        std::vector<int> v;
+        for (size_t i = 0; i < n; ++i) {
+            const int a = f.v[i], b = f.v[(i + 1) % n];
+            v.push_back(a);
+            if (const auto it = curves.find(edge(a, b)); it != curves.end()) { if (a < b) v.insert(v.end(), it->second.begin(), it->second.end()); else v.insert(v.end(), it->second.rbegin(), it->second.rend()); }
+        }
+        f.v = std::move(v);
     }
     if (out) for (int i = first; i < static_cast<int>(now.size()); ++i) out->insert(i);
     m.faces = std::move(now);
@@ -517,30 +619,42 @@ inline std::vector<std::pair<int, int>> across(const Mesh& m, const Web& web, Ed
     }
     return out;
 }
-/** Corta a peça em anel, a direito com a aresta [e]. A medida vai de -1 a 1: de uma ponta à outra. [out]: as arestas novas. */
-inline Drive loopCut(Mesh& m, Edge e, std::set<Edge>* out = nullptr) {
+/** Corta a peça em anel, a direito com a aresta [e], [many] vezes. A medida vai de -1 a 1: de uma ponta à outra. [out]: as arestas novas. */
+inline Drive loopCut(Mesh& m, Edge e, std::set<Edge>* out = nullptr, int many = 1) {
     Drive d;
     const Web web(m);
     bool round = false;
     const auto way_ = across(m, web, e, &round);
     if (way_.size() < 2) return d;
-    std::map<Edge, int> half;
-    for (const auto& c : way_) { const Vec a = m.p(c.first), b = m.p(c.second); const int i = m.add((a + b) * 0.5f); half[edge(c.first, c.second)] = i; d.hold(m, i, (b - a) * 0.5f); }
-    const size_t many = m.faces.size();
-    for (size_t f = 0; f < many; ++f) {
+    const float share = 1.f / static_cast<float>(many + 1);
+    std::map<Edge, std::pair<int, std::vector<int>>> half;  // de que ponta se conta, e os pontos novos
+    for (const auto& c : way_) {
+        const Vec a = m.p(c.first), b = m.p(c.second);
+        auto& h = half[edge(c.first, c.second)];
+        if (!h.second.empty()) continue;
+        h.first = c.first;
+        for (int i = 1; i <= many; ++i) { h.second.push_back(m.add(a + (b - a) * (share * static_cast<float>(i)))); d.hold(m, h.second.back(), (b - a) * share); }
+    }
+    const auto cuts = [&](int a, int b) { const auto it = half.find(edge(a, b)); std::vector<int> o; if (it != half.end()) { o = it->second.second; if (it->second.first != a) std::reverse(o.begin(), o.end()); } return o; };
+    const size_t faces = m.faces.size();
+    for (size_t f = 0; f < faces; ++f) {
         const std::vector<int> v = m.faces[f].v;
-        std::vector<std::pair<size_t, int>> on;
-        for (size_t i = 0; i < v.size(); ++i) if (const auto it = half.find(edge(v[i], v[(i + 1) % v.size()])); it != half.end()) on.push_back({i, it->second});
+        std::vector<size_t> on;
+        for (size_t i = 0; i < v.size(); ++i) if (half.count(edge(v[i], v[(i + 1) % v.size()]))) on.push_back(i);
         if (on.empty()) continue;
-        if (v.size() == 4 && on.size() == 2 && on[1].first - on[0].first == 2) {
-            const size_t i = on[0].first;
-            const int p = on[0].second, q = on[1].second;
-            m.faces[f].v = {v[i], p, q, v[(i + 3) % 4]};
-            m.faces.push_back({{p, v[(i + 1) % 4], v[(i + 2) % 4], q}, m.faces[f].paint});
-            if (out) out->insert(edge(p, q));
-        } else {  // onde o corte acaba, a face fica com mais um canto
+        if (v.size() == 4 && on.size() == 2 && on[1] - on[0] == 2) {
+            const size_t i = on[0];
+            const int a = v[i], b = v[i + 1], c = v[(i + 2) % 4], z = v[(i + 3) % 4], paint = m.faces[f].paint;
+            const std::vector<int> p = cuts(a, b), q = cuts(z, c);
+            m.faces[f].v = {a, p[0], q[0], z};
+            for (size_t k = 0; k < p.size(); ++k) {
+                const bool last = k + 1 == p.size();
+                m.faces.push_back({{p[k], last ? b : p[k + 1], last ? c : q[k + 1], q[k]}, paint});
+                if (out) out->insert(edge(p[k], q[k]));
+            }
+        } else {  // onde o corte acaba, a face fica com mais uns cantos
             std::vector<int> w;
-            for (size_t i = 0; i < v.size(); ++i) { w.push_back(v[i]); if (const auto it = half.find(edge(v[i], v[(i + 1) % v.size()])); it != half.end()) w.push_back(it->second); }
+            for (size_t i = 0; i < v.size(); ++i) { w.push_back(v[i]); const std::vector<int> p = cuts(v[i], v[(i + 1) % v.size()]); w.insert(w.end(), p.begin(), p.end()); }
             m.faces[f].v = std::move(w);
         }
     }
@@ -646,6 +760,177 @@ inline int fill(Mesh& m, const Pick& s) {
     if (same > against) std::reverse(f.v.begin(), f.v.end());
     m.faces.push_back(f);
     return static_cast<int>(m.faces.size()) - 1;
+}
+/** As faces escolhidas em grupos: as que se tocam por uma aresta ficam juntas. */
+inline std::vector<std::set<int>> groups(const Mesh& m, const Web& web, const std::set<int>& sides) {
+    std::vector<std::set<int>> out;
+    std::set<int> left = sides;
+    while (!left.empty()) {
+        std::vector<int> go{*left.begin()};
+        left.erase(left.begin());
+        std::set<int> on;
+        while (!go.empty()) {
+            const int f = go.back();
+            go.pop_back();
+            on.insert(f);
+            const std::vector<int>& v = m.faces[static_cast<size_t>(f)].v;
+            for (size_t i = 0; i < v.size(); ++i) for (const int g : web.of(edge(v[i], v[(i + 1) % v.size()]))) if (left.erase(g)) go.push_back(g);
+        }
+        out.push_back(std::move(on));
+    }
+    return out;
+}
+/** Liga duas beiras com faces: duas faces (que se abrem) ou duas filas de arestas da beira, inteiras ou abertas. [out]: as faces novas. */
+inline bool bridge(Mesh& m, const Pick& s, std::set<int>* out = nullptr) {
+    struct Row { std::vector<int> v; bool ring = false; int paint = 0; };  // pela ordem da face que havia de tapar o buraco
+    std::vector<Row> rows;
+    const Web web(m);
+    std::map<int, int> next, before;
+    std::map<int, int> paint;
+    if (!s.sides.empty()) {
+        for (const auto& group : groups(m, web, s.sides)) for (const auto& e : rim(m, web, group)) {
+            if (next.count(e.first) || before.count(e.second)) return false;
+            next[e.first] = e.second; before[e.second] = e.first; paint[e.first] = m.faces[static_cast<size_t>(*group.begin())].paint;
+        }
+    } else for (const Edge& e : s.lines) {
+        const Few by = web.of(e);
+        if (by.size() != 1) return false;
+        const Face& f = m.faces[static_cast<size_t>(by[0])];
+        for (size_t i = 0; i < f.v.size(); ++i) {
+            const int a = f.v[i], b = f.v[(i + 1) % f.v.size()];
+            if (edge(a, b) != e) continue;
+            if (next.count(b) || before.count(a)) return false;
+            next[b] = a; before[a] = b; paint[b] = f.paint;
+        }
+    }
+    while (!next.empty()) {
+        int at = next.begin()->first;
+        const int from = at;
+        while (before.count(at)) { at = before[at]; if (at == from) break; }
+        Row r;
+        r.ring = before.count(at) != 0; r.paint = paint[at];
+        const int start = at;
+        while (true) {
+            r.v.push_back(at);
+            const auto it = next.find(at);
+            if (it == next.end()) break;
+            const int to = it->second;
+            next.erase(it); before.erase(to);
+            at = to;
+            if (at == start) break;
+        }
+        rows.push_back(std::move(r));
+    }
+    if (rows.size() != 2 || rows[0].ring != rows[1].ring || rows[0].v.size() < (rows[0].ring ? 3u : 2u) || rows[1].v.size() < (rows[1].ring ? 3u : 2u)) return false;
+    const std::vector<int>& a = rows[0].v;
+    std::vector<int> b(rows[1].v.rbegin(), rows[1].v.rend());
+    const bool ring = rows[0].ring;
+    for (const int i : a) if (std::find(b.begin(), b.end(), i) != b.end()) return false;
+    const size_t n = a.size(), k = b.size(), left = ring ? n : n - 1, right = ring ? k : k - 1;
+    if (ring) {  // a volta que deixa as ligações mais curtas
+        size_t best = 0;
+        float least = -1;
+        for (size_t o = 0; o < k; ++o) {
+            float sum = 0;
+            for (size_t i = 0; i < n; ++i) { const Vec d = m.p(a[i]) - m.p(b[(o + (i * k + n / 2) / n) % k]); sum += dot(d, d); }
+            if (least < 0 || sum < least * 0.9999f) { least = sum; best = o; }
+        }
+        std::rotate(b.begin(), b.begin() + static_cast<std::ptrdiff_t>(best), b.end());
+    }
+    std::vector<Face> made;
+    for (size_t i = 0, j = 0; i < left || j < right;) {
+        // de um lado e do outro anda-se ao mesmo passo; quando um tem menos pontos, espera, e nasce um triângulo
+        const float x = i < left ? static_cast<float>(i + 1) / static_cast<float>(left) : 2.f, y = j < right ? static_cast<float>(j + 1) / static_cast<float>(right) : 2.f, half = 0.5f / static_cast<float>(std::max(left, right));
+        const bool p = x < y + half, q = y < x + half;
+        Face f;
+        f.paint = rows[0].paint;
+        f.v.push_back(a[i % n]);
+        if (p) f.v.push_back(a[(i + 1) % n]);
+        if (q) f.v.push_back(b[(j + 1) % k]);
+        f.v.push_back(b[j % k]);
+        i += p; j += q;
+        made.push_back(std::move(f));
+    }
+    Mesh now = m;
+    if (!s.sides.empty()) { now.faces = {}; for (size_t f = 0; f < m.faces.size(); ++f) if (!s.sides.count(static_cast<int>(f))) now.faces.push_back(m.faces[f]); }
+    const size_t first = now.faces.size();
+    now.faces.insert(now.faces.end(), made.begin(), made.end());
+    for (const auto& e : Web(now).sides) if (e.second.size() > 2) return false;  // já estavam ligadas por ali
+    if (out) for (size_t f = first; f < now.faces.size(); ++f) out->insert(static_cast<int>(f));
+    tidy(now);
+    m = std::move(now);
+    return true;
+}
+/** Tira as arestas, e as faces dos dois lados passam a ser uma só. Um ponto que fica a meio de uma aresta sai também. [out]: as faces que ficaram. */
+inline bool dissolve(Mesh& m, const std::set<Edge>& lines, std::set<int>* out = nullptr) {
+    const Web web(m);
+    std::vector<int> boss(m.faces.size());
+    for (size_t i = 0; i < boss.size(); ++i) boss[i] = static_cast<int>(i);
+    const auto top = [&](int f) { while (boss[static_cast<size_t>(f)] != f) f = boss[static_cast<size_t>(f)] = boss[static_cast<size_t>(boss[static_cast<size_t>(f)])]; return f; };
+    std::set<int> ends;
+    for (const Edge& e : lines) if (const Few by = web.of(e); by.size() == 2) { boss[static_cast<size_t>(top(by[0]))] = top(by[1]); ends.insert(e.first); ends.insert(e.second); }
+    std::map<int, std::vector<int>> group;
+    for (size_t f = 0; f < boss.size(); ++f) group[top(static_cast<int>(f))].push_back(static_cast<int>(f));
+    Mesh now;
+    now.at = m.at;
+    std::set<size_t> joined;
+    for (const auto& g : group) {
+        if (g.second.size() > 1) {
+            std::map<int, int> next;
+            size_t many = 0;
+            bool plain = true;
+            for (const int f : g.second) {
+                const std::vector<int>& v = m.faces[static_cast<size_t>(f)].v;
+                for (size_t i = 0; i < v.size(); ++i) {
+                    const int a = v[i], b = v[(i + 1) % v.size()];
+                    int mine = 0;
+                    for (const int o : web.of(edge(a, b))) mine += top(o) == g.first;
+                    if (mine > 1) continue;
+                    ++many;
+                    plain = plain && next.emplace(a, b).second;
+                }
+            }
+            Face f;
+            f.paint = m.faces[static_cast<size_t>(g.second[0])].paint;
+            if (plain && !next.empty()) for (int at = next.begin()->first; f.v.size() < many;) { f.v.push_back(at); const auto it = next.find(at); if (it == next.end()) break; at = it->second; if (at == f.v[0]) break; }
+            if (plain && f.v.size() == many && many > 2) { joined.insert(now.faces.size()); now.faces.push_back(std::move(f)); continue; }
+        }
+        for (const int f : g.second) now.faces.push_back(m.faces[static_cast<size_t>(f)]);  // não dava uma face só: fica como estava
+    }
+    if (joined.empty()) return false;
+    {
+        const Web after(now);
+        std::map<int, int> many;
+        for (const auto& e : after.sides) { if (ends.count(e.first.first)) ++many[e.first.first]; if (ends.count(e.first.second)) ++many[e.first.second]; }
+        for (const auto& p : many) {
+            if (p.second != 2) continue;
+            const Few by = after.round[static_cast<size_t>(p.first)];
+            if (std::any_of(by.begin(), by.end(), [&](int f) { return now.faces[static_cast<size_t>(f)].v.size() < 4; })) continue;
+            for (const int f : by) { std::vector<int>& v = now.faces[static_cast<size_t>(f)].v; v.erase(std::remove(v.begin(), v.end(), p.first), v.end()); }
+        }
+    }
+    for (const auto& e : Web(now).sides) if (e.second.size() > 2) return false;
+    if (out) for (const size_t f : joined) out->insert(static_cast<int>(f));
+    tidy(now);
+    m = std::move(now);
+    return true;
+}
+/** Tira estas faces da peça e devolve-as, noutra. */
+inline Mesh part(Mesh& m, const std::set<int>& sides) {
+    Mesh o;
+    o.at = m.at;
+    std::vector<Face> keep, go;
+    for (size_t f = 0; f < m.faces.size(); ++f) (sides.count(static_cast<int>(f)) ? go : keep).push_back(m.faces[f]);
+    m.faces = std::move(keep); o.faces = std::move(go);
+    tidy(m); tidy(o);
+    return o;
+}
+/** Junta [o] a esta peça, posta no lugar por [to]. */
+inline void add(Mesh& m, const Mesh& o, const world::Mat& to) {
+    const int first = static_cast<int>(m.at.size());
+    for (const Vec& p : o.at) m.at.push_back(to.point(p));
+    const bool over = dot(cross(to.way({1, 0, 0}), to.way({0, 1, 0})), to.way({0, 0, 1})) < 0;  // virada do avesso
+    for (Face f : o.faces) { for (int& i : f.v) i += first; if (over) std::reverse(f.v.begin(), f.v.end()); m.faces.push_back(std::move(f)); }
 }
 /** Vira as faces do avesso. */
 inline void flip(Mesh& m, const std::set<int>& sides) { for (const int f : sides) std::reverse(m.faces[static_cast<size_t>(f)].v.begin(), m.faces[static_cast<size_t>(f)].v.end()); }

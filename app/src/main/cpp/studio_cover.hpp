@@ -168,6 +168,15 @@ inline Picture paint(const Scene& c, bool clear = false) {
 /** O filme num instante, com os desenhos já lidos: pinta-se em qualquer fio. */
 struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; std::vector<std::shared_ptr<const clip::Shot>> videos; std::vector<std::shared_ptr<const scenery::Ready>> worlds; bool free = false; };  // [free]: pinta também fora do quadro do filme
 using seat::sightOf;
+/** Onde fica a cor de um pedaço: a do vídeo segue a imagem dele, a do resto o quadro do filme. */
+inline grade::Where whereOf(const film::Part& p, const film::Scene& c) {
+    grade::Where at;
+    at.film = c.view; at.piece = p.frame;
+    at.w = c.w; at.h = c.h; at.iw = c.w; at.ih = c.h;
+    if (p.file >= 0) { const clip::Spot b = clip::spotIn(p.w, p.h, c.w, c.h); at.x = b.x; at.y = b.y; at.iw = b.w; at.ih = b.h; }
+    at.seed = p.seed;
+    return at;
+}
 /** De onde se leem os cenários: do projeto aberto. */
 inline void shelve(app::Session& S) {
     scenery::cabinet().project = S.projectSerial();
@@ -240,6 +249,15 @@ inline void paintFilm(const Shot& given, uint8_t* out, int stride, int w, int h)
             ~Join() { if (last) for (size_t i = 0; i < sum.size(); i += 4) { const float a = std::min(1.f, sum[i + 3] / 255.f); for (size_t k = 0; k < 4; ++k) sum[i + k] += page[i + k] * (1.f - a); } }
         } join{sum, page, p.mixed};
         if (pinned) continue;
+        struct Dye {  // um pedaço com cor pinta-se sozinho, e só depois se junta
+            std::vector<float>&sum, under; const film::Part& p; const film::Scene& c; const float keep; const int x, y, w, h;
+            Dye(std::vector<float>& s, const film::Part& part, const film::Scene& scene, float k, int x0, int y0, int x1, int y1) : sum(s), p(part), c(scene), keep(k), x(x0), y(y0), w(x1 - x0), h(y1 - y0) { if (!p.grade.still()) { under.assign(sum.size(), 0.f); under.swap(sum); } }
+            ~Dye() {
+                if (under.empty()) return;
+                grade::apply(p.grade, whereOf(p, c), sum, x, y, w, h, 255.f);
+                for (size_t i = 0; i < sum.size(); i += 4) { const float a = std::min(1.f, sum[i + 3] / 255.f) * keep; for (size_t k = 0; k < 4; ++k) sum[i + k] += under[i + k] * (1.f - a); }
+            }
+        } dye(sum, p, c, keep, x0, y0, x1, y1);
         if (const auto shown = at < shot.videos.size() ? shot.videos[at] : nullptr) {
             const clip::Spot b = clip::spotIn(p.w, p.h, c.w, c.h);
             const yuv::Weights k = yuv::weights(shown->bt, shown->full);

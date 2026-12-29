@@ -19,7 +19,7 @@ using ui::Tool;
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
     None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Between, BetweenMore, BetweenMake, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
-    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone,
+    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
     // pincéis e cores
@@ -40,7 +40,8 @@ enum class Spot : int {
     FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat,
     // o setor 3D
     SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
-    SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSideX, SolidSmooth, SolidMould, SolidDetail, SolidRemake
+    SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSideX, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
+    SolidEdges, SolidAll, SolidBevel, SolidMore
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
@@ -76,6 +77,7 @@ struct Now {
     bool pen = false, eraser = false, lasso = false, wand = false, area = false, playing = false, moving = false, film = false, touching = false, styled = false;
     bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
     bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
+    int tinting = 0, look = 0, strength = 100, light = 0;  // a dar cor (1 filtros, 2 ajustes), e a do pedaço escolhido
     int depth = 0;
     int pressed = 0, carried = 0;      // quantas vezes se tocou no botão marcado; e se largaram frames levados na mão
     int layer = 0, clips = 0, chosen = 0, lanes = 0;  // a camada ativa, os pedaços de som, os frames escolhidos, as faixas do filme
@@ -563,6 +565,15 @@ inline const std::vector<Lesson>& lessons() {
             {"Toca outra vez no +.", P::FilmAdd, Tap, {}, [](N, N b) { return b.menu; }},
             {"E aqui música e vozes.", P::FilmSound, Tap, {}, did},
         }},
+        {"cor", "Filtros de cor", "Mudar o ambiente de um pedaço", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Os três círculos abrem os filtros.", P::FilmFilter, Tap, {}, [](N, N b) { return b.tinting == 1; }},
+            {"Escolhe um.", P::FilmLook, Tap, {}, [](N, N b) { return b.look > 0; }},
+            {"Puxa para a esquerda: fica mais leve.", P::FilmSlider, Show::Back, {}, [](N a, N b) { return !b.touching && b.strength < a.strength; }},
+            {"Aqui passas para os ajustes à mão.", P::FilmSwap, Tap, {}, [](N, N b) { return b.tinting == 2; }},
+            {"Dá-lhe mais ou menos brilho.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.light != a.light; }},
+            {"Pronto. A segurar no filme vês como era.", P::FilmDone, Tap, {}, [](N, N b) { return !b.tinting; }},
+        }},
         {"camara", "Câmara com profundidade", "Gravar uma viagem com o dedo", Tool::Camera, Sign::Check, false, Paper::Ball, {
             {"A câmara do filme mora no Studio. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},
             {"Toca no +.", Spot::FilmAdd, Show::Press, {}, [](N, N b) { return b.menu || b.moving; }},
@@ -643,6 +654,14 @@ inline const std::vector<Lesson>& lessons() {
             {"Suavizar arredonda-o todo.", P::SolidSoft, Tap, {}, [](N, N b) { return b.solid.panel == 4; }},
             {"Escolhe quanto. Dá para voltares atrás quando quiseres.", P::SolidLevel, Tap, {}, did},
             {"A cena guarda-se sozinha. Para a usares numa animação: Studio, +, Cenário 3D.", P::None, Show::None, {}, [](N, N) { return false; }},
+        }},
+        {"cantos", "Cantos redondos", "Chanfrar as arestas de uma forma", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"Para mexeres nas arestas, toca aqui.", P::SolidEdges, Tap, {}, [](N, N b) { return b.solid.mode == 2; }},
+            {"Escolhe-as todas.", P::SolidAll, Tap, {}, [](N, N b) { return b.solid.picked > 1; }},
+            {"Chanfrar corta os cantos. Toca.", P::SolidBevel, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
+            {"Toca no + duas vezes: mais degraus, mais redondo.", P::SolidMore, Tap, {}, [](N a, N b) { return b.solid.revision >= a.solid.revision + 2; }},
+            {"Arrasta para escolheres o tamanho.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
         }},
         {"esculpir", "Esculpir", "Dar forma com pincéis, como em barro", Tool::Fit, Sign::Cube, true, Paper::SolidBall, {
             {"Toca em Esculpir: a esfera passa a ser de barro.", P::SolidSculpt, Tap, {}, [](N, N b) { return b.solid.mode == 4 && b.solid.ready; }},

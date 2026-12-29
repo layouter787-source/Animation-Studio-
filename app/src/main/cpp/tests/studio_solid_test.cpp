@@ -8,6 +8,7 @@ static bool near(float a, float b, float e = 1e-3f) { return std::fabs(a - b) < 
 static std::set<int> all(const Mesh& m) { std::set<int> s; for (size_t i = 0; i < m.faces.size(); ++i) s.insert(static_cast<int>(i)); return s; }
 static std::set<Edge> edges(const Mesh& m) { std::set<Edge> s; for (const auto& e : Web(m).sides) s.insert(e.first); return s; }
 static int top(const Mesh& m) { for (size_t i = 0; i < m.faces.size(); ++i) if (normal(m, m.faces[i]).y > 0.9f) return static_cast<int>(i); return -1; }
+static world::Mat away(Vec v) { world::Mat m; m.m[12] = v.x; m.m[13] = v.y; m.m[14] = v.z; return m; }
 #define OK(x) do { if (!(x)) { std::printf("falhou na linha %d: %s\n", __LINE__, #x); return 1; } } while (0)
 int main() {
     const Mesh made[] = {cube(), cylinder(), cone(), ball(), torus()};
@@ -110,6 +111,31 @@ int main() {
             tidy(q);
             OK(sound(q) && was && closed(q) && volume(q) > 0);
         }
+        // com degraus: um cubo de cantos redondos, fechado, que acaba nas bolas dos cantos e nos cilindros das arestas
+        for (const int n : {2, 4, 6, 8}) {
+            Mesh q = cube();
+            std::set<int> bits;
+            d = bevel(q, edges(q), &bits, n);
+            d.put(q, 0.2f);
+            tidy(q);
+            const size_t h = static_cast<size_t>(n) / 2;
+            OK(sound(q) && closed(q) && q.faces.size() == 6 + 12 * static_cast<size_t>(n) + 8 * 3 * h * h && bits.size() == q.faces.size() - 6);
+            for (const Vec& p : q.at) {
+                const Vec in{std::max(-0.3f, std::min(0.3f, p.x)), std::max(-0.3f, std::min(0.3f, p.y)), std::max(-0.3f, std::min(0.3f, p.z))};
+                OK(near(length(p - in), 0.2f, 0.004f));
+            }
+            if (n == 8) OK(near(volume(q), 0.216f + 6 * 0.36f * 0.2f + 12 * 0.6f * 0.25f * 3.14159f * 0.04f + 4.18879f * 0.008f, 0.01f));
+        }
+        for (int k = 0; k < 400; ++k) {
+            Mesh q = made[static_cast<size_t>(k) % 5];
+            std::set<Edge> some;
+            for (const Edge& e : edges(q)) { seed = seed * 1664525u + 1013904223u; if ((seed >> 16) % 3 == 0) some.insert(e); }
+            d = bevel(q, some, nullptr, 2 + 2 * (k % 3));
+            if (!d.ok()) continue;
+            d.put(q, d.most * 0.4f);
+            tidy(q);
+            OK(sound(q) && closed(q) && volume(q) > 0);
+        }
         Mesh o = plane();
         OK(!bevel(o, edges(o)).ok());
         divide(o, {0});
@@ -127,6 +153,13 @@ int main() {
         float h = 0;
         for (const int i : d.points) h += std::fabs(m.p(i).y);
         OK(near(h, 1.f));
+        for (const int n : {2, 5}) {
+            Mesh q = cube();
+            std::set<Edge> on;
+            const Drive w = loopCut(q, {5, 7}, &on, n);
+            OK(w.points.size() == 4 * static_cast<size_t>(n) && on.size() == w.points.size() && q.faces.size() == 6 + 4 * static_cast<size_t>(n));
+            for (const float a : {0.f, 0.9f, -0.9f}) { w.put(q, a); OK(sound(q) && closed(q) && near(volume(q), 1.f)); for (const Face& f : q.faces) { float area = 0; normal(q, f, &area); OK(area > 0.01f); } }
+        }
         Mesh c = cylinder(12);
         const Drive e = loopCut(c, {0, 12});
         OK(e.points.size() == 12 && sound(c) && closed(c));
@@ -162,6 +195,72 @@ int main() {
         for (size_t i = 0; i < e.at.size(); ++i) none.points.insert(static_cast<int>(i));
         erase(e, none);
         OK(e.at.empty() && e.faces.empty() && sound(e));
+    }
+    {   // ligar duas faces: duas caixas viram uma, e uma moldura de cada lado abre um buraco que passa a peça toda
+        Mesh two = cube();
+        add(two, cube(), away({3, 0, 0}));
+        OK(sound(two) && two.faces.size() == 12 && near(volume(two), 2.f));
+        const auto facing = [](const Mesh& m, Vec n, float at) { for (size_t f = 0; f < m.faces.size(); ++f) if (dot(normal(m, m.faces[f]), n) > 0.99f && near(dot(middle(m, m.faces[f]), n), at, 0.001f)) return static_cast<int>(f); return -1; };
+        Pick s;
+        s.sides = {facing(two, {1, 0, 0}, 0.5f), facing(two, {-1, 0, 0}, -2.5f)};
+        std::set<int> made;
+        OK(bridge(two, s, &made) && made.size() == 4 && sound(two) && closed(two) && near(volume(two), 4.f));
+        Mesh h = cube();
+        s.sides = {facing(h, {0, 1, 0}, 0.5f), facing(h, {0, -1, 0}, 0.5f)};
+        Mesh same = h;
+        OK(!bridge(same, s) && same.faces.size() == 6);  // de canto a canto já há paredes
+        inset(h, s.sides).put(h, 0.25f);
+        made.clear();
+        OK(bridge(h, s, &made) && made.size() == 4 && sound(h) && closed(h) && near(volume(h), 0.75f));
+        s.sides = {0, 1};
+        OK(!bridge(h, s));  // encostadas uma à outra
+        // duas voltas com pontos a mais de um lado
+        Mesh c = cylinder(24, 0.5f, 0.2f);
+        add(c, cylinder(10, 0.5f, 0.2f), away({0, 1, 0}));
+        s = {};
+        s.sides = {facing(c, {0, 1, 0}, 0.1f), facing(c, {0, -1, 0}, -0.9f)};
+        OK(bridge(c, s) && sound(c) && closed(c) && volume(c) > 0.8f && volume(c) < 0.95f);
+        // arestas da beira: duas folhas soltas, só de um lado
+        Mesh f = plane();
+        add(f, plane(), away({2, 0, 0}));
+        s = {};
+        for (const auto& e : Web(f).sides) if (near(f.p(e.first.first).x, f.p(e.first.second).x) && f.p(e.first.first).x > 0 && f.p(e.first.first).x < 2) s.lines.insert(e.first);
+        made.clear();
+        OK(s.lines.size() == 2 && bridge(f, s, &made) && made.size() == 1 && f.faces.size() == 3 && sound(f));
+        for (const Face& k : f.faces) OK(normal(f, k).y > 0.99f);
+    }
+    {   // dissolver desfaz um corte, e as faces de um lado dividido
+        Mesh m = cube();
+        std::set<Edge> on;
+        loopCut(m, {5, 7}, &on, 3).put(m, 0.f);
+        std::set<int> fresh;
+        OK(m.faces.size() == 18 && dissolve(m, on, &fresh) && m.faces.size() == 6 && m.at.size() == 8 && sound(m) && closed(m) && near(volume(m), 1.f) && fresh.size() == 4);
+        std::set<int> four;
+        divide(m, {top(m)}, &four);
+        std::set<Edge> in;
+        const Web w(m);
+        for (const auto& e : w.sides) if (e.second.size() == 2 && four.count(e.second[0]) && four.count(e.second[1])) in.insert(e.first);
+        OK(in.size() == 4 && dissolve(m, in) && m.faces.size() == 6 && m.at.size() == 8 && sound(m) && closed(m));
+        const auto all_ = edges(m);
+        Mesh k = m;
+        OK(!dissolve(k, all_) && k.faces.size() == 6);
+        uint32_t seed = 11;
+        for (int i = 0; i < 300; ++i) {
+            Mesh q = made[static_cast<size_t>(i) % 5];
+            std::set<Edge> some;
+            for (const Edge& e : edges(q)) { seed = seed * 1664525u + 1013904223u; if ((seed >> 16) % 5 == 0) some.insert(e); }
+            const bool was = closed(q);
+            if (dissolve(q, some)) OK(sound(q) && closed(q) == was);
+        }
+        // separar: as duas partes somam a peça
+        Mesh b = cube();
+        const Mesh lid_ = part(b, {top(b)});
+        OK(sound(b) && sound(lid_) && b.faces.size() == 5 && lid_.faces.size() == 1 && lid_.at.size() == 4 && b.at.size() == 8);
+        Mesh z;
+        world::Mat over;
+        over.m[0] = -1;
+        add(z, cube(), over);
+        OK(near(volume(z), 1.f) && closed(z));
     }
     {   // ao espelho, e lisa
         Mesh m = cube();

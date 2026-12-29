@@ -20,7 +20,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:label="Animation Studio"
         android:theme="@style/Studio">
-        <!-- O aplicativo é exclusivamente horizontal (paisagem), nos dois sentidos. -->
+        <!-- A app abre deitada, nos dois sentidos; só o editor de vídeo vira com o telemóvel (turnScreen, no studio_android.cpp). -->
         <activity
             android:name="android.app.NativeActivity"
             android:exported="true"

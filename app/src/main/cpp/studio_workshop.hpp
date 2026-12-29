@@ -40,9 +40,9 @@ enum class Tool : int { Move, Turn, Size };
 /** Os botões. De [Add] a [All] são os da tira de baixo. */
 enum class Act : int {
     None, Card, Stage, Back, Undo, Redo, Mode, Tool, Many, Magnet, List, Color, Fit, Flat, Look,
-    Add, Twin, Soft, Mirror, Extrude, Inset, Bevel, Cut, Loop, Divide, Join, Fill, Flip, Trash, All,
+    Add, Twin, Soft, Mirror, Extrude, Inset, Bevel, Cut, Loop, Divide, Join, Fill, Flip, Bridge, Melt, Apart, Unite, Ground, Bake, Trash, All,
     Shape, Row, Eye, Swatch, Square, Hue, Slider, Level, Glow, Axis, Amount, Done,
-    Brush, Wide, Force, Invert, Even, Side, Detail, Many2, Remake, Split, Unmask, Remask
+    Brush, Wide, Force, Invert, Even, Side, Detail, Many2, Remake, Split, Unmask, Remask, Less, More
 };
 enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask };
 
@@ -152,6 +152,10 @@ public:
             case P::SolidMould: return key(Act::Brush, 7);
             case P::SolidDetail: return key(Act::Detail);
             case P::SolidRemake: return key(Act::Remake);
+            case P::SolidEdges: return key(Act::Mode, 2);
+            case P::SolidAll: return key(Act::All);
+            case P::SolidBevel: return key(Act::Bevel);
+            case P::SolidMore: return key(Act::More);
             default: return Box{};
         }
     }
@@ -320,7 +324,7 @@ public:
         MaskCache once;
         Painter g(dst, stride, w_, h_, &once);
         const Lens l = lens();
-        for (const auto& m : {s.ground, s.body, s.tool}) for (const wire::Line& i : m->lines) {
+        for (const auto& m : {s.ground, s.body, s.tool}) { for (const wire::Line& i : m->lines) {
             float ax, ay, bx, by;
             Vec a = i.a, b = i.b;  // o que passa para trás de quem olha corta-se
             const float e = l.far * 0.03f, p = -l.back.point(a).z - e, q = -l.back.point(b).z - e;
@@ -329,6 +333,12 @@ public:
             l.project(a, &ax, &ay); l.project(b, &bx, &by);
             if (i.a.x == i.b.x && i.a.y == i.b.y && i.a.z == i.b.z) g.circle(ax, ay, i.wide * 0.5f, i.color); else g.line(ax, ay, bx, by, std::max(1.f, i.wide), i.color);
         }
+        for (const wire::Tri& i : m->fills) {
+            std::vector<float> p{3.f};
+            bool ahead = true;
+            for (const Vec& v : i.at) { float x, y; ahead = l.project(v, &x, &y) && ahead; p.push_back(x); p.push_back(y); }
+            if (ahead) g.polys(p, i.color);
+        } }
     }
     void draw(uint8_t* dst, int stride) {
         Painter g(dst, stride, w_, h_, &cache_);
@@ -535,6 +545,36 @@ private:
     }
     static constexpr float kArm = 74.f;  // o tamanho das pegas, em dp
     static constexpr uint32_t kAxis[3] = {0xFFE5484D, 0xFF46A758, 0xFF3E7BFA};
+    static uint32_t lit(uint32_t c, float k) {
+        const auto part = [&](int s) { return static_cast<uint32_t>(std::min(255.f, static_cast<float>(c >> s & 255) * k)) << s; };
+        return (c & 0xFF000000u) | part(16) | part(8) | part(0);
+    }
+    /** Uma face de uma pega, se está virada para quem olha, com a luz a vir de cima e de lado. */
+    static void facet(wire::Marks* m, const Lens& l, Vec a, Vec b, Vec c, Vec out, uint32_t tint) {
+        if (dot(out, l.eye - a) <= 0) return;
+        m->fills.push_back({{a, b, c}, lit(tint, 0.72f + 0.4f * std::max(0.f, dot(world::unit(out), world::unit(l.place.way({-0.4f, 0.8f, 0.45f})))))});
+    }
+    /** A ponta de uma seta: um cone de verdade, para se ver de qualquer lado para onde aponta. */
+    static void cone(wire::Marks* m, const Lens& l, Vec base, Vec way, float wide, uint32_t c) {
+        const Vec n = world::unit(way), u = world::unit(cross(n, std::fabs(n.y) < 0.8f ? Vec{0, 1, 0} : Vec{1, 0, 0})), v = cross(n, u), tip = base + way;
+        const float slope = wide / std::max(1e-9f, solid::length(way));
+        constexpr int k = 16;
+        for (int i = 0; i < k; ++i) {
+            const float a = 6.2831853f * static_cast<float>(i) / k, b = 6.2831853f * static_cast<float>(i + 1) / k, h = (a + b) * 0.5f;
+            const Vec p = base + (u * std::cos(a) + v * std::sin(a)) * wide, q = base + (u * std::cos(b) + v * std::sin(b)) * wide;
+            facet(m, l, base, q, p, n * -1.f, c);
+            facet(m, l, p, q, tip, u * std::cos(h) + v * std::sin(h) + n * slope, c);
+        }
+    }
+    /** O cubo na ponta de um eixo: puxa-se para esticar, empurra-se para comprimir. */
+    static void block(wire::Marks* m, const Lens& l, Vec at, Vec a, Vec b, Vec c, float half, uint32_t tint) {
+        const Vec e[3] = {a * half, b * half, c * half};
+        for (int i = 0; i < 3; ++i) for (const float s : {-1.f, 1.f}) {
+            const Vec o = at + e[i] * s, u = e[(i + 1) % 3], v = e[(i + 2) % 3];
+            facet(m, l, o + u + v, o + u * -1.f + v, o - u - v, e[i] * s, tint);
+            facet(m, l, o + u + v, o - u - v, o + u - v, e[i] * s, tint);
+        }
+    }
     std::shared_ptr<const wire::Marks> handles(const Lens& l) const {
         auto m = std::make_shared<wire::Marks>();
         Vec at, ax[3];
@@ -542,7 +582,9 @@ private:
         if (!grip(&at, ax)) return m;
         const float r = l.unit(at) * dp(kArm);
         const Vec to = world::unit(l.eye - at);
-        for (int i = 0; i < 3; ++i) {
+        int order[3] = {0, 1, 2};  // o eixo que aponta para quem olha pinta-se por cima
+        std::sort(order, order + 3, [&](int a, int b) { return dot(ax[a], to) < dot(ax[b], to); });
+        for (const int i : order) {
             const uint32_t c = drag_ == Drag::Handle && handle_ == i ? 0xFFFFD60A : drag_ == Drag::Handle ? (kAxis[i] & 0xFFFFFFu) | 0x50000000u : kAxis[i];
             if (tool_ == Tool::Turn) {
                 const Vec u = ax[(i + 1) % 3], v = ax[(i + 2) % 3];
@@ -553,14 +595,17 @@ private:
                     const bool behind = dot(p, to) < -0.05f;  // a metade de trás vê-se menos
                     m->line(at + p * r, at + q * r, behind ? (c & 0xFFFFFFu) | 0x38000000u : c, dp(behind ? 1.5f : 3.f));
                 }
+                const Vec flat = to - ax[i] * dot(ax[i], to);  // duas setas no aro, no sítio mais perto de quem olha: é para os dois lados que ele roda
+                if (solid::length(flat) > 0.2f) {
+                    const Vec p = world::unit(flat), way = cross(ax[i], p);
+                    for (const float s : {-1.f, 1.f}) cone(m.get(), l, at + p * r + way * (r * 0.05f * s), way * (r * 0.24f * s), r * 0.095f, c);
+                }
                 continue;
             }
             const Vec end = at + ax[i] * r;
-            m->line(at, end, c, dp(3));
-            if (tool_ == Tool::Size) { m->line(end - ax[i] * (r * 0.05f), end + ax[i] * (r * 0.05f), c, dp(13)); continue; }
-            const Vec side = world::unit(cross(ax[i], to));  // a seta, virada para quem olha
-            if (std::fabs(dot(ax[i], to)) < 0.97f) m->fills.push_back({{end + ax[i] * (r * 0.24f), end + side * (r * 0.09f), end - side * (r * 0.09f)}, c});
-            else m->dot(end, c, dp(12));
+            m->line(at, end, c, dp(3.5f));
+            if (tool_ == Tool::Size) block(m.get(), l, end + ax[i] * (r * 0.1f), ax[i], ax[(i + 1) % 3], ax[(i + 2) % 3], r * 0.1f, c);
+            else cone(m.get(), l, end - ax[i] * (r * 0.02f), ax[i] * (r * 0.36f), r * 0.125f, c);
         }
         if (tool_ != Tool::Turn) { m->dot(at, theme::kNight, dp(17)); m->dot(at, drag_ == Drag::Handle && handle_ == 3 ? 0xFFFFD60A : 0xFFFFFFFF, dp(13)); }
         return m;
@@ -571,7 +616,7 @@ private:
         if (!grip(&at, ax)) return -1;
         const Lens l = lens();
         const float r = l.unit(at) * dp(kArm);
-        float cx, cy, best = dp(20);
+        float cx, cy, best = dp(24);
         l.project(at, &cx, &cy);
         int who = -1;
         if (tool_ != Tool::Turn && std::hypot(x - cx, y - cy) < dp(17)) return 3;
@@ -584,7 +629,7 @@ private:
                 const float d = std::hypot(px + ux * k - x, py + uy * k - y);
                 if (d < best) { best = d; who = i; }
             };
-            if (tool_ != Tool::Turn) { near(at + ax[i] * (r * 0.25f), at + ax[i] * (r * 1.24f)); continue; }
+            if (tool_ != Tool::Turn) { near(at + ax[i] * (r * 0.25f), at + ax[i] * (r * 1.32f)); continue; }
             const Vec u = ax[(i + 1) % 3], v = ax[(i + 2) % 3];
             for (int k = 0; k < 48; ++k) {
                 const float a = 6.2831853f * static_cast<float>(k) / 48, b = 6.2831853f * static_cast<float>(k + 1) / 48;
@@ -880,13 +925,23 @@ private:
     std::vector<Act> strip() const {
         if (mode_ == Mode::Sculpt) return {};  // os pincéis têm a tira deles
         std::vector<Act> k{Act::Add};
-        if (mode_ == Mode::Whole) { if (!chosen_.empty()) k.insert(k.end(), {Act::Twin, Act::Soft, Act::Mirror, Act::Trash}); return k; }
+        if (mode_ == Mode::Whole) { if (!chosen_.empty()) {
+            k.insert(k.end(), {Act::Twin, Act::Soft, Act::Mirror, Act::Ground});
+            const auto& all = bench_.scene().things;
+            if (std::any_of(all.begin(), all.end(), [&](const Thing& o) { return chosen_.count(o.id) && (o.soft || o.mirror); })) k.push_back(Act::Bake);
+            if (chosen_.size() > 1) k.push_back(Act::Unite);
+            k.push_back(Act::Trash);
+        } return k; }
         const bool some = !pick_.empty();
         k = {Act::All};
         if (!some) return k;
-        if (mode_ == Mode::Point) k.insert(k.end(), {Act::Join, Act::Fill, Act::Trash});
-        if (mode_ == Mode::Line) k.insert(k.end(), {Act::Loop, Act::Cut, Act::Bevel, Act::Extrude, Act::Fill, Act::Trash});
-        if (mode_ == Mode::Side) k.insert(k.end(), {Act::Extrude, Act::Inset, Act::Bevel, Act::Divide, Act::Flip, Act::Trash});
+        if (mode_ == Mode::Point) k.insert(k.end(), {Act::Join, Act::Fill, Act::Melt, Act::Trash});
+        if (mode_ == Mode::Line) k.insert(k.end(), {Act::Loop, Act::Cut, Act::Bevel, Act::Extrude, Act::Bridge, Act::Fill, Act::Melt, Act::Trash});
+        if (mode_ == Mode::Side) {
+            k.insert(k.end(), {Act::Extrude, Act::Inset, Act::Bevel, Act::Divide});
+            if (pick_.sides.size() > 1) k.insert(k.end(), {Act::Bridge, Act::Melt});
+            k.insert(k.end(), {Act::Apart, Act::Flip, Act::Trash});
+        }
         return k;
     }
     static const char* nameOf(Act a) {
@@ -904,6 +959,12 @@ private:
             case Act::Join: return tr("Juntar");
             case Act::Fill: return tr("Fechar");
             case Act::Flip: return tr("Virar");
+            case Act::Bridge: return tr("Ponte");
+            case Act::Melt: return tr("Dissolver");
+            case Act::Apart: return tr("Separar");
+            case Act::Unite: return tr("Unir");
+            case Act::Ground: return tr("No chão");
+            case Act::Bake: return tr("Fixar");
             case Act::Trash: return tr("Apagar");
             case Act::All: return tr("Tudo");
             default: return "";
@@ -913,12 +974,35 @@ private:
     template <class F> void work(Act a, int64_t t, const char* why, F&& f) {
         solid::Drive d;
         Pick next;
+        steps_ = a == Act::Bevel ? soften_ : 1;
+        raw_ = one()->mesh; again_ = f;
         shape([&](Mesh& m, const Mat&) { d = f(m, &next); if (!d.ok()) return false; d.put(m, d.start); return true; });
         if (!d.ok()) { bench_.end(false); say(why, t); return; }
         drive_ = d; amount_ = d.start; work_ = a; was_ = pick_; after_ = next;
         made_ = one()->mesh;
         pick_ = next;
         open_ = Open::Work;
+        changed();
+    }
+    /** Quantos degraus tem o chanfro, ou quantos cortes se fazem: refaz-se a partir da peça como estava, com a mesma medida. */
+    void step(int way) {
+        static constexpr int round[] = {1, 2, 4, 6, 8, 12};
+        int to = steps_;
+        if (work_ == Act::Cut) to = std::max(1, std::min(32, steps_ + way));
+        else { int i = 0; while (i < 5 && round[i] < steps_) ++i; to = round[std::max(0, std::min(5, i + way))]; }
+        if (to == steps_ || !raw_ || !again_) return;
+        const int old = std::exchange(steps_, to);
+        Mesh m = *raw_;
+        Pick next;
+        const Pick now = std::exchange(pick_, was_);  // as contas são com o que estava escolhido antes
+        const solid::Drive d = again_(m, &next);
+        pick_ = now;
+        if (!d.ok()) { steps_ = old; return; }
+        const float part = (amount_ - drive_.least) / std::max(1e-9f, drive_.most - drive_.least);
+        drive_ = d; pick_ = after_ = next;
+        made_ = std::make_shared<const Mesh>(std::move(m));
+        amount(work_ == Act::Cut ? d.least + (d.most - d.least) * part : std::min(amount_, d.most));
+        if (work_ == Act::Bevel) soften_ = steps_;
         changed();
     }
     void amount(float v) {
@@ -934,7 +1018,7 @@ private:
             const bool same = std::fabs(amount_) < 1e-6f && work_ != Act::Cut;
             if (same) { bench_.end(false); pick_ = was_; } else bench_.end(true);
         } else { bench_.end(false); pick_ = was_; }
-        open_ = Open::None; work_ = Act::None; drive_ = {}; made_.reset();
+        open_ = Open::None; work_ = Act::None; drive_ = {}; made_.reset(); raw_.reset(); again_ = nullptr;
         changed();
     }
     void press(Act a, int i, int64_t t) {
@@ -1039,11 +1123,11 @@ private:
                 std::set<Edge> on = pick_.lines;
                 for (const int f : pick_.sides) { const std::vector<int>& v = m.faces[static_cast<size_t>(f)].v; for (size_t k = 0; k < v.size(); ++k) on.insert(solid::edge(v[k], v[(k + 1) % v.size()])); }
                 std::set<int> made;
-                const solid::Drive d = solid::bevel(m, on, &made);
+                const solid::Drive d = solid::bevel(m, on, &made, steps_);
                 if (mode_ == Mode::Side) n->sides = made;
                 return d;
             }); break;
-            case Act::Cut: work(a, t, tr("Aqui não dá para cortar em anel"), [&](Mesh& m, Pick* n) { return pick_.lines.empty() ? solid::Drive{} : solid::loopCut(m, *pick_.lines.begin(), &n->lines); }); break;
+            case Act::Cut: work(a, t, tr("Aqui não dá para cortar em anel"), [&](Mesh& m, Pick* n) { return pick_.lines.empty() ? solid::Drive{} : solid::loopCut(m, *pick_.lines.begin(), &n->lines, steps_); }); break;
             case Act::Loop: { std::set<Edge> on; for (const Edge& e : pick_.lines) { const auto l = solid::loopOf(*one()->mesh, e); on.insert(l.begin(), l.end()); } pick_.lines = on; changed(); break; }
             case Act::Divide: { std::set<int> n; shape([&](Mesh& m, const Mat&) { solid::divide(m, pick_.sides, &n); return true; }); bench_.end(true); pick_.clear(); pick_.sides = n; changed(); break; }
             case Act::Flip: shape([&](Mesh& m, const Mat&) { solid::flip(m, pick_.sides); return true; }); bench_.end(true); changed(); break;
@@ -1063,6 +1147,50 @@ private:
                 changed();
                 break;
             }
+            case Act::Less: case Act::More: step(a == Act::More ? 1 : -1); break;
+            case Act::Bridge: case Act::Melt: {
+                std::set<int> made;
+                const bool ok = shape([&](Mesh& m, const Mat&) {
+                    if (a == Act::Bridge) return solid::bridge(m, pick_, &made);
+                    std::set<Edge> on = pick_.lines;
+                    const solid::Web web(m);
+                    for (const auto& e : web.sides) if (e.second.size() == 2 && (pick_.points.count(e.first.first) || pick_.points.count(e.first.second) || (pick_.sides.count(e.second[0]) && pick_.sides.count(e.second[1])))) on.insert(e.first);
+                    return solid::dissolve(m, on, &made);
+                });
+                bench_.end(ok);
+                if (!ok) { say(a == Act::Bridge ? tr("Escolhe duas faces, ou duas beiras, que não se toquem") : tr("Isto não dá para dissolver"), t); break; }
+                pick_.clear();
+                if (mode_ == Mode::Side) pick_.sides = made;
+                changed();
+                break;
+            }
+            case Act::Apart: {
+                int64_t id = 0;
+                if (pick_.sides.size() >= one()->mesh->faces.size()) { say(tr("Escolhe só uma parte das faces"), t); break; }
+                bench_.edit([&](Scene& s) {
+                    Thing* o = s.find(*chosen_.begin());
+                    Mesh m = *o->mesh;
+                    Thing n = *o;
+                    n.mesh = std::make_shared<const Mesh>(solid::part(m, pick_.sides));
+                    n.id = id = s.next++; n.mask.reset();
+                    n.name = fresh_(s, o->name.substr(0, o->name.find_last_not_of("0123456789 ") + 1));
+                    o->mesh = std::make_shared<const Mesh>(std::move(m)); o->mask.reset();
+                    s.things.push_back(std::move(n));
+                    return true;
+                });
+                turnTo(Mode::Whole);
+                chosen_ = {id};
+                changed();
+                break;
+            }
+            case Act::Unite: {
+                int64_t id = 0;
+                bench_.edit([&](Scene& s) { id = maker::unite(&s, chosen_); return id != 0; });
+                if (id) chosen_ = {id};
+                changed();
+                break;
+            }
+            case Act::Ground: case Act::Bake: bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) { if (a == Act::Ground) maker::ground(&o); else maker::bake(&o); } return true; }); check(); break;
             case Act::Done: finish(true); break;
             default: break;
         }
@@ -1251,7 +1379,7 @@ private:
             case Open::Detail: w = dp(486); h = dp(50); break;
             case Open::Even: w = dp(300); h = dp(50); break;
             case Open::Mask: w = dp(330); h = dp(50); break;
-            case Open::Work: w = dp(430); h = dp(50); return {std::round((W - w) * 0.5f), static_cast<float>(h_) - dp(58), w, h};
+            case Open::Work: w = dp(stepped() ? 540 : 430); h = dp(50); return {std::round((W - w) * 0.5f), static_cast<float>(h_) - dp(58), w, h};
             default: break;
         }
         w = std::min(w, W - dp(16));
@@ -1264,7 +1392,8 @@ private:
     Box wideBox() const { return {dp(10), dp(60), dp(38), (static_cast<float>(h_) - dp(60 + 62 + 8)) * 0.5f}; }
     Box forceBox() const { const Box b = wideBox(); return {b.x, b.y + b.h + dp(8), b.w, b.h}; }
     Box detailBox() const { const Box p = panelBox(); return {p.x + dp(82), p.y + dp(5), p.w - dp(82 + 278), p.h - dp(10)}; }
-    Box trackBox() const { const Box p = panelBox(); return {p.x + dp(108), p.y + dp(5), p.w - dp(108 + 122), p.h - dp(10)}; }
+    Box trackBox() const { const Box p = panelBox(); return {p.x + dp(108), p.y + dp(5), p.w - dp(108 + 122 + (stepped() ? 110 : 0)), p.h - dp(10)}; }
+    bool stepped() const { return work_ == Act::Bevel || work_ == Act::Cut; }
     void inside(std::vector<Zone>& z) const {
         const Box p = panelBox();
         const auto add = [&](const Box& b, Act a, int i = 0) { z.push_back({b, a, i}); };
@@ -1289,7 +1418,7 @@ private:
                 add(r, Act::Row, static_cast<int>(rowAt(i)));
             }
         }
-        if (open_ == Open::Work) { add(trackBox().inset(-dp(8)), Act::Amount); add({p.x + p.w - dp(48), p.y + dp(6), dp(42), p.h - dp(12)}, Act::Done); }
+        if (open_ == Open::Work) { if (stepped()) { add({p.x + p.w - dp(158), p.y + dp(6), dp(34), p.h - dp(12)}, Act::Less); add({p.x + p.w - dp(86), p.y + dp(6), dp(34), p.h - dp(12)}, Act::More); } add(trackBox().inset(-dp(8)), Act::Amount); add({p.x + p.w - dp(48), p.y + dp(6), dp(42), p.h - dp(12)}, Act::Done); }
     }
     /** Que objeto está nesta linha: os mais novos em cima. */
     size_t rowAt(size_t i) const { return bench_.scene().things.size() - 1 - i; }
@@ -1343,6 +1472,22 @@ private:
             case Act::Fill: hot = {4}; break;
             case Act::Flip: hot = {4, 0}; break;
             case Act::Soft: m = solid::ball(12, 8); break;
+            case Act::Bridge: {
+                m = solid::cube(0.8f);
+                Mat to; to.m[12] = 1.7f;
+                solid::add(m, solid::cube(0.8f), to);
+                Pick two;
+                for (size_t f = 0; f < m.faces.size(); ++f) { const Vec c = solid::middle(m, m.faces[f]); if (std::fabs(c.x - 0.4f) < 0.01f || std::fabs(c.x - 1.3f) < 0.01f) two.sides.insert(static_cast<int>(f)); }
+                solid::bridge(m, two, &hot);
+                break;
+            }
+            case Act::Apart: {
+                const Mesh lid = solid::part(m, {4});
+                Mat to; to.m[13] = 0.45f;
+                hot = {static_cast<int>(m.faces.size())};
+                solid::add(m, lid, to);
+                break;
+            }
             default: break;
         }
         model(g, m, b, s, ink, hot, theme::kBlue);
@@ -1366,7 +1511,8 @@ private:
             g.rrect({std::min(zero, at), y - dp(2), std::fabs(at - zero), dp(4)}, dp(2), theme::kBlue);
             g.circle(at, y, dp(9), theme::kStrong);
             const std::string n = work_ == Act::Cut ? number((amount_ + 1.f) * 50.f, 0) + "%" : number(amount_);
-            g.text(font_, n, p.x + p.w - dp(58) - font_.width(n, ts), y + ts * 0.36f, ts, theme::kInk);
+            g.text(font_, n, p.x + p.w - dp(stepped() ? 168 : 58) - font_.width(n, ts), y + ts * 0.36f, ts, theme::kInk);
+            if (stepped()) { const std::string s = std::to_string(steps_); g.text(font_, s, p.x + p.w - dp(105) - font_.width(s, ts) * 0.5f, y + ts * 0.36f, ts, theme::kStrong); }
         }
         if (open_ == Open::Even || open_ == Open::Mask) g.text(font_, open_ == Open::Even ? tr("Simetria") : tr("Máscara"), p.x + dp(16), p.y + p.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
         if (open_ == Open::Detail) {
@@ -1471,6 +1617,11 @@ private:
                 middle(g, z.act == Act::Level ? (z.i ? "× " + std::to_string(z.i) : std::string(tr("Nada"))) : z.act == Act::Axis ? std::string(s) : std::string(tr("Liso")), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
                 break;
             }
+            case Act::Less: case Act::More:
+                g.rrect(b, dp(theme::kKey), down ? theme::kPress : theme::kTint);
+                g.capsule(cx - dp(5), cy, cx + dp(5), cy, dp(2), theme::kInk);
+                if (z.act == Act::More) g.capsule(cx, cy - dp(5), cx, cy + dp(5), dp(2), theme::kInk);
+                break;
             case Act::Brush: {
                 const bool on = static_cast<int>(kneader_.tip.brush) == z.i;
                 key(g, b, on, down);
@@ -1552,6 +1703,25 @@ private:
                         g.capsule(x - dp(12), y, x + dp(12), y, dp(3), theme::kBlue);
                         break;
                     }
+                    case Act::Melt: {  // a linha do meio desaparece
+                        const float y = pic.y + pic.h * 0.5f, x = pic.x + pic.w * 0.5f, q = dp(9);
+                        g.border({x - q, y - q, 2 * q, 2 * q}, dp(2), dp(1.75f), c);
+                        for (const float s : {-0.55f, 0.f, 0.55f}) g.capsule(x, y + q * s - dp(1.2f), x, y + q * s + dp(1.2f), dp(2), theme::kBlue);
+                        break;
+                    }
+                    case Act::Unite: {
+                        const float y = pic.y + pic.h * 0.5f, x = pic.x + pic.w * 0.5f, q = dp(13);
+                        g.rrect({x - dp(10), y - dp(10), q, q}, dp(2), c); g.rrect({x - dp(3), y - dp(3), q, q}, dp(2), c); g.rrect({x - dp(3), y - dp(3), dp(6), dp(6)}, dp(1), theme::kBlue);
+                        break;
+                    }
+                    case Act::Ground: {
+                        const float y = pic.y + pic.h * 0.5f, x = pic.x + pic.w * 0.5f;
+                        g.rrect({x - dp(5.5f), y - dp(3), dp(11), dp(10)}, dp(2), c);
+                        g.capsule(x - dp(12), y + dp(9.5f), x + dp(12), y + dp(9.5f), dp(2), theme::kBlue);
+                        g.capsule(x, y - dp(11), x, y - dp(6), dp(1.75f), theme::kBlue); g.capsule(x, y - dp(5.5f), x - dp(3), y - dp(8.5f), dp(1.75f), theme::kBlue); g.capsule(x, y - dp(5.5f), x + dp(3), y - dp(8.5f), dp(1.75f), theme::kBlue);
+                        break;
+                    }
+                    case Act::Bake: g.icon("M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6z", pic, dp(20), c); break;
                     default: icon(g, z.act, pic, on ? 0xFF7A818Eu : c);
                 }
                 middle(g, z.act == Act::All && !pick_.empty() ? tr("Largar") : nameOf(z.act), b, b.y + b.h - dp(6.5f), dp(10.5f), on ? theme::kDark : theme::kStrong);
@@ -1608,6 +1778,9 @@ private:
     solid::Drive drive_;
     float amount_ = 0;
     Act work_ = Act::None;
+    int steps_ = 1, soften_ = 1;  // os degraus de agora; os do último chanfro
+    std::shared_ptr<const Mesh> raw_;  // a peça antes da ferramenta, para a refazer com outros degraus
+    std::function<solid::Drive(Mesh&, Pick*)> again_;
     std::shared_ptr<const Mesh> made_;
     Pick was_, after_;
     colors::Hsv hsv_;

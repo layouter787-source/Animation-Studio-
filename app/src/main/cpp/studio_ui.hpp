@@ -190,6 +190,9 @@ public:
                 return {};
             }
             case P::FilmDepth: return film(suite::Act::Depth);
+            case P::FilmFilter: return film(suite::Act::Filter);
+            case P::FilmLook: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 3) : Box{};
+            case P::FilmSwap: return film(suite::Act::Swap);
             case P::FilmSlider: return film(suite::Act::Slider);
             case P::Category: return when(Popup::Library, Btn::Category, -1, 2);
             case P::TabRecent: return when(Popup::Library, Btn::LibraryTab, -1, 1);
@@ -809,7 +812,9 @@ private:
     void drawToast(Painter& g, float up = 0.f) const {
         if (!toast_.empty()) {
             const float ts = dp(12), tw = font_.width(toast_, ts) + dp(24);
-            const Box b{(w_ - tw) * 0.5f, h_ - bottomReserve() - dp(48) - up, tw, dp(32)};
+            // no editor de vídeo fica em cima do filme: em baixo tapava as ferramentas, ou a fita
+            const float y = justVideo() ? suite_.band().y - dp(w_ > h_ ? 40 : 84) : h_ - bottomReserve() - dp(48) - up;
+            const Box b{(w_ - tw) * 0.5f, y, tw, dp(32)};
             card(g, b, dp(theme::kPanel));
             g.text(font_, toast_, b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
         }
@@ -852,6 +857,8 @@ private:
             const film::Piece* p = suite_.reel().picked();
             n.moving = suite_.marking(); n.armed = suite_.armed(); n.deep = suite_.deep(); n.picked = p ? 1 : 0;
             n.depth = p ? p->depth : 0;
+            n.tinting = suite_.tinting();
+            if (p) { n.look = p->grade.look; n.strength = p->grade.strength; n.light = p->grade.v[grade::Light]; }
             n.keys = p ? static_cast<int>(p->move.keys.size()) : 0;
         }
         n.touching = holding() || S.strokeActive() || S.navigating();

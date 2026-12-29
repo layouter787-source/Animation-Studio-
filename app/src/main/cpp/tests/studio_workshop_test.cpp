@@ -71,6 +71,22 @@ int main(int argc, char** argv) {
     OK(near(w.bench().scene().things[0].place.at.x, 0.7f));
     h.taps(2);
 
+    // cada eixo acaba numa ponta que se vê e se apanha: uma seta para mover, um cubo para esticar
+    for (int tool = 0; tool < 3; ++tool) {
+        OK(h.key(Act::Tool, tool));
+        size_t red = 0;
+        for (const auto& f : w.sight().tool->fills) red += (f.color >> 16 & 255) > (f.color & 255) + 60;
+        OK(red > 1);
+        shot(w, dir, tool == 0 ? "pega_mover" : tool == 1 ? "pega_rodar" : "pega_escalar");
+        if (tool == 1) continue;
+        const auto before = w.bench().scene().things[0].place;
+        const float r = w.lens().unit(before.at) * 74.f * density;
+        const auto a = h.at(before.at + axisOf(0) * (r * 1.25f)), b = h.at(before.at + axisOf(0) * (r * 1.25f + 0.5f));
+        h.drag(a.first, a.second, b.first - a.first, b.second - a.second);
+        const auto after = w.bench().scene().things[0].place;
+        OK(tool == 0 ? after.at.x > before.at.x + 0.3f : after.size.x > before.size.x * 1.2f && near(after.size.y, before.size.y));
+        h.taps(2);
+    }
     // rodar: um quarto de volta no aro do Y, para o lado do dedo; e escalar
     OK(h.key(Act::Tool, 1));
     {
@@ -174,6 +190,48 @@ int main(int argc, char** argv) {
         OK(std::fabs(n - f) < n * 0.06f);
     }
     shot(w, dir, "direito");
+    {   // cantos redondos: os degraus refazem-se sem perder a medida; e desistir deixa o cubo
+        w.open({}, {});
+        OK(h.key(Act::Add) && h.key(Act::Shape, 0) && h.key(Act::Mode, 2) && h.key(Act::All) && w.picked().lines.size() == 12);
+        OK(h.key(Act::Bevel) && mesh(w).faces.size() == 26 && h.key(Act::Amount, 0, 0.5f));
+        const float cut = solid::volume(mesh(w));
+        OK(h.key(Act::More) && h.key(Act::More) && mesh(w).faces.size() == 6 + 12 * 4 + 8 * 12 && solid::closed(mesh(w)) && solid::volume(mesh(w)) > cut);
+        shot(w, dir, "redondo");
+        OK(h.key(Act::Less) && mesh(w).faces.size() == 6 + 12 * 2 + 8 * 3 && h.key(Act::Done) && w.panel() == Open::None);
+        h.taps(2);
+        OK(mesh(w).faces.size() == 6);
+        // três cortes de uma vez, e dissolvê-los
+        OK(h.key(Act::Mode, 0) && h.key(Act::Mode, 2));
+        h.tapAt({0.5f, 0.45f, 0.5f});
+        OK(w.picked().lines.size() == 1 && h.key(Act::Cut) && h.key(Act::More) && h.key(Act::More) && mesh(w).faces.size() == 18 && w.picked().lines.size() == 12);
+        shot(w, dir, "cortes");
+        OK(h.key(Act::Done) && w.picked().lines.size() == 12);
+        shot(w, dir, "arestas");
+        OK(h.key(Act::Melt) && mesh(w).faces.size() == 6 && mesh(w).at.size() == 8);
+        // moldura em cima e em baixo, e uma ponte: um buraco de lado a lado
+        OK(h.key(Act::Mode, 3) && h.key(Act::Many));
+        h.tapAt({0, 1, 0});
+        OK(w.picked().sides.size() == 1 && h.key(Act::Look, 4));
+        h.tapAt({0.35f, 0, 0.35f});
+        OK(w.picked().sides.size() == 2 && !h.key(Act::Unite));
+        OK(h.key(Act::Bridge) && mesh(w).faces.size() == 6);  // de canto a canto não dá
+        OK(h.key(Act::Inset) && h.key(Act::Amount, 0, 0.5f) && h.key(Act::Done) && h.key(Act::Bridge) && mesh(w).faces.size() == 4 + 8 + 4 && solid::closed(mesh(w)) && w.picked().sides.size() == 4);
+        w.touch(app::Down, 0, 1300, 560, h.t += 400); w.touch(app::Move, 0, 1360, 420, h.t += 16); w.touch(app::Move, 0, 1400, 330, h.t += 16); w.touch(app::Up, 0, 1400, 330, h.t += 16);
+        shot(w, dir, "ponte");
+        // separar as faces do buraco, unir outra vez, pôr no chão e fixar o espelho
+        const size_t all = mesh(w).faces.size();
+        OK(h.key(Act::Apart) && w.mode() == Mode::Whole && w.bench().scene().things.size() == 2 && w.bench().scene().things[1].mesh->faces.size() == 4 && mesh(w).faces.size() == all - 4);
+        OK(h.key(Act::List) && h.key(Act::Row, 0) && w.chosen().size() == 2 && w.back());
+        shot(w, dir, "unir");
+        OK(h.key(Act::Unite) && w.bench().scene().things.size() == 1 && mesh(w).faces.size() == all && w.chosen().size() == 1);
+        const Vec c = w.bench().scene().things[0].place.at;
+        OK(h.key(Act::Look, 2));
+        const auto up = h.at(c + axisOf(1) * (w.lens().unit(c) * 74.f * density));
+        OK(h.key(Act::Tool, 0));
+        h.drag(up.first, up.second, 0, -90);
+        OK(w.bench().scene().things[0].place.at.y > c.y + 0.1f && h.key(Act::Ground) && near(w.bench().scene().things[0].place.at.y, c.y, 0.001f));
+        OK(!h.key(Act::Bake) && h.key(Act::Mirror) && h.key(Act::Axis, 0) && h.key(Act::Bake) && w.bench().scene().things[0].mirror == 0 && !h.key(Act::Bake));
+    }
     OK(h.key(Act::Back) && w.takeLeaving() && !w.takeLeaving());
     // um gesto que o sistema corta não deixa nada a meio
     w.touch(app::Down, 0, 800, 300, h.t += 400); w.touch(app::Cancel, 0, 0, 0, h.t += 5);

@@ -46,9 +46,11 @@ struct Part {
     int32_t depth = 0;
     Seat seat;
     bool loose = false;     // e o quadro dele não anda com a folha
+    grade::Grade grade;     // a cor dele, e o grão deste instante
+    uint32_t seed = 0;
     bool blank() const { return sheets.empty() && file < 0 && world < 0 && !plain && !written; }
     /** Pinta-se igual? (de que pedaço é não interessa) */
-    bool operator==(const Part& o) const { return host == o.host && depth == o.depth && seat == o.seat && loose == o.loose && world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters; }
+    bool operator==(const Part& o) const { return host == o.host && depth == o.depth && seat == o.seat && loose == o.loose && world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters && grade == o.grade && seed == o.seed; }
 };
 struct Scene {
     float w = 0.f, h = 0.f;  // o filme
@@ -103,6 +105,8 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
         if (!a && p->kind != Video && p->kind != Text && p->kind != World) return false;
         Part part;
         part.piece = p->id;
+        part.grade = p->grade;
+        if (grade::whole(p->grade, grade::Grain) > 0.f) part.seed = static_cast<uint32_t>(std::max<int64_t>(0, t) * grade::kGrainRate / kRate);
         part.mixed = mixed;
         float seen = 1.f;
         const int host = hostOf(s.parts, f, p->seat);

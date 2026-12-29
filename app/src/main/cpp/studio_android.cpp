@@ -60,6 +60,7 @@ struct State {
     outbox::Outbox outbox;        // guardar o que se exporta
     std::unique_ptr<gpu::Renderer> film;  // pinta o que se exporta, à parte do ecrã
     bool awake = false;           // o ecrã não se apaga (a importar ou a exportar)
+    bool turns = false;  // o ecrã pode virar (só no editor de vídeo)
     keyboard::Keyboard keyboard;  // o do telemóvel
     float keysHeight = 0;
     bool redraw = true;
@@ -314,6 +315,17 @@ void presentGpu(android_app* a, State& s, int w, int h) {
     s.redraw = false;
     s.shownFrame = s.session.frame();
     s.shownPlaying = s.session.playing();
+}
+
+/** O editor de vídeo vira com o telemóvel, deitado ou ao alto, como quem o usa quiser; o resto da app é sempre deitado. */
+void turnScreen(android_app* a, State& s) {
+    const bool free = s.desk && s.session.isOpen() && !s.desk->making() && s.ui.studio().on() && s.ui.studio().edits();
+    if (free == s.turns) return;
+    s.turns = free;
+    java::Java j{java::here()};
+    if (!j.e) return;
+    constexpr jint kSensor = 4, kSensorLandscape = 6;  // ActivityInfo.SCREEN_ORIENTATION_*
+    j.run(a->activity->clazz, "setRequestedOrientation", "(I)V", free ? kSensor : kSensorLandscape);
 }
 
 void present(android_app* a, State& s) {
@@ -623,6 +635,7 @@ void android_main(android_app* a) {
             ANativeActivity_setWindowFlags(a->activity, awake ? AWINDOW_FLAG_KEEP_SCREEN_ON : 0, awake ? 0 : AWINDOW_FLAG_KEEP_SCREEN_ON);
         }
         type(s);
+        turnScreen(a, s);
         reportZoom(s);
         if (a->window) present(a, s);
         else s.redraw = false;

@@ -1272,6 +1272,16 @@ int main(int argc, char** argv) {
             same(v, "letra a letra");
             v.parts.back().words = "";
             same(v, "vazio");
+            {   // a cor: cada filtro, cada ajuste, e dois com cor a dissolverem-se
+                film::Scene c = now;
+                CHECK(!c.parts.empty());
+                for (int l = 1; l < grade::kLookCount; ++l) { for (film::Part& p : c.parts) { p.grade = {}; p.grade.look = l; p.grade.strength = 60 + 40 * (l % 2); p.seed = static_cast<uint32_t>(l); } same(c, grade::kLooks[l].name); }
+                for (int k = 0; k < grade::kKnobs; ++k) for (const int by : {-80, 80}) if (by > 0 || !grade::oneWay(k)) { for (film::Part& p : c.parts) { p.grade = {}; p.grade.v[static_cast<size_t>(k)] = by; } same(c, grade::kKnobNames[k]); }
+                film::Scene d = two.scene(s, cut, view);
+                CHECK(d.parts.size() == 2 && d.parts[1].mixed);
+                d.parts[0].grade.look = 5; d.parts[1].grade.v[grade::Warm] = 70;
+                same(d, "cor a dissolver");
+            }
             {   // um cenário 3D: por trás dos desenhos, visto de lado, com a câmara e com transparência
                 std::vector<uint8_t> glb;
                 gltf::base64(world_case::kGlb, std::strlen(world_case::kGlb), &glb);

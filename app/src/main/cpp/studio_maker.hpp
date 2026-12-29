@@ -96,6 +96,45 @@ inline Mesh shown(const Thing& t) {
     for (int i = 0; i < t.soft && m.faces.size() < 120000; ++i) m = solid::smoothed(m);
     return m;
 }
+/** O espelho e o alisar deixam de ser um efeito: passam a fazer parte da peça. */
+inline void bake(Thing* t) {
+    if (!t->mirror && !t->soft) return;
+    t->mesh = std::make_shared<const Mesh>(shown(*t));
+    t->round = t->round || t->soft > 0;
+    t->mirror = t->soft = 0;
+    t->mask.reset();
+}
+/** Pousa o objeto no chão, sem o rodar. */
+inline void ground(Thing* t) {
+    const Mesh m = shown(*t);
+    const Mat to = t->place.matrix();
+    float low = 1e30f;
+    for (const Vec& p : m.at) low = std::min(low, to.point(p).y);
+    if (!m.at.empty()) t->place.at.y -= low;
+}
+/** Junta estes objetos no primeiro deles; o ponto de apoio é o dele. Devolve quem ficou, ou 0. */
+inline int64_t unite(Scene* s, const std::set<int64_t>& on) {
+    Thing* one = nullptr;
+    Mesh all;
+    Mat back;
+    bool round = false;
+    std::set<int64_t> gone;
+    for (Thing& t : s->things) {
+        if (!on.count(t.id)) continue;
+        bake(&t);
+        round = round || t.round;
+        if (!one) { one = &t; all = *t.mesh; back = world::inverse(t.place.matrix()); continue; }
+        solid::add(all, *t.mesh, back * t.place.matrix());
+        gone.insert(t.id);
+    }
+    if (gone.empty() || !solid::sound(all)) return 0;
+    one->mesh = std::make_shared<const Mesh>(std::move(all));
+    one->round = round;
+    one->mask.reset();
+    const int64_t id = one->id;
+    s->things.erase(std::remove_if(s->things.begin(), s->things.end(), [&](const Thing& t) { return gone.count(t.id) != 0; }), s->things.end());
+    return id;
+}
 /** A partir de quantas faces uma peça é de esculpir: a luz faz-se por ponto, sem procurar esquinas, e não se mostram as linhas todas. */
 constexpr size_t kFine = 6000;
 /** O mesmo que [drawn] para uma peça fina e lisa: cada ponto vai uma vez só. */

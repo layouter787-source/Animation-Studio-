@@ -448,22 +448,28 @@ projetos, título, cor (`Home::tint`), botão de criar e lições; trocar desliz
 ## Editor de vídeo
 
 O dono: "Isso não é editor de animação, é editor de vídeo". **Nunca se pergunta formato nem FPS antes de abrir.** "+ Novo vídeo" abre a galeria (`Home::filming_`, `home::Haul`); o projeto só nasce depois de se
-escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se consiga abrir; desistir não deixa nada. `Suite::enter(S, edits)`: com `edits_`, ferramentas com nome (`kTools`) sem nada escolhido e as
-ações do pedaço (`kOrder`, `briefOf`) com ele escolhido; à direita com o ecrã deitado, em baixo com ele ao alto. O Studio de uma animação fica como era, mais a Velocidade.
+escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se consiga abrir; desistir não deixa nada. `Suite::enter(S, edits)`: com `edits_`, ferramentas com nome; à direita com o ecrã deitado, em baixo com ele ao alto. O Studio de uma animação fica como era, mais a Velocidade.
+- **Uma fila só** (o dono: "separar todas as ferramentas que têm relação uma com a outra em menus"): à vista as de sempre, as outras por famílias (`families()`): Som, Cor, Movimento e Mais com um pedaço
+  escolhido; Tela e Animação sem nenhum. Tocar abre a fila da família; a seta, o botão de voltar ou escolher outra coisa fecham-na. Uma família com uma só ferramenta possível mostra logo essa ferramenta.
+  Uma ferramenta nova entra numa família, não na fila principal.
+- **Deitado ou ao alto**: o editor vira com o telemóvel, como a pessoa quiser (`turnScreen`); o resto da app é sempre deitado. Virar não fecha painéis nem perde a escolha (studio_editor_test).
 - **Formato**: `Film::w/h` (0 = o da folha). `film::screenOf` dá o quadro do filme com o meio da folha: quem desenha um filme usa-o, nunca `S.field()`. `film::reshape` contém sempre a folha inteira, por isso nada muda de tamanho.
 - **Fundo**: `Film::back` (-1 = branco, como dantes); gravado na versão 8 do filme só quando existe. Um vídeo novo começa com preto.
 - **Velocidade**: de 0,1x a 10x, normal ao meio. O som vai atrás (`pdoc::Clip::speed`, `Mix::stretched`), e o tom muda com ela: não há correção do tom.
 - **Exportar**: 480/720/1080 e 24/25/30/60 escolhem-se aí (`exportRate`, 0 = as que o filme pede).
-- Não há ainda filtros, ajustes de imagem nem efeitos. Testes: `studio_editor_test`, de ponta a ponta. **Ainda não visto no telemóvel.**
+- **Filtros e ajustes de cor** (`studio_grade.hpp`; na GPU `studio_glgrade.hpp`, com as mesmas contas): cada pedaço tem um `Grade`: um filtro (`kLooks`) com a sua força e, por cima, onze ajustes (`Knob`: gravam-se
+  por esta ordem, um novo entra no fim). Um pedaço com cor pinta-se sozinho e só depois se junta (`put` no `studio_gpu.hpp`, `Dye` no `studio_cover.hpp`); sem cor nada muda nem custa. Versão 9 do filme, só quando há cor.
+  O painel fica no lugar da fita (`Open::Filter`, `Open::Adjust`); segurar no filme mostra como era; o botão de baixo põe a mesma cor no filme todo. No Studio de uma animação há só o botão dos filtros, e de lá passa-se aos ajustes.
+- Não há ainda efeitos, transições novas nem curvas. Testes: `studio_editor_test`, de ponta a ponta, `studio_grade_test` e o da GPU (cada filtro e cada ajuste). **Ainda não visto no telemóvel.**
 
 ## Setor 3D
 
 Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e leva-se para uma animação. Entra-se pela barra dos setores (ver "Ecrã inicial").
-- `studio_solid.hpp` (`solid::`): a malha (faces com qualquer número de cantos), as formas e as operações: extrudar, moldura, chanfrar, cortar em anel, dividir, juntar, fechar, virar, suavizar.
+- `studio_solid.hpp` (`solid::`): a malha (faces com qualquer número de cantos), as formas e as operações: extrudar, moldura, chanfrar (com degraus), cortar em anel (vários), dividir, juntar, fechar, virar, suavizar, ponte, dissolver, separar.
   Só contas. Uma operação que não dá devolve falso e deixa a malha como estava.
 - `studio_maker.hpp` (`maker::`): a cena (objetos, tintas), o desfazer (`Bench`: cada gesto é um passo), gravar e ler (`cena.3d`; estragado, abre a cópia anterior) e passar para `world::World`.
 - `studio_workshop.hpp` (`Workshop`): o ecrã e os dedos. Não pinta a cena: diz o que se vê (`sight()`, `studio_wire.hpp`), e quem pinta é o `studio_glworld.hpp`, o mesmo do Studio, com as linhas do
-  `studio_glwire.hpp` por cima. A cena só se repinta quando muda ou a vista anda. Sem GPU, `drawPlain`.
+  `studio_glwire.hpp` por cima. Cada eixo acaba numa ponta que se vê e se agarra (pedido do dono): seta para mover, cubo para esticar, duas setas no aro para rodar. A cena só se repinta quando muda ou a vista anda. Sem GPU, `drawPlain`.
 - `Desk` abre, guarda (1,5 s depois da última mudança, noutro fio), faz a capa e exporta GLB (`studio_glbout.hpp`). Para a animação vai uma cópia em GLB: +, Cenário 3D.
 - **Esculpir** (`Mode::Sculpt`, o quinto modo; precisa de um objeto escolhido). `studio_sculpt.hpp` (`sculpt::Clay`): a peça em barro, com os dez pincéis; só mexe nos pontos debaixo do dedo, e só
   esses blocos vão para a GPU. `studio_remesh.hpp`: refaz a malha em quadrados iguais e funde o que se atravessa. `studio_sculptor.hpp` (`Sculptor`): prepara o barro noutro fio, faz os

@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_grade.hpp"
 #include "studio_motion.hpp"
 #include "studio_pdoc.hpp"
 #include "studio_text.hpp"
@@ -65,6 +66,7 @@ struct Piece {
     int32_t joint = Straight;                 // como entra, se tiver outro colado antes
     int64_t blend = 0;                        // e quanto isso dura, metade para cada lado do corte
     text::Look look;                          // o aspeto, se for um texto
+    grade::Grade grade;                       // o filtro e os ajustes de cor
     int32_t depth = 0;                        // a que distância está da câmara do filme: -100 perto, 0 no plano dela, 100 tão longe que não mexe
     float turn = 0.f, tilt = 0.f;             // num cenário 3D, quanto se andou à volta dele (o resto do lugar é a câmara que faz)
     std::map<int64_t, int32_t> depths;        // e as camadas dele que estão noutra, a contar da dele (pelo id da camada)
@@ -580,6 +582,7 @@ inline void tidy(Film& f) {
             if (p.kind != World || !std::isfinite(p.turn) || !std::isfinite(p.tilt)) p.turn = p.tilt = 0.f;
             if (p.kind == World || p.kind == Sound || !std::isfinite(p.seat.turn + p.seat.tilt + p.seat.at.ox + p.seat.at.oy + p.seat.at.angle) || !(p.seat.at.scale > 1e-4f && p.seat.at.scale < 1e4f)) p.seat = {};
             p.look.face = std::max(0, std::min(text::Faces::kCount - 1, p.look.face));
+            p.grade = p.kind == Sound ? grade::Grade{} : grade::tidy(p.grade);
             p.fadeIn = std::max<int64_t>(0, std::min(p.fadeIn, p.length));
             p.fadeOut = std::max<int64_t>(0, std::min(p.fadeOut, p.length - p.fadeIn));
         }
@@ -600,13 +603,15 @@ inline std::vector<uint8_t> encode(const Film& f) {
         for (const motion::Key& k : p.move.keys) round = round || k.pose.turn != 0.f || k.pose.tilt != 0.f;
     }
     round = round || inside;
-    inside = inside || f.back >= 0;
+    bool tinted = false;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) tinted = tinted || !p.grade.still();
+    inside = inside || f.back >= 0 || tinted;
     round = round || inside;
     solid = solid || round;
     deep = deep || solid;
     joined = joined || deep;
     const bool filmed = joined || quickest(f) > 0;
-    o.u32(f.back >= 0 ? 8 : inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
+    o.u32(tinted ? 9 : f.back >= 0 ? 8 : inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
     o.i32(f.w); o.i32(f.h); o.i32(f.fps);
     o.u32(static_cast<uint32_t>(f.lanes.size()));
     for (const Lane& l : f.lanes) {
@@ -626,16 +631,17 @@ inline std::vector<uint8_t> encode(const Film& f) {
             if (solid) { o.f32(p.turn); o.f32(p.tilt); }
             if (round) for (const motion::Key& k : p.move.keys) { o.f32(k.pose.turn); o.f32(k.pose.tilt); }
             if (inside) { const Seat& s = p.seat; o.i32((s.on ? 1 : 0) | (s.at.flip ? 2 : 0)); if (s.on) { o.i64(s.world); o.i64(s.us); for (const float v : {s.turn, s.tilt, s.at.scale, s.at.angle, s.at.ox, s.at.oy}) o.f32(v); } }
+            if (tinted) { const bool any = !p.grade.still(); o.i32(any ? 1 : 0); if (any) { o.i32(p.grade.look); o.i32(p.grade.strength); o.u32(static_cast<uint32_t>(p.grade.v.size())); for (const int32_t v : p.grade.v) o.i32(v); } }
         }
     }
     if (deep) pdoc::writeMotion(o, f.camera.move);
-    if (f.back >= 0) o.i32(f.back);
+    if (f.back >= 0 || tinted) o.i32(f.back);
     return o.b;
 }
 inline bool decode(const std::vector<uint8_t>& v, Film* f) {
     pdoc::In in(v.data(), v.size());
     const uint32_t version = in.u32();
-    if (version < 1 || version > 8) return false;
+    if (version < 1 || version > 9) return false;
     Film r;
     r.w = in.i32(); r.h = in.i32(); r.fps = in.i32();
     const uint32_t lanes = in.count(16);
@@ -659,12 +665,17 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
             if (version > 4) { p.turn = in.f32(); p.tilt = in.f32(); }
             if (version > 5) for (motion::Key& k : p.move.keys) { k.pose.turn = in.f32(); k.pose.tilt = in.f32(); k.pose = motion::sane(k.pose); }
             if (version > 6) { Seat& s = p.seat; const int32_t how = in.i32(); s.on = how & 1; if (s.on) { s.at.flip = how & 2; s.world = in.i64(); s.us = in.i64(); for (float* q : {&s.turn, &s.tilt, &s.at.scale, &s.at.angle, &s.at.ox, &s.at.oy}) *q = in.f32(); } }
+            if (version > 8 && in.i32()) {  // os ajustes que esta versão não conhece ficam de fora
+                p.grade.look = in.i32(); p.grade.strength = in.i32();
+                const uint32_t n = in.count(4);
+                for (uint32_t q = 0; q < n && in.ok(); ++q) { const int32_t v = in.i32(); if (q < p.grade.v.size()) p.grade.v[q] = v; }
+            }
             l.pieces.push_back(std::move(p));
         }
         r.lanes.push_back(std::move(l));
     }
     if (version > 3) r.camera.move = pdoc::readMotion(in);
-    if (version > 7) r.back = in.i32() & 0xFFFFFF;
+    if (version > 7) { r.back = in.i32(); if (version < 9 || r.back >= 0) r.back &= 0xFFFFFF; else r.back = -1; }
     if (!in.ok()) return false;
     tidy(r);
     *f = std::move(r);

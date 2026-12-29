@@ -108,7 +108,14 @@ int main(int argc, char** argv) {
     ui::suite::Suite& Z = U.studio();
     film::Reel& R = Z.reel();
     const auto main_ = [&]() -> const std::vector<film::Piece>& { return R.film().lanes[0].pieces; };
-    const auto act = [&](Act a, int64_t i = 0) { return at(S, Z.boxOf(S, a, i)); };
+    /** Toca numa ferramenta; se está dentro de uma família, abre-a primeiro, como quem usa a app. */
+    const auto reach = [&](Act a, int64_t i = 0) {
+        if (Z.boxOf(S, a, i).w > 0) return;
+        if (Z.homeOf(S, a) == Act::None) { at(S, Z.boxOf(S, Act::Shut)); return; }
+        if (Z.boxOf(S, Z.homeOf(S, a)).w <= 0) at(S, Z.boxOf(S, Act::Shut));
+        at(S, Z.boxOf(S, Z.homeOf(S, a)));
+    };
+    const auto act = [&](Act a, int64_t i = 0) { reach(a, i); return at(S, Z.boxOf(S, a, i)); };
 
     // 1. desistir na galeria não deixa nenhum projeto vazio; e nunca se pergunta o formato nem os FPS
     OK(tap(h, Btn::Sector, 2) && h.sector() == home::Sector::Cut);
@@ -167,6 +174,48 @@ int main(int argc, char** argv) {
         to(0.65f);
     }
     OK(act(Act::Speed) && act(Act::Tape));
+
+    // 5b. a cor: um filtro com a sua força, os ajustes, ver como era enquanto se segura, e o filme todo igual
+    {
+        const auto pull = [&](float k) {
+            const ui::Box s = Z.boxOf(S, Act::Slider);
+            const float y = s.y + s.h * 0.5f, x = s.x + 32 + (s.w - 32 - 128) * k;
+            U.touch(S, app::Down, 0, x - 20, y, t += 400); U.touch(S, app::Move, 0, x, y, t += 30); U.touch(S, app::Up, 0, x, y, t += 30);
+        };
+        R.chosen = id;
+        const auto mine = [&]() -> const grade::Grade& { return R.piece(id)->grade; };
+        OK(mine().still() && act(Act::Filter) && Z.tinting() == 1 && Z.boxOf(S, Act::Slider).w == 0);  // sem filtro não há força
+        OK(act(Act::Pick, 5) && mine().look == 5 && mine().strength == 100 && Z.boxOf(S, Act::Slider).w > 0);
+        picture(S, "editor_filtros");
+        pull(0.5f);
+        OK(std::abs(mine().strength - 50) < 3 && Z.tinting() == 1);
+        OK(act(Act::Undo) && mine().strength == 100 && Z.tinting() == 1 && act(Act::Redo));
+        const ui::Box strip = Z.boxOf(S, Act::Pick, 2);  // a fila anda com o dedo e não escolhe nada
+        U.touch(S, app::Down, 0, strip.x + 40, strip.y + 40, t += 400); U.touch(S, app::Move, 0, strip.x - 60, strip.y + 40, t += 30); U.touch(S, app::Move, 0, strip.x - 2600, strip.y + 40, t += 30); U.touch(S, app::Up, 0, strip.x - 2600, strip.y + 40, t += 30);
+        OK(mine().look == 5 && Z.boxOf(S, Act::Pick, 0).w == 0 && Z.boxOf(S, Act::Pick, grade::kLookCount - 1).w > 0);
+        OK(act(Act::Pick, grade::kLookCount - 1) && mine().look == grade::kLookCount - 1);
+        OK(act(Act::Swap) && Z.tinting() == 2);
+        pull(0.9f);
+        OK(mine().v[grade::Light] > 70);
+        OK(act(Act::Pick, grade::Warm)); pull(0.1f);
+        OK(mine().v[grade::Warm] < -70 && mine().v[grade::Light] > 70);
+        picture(S, "editor_ajustes");
+        pull(0.505f); OK(mine().v[grade::Warm] == 0);
+        const auto shown = [&] { for (const film::Part& p : Z.scene(S).parts) if (p.piece == id) return p.grade; return grade::Grade{}; };
+        OK(shown() == mine());
+        const ui::Box film = Z.boxOf(S, Act::Stage);
+        U.touch(S, app::Down, 0, film.x + film.w * 0.5f, film.y + film.h * 0.5f, t += 400); U.tick(S, t += 500);
+        OK(shown().still() && !mine().still());
+        U.touch(S, app::Up, 0, film.x + film.w * 0.5f, film.y + film.h * 0.5f, t += 30);
+        OK(shown() == mine() && R.chosen == id && Z.tinting() == 2);
+        OK(act(Act::All) && main_()[1].grade == mine() && act(Act::Undo) && main_()[1].grade.still());
+        OK(act(Act::Done) && Z.tinting() == 0 && R.chosen == id);
+        OK(act(Act::Adjust) && Z.tinting() == 2);
+        const ui::Box last = Z.boxOf(S, Act::Pick, 4);
+        U.touch(S, app::Down, 0, last.x + 40, last.y + 40, t += 400); U.touch(S, app::Move, 0, last.x - 60, last.y + 40, t += 30); U.touch(S, app::Move, 0, last.x - 2600, last.y + 40, t += 30); U.touch(S, app::Up, 0, last.x - 2600, last.y + 40, t += 30);
+        OK(act(Act::Pick, grade::kKnobs) && mine().v == grade::Grade{}.v && mine().look == grade::kLookCount - 1);
+        OK(act(Act::Adjust) && Z.tinting() == 0);
+    }
 
     // 6. sobrepor: fica noutra faixa, mais pequeno, sem empurrar ninguém
     phone.chosen = {{6, "c.mp4", 30, 3000}};
@@ -233,9 +282,43 @@ int main(int argc, char** argv) {
         R.chosen = who;
         picture(S, who ? "editor_alto_escolhido" : "editor_alto");
         const ui::Box tape = Z.band();
-        for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Volume, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Format, Act::Ground, Act::New, Act::World, Act::Camera}) {
+        for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Sounds, Act::Tints, Act::Motions, Act::Others, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Canvas, Act::Kinds}) OK(Z.boxOf(S, a).w > 80);
+        for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Filter, Act::Adjust, Act::Volume, Act::Voice, Act::Move, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Format, Act::Ground, Act::New, Act::World, Act::Camera}) {
+            reach(a);
             const ui::Box b = Z.boxOf(S, a);
             OK(b.w > 80 && b.y >= tape.y + tape.h && b.x >= 0 && b.x + b.w <= static_cast<float>(W) && b.y + b.h <= static_cast<float>(H));
+        }
+    }
+    // uma família fecha com a seta, com o botão de voltar e quando se escolhe outra coisa
+    OK(act(Act::Sounds) && act(Act::Shut) && Z.boxOf(S, Act::Shut).w == 0 && act(Act::Others) && Z.boxOf(S, Act::Twice).w > 0);
+    picture(S, "editor_alto_mais");
+    Z.back(S);
+    OK(R.chosen && Z.boxOf(S, Act::Twice).w == 0 && act(Act::Others));
+    { const int64_t was = R.chosen; R.chosen = 0; OK(Z.boxOf(S, Act::Shut).w == 0 && Z.boxOf(S, Act::Words).w > 0); R.chosen = was; at(S, Z.boxOf(S, Act::Shut)); }
+    OK(act(Act::Filter) && act(Act::Pick, 1));
+    picture(S, "editor_alto_filtros");
+    OK(act(Act::Swap));
+    picture(S, "editor_alto_ajustes");
+    OK(act(Act::Export));
+    run();
+    picture(S, "editor_alto_exportar");
+    D->back(t); run();
+    OK(Z.on() && act(Act::Adjust));
+    // virar o telemóvel a meio: fica tudo como estava, e as ferramentas passam para o lado
+    {
+        const auto was = R.film();
+        const int64_t who = R.chosen, needle = R.needle();
+        for (const bool flat : {true, false, true}) {
+            W = flat ? 1640 : 720; H = flat ? 720 : 1640;
+            S.setViewport(W, H); U.layout(W, H);
+            run();
+            OK(film::encode(R.film()) == film::encode(was) && R.chosen == who && R.needle() == needle && Z.tinting() == 2);
+            for (const Act a : {Act::Pick, Act::Swap, Act::Slider, Act::Done, Act::Shut, Act::Filter}) {
+                ui::Box b = Z.boxOf(S, a);
+                if (a == Act::Pick) for (int i = 0; b.w == 0 && i < grade::kKnobs; ++i) b = Z.boxOf(S, a, i);
+                OK(b.w > 0 && b.x >= 0 && b.y >= 0 && b.x + b.w <= static_cast<float>(W) && b.y + b.h <= static_cast<float>(H));
+            }
+            if (flat) picture(S, "editor_virado");
         }
     }
     OK(D->leave(t));
