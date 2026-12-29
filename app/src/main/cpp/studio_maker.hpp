@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_fabric.hpp"
 #include "studio_light.hpp"
 #include "studio_key3d.hpp"
 #include "studio_scenery.hpp"
@@ -36,7 +37,8 @@ using world::Vec;
 struct Paint {
     uint32_t color = 0xC9CCD6;                       // 0xRRGGBB, cor de ecrã
     int metal = 0, rough = 55, glow = 0, clear = 0;  // 0 a 100
-    bool operator==(const Paint& o) const { return color == o.color && metal == o.metal && rough == o.rough && glow == o.glow && clear == o.clear; }
+    int skin = 0, size = 50;                         // a textura (studio_fabric.hpp) e o tamanho dela
+    bool operator==(const Paint& o) const { return color == o.color && metal == o.metal && rough == o.rough && glow == o.glow && clear == o.clear && skin == o.skin && size == o.size; }
     bool operator!=(const Paint& o) const { return !(*this == o); }
 };
 struct Thing {
@@ -78,6 +80,8 @@ struct Scene {
     int64_t next = 1;
     key3d::Sights sights;           // a câmara do filme
     int fps = 24, length = 120;     // quanto dura, em frames
+    int mood = 0;                   // o ambiente de luz
+    bool sky = false, cinema = false;
     bool animated() const { return !sights.empty() || std::any_of(things.begin(), things.end(), [](const Thing& t) { return !t.keys.empty(); }); }
     /** O último frame marcado. */
     int last() const { int n = sights.empty() ? 0 : sights.back().at; for (const Thing& t : things) if (!t.keys.empty()) n = std::max(n, t.keys.back().at); return n; }
@@ -321,8 +325,10 @@ inline world::Material material(const Paint& p) {
     m.metal = static_cast<float>(p.metal) / 100.f; m.rough = static_cast<float>(p.rough) / 100.f;
     for (size_t k = 0; k < 3; ++k) m.glow[k] = m.color[k] * static_cast<float>(p.glow) / 100.f;
     m.color[3] = 1.f - 0.92f * static_cast<float>(p.clear) / 100.f;
-    m.glass = p.clear > 0;
+    m.smoke = p.skin == fabric::Smoke;
+    m.glass = p.clear > 0 || m.smoke;
     m.bothSides = true;  // uma folha vê-se dos dois lados
+    if (p.skin > 0) m.wrap = fabric::span(p.size);
     return m;
 }
 /** Faz de uma cena o que se pinta, e guarda as peças que não mudaram desde a última vez. */
@@ -332,7 +338,17 @@ public:
     std::shared_ptr<const scenery::Ready> make(const Scene& s, int64_t live = 0, int* at = nullptr, Vec low = {}, Vec high = {}) {
         auto r = std::make_shared<scenery::Ready>();
         world::World& w = r->world;
-        for (const Paint& p : s.paints) w.materials.push_back(material(p));
+        w.mood = s.mood; w.sky = s.sky; w.cinema = s.cinema; w.lamps = true;
+        std::map<int, int> first;  // cada textura vai uma vez só, mesmo em várias cores
+        for (const Paint& p : s.paints) {
+            world::Material m = material(p);
+            if (const fabric::Set& f = fabric::of(p.skin); f.color) {
+                const auto it = first.emplace(p.skin, static_cast<int>(r->images.size()));
+                if (it.second) for (const auto& i : {f.color, f.finish, f.bump}) { r->images.push_back(i); w.pictures.emplace_back(); w.pictures.back().plain = i != f.color; }
+                m.picture = it.first->second; m.finish = m.picture + 1; m.bump = m.picture + 2;
+            }
+            w.materials.push_back(std::move(m));
+        }
         std::map<int64_t, Held> now;
         who_.clear();
         world::World::Box roam;  // por onde andam os que se mexem: a luz e a sombra têm de chegar lá
@@ -376,6 +392,7 @@ public:
             b.low = {std::min(b.low.x, p.x), std::min(b.low.y, p.y), std::min(b.low.z, p.z)}; b.high = {std::max(b.high.x, p.x), std::max(b.high.y, p.y), std::max(b.high.z, p.z)};
         }
         if (!roam.empty()) { grow(&b, roam.low); grow(&b, roam.high); }
+        scenery::ignite(*r);
         if (!b.empty()) { r->middle = (b.low + b.high) * 0.5f; r->reach = std::max(1e-3f, solid::length(b.high - r->middle)); }
         return r;
     }
@@ -498,6 +515,8 @@ inline std::vector<uint8_t> encode(const Scene& s, const Eye& eye) {
     o.i32(s.fps); o.i32(s.length);
     o.u32(static_cast<uint32_t>(s.sights.size()));
     for (const key3d::Sight& k : s.sights) { o.i32(k.at); o.i32(k.ease); o.vec(k.to); o.f32(k.turn); o.f32(k.tilt); o.f32(k.far); }
+    for (const Paint& p : s.paints) { o.i32(p.skin); o.i32(p.size); }
+    o.i32(s.mood); o.u32((s.sky ? 1u : 0u) | (s.cinema ? 2u : 0u));
     detail::Out all;
     all.raw(kMark, 8);
     all.u32(1); all.u32(static_cast<uint32_t>(o.v.size())); all.u32(detail::mark(o.v.data(), o.v.size()));
@@ -573,6 +592,12 @@ inline bool decode(const std::vector<uint8_t>& file, Scene* out, Eye* eye) {
         }
         if (!i.ok) return false;
         s.length = std::max(std::max(1, s.last()), std::min(key3d::kLongest, s.length));
+        if (i.n - i.at >= s.paints.size() * 8 + 8) {  // nem texturas nem ambiente
+            for (Paint& p : s.paints) { p.skin = i.i32(); if (p.skin < 0 || p.skin >= fabric::kKinds) p.skin = 0; p.size = part(i.i32()); }
+            s.mood = std::max(0, std::min(light::kMoods - 1, i.i32()));
+            const uint32_t how = i.u32();
+            s.sky = how & 1; s.cinema = how & 2;
+        }
     }
     for (Thing& t : s.things) {  // preso a quem não existe, ou em roda: solta-se
         std::set<int64_t> seen{t.id};

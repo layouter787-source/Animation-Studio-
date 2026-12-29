@@ -64,6 +64,10 @@ int main(int argc, char** argv) {
     OK(h.key(Act::Shape, 0) && w.panel() == Open::None && w.bench().scene().things.size() == 1 && w.chosen().size() == 1);
     shot(w, dir, "cubo");
 
+    // os nomes dos eixos: Z para cima, X para a frente, Y para o lado, e nas filas por ordem
+    for (int i = 0; i < 3; ++i) { const Vec a = axisOf(i); OK(kAxisName[i] == (a.y > 0 ? 'Z' : a.z > 0 ? 'X' : 'Y') && kAxisRow[i] == kAxisName[i] - 'X'); }
+    OK(near(dot(cross(axisOf(2), axisOf(0)), axisOf(1)), 1.f));  // continua a ser da mão direita
+
     // cada seta leva só no seu eixo, e o que se leva fica debaixo do dedo
     for (int i = 0; i < 3; ++i) {
         const Vec c = w.bench().scene().things[0].place.at;

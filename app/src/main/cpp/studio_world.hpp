@@ -105,7 +105,15 @@ struct Material {
     bool bothSides = false, flat = false;    // flat: a cor tal e qual, sem luz
     float cut = 0;                           // abaixo desta opacidade não se pinta (0 = não corta)
     bool glass = false;                      // deixa ver o que está atrás
+    bool smoke = false;                      // é fumo: desfaz-se na beira, e a imagem da cor diz quanto tapa
+    float wrap = 0;                          // > 0: as imagens embrulham a peça, vindas dos três lados, e repetem-se ao fim deste tamanho
 };
+/** Embrulhar: por qual dos três lados se olha para um ponto virado para [n], e onde cai ele na imagem. */
+inline std::array<float, 2> wrapped(Vec p, Vec n, int* side) {
+    const float x = std::fabs(n.x), y = std::fabs(n.y), z = std::fabs(n.z);
+    *side = x > y && x > z ? 0 : y >= z ? 1 : 2;
+    return *side == 0 ? std::array<float, 2>{p.z, -p.y} : *side == 1 ? std::array<float, 2>{p.x, p.z} : std::array<float, 2>{p.x, -p.y};
+}
 /** Triângulos com um só material. As listas que não vierem ficam vazias. */
 struct Part {
     std::vector<Vec> at, normal;
@@ -164,6 +172,8 @@ struct World {
     std::vector<Lens> lenses;
     std::vector<Node> nodes;                 // só os que se veem; quem contém vem sempre antes
     std::vector<Clip> clips;
+    int mood = 0;                            // o ambiente de luz (studio_light.hpp)
+    bool sky = false, lamps = false, cinema = false;  // pinta-se o céu; o que tem luz própria ilumina o resto; brilho, sombra de contacto e movimento
 
     size_t triangles() const { size_t n = 0; for (const Node& o : nodes) if (o.mesh >= 0) for (const Part& p : meshes[static_cast<size_t>(o.mesh)]->parts) n += p.index.size() / 3; return n; }
     /**

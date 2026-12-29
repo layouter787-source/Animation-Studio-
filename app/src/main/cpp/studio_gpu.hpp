@@ -474,6 +474,7 @@ private:
             std::vector<scenery::Pin> mine;
             for (const scenery::Pin& p : pins) if (p.host == i) mine.push_back(p);
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            worlds_.film = at_.film;
             if (worlds_.draw(now.parts[i].world, worlds[i], cover::sightOf(now.parts[i], now.w, now.h), parts_[used], w_, h_, mine)) apart[i] = parts_[used++];
             clear(plainFbo_, 0.f, false);
         }

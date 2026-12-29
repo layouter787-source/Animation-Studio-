@@ -40,8 +40,8 @@ enum class Spot : int {
     FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat,
     // o setor 3D
     SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
-    SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSideX, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
-    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk
+    SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSide, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
+    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk, SolidTab, SolidFabric, SolidGear, SolidLight, SolidMood, SolidSky
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
@@ -634,12 +634,12 @@ inline const std::vector<Lesson>& lessons() {
         {"modelar", "Modelar em 3D", "Pôr formas e andar à volta delas", Tool::Fit, Sign::Cube, true, Paper::Solid, {
             {"Aqui fazes cenários 3D. Toca em Adicionar.", P::SolidAdd, Tap, {}, [](N, N b) { return b.solid.panel == 1; }},
             {"E escolhe o cubo.", P::SolidShape, Tap, {}, [](N a, N b) { return b.solid.things > a.solid.things; }},
-            {"Puxa a seta vermelha: ele anda só para esse lado.", P::SolidArrow, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Puxa a seta verde: ele anda só para esse lado.", P::SolidArrow, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"Arrasta um dedo no vazio para andares à volta.", P::None, Show::Draw, {0.24f, 0.72f, 0.4f, 0.72f}, [](N a, N b) { return !b.touching && std::fabs(b.solid.turn - a.solid.turn) > 0.1f; }},
             {"Com 2 dedos aproximas, afastas e levas a vista.", P::None, Show::Spread, {0.3f, 0.6f}, [](N a, N b) { return !b.touching && std::fabs(b.solid.far - a.solid.far) > a.solid.far * 0.08f; }},
             {"Perdeste-o de vista? Este botão volta a mostrá-lo.", P::SolidFit, Tap, {}, did},
             {"Aqui passas a rodar em vez de mover. Por baixo está o de mudar o tamanho.", P::SolidTurn, Tap, {}, did},
-            {"Puxa o aro verde para rodares o cubo.", P::SolidRound, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Puxa o aro azul para rodares o cubo.", P::SolidRound, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"Enganaste-te? Toca com 2 dedos ao mesmo tempo para desfazer.", P::None, Show::Two, {0.3f, 0.6f}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
         }},
         {"faces", "Mudar uma forma", "Esticar faces, pintar e suavizar", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
@@ -667,6 +667,16 @@ inline const std::vector<Lesson>& lessons() {
             {"Arrasta para escolheres o tamanho.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
         }},
+        {"materiais", "Materiais e luz", "Dar textura às peças e mudar a luz da cena", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"A cor e o material do cubo estão aqui.", P::SolidColor, Tap, {}, [](N, N b) { return b.solid.panel == 2; }},
+            {"Passa para Material.", P::SolidTab, Tap, {}, [](N, N b) { return b.solid.panel == 16; }},
+            {"Escolhe a pedra. A cor muda-se depois, à vontade.", P::SolidFabric, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"Neste menu está a luz da cena.", P::SolidGear, Tap, {}, [](N, N b) { return b.solid.panel == 15; }},
+            {"Toca em Luz.", P::SolidLight, Tap, {}, [](N, N b) { return b.solid.panel == 17; }},
+            {"Experimenta o pôr do sol.", P::SolidMood, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"E liga o céu.", P::SolidSky, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"O Cinema junta brilho, sombra onde as peças se tocam e arrasto no que se mexe depressa. O arrasto só se vê no filme exportado.", P::None, Show::None, {}, [](N, N) { return false; }},
+        }},
         {"animar3d", "Animar em 3D", "Pôr os objetos e a câmara a mexer", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
             {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
             {"Escolhe Animar: em baixo abre-se a linha do tempo.", P::SolidFilm, Tap, {}, [](N, N b) { return b.solid.mode == 5; }},
@@ -685,7 +695,7 @@ inline const std::vector<Lesson>& lessons() {
             {"Este botão faz ao contrário: o pincel passa a tirar.", P::SolidInvert, Tap, {}, did},
             {"Toca outra vez, para voltar a pôr.", P::SolidInvert, Tap, {}, did},
             {"Para fazeres os dois lados ao mesmo tempo, abre a simetria.", P::SolidEven, Tap, {}, [](N, N b) { return b.solid.panel == 8; }},
-            {"E liga o X.", P::SolidSideX, Tap, {}, [](N, N b) { return (b.solid.even & 1) != 0; }},
+            {"E liga o Y.", P::SolidSide, Tap, {}, [](N, N b) { return (b.solid.even & 1) != 0; }},
             {"Escolhe Agarrar, que puxa a peça inteira.", P::SolidMould, Tap, {}, [](N, N b) { return b.solid.brush == 7; }},
             {"Puxa: o outro lado faz o mesmo.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"Se ficar áspero, usa Alisar.", P::SolidSmooth, Tap, {}, [](N, N b) { return b.solid.brush == 6; }},

@@ -478,6 +478,10 @@ Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e 
   se deforma quando o outro estica (`bulk`). `maker::pivot` muda o ponto de apoio andando com a malha ao contrário.
 - Para fora: `maker::animate()` mete no GLB uma medida por frame e a câmara (`glb::write` escreve `animations` e `cameras`); é por aí que o
   cenário entra a mexer nos projetos.
+- **Eixos (pedido do dono, 29/12):** o **Z aponta para cima**, o X vem para a frente, o Y vai para o lado; X vermelho, Y verde, Z azul. Por dentro a ordem é a do GLB (x lado, y cima, z frente) e
+  não muda: só as letras, as cores e a ordem nas filas, por `kAxisName`, `kAxisRow` e `kAxis` (`studio_workshop.hpp`). Nunca escrever `'X' + i`.
+- Materiais: `studio_fabric.hpp` faz as texturas (metal, carbono, couro, pedra, relva, fumo…) por contas, sem ficheiros; `studio_sample.hpp` as amostras dos painéis Material e Luz.
+  `studio_glcinema.hpp` é o acabamento (sombra dos cantos, brilho que sai para fora e, só a exportar, o arrasto do que anda depressa: tantas imagens por frame quantas o movimento pede).
 - `studio_workshop.hpp` (`Workshop`): o ecrã e os dedos. Não pinta a cena: diz o que se vê (`sight()`, `studio_wire.hpp`), e quem pinta é o `studio_glworld.hpp`, o mesmo do Studio, com as linhas do
   `studio_glwire.hpp` por cima. Cada eixo acaba numa ponta que se vê e se agarra (pedido do dono): seta para mover, cubo para esticar, duas setas no aro para rodar. A cena só se repinta quando muda ou a vista anda. Sem GPU, `drawPlain`.
 - **Arrumação do ecrã** (pedido do dono: "muita coisa espalhada", "espaço mais amplo"): cada coisa vive num de quatro sítios. Em cima à esquerda, um botão só com o modo (`Act::Desk`: Objeto,

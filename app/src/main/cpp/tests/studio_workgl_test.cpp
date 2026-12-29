@@ -124,6 +124,12 @@ int main(int argc, char** argv) {
     OK(key(Act::List) && paint("g-lista") && key(Act::Desk) && paint("g-modos") && key(Act::Gear) && paint("g-menu") && w.panel() == Open::Gear && w.sight().serial == was);  // abrir um painel não pinta a cena
     OK(key(Act::Kin) && w.panel() == Open::Kin && paint("g-familia") && key(Act::Grid) && !w.sight().ground && key(Act::Grid) && w.sight().ground);
     OK(key(Act::Flat) && key(Act::Fit) && paint("g-direito"));
+    // o material e a luz: o que se escolhe vê-se, e desfaz-se
+    OK(key(Act::Flat) && key(Act::Color) && key(Act::Tab, 1) && w.panel() == Open::Stuff && key(Act::Fabric, fabric::Stone) && paint("g-material"));
+    { const float k = 4.f * density; for (const auto& z : w.zones()) if (z.act == Act::Grain) tap(z.box.x + k, z.box.y + z.box.h * 0.5f); }
+    OK(paint("g-material2") && key(Act::Light) && w.panel() == Open::Light && paint("g-luz"));
+    for (int i = 1; i < light::kMoods; ++i) { OK(key(Act::Mood, i)); if (i == 1) OK(key(Act::Sky) && key(Act::Cinema)); OK(paint(("g-luz" + std::to_string(i)).c_str())); }
+    OK(key(Act::Undo) && key(Act::Fabric, fabric::Scratched) && paint("g-metal") && w.back());
     // o tempo de andar à volta
     const auto t0 = std::chrono::steady_clock::now();
     w.touch(app::Down, 0, 1300, 600, t += 400);

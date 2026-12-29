@@ -1385,7 +1385,7 @@ int main(int argc, char** argv) {
                 const auto image = [&](bool plain, const std::function<std::array<int, 3>(int, int)>& at) {
                     png::Image m; m.w = m.h = 64;
                     for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) { const auto c = at(x, y); for (const int v : c) m.rgba.push_back(static_cast<uint8_t>(v)); m.rgba.push_back(255); }
-                    r->images.push_back(std::move(m));
+                    r->images.push_back(std::make_shared<const png::Image>(std::move(m)));
                     world::Picture p; p.plain = plain;
                     r->world.pictures.push_back(p);
                     return static_cast<int>(r->images.size()) - 1;

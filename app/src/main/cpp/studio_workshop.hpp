@@ -21,6 +21,7 @@
 #include "studio_learn.hpp"
 #include "studio_maker.hpp"
 #include "studio_painter.hpp"
+#include "studio_sample.hpp"
 #include "studio_sculptor.hpp"
 #include "studio_signs.hpp"
 #include "studio_solid.hpp"
@@ -47,9 +48,10 @@ enum class Act : int {
     Brush, Wide, Force, Invert, Even, Side, Detail, Many2, Remake, Split, Unmask, Remask, Less, More,
     Play, Prev, Mark, Next, Ease, Copy, Paste, Film, Time, Rhythm, Rate, Shorter, Longer, Ruler, Track, Label,  // a linha do tempo
     Stand,  // onde fica o ponto de apoio
+    Tab, Fabric, Grain, Light, Mood, Sky, Cinema,  // o material de uma peça; a luz da cena
     Desk, Kin, Gear, Grid  // o botão do modo; a família de ferramentas; o menu do que se vê; a grelha
 };
-enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask, Ease, Time, Pivot, Modes, Kin, Gear };
+enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask, Ease, Time, Pivot, Modes, Kin, Gear, Stuff, Light };
 
 struct Shape { const char* name; Mesh (*make)(); float up; };  // [up]: quanto sobe para pousar no chão
 inline const Shape kShapes[] = {
@@ -69,6 +71,10 @@ inline world::Turn times(world::Turn a, world::Turn b) {
     return world::unit(world::Turn{a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z});
 }
 inline world::Turn about(Vec axis, float a) { const float s = std::sin(a * 0.5f); return {axis.x * s, axis.y * s, axis.z * s, std::cos(a * 0.5f)}; }
+// Os eixos com os nomes que ele quer: o Z aponta para cima, o X vem para a frente e o Y vai para o lado. Por dentro a ordem é a dos ficheiros
+// GLB (lado, cima, frente): só mudam as letras, as cores (X vermelho, Y verde, Z azul) e a ordem em que se mostram.
+constexpr char kAxisName[3] = {'Y', 'Z', 'X'};
+constexpr int kAxisRow[3] = {1, 2, 0};  // em que lugar da fila X, Y, Z fica cada um
 inline Vec axisOf(int i) { return {i == 0 ? 1.f : 0.f, i == 1 ? 1.f : 0.f, i == 2 ? 1.f : 0.f}; }
 inline float& part(Vec& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
 
@@ -134,6 +140,12 @@ public:
             }
             case P::SolidTurn: return key(Act::Tool, 1);
             case P::SolidDesk: return key(Act::Desk);
+            case P::SolidTab: return key(Act::Tab, 1);
+            case P::SolidFabric: return key(Act::Fabric, fabric::Stone);
+            case P::SolidGear: return key(Act::Gear);
+            case P::SolidLight: return key(Act::Light);
+            case P::SolidMood: return key(Act::Mood, 2);
+            case P::SolidSky: return key(Act::Sky);
             case P::SolidFaces: return key(Act::Mode, 3);
             case P::SolidTop: return spot({0, 1, 0}, dp(15));
             case P::SolidExtrude: return key(Act::Extrude);
@@ -153,7 +165,7 @@ public:
             case P::SolidClay: return chosen_.empty() ? Box{} : spot(bench_.scene().find(*chosen_.begin())->place.at, dp(15));
             case P::SolidInvert: return key(Act::Invert);
             case P::SolidEven: return key(Act::Even);
-            case P::SolidSideX: return key(Act::Side, 0);
+            case P::SolidSide: return key(Act::Side, 0);
             case P::SolidSmooth: return key(Act::Brush, 6);
             case P::SolidMould: return key(Act::Brush, 7);
             case P::SolidDetail: return key(Act::Detail);
@@ -448,7 +460,9 @@ public:
         const auto seen = [&](Act b, int j) { for (const Zone& z : all) if (z.act == b && z.i == j) return z; return Zone{}; };
         if (const Zone z = seen(a, i); z.box.w > 0) return z;
         if (a == Act::Mode) return i > 0 && i < kModes - 2 && open_ == Open::Modes ? seen(Act::Mode, static_cast<int>(edit_)) : seen(Act::Desk, 0);
-        if (a == Act::Magnet || a == Act::Flat || a == Act::Grid) return seen(Act::Gear, 0);
+        if (a == Act::Magnet || a == Act::Flat || a == Act::Grid || a == Act::Light) return seen(Act::Gear, 0);
+        if (a == Act::Mood || a == Act::Sky || a == Act::Cinema) return seen(open_ == Open::Gear ? Act::Light : Act::Gear, 0);
+        if (a == Act::Fabric || a == Act::Grain || a == Act::Tab) return open_ == Open::Color ? seen(Act::Tab, 1) : seen(Act::Color, 0);
         const std::vector<Act> k = kin();
         return std::find(k.begin(), k.end(), a) != k.end() ? seen(Act::Kin, 0) : Zone{};
     }
@@ -711,7 +725,7 @@ private:
         return true;
     }
     static constexpr float kArm = 74.f;  // o tamanho das pegas, em dp
-    static constexpr uint32_t kAxis[3] = {0xFFE5484D, 0xFF46A758, 0xFF3E7BFA};
+    static constexpr uint32_t kAxis[3] = {0xFF46A758, 0xFF3E7BFA, 0xFFE5484D};
     static uint32_t lit(uint32_t c, float k) {
         const auto part = [&](int s) { return static_cast<uint32_t>(std::min(255.f, static_cast<float>(c >> s & 255) * k)) << s; };
         return (c & 0xFF000000u) | part(16) | part(8) | part(0);
@@ -824,7 +838,6 @@ private:
     /** O dedo na pega: muda-se o que está escolhido, sempre a partir de como estava. */
     void pull(float x, float y) {
         const Lens l = lens();
-        const char name[3] = {'X', 'Y', 'Z'};
         Vec by;
         world::Turn turn;
         float size[3] = {1, 1, 1}, swung = 0;
@@ -835,11 +848,11 @@ private:
                 const float u = l.unit(hub_);
                 by = l.place.way({(x - gx_) * u, -(y - gy_) * u, 0});
                 for (int i = 0; i < 3; ++i) part(by, i) = snap(part(by, i), kStep, magnet_);
-                note_ = "X " + number(by.x) + "   Y " + number(by.y) + "   Z " + number(by.z);
+                note_ = "X " + number(by.z) + "   Y " + number(by.x) + "   Z " + number(by.y);
             } else {
                 const float d = snap(along(l, x, y, hub_, axes_[handle_]) - along(l, gx_, gy_, hub_, axes_[handle_]), kStep, magnet_);
                 by = axes_[handle_] * d;
-                note_ = std::string(1, name[handle_]) + " " + number(d);
+                note_ = std::string(1, kAxisName[handle_]) + " " + number(d);
             }
         } else if (tool_ == Tool::Turn) {
             const Vec w = axes_[handle_], to = world::unit(l.eye - hub_);
@@ -855,7 +868,7 @@ private:
             turned_ += std::remainder(a - turned_, 6.2831853f);
             const float q = snap(turned_, 0.2617994f, magnet_);
             turn = about(w, q); swung = q;
-            note_ = std::string(1, name[handle_]) + " " + number(q * 57.29578f, 0) + "°";
+            note_ = std::string(1, kAxisName[handle_]) + " " + number(q * 57.29578f, 0) + "°";
         } else {
             float k;
             if (handle_ == 3) k = std::exp(((x - gx_) - (y - gy_)) / dp(120));
@@ -863,7 +876,7 @@ private:
             k = std::max(handle_ == 3 ? 0.01f : mode_ == Mode::Whole ? 0.01f : -20.f, std::min(100.f, snap(k, 0.1f, magnet_)));
             if (magnet_ && std::fabs(k) < 0.05f && mode_ == Mode::Whole) k = 0.1f;
             for (int i = 0; i < 3; ++i) if (handle_ == 3 || handle_ == i) size[i] = k;
-            note_ = (handle_ == 3 ? std::string() : std::string(1, name[handle_]) + " ") + number(k * 100.f, 0) + "%";
+            note_ = (handle_ == 3 ? std::string() : std::string(1, kAxisName[handle_]) + " ") + number(k * 100.f, 0) + "%";
         }
         const Vec hub = hub_;
         if (open_ == Open::Pivot) bench_.preview([&](Scene& s) { Thing* t = s.find(*chosen_.begin()); if (t) maker::pivot(&s, t, hub + by); s.follow(); return t != nullptr; });
@@ -931,7 +944,7 @@ private:
         }
         if (act_ == Act::None) {
             if (through_ && playing_) stop();
-            if (open_ != Open::None && open_ != Open::Work && open_ != Open::Color && open_ != Open::Mask && open_ != Open::Pivot) open_ = Open::None;  // tocar fora fecha; a cor fica, para se ver
+            if (open_ != Open::None && open_ != Open::Work && open_ != Open::Color && open_ != Open::Stuff && open_ != Open::Light && open_ != Open::Mask && open_ != Open::Pivot) open_ = Open::None;  // tocar fora fecha; a cor fica, para se ver
             act_ = Act::Stage;
             if (mode_ == Mode::Sculpt && touchClay(x, y)) { drag_ = Drag::Stroke; return; }
             if (const int h = grabbed(x, y); h >= 0) {
@@ -941,7 +954,7 @@ private:
             } else base();
             return;
         }
-        if (act_ == Act::Square || act_ == Act::Hue || act_ == Act::Slider || act_ == Act::Amount || act_ == Act::Wide || act_ == Act::Force || act_ == Act::Many2) { drag_ = Drag::Value; value(x, y); }
+        if (act_ == Act::Square || act_ == Act::Hue || act_ == Act::Slider || act_ == Act::Grain || act_ == Act::Amount || act_ == Act::Wide || act_ == Act::Force || act_ == Act::Many2) { drag_ = Drag::Value; value(x, y); }
     }
     void base() { eye0_ = eye_; for (auto& f : fingers_) { f.second.x0 = f.second.x; f.second.y0 = f.second.y; } }
     void move(int64_t) {
@@ -1198,6 +1211,9 @@ private:
             case Act::Magnet: return tr("Encaixar");
             case Act::Flat: return tr("Sem perspetiva");
             case Act::Grid: return tr("Grelha");
+            case Act::Light: return tr("Luz");
+            case Act::Sky: return tr("Céu");
+            case Act::Cinema: return tr("Cinema");
             case Act::All: return tr("Tudo");
             default: return "";
         }
@@ -1278,6 +1294,23 @@ private:
             case Act::Kin: open_ = open_ == Open::Kin || open_ == Open::Pivot ? Open::None : Open::Kin; ++look_; break;
             case Act::Gear: toggle(Open::Gear); break;
             case Act::Grid: grid_ = !grid_; open_ = Open::None; ++look_; break;
+            case Act::Light: open_ = Open::Light; ++look_; break;
+            case Act::Mood: case Act::Sky: case Act::Cinema:
+                bench_.preview([&](Scene& s) { if (a == Act::Mood) s.mood = i; else if (a == Act::Sky) s.sky = !s.sky; else s.cinema = !s.cinema; return true; });
+                bench_.end(true);
+                ++look_;
+                break;
+            case Act::Tab: open_ = i ? Open::Stuff : Open::Color; ++look_; break;
+            case Act::Fabric: {
+                maker::Paint p = paintNow();
+                const fabric::Look& l = fabric::look(i);
+                if (i) { p.color = l.color; p.metal = l.metal; p.rough = l.rough; } else if (p.skin) { p.metal = l.metal; p.rough = l.rough; }
+                p.skin = i;
+                hsv_ = colors::hsv(p.color, hsv_);
+                cover(p);
+                bench_.end(true);
+                break;
+            }
             case Act::Brush:
                 kneader_.tip.brush = static_cast<sculpt::Brush>(i);
                 open_ = kneader_.tip.brush == sculpt::Brush::Mask ? Open::Mask : Open::None;
@@ -1315,7 +1348,7 @@ private:
             case Act::Many: many_ = !many_; if (many_) say(tr("Cada toque junta ou tira"), t); break;
             case Act::Magnet: magnet_ = !magnet_; if (magnet_) say(tr("Mexe-se aos passos certos"), t); break;
             case Act::List: toggle(Open::List); break;
-            case Act::Color: if (chosen_.empty()) say(tr("Escolhe primeiro um objeto"), t); else { toggle(Open::Color); if (open_ == Open::Color) hsv_ = colors::hsv(paintNow().color, hsv_); } break;
+            case Act::Color: if (chosen_.empty()) say(tr("Escolhe primeiro um objeto"), t); else if (open_ == Open::Stuff) toggle(Open::Stuff); else { toggle(Open::Color); if (open_ == Open::Color) hsv_ = colors::hsv(paintNow().color, hsv_); } break;
             case Act::Fit: eye0_ = eye_; frame(&eye_, static_cast<float>(w_) / static_cast<float>(h_)); ++look_; break;
             case Act::Flat: eye_.flat = !eye_.flat; ++look_; break;
             case Act::Look: {
@@ -1599,7 +1632,8 @@ private:
             return;
         }
         maker::Paint p = paintNow();
-        if (act_ == Act::Square) { const Box b = squareBox(); hsv_.s = far(x, b.x, b.w); hsv_.v = 1.f - far(y, b.y, b.h); p.color = colors::rgb(hsv_); }
+        if (act_ == Act::Grain) { const Box b = grainBox(); p.size = static_cast<int>(std::lround(100.f * far(x, b.x, b.w))); }
+        else if (act_ == Act::Square) { const Box b = squareBox(); hsv_.s = far(x, b.x, b.w); hsv_.v = 1.f - far(y, b.y, b.h); p.color = colors::rgb(hsv_); }
         else if (act_ == Act::Hue) { const Box b = hueBox(); hsv_.h = std::min(0.9999f, far(x, b.x, b.w)); p.color = colors::rgb(hsv_); }
         else { const Box b = dialBox(item_); dial(p, item_) = static_cast<int>(std::lround(100.f * far(x, b.x, b.w))); }
         cover(p);
@@ -1730,7 +1764,7 @@ private:
         const float n = mode_ == Mode::Sculpt ? static_cast<float>(sculpt::kBrushes) : static_cast<float>(strip().size()), W = static_cast<float>(w_), w = std::min(W - dp(16), n * dp(mode_ == Mode::Sculpt ? 52 : kCell));
         return {std::round((W - w) * 0.5f), static_cast<float>(h_) - dp(52), w, dp(46)};
     }
-    /** As bolas que dizem para que lado se está a olhar; tocar numa olha de lá. 0 a 2: X, Y, Z; 3 a 5: os contrários. */
+    /** As bolas que dizem para que lado se está a olhar; tocar numa olha de lá. 0 a 2: Y, Z, X (kAxisName); 3 a 5: os contrários. */
     Box lookBox(int i) const {
         const Lens l = lens();
         const Vec q = l.back.way(axisOf(i % 3) * (i < 3 ? 1.f : -1.f));
@@ -1742,7 +1776,8 @@ private:
         float w = dp(300), h = dp(60);
         switch (open_) {
             case Open::Add: w = dp(66 * kShapeCount + 8); h = dp(74); break;
-            case Open::Color: w = dp(452); h = dp(158); break;
+            case Open::Color: case Open::Stuff: w = dp(452); h = dp(158); break;
+            case Open::Light: w = dp(84 * light::kMoods + 118); h = dp(76); break;
             case Open::List: w = dp(250); h = dp(12) + dp(34) * static_cast<float>(std::max<size_t>(1, std::min<size_t>(6, bench_.scene().things.size()))); break;
             case Open::Soft: w = dp(330); h = dp(50); break;
             case Open::Mirror: w = dp(210); h = dp(50); break;
@@ -1753,7 +1788,7 @@ private:
             case Open::Ease: w = dp(66 * motion::kEases + 8); h = dp(56); break;
             case Open::Time: w = dp(452); h = dp(50); break;
             case Open::Modes: { const Box b = deskBox(); return {b.x, b.y + b.h + dp(6), dp(70 * 4 + 8), dp(58)}; }
-            case Open::Gear: { const float wide = dp(188); return {std::max(dp(8), W - dp(kEdge) - wide), dp(kEdge + kKey + 6), wide, dp(3 * 36 + 8)}; }
+            case Open::Gear: { const float wide = dp(188); return {std::max(dp(8), W - dp(kEdge) - wide), dp(kEdge + kKey + 6), wide, dp(4 * 36 + 8)}; }
             case Open::Kin: {
                 const float wide = dp(kCell) * static_cast<float>(kin().size()) + dp(8);
                 const Box d = dockBox();
@@ -1767,6 +1802,10 @@ private:
         w = std::min(w, W - dp(16));
         return {std::round((W - w) * 0.5f), bottom - h, w, h};
     }
+    Box tabBox(int i) const { const Box p = panelBox(); return {p.x + static_cast<float>(i) * dp(84), p.y - dp(36), dp(84), dp(30)}; }
+    Box fabricBox(int i) const { const Box p = panelBox(); const float each = (p.w - dp(12)) / 7.f; return {p.x + dp(6) + static_cast<float>(i % 7) * each, p.y + dp(6) + static_cast<float>(i / 7) * dp(56), each, dp(54)}; }
+    Box grainBox() const { const Box p = panelBox(); return {p.x + dp(96), p.y + dp(123), p.w - dp(96 + 20), dp(28)}; }
+    Box moodBox(int i) const { const Box p = panelBox(); return {p.x + dp(5) + static_cast<float>(i) * dp(84), p.y + dp(5), dp(82), p.h - dp(10)}; }
     Box squareBox() const { const Box p = panelBox(); return {p.x + dp(10), p.y + dp(10), dp(190), dp(82)}; }
     Box hueBox() const { const Box s = squareBox(); return {s.x, s.y + s.h + dp(8), s.w, dp(14)}; }
     Box dialBox(int i) const { const Box p = panelBox(); return {p.x + dp(318), p.y + dp(12) + static_cast<float>(i) * dp(36), p.w - dp(318 + 18), dp(28)}; }
@@ -1781,19 +1820,28 @@ private:
         const auto add = [&](const Box& b, Act a, int i = 0) { z.push_back({b, a, i}); };
         const auto cell = [&](float from, float w, int i) { return Box{p.x + dp(from) + static_cast<float>(i) * dp(w), p.y + dp(6), dp(w - 4), p.h - dp(12)}; };
         if (open_ == Open::Modes) { const int own[] = {0, static_cast<int>(edit_), kModes - 2, kModes - 1}; for (int i = 0; i < 4; ++i) add({p.x + dp(4) + static_cast<float>(i) * dp(70), p.y + dp(4), dp(70), p.h - dp(8)}, Act::Mode, own[i]); }
-        if (open_ == Open::Gear) { const Act own[] = {Act::Magnet, Act::Flat, Act::Grid}; for (int i = 0; i < 3; ++i) if (own[i] != Act::Flat || !through_) add({p.x + dp(4), p.y + dp(4) + static_cast<float>(i) * dp(36), p.w - dp(8), dp(36)}, own[i]); }
+        if (open_ == Open::Gear) { const Act own[] = {Act::Magnet, Act::Flat, Act::Grid, Act::Light}; for (int i = 0; i < 4; ++i) if (own[i] != Act::Flat || !through_) add({p.x + dp(4), p.y + dp(4) + static_cast<float>(i) * dp(36), p.w - dp(8), dp(36)}, own[i]); }
         if (open_ == Open::Kin) { const std::vector<Act> k = kin(); for (size_t i = 0; i < k.size(); ++i) add({p.x + dp(4) + static_cast<float>(i) * dp(kCell), p.y + dp(4), dp(kCell), p.h - dp(8)}, k[i]); }
         if (open_ == Open::Add) for (int i = 0; i < kShapeCount; ++i) add(cell(6, 66, i), Act::Shape, i);
         if (open_ == Open::Soft) { for (int i = 0; i <= maker::kSoftest; ++i) add(cell(6, 48, i), Act::Level, i); add({p.x + dp(204), p.y + dp(6), p.w - dp(210), p.h - dp(12)}, Act::Glow); }
-        if (open_ == Open::Mirror) for (int i = 0; i < 3; ++i) add(cell(6, 67, i), Act::Axis, i);
+        if (open_ == Open::Mirror) for (int i = 0; i < 3; ++i) add(cell(6, 67, kAxisRow[i]), Act::Axis, i);
         if (open_ == Open::Detail) { add(detailBox().inset(-dp(8)), Act::Many2); add({p.x + p.w - dp(208), p.y + dp(6), dp(98), p.h - dp(12)}, Act::Remake); add({p.x + p.w - dp(104), p.y + dp(6), dp(98), p.h - dp(12)}, Act::Split); }
-        if (open_ == Open::Even) for (int i = 0; i < 3; ++i) add({p.x + p.w - dp(6 + 60 * 3) + dp(60) * static_cast<float>(i), p.y + dp(6), dp(56), p.h - dp(12)}, Act::Side, i);
+        if (open_ == Open::Even) for (int i = 0; i < 3; ++i) add({p.x + p.w - dp(6 + 60 * 3) + dp(60) * static_cast<float>(kAxisRow[i]), p.y + dp(6), dp(56), p.h - dp(12)}, Act::Side, i);
         if (open_ == Open::Mask) { add({p.x + p.w - dp(214), p.y + dp(6), dp(102), p.h - dp(12)}, Act::Unmask); add({p.x + p.w - dp(108), p.y + dp(6), dp(102), p.h - dp(12)}, Act::Remask); }
         if (open_ == Open::Pivot) for (int i = 0; i < 3; ++i) add({p.x + dp(80) + dp(67) * static_cast<float>(i), p.y + dp(6), dp(63), p.h - dp(12)}, Act::Stand, i);
         if (open_ == Open::Ease) for (int i = 0; i < motion::kEases; ++i) add(cell(6, 66, i), Act::Rhythm, i);
         if (open_ == Open::Time) {
             add({p.x + dp(76), p.y + dp(6), dp(36), p.h - dp(12)}, Act::Shorter); add({p.x + dp(176), p.y + dp(6), dp(36), p.h - dp(12)}, Act::Longer);
             for (int i = 0; i < kRateCount; ++i) add({p.x + p.w - dp(6 + 44 * kRateCount) + dp(44) * static_cast<float>(i), p.y + dp(6), dp(40), p.h - dp(12)}, Act::Rate, i);
+        }
+        if (open_ == Open::Color || open_ == Open::Stuff) for (int i = 0; i < 2; ++i) add(tabBox(i), Act::Tab, i);
+        if (open_ == Open::Stuff) {
+            for (int i = 0; i < fabric::kKinds; ++i) add(fabricBox(i), Act::Fabric, i);
+            if (paintNow().skin) add(grainBox(), Act::Grain);
+        }
+        if (open_ == Open::Light) {
+            for (int i = 0; i < light::kMoods; ++i) add(moodBox(i), Act::Mood, i);
+            add({p.x + p.w - dp(110), p.y + dp(4), dp(106), dp(34)}, Act::Sky); add({p.x + p.w - dp(110), p.y + dp(38), dp(106), dp(34)}, Act::Cinema);
         }
         if (open_ == Open::Color) {
             add(squareBox(), Act::Square);
@@ -1921,6 +1969,15 @@ private:
         const Box p = panelBox();
         g.rrect(p, dp(theme::kPanel), theme::kBar);
         const float ts = dp(theme::kText);
+        if (open_ == Open::Color || open_ == Open::Stuff) bar({tabBox(0).x, tabBox(0).y, 2 * tabBox(0).w, tabBox(0).h});
+        if (open_ == Open::Stuff && paintNow().skin) {
+            const Box t = grainBox();
+            const float y = t.y + t.h * 0.5f, at = t.x + t.w * static_cast<float>(paintNow().size) / 100.f;
+            g.text(font_, tr("Tamanho"), p.x + dp(14), y + ts * 0.36f, std::min(ts, ts * dp(74) / std::max(1.f, font_.width(tr("Tamanho"), ts))), theme::kInk);
+            g.rrect({t.x, y - dp(2), t.w, dp(4)}, dp(2), theme::kTintOn);
+            g.rrect({t.x, y - dp(2), at - t.x, dp(4)}, dp(2), theme::kBlue);
+            g.circle(at, y, dp(8), theme::kStrong);
+        }
         if (open_ == Open::List && bench_.scene().things.empty()) middle(g, tr("Ainda não há objetos"), p, p.y + p.h * 0.5f + ts * 0.36f, ts, theme::kSoft);
         if (open_ == Open::Work) {
             const Box t = trackBox();
@@ -2010,15 +2067,49 @@ private:
                 for (const float y : {-6.f, 0.f, 6.f}) g.circle(cx, cy + dp(y), dp(2), on ? theme::kDark : theme::kInk);
                 break;
             }
-            case Act::Magnet: case Act::Flat: case Act::Grid: {  // as linhas do menu: o desenho, o nome e se está ligado
-                const bool on = z.act == Act::Magnet ? magnet_ : z.act == Act::Flat ? eye_.flat : grid_;
+            case Act::Light: {
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                const float x = b.x + dp(18);
+                g.circle(x, cy, dp(4), theme::kInk);
+                for (int k = 0; k < 8; ++k) { const float a = static_cast<float>(k) * 0.7853982f; g.capsule(x + std::cos(a) * dp(6.5f), cy + std::sin(a) * dp(6.5f), x + std::cos(a) * dp(9), cy + std::sin(a) * dp(9), dp(1.6f), theme::kInk); }
+                g.text(font_, tr("Luz"), b.x + dp(40), cy + ts * 0.36f, ts, theme::kStrong);
+                const std::string now = tr(light::mood(bench_.scene().mood).name);
+                g.text(font_, now, b.x + b.w - dp(8) - font_.width(now, ts), cy + ts * 0.36f, ts, theme::kSoft);
+                break;
+            }
+            case Act::Mood: {
+                const bool on = bench_.scene().mood == z.i;
+                if (on) g.rrect(b, dp(theme::kKey), theme::kAccent); else if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                const int w = static_cast<int>(b.w - dp(8)), h = static_cast<int>(b.h - dp(23));
+                g.pixels(samples_.mood(z.i, w, h, dp(4)), w, h, static_cast<int>(b.x + dp(4)), static_cast<int>(b.y + dp(4)));
+                middle(g, tr(light::mood(z.i).name), b, b.y + b.h - dp(6), dp(11.5f), on ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Tab: {
+                const bool on = (open_ == Open::Stuff) == (z.i == 1);
+                if (on) g.rrect(b, dp(theme::kKey), theme::kAccent); else if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                middle(g, z.i ? tr("Material") : tr("Cor"), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Fabric: {
+                const bool on = paintNow().skin == z.i;
+                if (on) g.rrect(b, dp(theme::kKey), theme::kAccent); else if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                const int s = static_cast<int>(dp(35));
+                g.pixels(samples_.fabric(z.i, s), s, s, static_cast<int>(cx - static_cast<float>(s) * 0.5f), static_cast<int>(b.y + dp(3)));
+                middle(g, tr(fabric::look(z.i).name), b, b.y + b.h - dp(5), dp(11.5f), on ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Magnet: case Act::Flat: case Act::Grid: case Act::Sky: case Act::Cinema: {  // as linhas do menu: o desenho, o nome e se está ligado
+                const bool on = z.act == Act::Magnet ? magnet_ : z.act == Act::Flat ? eye_.flat : z.act == Act::Sky ? bench_.scene().sky : z.act == Act::Cinema ? bench_.scene().cinema : grid_;
                 if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
                 const float x = b.x + dp(18), w = dp(1.6f), q = dp(8);
                 const uint32_t c = on ? theme::kStrong : theme::kInk;
-                if (z.act == Act::Magnet) g.icon("M3 7v6c0 4.97 4.03 9 9 9s9-4.03 9-9V7h-6v6c0 1.66-1.34 3-3 3s-3-1.34-3-3V7H3zm0-5h6v3H3V2zm12 0h6v3h-6V2z", {b.x, b.y, dp(36), b.h}, dp(18), c);
+                const bool bare = z.act == Act::Sky || z.act == Act::Cinema;  // estas só têm o nome
+                if (bare) {}
+                else if (z.act == Act::Magnet) g.icon("M3 7v6c0 4.97 4.03 9 9 9s9-4.03 9-9V7h-6v6c0 1.66-1.34 3-3 3s-3-1.34-3-3V7H3zm0-5h6v3H3V2zm12 0h6v3h-6V2z", {b.x, b.y, dp(36), b.h}, dp(18), c);
                 else if (z.act == Act::Grid) for (const float k : {-0.9f, 0.f, 0.9f}) { g.capsule(x - q, cy + k * q, x + q, cy + k * q, w, c); g.capsule(x + k * q, cy - q, x + k * q, cy + q, w, c); }
                 else { g.border({x - q, cy - q * 0.4f, q * 1.4f, q * 1.4f}, dp(1), w, c); g.capsule(x - q * 0.4f, cy - q, x + q, cy - q, w, c); g.capsule(x + q, cy - q, x + q, cy + q * 0.4f, w, c); g.capsule(x - q, cy - q * 0.4f, x - q * 0.4f, cy - q, w, c); g.capsule(x + q * 0.4f, cy - q * 0.4f, x + q, cy - q, w, c); g.capsule(x + q * 0.4f, cy + q, x + q, cy + q * 0.4f, w, c); }
-                g.text(font_, nameOf(z.act), b.x + dp(40), cy + ts * 0.36f, std::min(ts, ts * (b.w - dp(40 + 44)) / std::max(1.f, font_.width(nameOf(z.act), ts))), theme::kStrong);
+                g.text(font_, nameOf(z.act), b.x + dp(bare ? 8 : 40), cy + ts * 0.36f, std::min(ts, ts * (b.w - dp((bare ? 8 : 40) + 44)) / std::max(1.f, font_.width(nameOf(z.act), ts))), theme::kStrong);
                 const Box t{b.x + b.w - dp(38), cy - dp(8), dp(30), dp(16)};
                 g.rrect(t, dp(8), on ? theme::kBlue : theme::kTintOn);
                 g.circle(on ? t.x + t.w - dp(8) : t.x + dp(8), cy, dp(6), theme::kWhite);
@@ -2039,7 +2130,7 @@ private:
             case Act::Many: plain("M18 7l-1.41-1.41-6.34 6.34 1.41 1.41L18 7zm4.24-1.41L11.66 16.17 7.48 12l-1.41 1.41L11.66 19l12-12-1.42-1.41zM.41 13.41L6 19l1.41-1.41L1.83 12 .41 13.41z", many_); break;
             case Act::List: plain("M4 5h2v2H4V5zm4 0h12v2H8V5zM4 11h2v2H4v-2zm4 0h12v2H8v-2zM4 17h2v2H4v-2zm4 0h12v2H8v-2z", open_ == Open::List); break;
             case Act::Color: {
-                key(g, b, open_ == Open::Color, down);
+                key(g, b, open_ == Open::Color || open_ == Open::Stuff, down);
                 g.circle(cx, cy, dp(12), theme::kStrong);
                 g.circle(cx, cy, dp(10.5f), chosen_.empty() ? theme::kCell : 0xFF000000u | paintNow().color);
                 break;
@@ -2048,7 +2139,7 @@ private:
             case Act::Look: {
                 const float mx = static_cast<float>(w_) - dp(kEdge + 38), my = dp(88);
                 const uint32_t c = kAxis[z.i % 3];
-                if (z.i < 3) { g.capsule(mx, my, cx, cy, dp(2), c); g.circle(cx, cy, b.w * 0.5f, c); const char s[2] = {static_cast<char>('X' + z.i), 0}; middle(g, s, b, cy + dp(3.6f), dp(10), theme::kWhite); }
+                if (z.i < 3) { g.capsule(mx, my, cx, cy, dp(2), c); g.circle(cx, cy, b.w * 0.5f, c); const char s[2] = {kAxisName[z.i % 3], 0}; middle(g, s, b, cy + dp(3.6f), dp(10), theme::kWhite); }
                 else g.circle(cx, cy, b.w * 0.5f, (c & 0xFFFFFFu) | 0x60000000u);
                 break;
             }
@@ -2065,7 +2156,7 @@ private:
                 const bool on = z.act == Act::Level ? t->soft == z.i : z.act == Act::Axis ? t->mirror >> z.i & 1 : t->round;
                 g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
                 if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
-                const char s[2] = {static_cast<char>('X' + z.i), 0};
+                const char s[2] = {kAxisName[z.i % 3], 0};
                 middle(g, z.act == Act::Level ? (z.i ? "× " + std::to_string(z.i) : std::string(tr("Nada"))) : z.act == Act::Axis ? std::string(s) : std::string(tr("Liso")), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
                 break;
             }
@@ -2114,7 +2205,7 @@ private:
                 const bool on = z.act == Act::Side && (kneader_.tip.mirror >> z.i & 1);
                 g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kTint);
                 if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
-                const char s[2] = {static_cast<char>('X' + z.i), 0};
+                const char s[2] = {kAxisName[z.i % 3], 0};
                 middle(g, z.act == Act::Side ? std::string(s) : std::string(z.act == Act::Remake ? tr("Nova malha") : z.act == Act::Split ? tr("Dividir") : z.act == Act::Unmask ? tr("Limpar") : tr("Inverter")), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
                 break;
             }
@@ -2189,7 +2280,7 @@ private:
                 break;
             }
             case Act::Ruler: case Act::Track: case Act::Label: break;  // já se pintaram com a folha
-            case Act::Eye: case Act::Square: case Act::Hue: case Act::Slider: case Act::Amount: case Act::Many2: break;  // já se pintaram com o painel
+            case Act::Eye: case Act::Square: case Act::Hue: case Act::Slider: case Act::Grain: case Act::Amount: case Act::Many2: break;  // já se pintaram com o painel
             default: {
                 const bool on = (z.act == Act::Add && open_ == Open::Add) || (z.act == Act::Soft && open_ == Open::Soft) || (z.act == Act::Mirror && open_ == Open::Mirror) || (z.act == Act::Pivot && open_ == Open::Pivot) || (z.act == Act::Hook && hooking_) || (z.act == Act::Kin && (open_ == Open::Kin || open_ == Open::Pivot));
                 if (on || down) g.rrect(b.inset(dp(2)), dp(theme::kKey), on ? theme::kAccent : theme::kPress);
@@ -2277,6 +2368,7 @@ private:
     uint64_t posed_ = 0, bodyPose_ = 0;
     maker::Bench bench_;
     maker::Builder build_;
+    mutable fabric::Samples samples_;
     maker::Eye eye_, eye0_;
     bool on_ = false, leaving_ = false;
     int w_ = 1, h_ = 1;

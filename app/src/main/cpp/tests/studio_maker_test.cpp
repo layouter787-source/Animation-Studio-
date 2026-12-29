@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include "studio_glbout.hpp"
 #include "studio_maker.hpp"
+#include "studio_stills.hpp"
 using namespace studio;
 using namespace studio::maker;
 #define OK(x) do { if (!(x)) { std::printf("falhou na linha %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -121,7 +122,7 @@ int main() {
                 for (const Vec v : {Vec{0, 0, 0}, Vec{1, 0, 0}, Vec{0, 1, 1}}) OK(solid::length(want.point(v) - pose[i].point(v)) < 0.03f);
             }
             const key3d::Sight e = key3d::at(r.sights, at);
-            OK(solid::length(pose[2].point({0, 0, 0}) - seat(e.to, e.turn, e.tilt, e.far).point({0, 0, 0})) < 0.02f);
+            OK(solid::length(pose[2].point({0, 0, 0}) - maker::seat(e.to, e.turn, e.tilt, e.far).point({0, 0, 0})) < 0.02f);
         }
         // outra cadência, no mesmo tempo
         pace(&r, 12);
@@ -181,6 +182,43 @@ int main() {
             Scene z;
             if (decode(bent, &z, nullptr)) OK(z.fps >= 1 && z.length >= z.last() && z.length <= key3d::kLongest);
         }
+    }
+    {   // os materiais com textura e a luz: guardam-se, saem no ficheiro, e voltam iguais; uma cena antiga continua a abrir
+        for (int k = 1; k < fabric::kKinds; ++k) {
+            const fabric::Set f = fabric::make(k, 64);
+            OK(f.color && f.color->rgba.size() == 64 * 64 * 4 && f.bump && f.finish);
+            // sem emenda: de uma beira para a outra não muda mais do que lá dentro
+            long in = 0, over = 0;
+            const auto at = [&](int x, int y) { return static_cast<int>(f.color->rgba[static_cast<size_t>(y * 64 + x) * 4]); };
+            for (int y = 0; y < 64; ++y) { over += std::abs(at(63, y) - at(0, y)); long most = 0; for (int x = 0; x < 63; ++x) most = std::max<long>(most, std::abs(at(x, y) - at(x + 1, y))); in += most; }
+            OK(over <= in);
+        }
+        Scene a;
+        Paint stone; stone.skin = fabric::Stone; stone.size = 30;
+        Paint lamp; lamp.color = 0xFF6020; lamp.glow = 100;
+        solid::Mesh one = solid::cube(), two = solid::cube();
+        const int ps = a.paint(stone), pl = a.paint(lamp);
+        for (auto& f : one.faces) f.paint = ps;
+        for (auto& f : two.faces) f.paint = pl;
+        { Thing t; t.id = a.next++; t.name = "Pedra"; t.mesh = std::make_shared<const solid::Mesh>(one); a.things.push_back(t); }
+        { Thing t; t.id = a.next++; t.name = "Lampada"; t.mesh = std::make_shared<const solid::Mesh>(two); a.things.push_back(t); }
+        a.things[1].place.at = {3, 0, 0}; a.things[0].place.size = {2, 1, 1};
+        a.mood = 2; a.sky = a.cinema = true;
+        Scene b;
+        OK(decode(encode(a, {}), &b, nullptr) && b.paints == a.paints && b.mood == 2 && b.sky && b.cinema);
+        Builder build;
+        const auto r = build.make(a);
+        OK(r->images.size() == 3 && r->images[0] == build.make(b)->images[0] && r->lamps.size() == 1 && r->world.materials[static_cast<size_t>(ps)].wrap > 0);
+        std::vector<std::vector<uint8_t>> png;
+        for (const auto& i : r->images) { stills::Png w; png.push_back(w.encode(i->rgba.data(), i->w, i->h, false)); }
+        const scenery::Opened o = scenery::open(glb::write(r->world, png));
+        OK(o.ready && o.ready->world.mood == 2 && o.ready->world.sky && o.ready->world.cinema && o.ready->lamps.size() == 1 && o.ready->images.size() == 3);
+        for (size_t i = 0; i < 3; ++i) OK(o.ready->images[i] && o.ready->images[i]->rgba == r->images[i]->rgba && o.ready->world.pictures[i].plain == (i > 0));
+        const world::Part& p = o.ready->world.meshes[0]->parts[0];
+        OK(std::fabs(o.ready->world.materials[static_cast<size_t>(p.material)].wrap - fabric::span(30)) < 1e-5f && p.uv.size() == p.at.size());
+        float wide = 0;  // esticada para o dobro, a textura repete-se o dobro
+        for (const auto& u : p.uv) for (const auto& v : p.uv) wide = std::max(wide, std::fabs(u[0] - v[0]));
+        OK(std::fabs(wide - 2.f / fabric::span(30)) < 1e-3f);
     }
     std::filesystem::remove_all(dir);
     std::puts("studio_maker_test OK");

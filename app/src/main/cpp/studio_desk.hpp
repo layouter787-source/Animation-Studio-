@@ -265,7 +265,9 @@ private:
         if (is->world.nodes.empty()) return {};
         world::World w = is->world;
         maker::animate(s, b.who(), &w);
-        return glb::write(w);
+        std::vector<std::vector<uint8_t>> images;
+        for (const auto& i : is->images) { stills::Png one; images.push_back(one.encode(i->rgba.data(), i->w, i->h, false)); }
+        return glb::write(w, images);
     }
     void model(const home::Want& w, int64_t t) {
         maker::Scene s;
