@@ -45,6 +45,7 @@ public:
         if (other) { undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; more.clear(); serial_ = S.projectSerial(); }
         held_ = playing_ = false;
         const bool known = !other || doc.film.empty() || decode(doc.film, &film_);  // um filme que não se percebe não serve para saber que vídeos sobram
+        if (other) sure_ = known;
         if (other && (doc.film.empty() || !known)) {
             film_ = {};
             film_.lanes.resize(1);
@@ -74,6 +75,15 @@ public:
         if (!chosen) for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == Animation && holds(p, shown())) S.backdrop.piece = p.id;
         clip::booth().clear();
         if (S.isOpen()) S.sound().changed(*S.project());
+    }
+    /** O projeto está gravado e vai fechar-se: já não se desfaz nada, e os vídeos que o filme não usa saem do disco. */
+    void leave(app::Session& S) {
+        if (!sure_ || serial_ != S.projectSerial()) return;
+        clip::booth().clear();
+        clip::booth(true).clear();
+        std::set<int64_t> files;
+        for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == Video) files.insert(p.source);
+        clip::tidy(clip::folderOf(S.project()->path()), files);
     }
     /** O projeto fechou. */
     void drop() { scenery::cabinet().clear(); clip::booth().clear(); clip::stills().clear(); film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; more.clear(); serial_ = 0; held_ = playing_ = false; }
@@ -351,6 +361,7 @@ private:
     Film film_, before_;
     std::vector<Film> undo_, redo_;
     int64_t needle_ = 0, from_ = 0, since_ = 0;
+    bool sure_ = false;  // o filme que está no projeto percebeu-se todo
     uint64_t serial_ = 0, revision_ = 0;
     bool held_ = false, same_ = false, playing_ = false, ear_ = false;
 };

@@ -45,9 +45,9 @@ constexpr int kRates[] = {6, 8, 12, 15, 24, 25, 30, 60};  // e, a seguir, a que 
 constexpr int kMostRate = 60;
 constexpr int kRateCount = 8;
 
-enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, OwnRate, Name, Width, Height, Create, Paper, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place, Learn, Lesson, Mode, Sector };
+enum class Btn : int { None, Swallow, Card, More, New, Bin, Settings, Back, Item, Yes, No, Format, Rate, OwnRate, Name, Width, Height, Create, Paper, Field, Clear, Import, Photo, Album, Files, From, Folder, FolderMore, NewFolder, Place, Learn, Lesson, Mode, Sector, Empty };
 enum class Page : int { Projects, Bin, New, Settings, Learn };
-enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip, From, Move, Break };
+enum class Sheet : int { None, Menu, Write, Discard, Destroy, Album, Zip, From, Move, Break, Empty };
 
 struct Hit {
     Btn b = Btn::None;
@@ -84,6 +84,7 @@ public:
     std::function<settings::Choice()> chosenLook;  // a arrumação e a cor da interface, como estão e como passam a ser
     std::function<void(const settings::Choice&)> chooseLook;
     static constexpr int64_t kLongPressMs = 420, kToastMs = 2200, kSlideMs = 360;
+    static constexpr uint64_t kHeavy = 50000000;
 
     Home(shelf::Shelf& s, const font::Font& f) : shelf_(s), font_(f) { refresh(); }
 
@@ -542,6 +543,7 @@ private:
             add(topBar(), Btn::Swallow);
             if (page_ == Page::Bin || !folder_.empty()) add(backButton(), Btn::Back);
             else add(folderButton(), Btn::NewFolder);
+            if (page_ == Page::Bin && !bare()) add(newButton(), Btn::Empty);
             if (page_ != Page::Bin) {
                 if (!bare()) add(newButton(), Btn::New);
                 if (sector_ == Sector::Motion) add(bare() ? secondButton() : importButton(), Btn::Import);
@@ -651,6 +653,7 @@ private:
         for (const shelf::Folder& f : all_) if (f.id == to) name = f.name;
         say(!ok ? tr("Não foi possível mudar de pasta") : to.empty() ? tr("Fora das pastas") : lang::with(tr("Está em “%”"), {name}), t);
     }
+    uint64_t heap() const { uint64_t n = 0; for (const shelf::Card& c : list_) n += c.bytes; return n; }
     const shelf::Card& chosen() const { return list_[static_cast<size_t>(chosen_)]; }
 
     void finish() {
@@ -732,6 +735,7 @@ private:
             case Btn::Learn: turn(Page::Learn); break;
             case Btn::Lesson: want_ = Want{Want::Learn, {}, {}, 0, 0, 0}; want_.lesson = h.i; break;
             case Btn::Bin: turn(Page::Bin); break;
+            case Btn::Empty: sheet_ = Sheet::Empty; break;
             case Btn::Settings:
                 settings_.open(chosenLook ? chosenLook() : settings::Choice{});
                 turn(Page::Settings);
@@ -747,6 +751,14 @@ private:
                     say(shelf_.dropFolder(group().id) ? tr("Pasta apagada; os projetos continuam cá") : tr("Não foi possível apagar a pasta"), t);
                     sheet_ = Sheet::None;
                     refresh();
+                    break;
+                }
+                if (sheet_ == Sheet::Empty) {
+                    bool all = true;
+                    for (const shelf::Card& c : list_) all = shelf_.destroy(c.id) && all;
+                    say(all ? tr("Apagado para sempre") : tr("Não foi possível apagar"), t);
+                    sheet_ = Sheet::None;
+                    if (all) turn(Page::Projects); else refresh();
                     break;
                 }
                 const std::string id = chosen().id;
@@ -862,7 +874,8 @@ private:
         const bool bin = page_ == Page::Bin;
         const int left = bin ? std::max(0, shelf::kTrashDays - static_cast<int>((now_ - c.deleted) / 86400)) : 0;
         const std::string when = bin ? lang::with(left == 1 ? tr("apaga-se em % dia") : tr("apaga-se em % dias"), left) : shelf::ago(c.touched, now_);
-        const std::string note = c.cut ? when : lang::with(c.solid ? c.frames == 1 ? tr("% objeto, %") : tr("% objetos, %") : c.frames == 1 ? tr("% frame, %") : tr("% frames, %"), {std::to_string(c.frames), when});
+        const bool heavy = bin || c.cut || c.bytes >= kHeavy;  // o que pesa diz quanto ocupa no telemóvel
+        const std::string note = heavy ? shelf::weight(c.bytes) + ", " + when : lang::with(c.solid ? c.frames == 1 ? tr("% objeto, %") : tr("% objetos, %") : c.frames == 1 ? tr("% frame, %") : tr("% frames, %"), {std::to_string(c.frames), when});
         const std::string key = c.name + "|" + note;
         Painted& p = cards_[c.id];
         p.used = ++turn_;
@@ -1006,6 +1019,7 @@ private:
         if (bin) {
             g.icon(kBackIcon, backButton(), dp(20), pressed(Btn::Back) ? theme::kAccent : theme::kInk);
             g.text(font_, tr("Apagados"), rail() + dp(54), dp(33), dp(18), theme::kStrong);
+            if (!bare()) button(g, newButton(), tr("Esvaziar"), Btn::Empty, theme::kCell, kBinIcon);
             g.text(font_, tr("Toca num projeto para o recuperar"), rail() + dp(54) + font_.width(tr("Apagados"), dp(18)) + dp(14), dp(33), dp(11), theme::kSoft);
         } else {
             const std::string* open = nullptr;
@@ -1223,8 +1237,8 @@ private:
         }
         const Box a = askBox();
         panel(g, a);
-        const bool forever = sheet_ == Sheet::Destroy, folder = sheet_ == Sheet::Break;
-        g.text(font_, fitted(folder ? lang::with(tr("Apagar a pasta “%”?"), {group().name}) : forever ? tr("Apagar para sempre?") : lang::with(tr("Apagar “%”?"), {chosen().name}), dp(15), a.w - dp(28)), a.x + dp(14), a.y + dp(32), dp(15), theme::kStrong);
+        const bool empty = sheet_ == Sheet::Empty, forever = empty || sheet_ == Sheet::Destroy, folder = sheet_ == Sheet::Break;
+        g.text(font_, fitted(folder ? lang::with(tr("Apagar a pasta “%”?"), {group().name}) : empty ? lang::with(tr("Apagar tudo e libertar %?"), {shelf::weight(heap())}) : forever ? tr("Apagar para sempre?") : lang::with(tr("Apagar “%”?"), {chosen().name}), dp(15), a.w - dp(28)), a.x + dp(14), a.y + dp(32), dp(15), theme::kStrong);
         g.text(font_, folder ? tr("Os projetos não se apagam: ficam fora da pasta.") : forever ? tr("Depois disto já não há maneira de o recuperar.") : tr("Fica 30 dias nos apagados, se mudares de ideias."), a.x + dp(14), a.y + dp(56), dp(theme::kNote), theme::kSoft);
         button(g, noBox(), tr("Cancelar"), Btn::No, theme::kCell);
         button(g, yesBox(), tr("Apagar"), Btn::Yes, kRed);

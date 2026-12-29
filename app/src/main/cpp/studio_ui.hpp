@@ -356,6 +356,8 @@ public:
     }
     const reference::Window& reference() const { return ref_; }
     const font::Font& letters() const { return font_; }
+    /** O projeto está gravado e vai fechar-se: nada do que ainda vinha a caminho interessa. */
+    void part(app::Session& S) { listener_.drop(); suite_.part(S); }
     /** Abriu-se outro projeto: nada do que estava a meio passa para ele. */
     void enter(app::Session& S) {
         release();
@@ -3057,7 +3059,9 @@ private:
             v->us = t.back() - t.front() + 1000000 / v->fps;
             v->w = s->size().first; v->h = s->size().second;
             v->ok = true;
-            return s->lift(f, &raw->late);
+            const bool heard = s->lift(f, &raw->late);
+            if (const int64_t had = clip::twin(clip::folderOf(path), v->file); had >= 0) { std::remove(path.c_str()); v->file = had; }  // o mesmo vídeo outra vez não ocupa a dobrar
+            return heard;
         });
         popup_ = Popup::Hearing;
     }

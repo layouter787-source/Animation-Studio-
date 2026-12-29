@@ -60,6 +60,13 @@ inline std::string ago(int64_t then, int64_t now) {
     return text;
 }
 
+/** "340 MB", "1,4 GB". */
+inline std::string weight(uint64_t bytes) {
+    const uint64_t mb = (bytes + 500000) / 1000000;
+    if (mb < 1000) return std::to_string(std::max<uint64_t>(1, mb)) + " MB";
+    return std::to_string(mb / 1000) + tr(",") + std::to_string(mb % 1000 / 100) + " GB";
+}
+
 class Shelf {
 public:
     /** [root]: a pasta da aplicação. Arruma o que versões anteriores deixaram e esvazia o que foi apagado há muito. */
@@ -69,6 +76,7 @@ public:
         ::mkdir((root_ + "/pastas").c_str(), 0700);
         adopt();
         purge(static_cast<int64_t>(std::time(nullptr)));
+        for (const std::string& id : names(root_ + "/projetos")) safety::keeper().tidy(file(id));
     }
 
     std::string folder(const std::string& id) const { return root_ + "/projetos/" + id; }
@@ -288,9 +296,8 @@ private:
             if (solid ? ::stat(own.c_str(), &st) == 0 || ::stat((own + ".antes").c_str(), &st) == 0 : ::stat(path.c_str(), &st) == 0 || ::stat(safety::copyOf(path).c_str(), &st) == 0) {
                 c.touched = static_cast<int64_t>(st.st_mtime);
                 c.order = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
-                c.bytes = static_cast<uint64_t>(st.st_size);
             }
-            for (const std::string& v : clip::filesIn(dir + "/" + id)) if (::stat((dir + "/" + id + "/" + v).c_str(), &st) == 0) c.bytes += static_cast<uint64_t>(st.st_size);
+            for (const std::string& n : names(dir + "/" + id)) if (::stat((dir + "/" + id + "/" + n).c_str(), &st) == 0) c.bytes += static_cast<uint64_t>(st.st_size);  // tudo: vídeos, cópias, capa
             if (deleted) {
                 long long when = 0;
                 if (std::FILE* f = std::fopen((dir + "/" + id + "/apagado").c_str(), "r")) {

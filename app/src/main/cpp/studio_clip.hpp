@@ -2,6 +2,7 @@
 // a agulha anda, sempre umas imagens à frente. Quem abre o ficheiro é o telemóvel (studio_video.hpp) ou, nos testes, um vídeo a fingir.
 #pragma once
 #include <dirent.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <atomic>
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -46,6 +48,26 @@ inline std::vector<std::string> filesIn(const std::string& folder) {
 }
 /** Apaga os que o filme já não usa. */
 inline void tidy(const std::string& folder, const std::set<int64_t>& used) { for (const std::string& n : filesIn(folder)) if (!used.count(numberOf(n))) std::remove((folder + n).c_str()); }
+
+/** O mesmo vídeo já cá está? O número do que é igual a [n], byte por byte; -1 = não há. */
+inline int64_t twin(const std::string& folder, int64_t n) {
+    struct File { std::FILE* f; ~File() { if (f) std::fclose(f); } };
+    struct stat mine{}, st{};
+    if (::stat((folder + nameOf(n)).c_str(), &mine) != 0) return -1;
+    for (const std::string& o : filesIn(folder)) {
+        if (numberOf(o) == n || ::stat((folder + o).c_str(), &st) != 0 || st.st_size != mine.st_size) continue;
+        const File a{std::fopen((folder + nameOf(n)).c_str(), "rb")}, b{std::fopen((folder + o).c_str(), "rb")};
+        std::vector<char> x(1u << 18), y(1u << 18);
+        bool same = a.f && b.f;
+        for (int64_t left = mine.st_size; same && left > 0;) {
+            const size_t k = static_cast<size_t>(std::min<int64_t>(left, static_cast<int64_t>(x.size())));
+            same = std::fread(x.data(), 1, k, a.f) == k && std::fread(y.data(), 1, k, b.f) == k && std::memcmp(x.data(), y.data(), k) == 0;
+            left -= static_cast<int64_t>(k);
+        }
+        if (same) return numberOf(o);
+    }
+    return -1;
+}
 
 // ---------- uma imagem ----------
 /** Tal como sai do descodificador: a luz inteira e a cor (dois a dois) com metade do tamanho. [turn]: quanto se roda para ficar direita. */

@@ -368,6 +368,12 @@ int main(int argc, char** argv) {
     CHECK(S.isOpen() && !S.rescued().ok && S.length() == 2);
     CHECK(D->back(t));
     CHECK(tap(h, Btn::More, at("Salsa (cópia)")) && tap(h, Btn::Item, 5) && tap(h, Btn::Yes) && tap(h, Btn::Bin));
+    shot(h, "apagados");
+    CHECK(tap(h, Btn::Empty) && h.sheet() == home::Sheet::Empty);
+    shot(h, "esvaziar");
+    h.touch(app::Down, 1, W - 20, H - 20, t += 300);
+    h.touch(app::Up, 1, W - 20, H - 20, t += 30);  // fora fecha, e nada se apaga
+    CHECK(h.sheet() == home::Sheet::None && h.cards().size() == 1);
     CHECK(tap(h, Btn::Card, 0) && tap(h, Btn::Item, 1) && h.sheet() == home::Sheet::Destroy && tap(h, Btn::Yes));
     CHECK(h.cards().empty());
     CHECK(h.back() && !h.back());

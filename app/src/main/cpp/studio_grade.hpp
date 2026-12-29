@@ -138,6 +138,35 @@ inline float noise(int32_t x, int32_t y, uint32_t seed) {
     return static_cast<float>(v >> 8) / 16777216.f - 0.5f;
 }
 
+/** Uma imagem esbatida, em ponto pequeno: [n] vezes menor. */
+struct Small { std::vector<float> px; int w = 0, h = 0, n = 1; };
+/** Esbate [sd] pontos a imagem [px], w x h, de quatro canais. Fora dela conta como a beira. */
+inline Small soften(const std::vector<float>& px, int w, int h, float sd) {
+    Small s;
+    const int n = s.n = shrink(sd), lw = s.w = (w + n - 1) / n, lh = s.h = (h + n - 1) / n;
+    s.px.assign(static_cast<size_t>(lw) * static_cast<size_t>(lh) * 4, 0.f);
+    std::vector<float> other(s.px.size());
+    const auto low = [lw](int x, int y) { return (static_cast<size_t>(y) * static_cast<size_t>(lw) + static_cast<size_t>(x)) * 4; };
+    for (int y = 0; y < lh; ++y) for (int x = 0; x < lw; ++x) for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
+        const size_t q = (static_cast<size_t>(std::min(h - 1, y * n + j)) * static_cast<size_t>(w) + static_cast<size_t>(std::min(w - 1, x * n + i))) * 4;
+        for (size_t c = 0; c < 4; ++c) s.px[low(x, y) + c] += px[q + c] / static_cast<float>(n * n);
+    }
+    float k[kTaps];
+    const int taps = weights(sd / static_cast<float>(n), k);
+    for (const bool across : {true, false}) {
+        for (int y = 0; y < lh; ++y) for (int x = 0; x < lw; ++x) for (size_t c = 0; c < 4; ++c) {
+            float v = k[0] * s.px[low(x, y) + c];
+            for (int i = 1; i < taps; ++i) {
+                const auto near = [&](int d) { return across ? low(std::max(0, std::min(lw - 1, x + d)), y) : low(x, std::max(0, std::min(lh - 1, y + d))); };
+                v += k[i] * (s.px[near(i) + c] + s.px[near(-i) + c]);
+            }
+            other[low(x, y) + c] = v;
+        }
+        s.px.swap(other);
+    }
+    return s;
+}
+
 /** Onde se está: do filme para o alvo ([film]), do pedaço para o alvo ([piece]), a medida do filme e o que nele ocupa a imagem do pedaço. */
 struct Where { Xform film, piece; float w = 1.f, h = 1.f, x = 0.f, y = 0.f, iw = 1.f, ih = 1.f; uint32_t seed = 0; };
 
@@ -151,27 +180,9 @@ inline void apply(const Grade& g, const Where& at, std::vector<float>& px, int x
     const float side = std::min(at.w, at.h), sharp = whole(g, Sharp), edge = whole(g, Edge), grain = whole(g, Grain) * kGrain;
     if (full != 1.f) for (float& v : px) v /= full;
     if (sharp != 0.f) {
-        const float all = spread(sharp, side * at.film.scale);
-        const int n = shrink(all), lw = (w + n - 1) / n, lh = (h + n - 1) / n;
-        std::vector<float> small(static_cast<size_t>(lw) * static_cast<size_t>(lh) * 4), other(small.size());
+        const Small small = soften(px, w, h, spread(sharp, side * at.film.scale));
+        const int n = small.n, lw = small.w, lh = small.h;
         const auto low = [lw](int x, int y) { return (static_cast<size_t>(y) * static_cast<size_t>(lw) + static_cast<size_t>(x)) * 4; };
-        for (int y = 0; y < lh; ++y) for (int x = 0; x < lw; ++x) for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
-            const size_t q = idx(std::min(w - 1, x * n + i), std::min(h - 1, y * n + j));
-            for (size_t c = 0; c < 4; ++c) small[low(x, y) + c] += px[q + c] / static_cast<float>(n * n);
-        }
-        float k[kTaps];
-        const int taps = weights(all / static_cast<float>(n), k);
-        for (const bool across : {true, false}) {
-            for (int y = 0; y < lh; ++y) for (int x = 0; x < lw; ++x) for (size_t c = 0; c < 4; ++c) {
-                float v = k[0] * small[low(x, y) + c];
-                for (int i = 1; i < taps; ++i) {
-                    const auto near = [&](int s) { return across ? low(std::max(0, std::min(lw - 1, x + s)), y) : low(x, std::max(0, std::min(lh - 1, y + s))); };
-                    v += k[i] * (small[near(i) + c] + small[near(-i) + c]);
-                }
-                other[low(x, y) + c] = v;
-            }
-            small.swap(other);
-        }
         const float f = bite(sharp);
         for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
             const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(n) - 0.5f, v = (static_cast<float>(y) + 0.5f) / static_cast<float>(n) - 0.5f;
@@ -180,7 +191,7 @@ inline void apply(const Grade& g, const Where& at, std::vector<float>& px, int x
             const int i0 = std::max(0, i), i1 = std::min(lw - 1, i + 1), j0 = std::max(0, j), j1 = std::min(lh - 1, j + 1);
             float* const d = &px[idx(x, y)];
             for (size_t c = 0; c < 4; ++c) {
-                const float s = (small[low(i0, j0) + c] * (1.f - a) + small[low(i1, j0) + c] * a) * (1.f - b) + (small[low(i0, j1) + c] * (1.f - a) + small[low(i1, j1) + c] * a) * b;
+                const float s = (small.px[low(i0, j0) + c] * (1.f - a) + small.px[low(i1, j0) + c] * a) * (1.f - b) + (small.px[low(i0, j1) + c] * (1.f - a) + small.px[low(i1, j1) + c] * a) * b;
                 if (sharp < 0.f) d[c] = s; else if (c < 3) d[c] = std::max(0.f, std::min(d[3], d[c] + f * (d[c] - s)));
             }
         }

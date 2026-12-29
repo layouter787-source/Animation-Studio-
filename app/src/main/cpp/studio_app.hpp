@@ -155,7 +155,7 @@ public:
 
     void close() {
         endBetween();
-        if (P_ && !strokeActive_) save();
+        const bool kept = P_ && !strokeActive_ && save();
         rend_.reset();
         vrend_.reset();
         ed_.reset();
@@ -164,6 +164,7 @@ public:
         film_.clear();
         stage_.close();
         soundFrom_.reset();
+        if (kept) P_->lighten();
         P_.reset();
         strokeActive_ = opened_ = false;
         copy_ = {-1, -1};

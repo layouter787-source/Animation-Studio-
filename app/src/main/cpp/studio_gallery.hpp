@@ -234,7 +234,7 @@ public:
         if (app) j.run(a->clazz, "startActivity", "(Landroid/content/Intent;)V", app);  // traz para a frente a que já estiver aberta
         ANativeActivity_finish(a);
     }
-    /** Ao abrir a app: o que ficou de uma vez que não acabou. */
+    /** Ao abrir a app: o que ficou de uma vez que não acabou (de antes deste processo; o que já chegou a este ainda se vai abrir). */
     static void tidy(const std::string& root, const std::vector<std::string>& keep) {
         const std::string folder = root + "/recebidos";
         DIR* d = opendir(folder.c_str());
@@ -242,14 +242,13 @@ public:
         while (const dirent* f = readdir(d)) {
             const std::string path = folder + "/" + f->d_name;
             struct stat st{};
-            timespec t{};
-            clock_gettime(CLOCK_REALTIME, &t);
-            if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && t.tv_sec - st.st_mtime > 86400 && std::find(keep.begin(), keep.end(), path) == keep.end()) std::remove(path.c_str());
+            if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_mtime < born && std::find(keep.begin(), keep.end(), path) == keep.end()) std::remove(path.c_str());
         }
         closedir(d);
     }
 
 private:
+    inline static const time_t born = time(nullptr);
     static bool copy(int in, const std::string& path) {
         const int out = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (out < 0) return false;

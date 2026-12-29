@@ -52,6 +52,8 @@ public:
     void enter(app::Session& S, bool edits = false) { on_ = true; edits_ = edits; over_ = false; live_ = false; if (onCamera()) reel_.chosen = 0; choosing_ = false; until_ = 0; release(); open_ = Open::None; reel_.open(S); }
     void leave(app::Session& S) { if (!on_) return; endWriting(S); finish(S, 0, true); live_ = false; release(); reel_.close(S); on_ = false; }
     void drop() { on_ = live_ = false; release(); open_ = Open::None; reel_.drop(); }
+    /** O projeto vai fechar-se. */
+    void part(app::Session& S) { reel_.leave(S); }
     /** A app vai para trás. */
     void rest(app::Session& S, int64_t t) { if (!on_) return; endWriting(S); finish(S, t, true); reel_.end(S, true); release(); reel_.play(S, false, t); clip::booth().clear(); }
     Ask take() { const Ask a = ask_; ask_ = Ask::None; return a; }

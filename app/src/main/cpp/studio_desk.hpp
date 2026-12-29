@@ -172,6 +172,7 @@ public:
             return false;
         }
         cover();
+        ui_.part(session_);
         session_.close();
         id_.clear();
         home_.show();

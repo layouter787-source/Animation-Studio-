@@ -5,7 +5,8 @@
 //
 // Preenchimentos e imagens guardam-se como blobs endereçados pelo conteúdo (hash de 63 bits): a mesma imagem usada
 // por vários traços, ou regravada, ocupa o ficheiro uma única vez. Os blobs que já ninguém usa saem na compactação.
-// Quando o ficheiro cresce muito acima do que está vivo, é reescrito (compactação) e o anterior fica em <ficheiro>.bak.
+// Quando o ficheiro cresce muito acima do que está vivo, é reescrito (compactação) e o anterior fica em <ficheiro>.bak
+// (num projeto protegido não: já há a cópia de segurança, studio_safety.hpp).
 // Ao lado vai <ficheiro>.info (texto pequeno) com a identidade do projeto, para listar os projetos sem abrir os ficheiros.
 #pragma once
 #include <cstdint>
@@ -268,6 +269,21 @@ public:
     }
 
     void close() { j_.close(); }
+    /** Gravado, sem histórico e a fechar: o que já ninguém usa sai do ficheiro, noutro fio, se fizer diferença. */
+    void lighten() {
+        if (!guarded_ || !j_.writable()) return;
+        std::set<uint64_t> used;
+        pdoc::blobsOf(doc, &used);
+        const pfile::Index& ix = j_.index();
+        std::vector<uint64_t> unused;
+        uint64_t live = ix.liveBytes();
+        for (const uint64_t k : j_.keys(pfile::Blob)) if (!used.count(k)) { unused.push_back(k); live -= ix.live.at({pfile::Blob, k}).len; }
+        const uint64_t waste = ix.fileSize - std::min(ix.fileSize, live);
+        if (waste < slimBytes || (waste < slimBytes * 8 && waste * 4 < live)) return;
+        close();
+        safety::keeper().slim(path_, std::move(unused));
+    }
+    uint64_t slimBytes = 4ull << 20;  // menos do que isto a mais não vale uma escrita
 
     // ---------- identidade (lista de projetos) ----------
 
@@ -347,7 +363,7 @@ private:
         const std::string tmp = path_ + ".compact";
         if (!j_.compactTo(tmp, &e)) return false;
         j_.close();
-        const bool swapped = pfile::Journal::replaceFile(tmp, path_, path_ + ".bak");
+        const bool swapped = pfile::Journal::replaceFile(tmp, path_, guarded_ ? "" : path_ + ".bak");
         if (!swapped) std::remove(tmp.c_str());
         std::string e2;
         if (!j_.open(path_, false, &e2)) return false;
