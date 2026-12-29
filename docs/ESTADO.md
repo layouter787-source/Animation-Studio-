@@ -1,6 +1,6 @@
 # Onde ficámos
 
-Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa (skill `continuar`).
+Atualizado a 29/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa (skill `continuar`).
 
 ## Agora
 
@@ -25,7 +25,7 @@ Atualizado a 28/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 ## Feito, à espera de o dono experimentar
 
 Som do vídeo importado (o dono disse que não vinha, 28/12): caminho refeito, falta confirmar no telemóvel · "Manter" na camada: cada frame novo começa com o desenho do anterior, e o que se muda num frame não mexe nos de trás · Mover frames como no Kotlin (segurar e arrastar), também para outra camada; "Vários" para escolher uma faixa e copiá-la ou levá-la · Painel das cores maior (268 dp de largo, disco, bolas e faixas maiores; encolhe sozinho num ecrã baixo) · Lupa do conta-gotas (o tempo de segurar escolhe-se em ⋮ → Configurar conta-gotas, de 0,10 a 3,00 s; encostada ao dedo; mira em +; código da cor) · varinha por área, com encher, apagar e inverter · virar na horizontal e na
-vertical no laço · bloquear alpha, "Dentro" e "Por trás" certos também sobre o balde · tutoriais interativos · deteção da língua (pt, en, es) · vídeo na timeline do Studio · texto, passagens entre cenas, grupos e vários pedaços no Studio · gravar o gesto · exportar GIF e transparente ·
+vertical no laço · bloquear alpha, "Dentro" e "Por trás" certos também sobre o balde · tutoriais: a primeira lição abre sozinha na primeira vez que se abre a app, e há 44, uma por ferramenta (29/12; os da página de projetos, como pastas e definições, não têm) · deteção da língua (pt, en, es) · vídeo na timeline do Studio · texto, passagens entre cenas, grupos e vários pedaços no Studio · gravar o gesto · exportar GIF e transparente ·
 loop por dentro · definições avançadas dos pincéis · tema claro e cores da interface · pastas de projetos.
 
 ## O que o dono decidiu

@@ -47,6 +47,8 @@ public:
     float cell() const { return cell_ * d_; }
 
     /** Um botão, uma curva ([i]) ou a régua. */
+    /** Está-se a escolher o ritmo? */
+    bool easing() const { return open_ == Open::Curve; }
     Box boxOf(Act a, int i = 0) const {
         const int n = static_cast<int>(a);
         if (n >= 0 && n < kActs) {

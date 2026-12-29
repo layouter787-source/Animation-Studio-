@@ -178,11 +178,14 @@ Tocar na camada → "Efeitos": Modo de mistura (11), Bloquear Alpha, Máscara de
   imagem, só o que se mexe. Ao largar não se repinta nada. Tudo o que se faz num gesto é um passo de desfazer, e a caixa volta com ele.
 - A GPU reaproveita a geometria dos traços pelo `uid`: desfazer não recalcula nada.
 
-### Tutoriais (`studio_learn.hpp`)
-Capelo na lista dos projetos → lista das lições. Cada uma abre uma folha de treino (`treinos/`, fora dos projetos, apagada no fim pelo fio das cópias, `Keeper::discard`) na app
+### Tutoriais (`studio_lessons.hpp`, `studio_learn.hpp`)
+As lições (uma por ferramenta, todas) estão em `studio_lessons.hpp`; o cartão e quem as conduz em `studio_learn.hpp`. Na primeira vez que a app se abre começa logo a
+primeira (`Desk::welcome`, marca `bemvindo.txt`): quem sai cai nos projetos, quem acaba segue para a seguinte. Depois ficam no capelo na lista dos projetos → lista das lições. Cada uma abre uma folha de treino (`treinos/`, fora dos projetos, apagada no fim pelo fio das cópias, `Keeper::discard`) na app
 verdadeira. Um passo = uma frase + o botão marcado (`Spot`) + o gesto do dedo animado (`Show`) + a condição para avançar (`done`, compara
 `Now` de agora com o do início do passo). O cartão escolhe o sítio onde menos tapa e nunca fica em cima do botão nem do caminho do dedo.
-Nada se bloqueia. O pincel, a cor e a ferramenta da pessoa voltam no fim (`Ui::unteach`). `studio_learn_test` faz todas as lições seguindo só
+`Now::pressed` conta os toques no botão marcado (`detail::did`), para o que não muda nada que se possa medir. As folhas de treino (`Paper`) já trazem o que a lição precisa: bola a andar,
+música feita na hora, Studio aberto, cenário 3D. Nada se bloqueia. Tudo o que é da pessoa (`Ui::Habits`: pincel, cores, listas, lados do ecrã…) volta no fim (`Ui::unteach`), e a
+meio guarda-se o dela e não o do treino (`Ui::owned`): preferência nova que uma lição possa mudar = campo novo em `Habits`. `studio_learn_test` faz todas as lições seguindo só
 o que o ecrã mostra: ao mudar um botão ou um fluxo, a lição correspondente tem de continuar a cumprir-se; ferramenta nova = lição nova.
 
 ### Línguas (`studio_lang.hpp`, `studio_words.hpp`)

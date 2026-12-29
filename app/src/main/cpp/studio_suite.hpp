@@ -85,6 +85,7 @@ public:
 
     // ---------- escrever ----------
     /** O campo em que se escreve um texto do filme, ou nulo. */
+    bool writing() const { return open_ == Open::Words; }
     typing::Field* typing() { return open_ == Open::Words ? &words_ : nullptr; }
     /** O que se vai escrevendo vê-se logo no filme. Um texto novo entra por cima do resto, na agulha. */
     void typed() {
@@ -141,6 +142,10 @@ public:
         for (const Zone& z : zones(S)) if (z.act == a && z.id == i) return z.box;
         return {};
     }
+    /** Onde está a fita. */
+    Box band() const { return panel(); }
+    /** A régua do tempo, onde se desliza sem apanhar nenhum pedaço (o meio dela). */
+    Box ruler() const { const Box p = panel(); return Box{std::round(w_ * 0.5f - dp(110)), p.y, dp(220), dp(kRuler)}; }
     float xOf(int64_t t) const { return std::round(w_ * 0.5f + static_cast<float>(static_cast<double>(t - reel_.needle()) * perSample())); }
     Box tape() const { const Box p = panel(); return Box{p.x, p.y + dp(kRuler), p.w, p.h - dp(kRuler) - dp(4)}; }
 

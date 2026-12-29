@@ -1,7 +1,7 @@
 // Os tutoriais: aprende-se a fazer. Cada lição abre uma folha de treino na app verdadeira, diz uma coisa de cada vez, marca o botão certo e
 // mostra o gesto com um dedo animado; só avança quando a pessoa o faz mesmo. Nada fica bloqueado: pode-se mexer em tudo, saltar ou sair.
 //
-// Aqui estão as lições e o cartão. Quem sabe onde estão os botões e o que mudou é a interface (Ui::spotBox, Ui::learnNow).
+// As lições estão em studio_lessons.hpp; aqui está o cartão e quem as conduz. Quem sabe onde estão os botões e o que mudou é a interface (Ui::spotBox, Ui::learnNow).
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -13,6 +13,7 @@
 
 #include "studio_lang.hpp"
 #include "studio_glyphs.hpp"
+#include "studio_lessons.hpp"
 #include "studio_signs.hpp"
 
 namespace studio::learn {
@@ -20,158 +21,7 @@ namespace studio::learn {
 using ui::Box;
 using ui::Painter;
 using ui::Sign;
-using ui::Tool;
 namespace theme = ui::theme;
-
-/** Os botões que uma lição pode marcar. */
-enum class Spot : int {
-    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Layer, Effects, Motion, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
-    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone
-};
-/** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
-enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still };
-/** Com que começa a folha. */
-enum class Paper : int { Blank, Shapes, Ball };
-
-/** O que se passa na app, num instante. */
-struct Now {
-    int ink = 0, rubbed = 0, fills = 0;  // no desenho do frame atual
-    int layers = 0, frames = 0, frame = 0, keys = 0, sounds = 0, pieces = 0, drops = 0;
-    size_t picked = 0;
-    uint64_t placed = 0;
-    float zoom = 1.f, width = 0.f;
-    uint32_t color = 0;
-    std::string brush;
-    bool pen = false, eraser = false, lasso = false, wand = false, area = false, playing = false, moving = false, film = false, touching = false, styled = false;
-    bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
-    bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
-    int depth = 0;
-};
-
-struct Step {
-    const char* text;
-    Spot spot = Spot::None;
-    Show show = Show::None;
-    std::vector<float> way;                                  // por onde passa o dedo
-    std::function<bool(const Now& from, const Now& now)> done;  // [from]: como estava quando o passo começou
-};
-struct Lesson {
-    const char* id;
-    const char* name;
-    const char* about;
-    Tool icon;
-    Sign sign;       // em vez do ícone, se [signed_]
-    bool signed_;
-    Paper paper;
-    std::vector<Step> steps;
-};
-
-namespace detail {
-inline std::vector<float> wave() { std::vector<float> w; for (int i = 0; i <= 24; ++i) { const float u = static_cast<float>(i) / 24.f; w.push_back(0.25f + 0.5f * u); w.push_back(0.5f - 0.13f * std::sin(u * 6.28f)); } return w; }
-inline std::vector<float> ring(float x, float y, float rx, float ry) { std::vector<float> w; for (int i = 0; i <= 32; ++i) { const float a = static_cast<float>(i) * 6.2831853f / 32.f; w.push_back(x + rx * std::cos(a)); w.push_back(y + ry * std::sin(a)); } return w; }
-}  // namespace detail
-
-inline const std::vector<Lesson>& lessons() {
-    using N = const Now&;
-    using detail::ring;
-    using detail::wave;
-    static const std::vector<Lesson> all = {
-        {"passos", "Primeiros passos", "Desenhar e desfazer", Tool::Fit, Sign::Check, false, Paper::Blank, {
-            {"Desenha qualquer coisa na folha, com o dedo.", Spot::None, Show::Draw, wave(), [](N a, N b) { return b.ink > a.ink; }},
-            {"Enganaste-te? Toca com 2 dedos ao mesmo tempo para desfazer.", Spot::None, Show::Two, {0.5f, 0.5f}, [](N a, N b) { return b.ink < a.ink; }},
-            {"Com 3 dedos ao mesmo tempo, volta o que desfizeste.", Spot::None, Show::Three, {0.5f, 0.5f}, [](N a, N b) { return b.ink > a.ink; }},
-            {"Afasta 2 dedos na folha para ver mais de perto.", Spot::None, Show::Spread, {0.5f, 0.5f}, [](N a, N b) { return !b.touching && b.zoom > a.zoom * 1.12f; }},
-            {"Toca aqui para voltares a ver a folha toda.", Spot::Fit, Show::Press, {}, [](N a, N b) { return b.zoom < a.zoom * 0.95f; }},
-        }},
-        {"pinceis", "Pincéis", "Escolher e mudar o tamanho", Tool::Brush, Sign::Check, false, Paper::Blank, {
-            {"Este é o teu pincel. Toca nele para veres todos.", Spot::Brush, Show::Press, {}, [](N, N b) { return b.library; }},
-            {"Desliza a lista e toca no pincel de que gostares.", Spot::None, Show::None, {}, [](N a, N b) { return !b.library || b.brush != a.brush; }},
-            {"Experimenta-o: desenha na folha.", Spot::None, Show::Draw, wave(), [](N a, N b) { return b.ink > a.ink; }},
-            {"Agora toca 2 vezes seguidas no pincel, para o mudares.", Spot::Brush, Show::Twice, {}, [](N, N b) { return b.settings; }},
-            {"Arrasta o tamanho até ficar como queres.", Spot::None, Show::None, {}, [](N a, N b) { return !b.touching && b.width != a.width; }},
-            {"Toca fora para fechar e desenha outra vez. Nota-se a diferença?", Spot::None, Show::Draw, wave(), [](N a, N b) { return b.ink > a.ink; }},
-        }},
-        {"cores", "Cores e balde", "Escolher e encher", Tool::Swatch, Sign::Check, false, Paper::Blank, {
-            {"Esta é a tua cor. Toca nela.", Spot::Swatch, Show::Press, {}, [](N, N b) { return b.colors; }},
-            {"Arrasta na roda até encontrares uma cor bonita.", Spot::None, Show::None, {}, [](N a, N b) { return !b.touching && b.color != a.color; }},
-            {"Toca fora para fechar. Depois desenha uma bola bem fechada.", Spot::None, Show::Draw, ring(0.5f, 0.52f, 0.12f, 0.2f), [](N a, N b) { return b.ink > a.ink; }},
-            {"Arrasta a cor até ao meio da bola e larga: fica cheia.", Spot::Swatch, Show::Fill, {0.5f, 0.52f}, [](N a, N b) { return b.fills > a.fills; }},
-            {"Para apanhares uma cor da folha, segura o dedo parado 2 segundos em cima dela e larga.", Spot::None, Show::Still, {0.5f, 0.52f}, [](N a, N b) { return b.drops > a.drops; }},
-        }},
-        {"borracha", "Borracha", "Apagar só o que queres", Tool::Eraser, Sign::Check, false, Paper::Shapes, {
-            {"Toca na borracha.", Spot::Eraser, Show::Press, {}, [](N, N b) { return b.eraser; }},
-            {"Passa-a por cima de um dos desenhos.", Spot::None, Show::Draw, {0.22f, 0.4f, 0.3f, 0.5f, 0.38f, 0.62f}, [](N a, N b) { return b.rubbed > a.rubbed; }},
-            {"Ela também tem tamanho: toca 2 vezes seguidas na borracha.", Spot::Eraser, Show::Twice, {}, [](N, N b) { return b.settings; }},
-            {"Para voltares a desenhar, toca no pincel.", Spot::Brush, Show::Press, {}, [](N, N b) { return b.pen; }},
-        }},
-        {"laco", "Laço e varinha", "Escolher, mover e aumentar", Tool::Lasso, Sign::Check, false, Paper::Shapes, {
-            {"Toca no laço.", Spot::Lasso, Show::Press, {}, [](N, N b) { return b.lasso; }},
-            {"Dá a volta a um dos desenhos com o dedo.", Spot::None, Show::Draw, ring(0.3f, 0.52f, 0.15f, 0.27f), [](N, N b) { return b.picked > 0; }},
-            {"Arrasta-o para outro sítio. Os cantos aumentam, a pega de cima roda.", Spot::None, Show::Draw, {0.3f, 0.52f, 0.42f, 0.44f}, [](N a, N b) { return !b.touching && b.placed != a.placed; }},
-            {"Toca num sítio vazio para o largares.", Spot::None, Show::Press, {0.07f, 0.25f}, [](N, N b) { return b.picked == 0; }},
-            {"Agora a varinha: marca uma área inteira com um toque. Toca nela.", Spot::Wand, Show::Press, {}, [](N, N b) { return b.wand; }},
-            {"Toca num desenho, ou num espaço fechado por linhas: fica marcado.", Spot::None, Show::Press, {0.68f, 0.36f}, [](N, N b) { return b.area; }},
-            {"Toca aqui para encheres a área com a tua cor.", Spot::AreaFill, Show::Press, {}, [](N a, N b) { return b.fills > a.fills; }},
-        }},
-        {"camadas", "Camadas", "Desenhar sem estragar", Tool::More, Sign::Check, false, Paper::Shapes, {
-            {"As camadas são folhas transparentes empilhadas. Toca nos 3 pontos.", Spot::More, Show::Press, {}, [](N, N b) { return b.layerMenu; }},
-            {"Escolhe \"Adicionar camada\".", Spot::AddLayer, Show::Press, {}, [](N a, N b) { return b.layers > a.layers; }},
-            {"Desenha por cima. A camada de baixo não se estraga.", Spot::None, Show::Draw, wave(), [](N a, N b) { return b.ink > a.ink; }},
-            {"Toca na camada escolhida para veres o que se pode fazer com ela.", Spot::Layer, Show::Press, {}, [](N, N b) { return b.props; }},
-            {"Abre \"Efeitos\".", Spot::Effects, Show::Press, {}, [](N, N b) { return b.effects; }},
-            {"Liga a máscara de corte: esta camada só se vê onde há desenho em baixo.", Spot::Clip, Show::Press, {}, [](N, N b) { return b.styled; }},
-        }},
-        {"animar", "A primeira animação", "Uma bola que anda", Tool::AddFrame, Sign::Check, false, Paper::Ball, {
-            {"Já há uma bola neste frame. Toca no + para criares o seguinte.", Spot::AddFrame, Show::Press, {}, [](N a, N b) { return b.frames > a.frames; }},
-            {"A sombra é o frame de antes. Desenha a bola um pouco mais ao lado.", Spot::None, Show::Draw, ring(0.42f, 0.5f, 0.05f, 0.09f), [](N a, N b) { return b.ink > a.ink; }},
-            {"Mais um frame.", Spot::AddFrame, Show::Press, {}, [](N a, N b) { return b.frames > a.frames; }},
-            {"E a bola outra vez, ainda mais ao lado.", Spot::None, Show::Draw, ring(0.59f, 0.5f, 0.05f, 0.09f), [](N a, N b) { return b.ink > a.ink; }},
-            {"Agora vê a tua animação!", Spot::Play, Show::Press, {}, [](N, N b) { return b.playing; }},
-            {"Está viva. Toca outra vez para parar.", Spot::Play, Show::Press, {}, [](N, N b) { return !b.playing; }},
-            {"Puxa esta pega para o lado: o frame fica mais tempo à vista.", Spot::Hold, Show::Pull, {}, [](N a, N b) { return !b.touching && b.frames > a.frames; }},
-        }},
-        {"movimento", "Movimento", "Um desenho anda sozinho", Tool::Camera, Sign::Check, false, Paper::Ball, {
-            {"Primeiro mais tempo: puxa esta pega para o lado.", Spot::Hold, Show::Pull, {}, [](N a, N b) { return !b.touching && b.frames >= a.frames + 3; }},
-            {"Toca na camada escolhida.", Spot::Layer, Show::Press, {}, [](N, N b) { return b.props; }},
-            {"Escolhe \"Movimento\".", Spot::Motion, Show::Press, {}, [](N, N b) { return b.moving; }},
-            {"Arrasta a bola um bocadinho. O sítio dela fica marcado neste frame.", Spot::None, Show::Draw, {0.25f, 0.5f, 0.3f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
-            {"Desliza esta régua até outro frame.", Spot::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
-            {"Arrasta a bola para o outro lado da folha.", Spot::None, Show::Draw, {0.3f, 0.5f, 0.72f, 0.4f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
-            {"Vê-a a andar sozinha!", Spot::MovePlay, Show::Press, {}, [](N, N b) { return b.playing; }},
-        }},
-        {"som", "Som", "Juntar música ou voz", Tool::More, Sign::Music, true, Paper::Ball, {
-            {"O som também mora nos 3 pontos.", Spot::More, Show::Press, {}, [](N, N b) { return b.layerMenu; }},
-            {"Escolhe \"Adicionar som\" e depois um ficheiro do teu telemóvel.", Spot::AddSound, Show::Press, {}, [](N a, N b) { return b.sounds > a.sounds; }},
-            {"Aqui está ele. Toca em reproduzir para o ouvires com a animação.", Spot::Play, Show::Press, {}, [](N, N b) { return b.playing; }},
-        }},
-        {"studio", "Modo Studio", "Juntar animações num filme", Tool::Studio, Sign::Check, false, Paper::Ball, {
-            {"No Studio juntas várias animações num só filme. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},
-            {"Toca no + para pores alguma coisa no filme.", Spot::FilmAdd, Show::Press, {}, [](N a, N b) { return b.pieces > a.pieces || b.menu; }},
-            {"Escolhe uma animação que já exista.", Spot::FilmList, Show::Press, {}, [](N a, N b) { return b.pieces > a.pieces || !b.film; }},
-            {"Vê o filme.", Spot::FilmPlay, Show::Press, {}, [](N, N b) { return b.playing || !b.film; }},
-            {"Esta seta leva-te de volta ao desenho.", Spot::FilmBack, Show::Press, {}, [](N, N b) { return !b.film; }},
-        }},
-        {"camara", "Câmara com profundidade", "Gravar uma viagem com o dedo", Tool::Camera, Sign::Check, false, Paper::Ball, {
-            {"A câmara do filme mora no Studio. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},
-            {"Toca no +.", Spot::FilmAdd, Show::Press, {}, [](N, N b) { return b.menu || b.moving; }},
-            {"Escolhe \"Câmara\".", Spot::FilmCamera, Show::Press, {}, [](N, N b) { return b.moving; }},
-            {"Toca no botão vermelho. O filme só anda enquanto o dedo mexe.", Spot::FilmRecord, Show::Press, {}, [](N, N b) { return b.armed; }},
-            {"Arrasta devagar: o que fazes com o dedo fica gravado.", Spot::None, Show::Draw, {0.35f, 0.5f, 0.5f, 0.42f, 0.65f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
-            {"Está gravado. Toca em Pronto.", Spot::FilmDone, Show::Press, {}, [](N, N b) { return !b.moving; }},
-            {"Agora toca no desenho, na fita.", Spot::FilmPiece, Show::Press, {}, [](N, N b) { return b.picked > 0; }},
-            {"Este botão diz a que distância ele está da câmara.", Spot::FilmDepth, Show::Press, {}, [](N, N b) { return b.deep; }},
-            {"Puxa para Longe: assim ele anda menos do que a câmara.", Spot::FilmSlider, Show::Pull, {}, [](N, N b) { return !b.touching && b.depth > 0; }},
-            {"Vê a viagem.", Spot::FilmPlay, Show::Press, {}, [](N, N b) { return b.playing; }},
-        }},
-        {"exportar", "Exportar", "Vídeo, GIF ou PNG", Tool::Menu, Sign::Out, true, Paper::Ball, {
-            {"Abre o menu.", Spot::Menu, Show::Press, {}, [](N, N b) { return b.menu; }},
-            {"Toca em \"Exportar\".", Spot::Export, Show::Press, {}, [](N, N b) { return b.exporting; }},
-            {"Aqui escolhes vídeo, GIF, PNG ou o projeto, e o tamanho. Toca fora para fechar.", Spot::None, Show::None, {}, [](N, N b) { return !b.exporting; }},
-        }},
-    };
-    return all;
-}
-inline const Lesson* find(int i) { return i < 0 || i >= static_cast<int>(lessons().size()) ? nullptr : &lessons()[static_cast<size_t>(i)]; }
 
 /** O que o cartão pediu. */
 enum class Ask : int { None, Leave, Next };
@@ -187,7 +37,7 @@ public:
     int step() const { return step_; }
     bool finished() const { return lesson_ && step_ >= static_cast<int>(lesson_->steps.size()); }
     const Step* now() const { return lesson_ && !finished() ? &lesson_->steps[static_cast<size_t>(step_)] : nullptr; }
-    void start(int i) { lesson_ = find(i); index_ = i; step_ = 0; fresh_ = true; cheer_ = 0; ask_ = Ask::None; ptr_ = -1; honest_ = true; }
+    void start(int i) { lesson_ = find(i); index_ = i; step_ = 0; fresh_ = true; cheer_ = 0; ask_ = Ask::None; ptr_ = aimed_ = -1; far_ = 0.f; honest_ = true; }
     void stop() { lesson_ = nullptr; ptr_ = -1; }
     Ask take() { return std::exchange(ask_, Ask::None); }
     /** Chegou ao fim a fazer pelo menos uma coisa (saltar tudo não conta como aprendida). */
@@ -207,6 +57,19 @@ public:
         return redraw;
     }
     bool moving() const { return lesson_ && !busy_; }
+
+    /** Vê passar os toques: quantas vezes se tocou no botão marcado, que está em [target] quando o dedo pousa. */
+    void watch(int action, int id, float x, float y, const Box& target) {
+        if (!lesson_) return;
+        if (action == 0) { if (aimed_ < 0 && target.w > 0 && target.has(x, y)) { aimed_ = id; ax_ = x; ay_ = y; } return; }
+        if (id != aimed_ && action != 3) return;
+        if (action == 1) { far_ = std::max(far_, std::hypot(x - ax_, y - ay_)); return; }
+        const Step* const s = now();
+        const bool pulls = s && (s->show == Show::Pull || s->show == Show::Back || s->show == Show::Down);
+        if (action == 2 && s && (pulls ? far_ >= dp(6) : far_ < dp(16))) ++pressed_;
+        aimed_ = -1; far_ = 0.f;
+    }
+    int pressed() const { return pressed_; }
 
     /** Um toque no cartão. false = não é com ele. */
     bool touch(int action, int id, float x, float y) {
@@ -228,6 +91,8 @@ public:
         else { honest_ = honest_ && step_ > 0; cheer_ = 0; ++step_; fresh_ = !finished(); }
         return true;
     }
+    /** Um sítio que faz falta ver (a fita do filme): o cartão só vai para lá se não houver outro. */
+    void shun(const Box& b) { shun_ = b; }
     Box card() const { return card_; }
     /** 0: sair; 1: saltar este passo ou, no fim, a lição seguinte. */
     Box keyBox(int k) const { return keys_[k]; }
@@ -310,7 +175,7 @@ private:
         for (int j = 0; j < 3; ++j)
             for (int i = 0; i < 3; ++i) {
                 const Box b{std::round(xs[i]), std::round(ys[j]), wide, tall};
-                float cost = static_cast<float>(j * 3 + i) * dp(4) * dp(4) + overlap(b, open) * 2.f + overlap(b, path) * 6.f + (wide < dp(300) ? dp(40) * dp(40) : 0.f) + (j == 2 && i == 0 ? 1e8f : 0.f);
+                float cost = static_cast<float>(j * 3 + i) * dp(4) * dp(4) + overlap(b, open) * 2.f + overlap(b, shun_) * 3.f + overlap(b, path) * 6.f + (wide < dp(300) ? dp(40) * dp(40) : 0.f) + (j == 2 && i == 0 ? 1e8f : 0.f);
                 if (target.w > 0) cost += overlap(b, aim) * 40.f;
                 if (cost < least) { least = cost; card_ = b; }
             }
@@ -345,6 +210,9 @@ private:
             }
             case Show::Twice: if (target.w > 0) dab(g, cx, cy, std::max(tapping(u, 0.3f), tapping(u, 0.5f))); return;
             case Show::Pull: if (target.w > 0) dab(g, cx + dp(70) * ease, cy, 1.f); return;
+            case Show::Back: if (target.w > 0) dab(g, cx - dp(70) * ease, cy, 1.f); return;
+            case Show::Down: if (target.w > 0) dab(g, cx, cy + dp(40) * ease, 1.f); return;
+            case Show::Carry: if (target.w > 0) { const float k = std::clamp((u - 0.35f) / 0.5f, 0.f, 1.f); dab(g, cx + dp(90) * k * k * (3.f - 2.f * k), cy, u > 0.1f ? 1.f : 0.f); } return;
             case Show::Fill: {
                 if (target.w <= 0) return;
                 float x, y;
@@ -353,8 +221,8 @@ private:
                 return;
             }
             case Show::Two: case Show::Three: case Show::Spread: {
-                float x, y;
-                at(s.way[0], s.way[1], &x, &y);
+                float x = cx, y = cy;
+                if (s.way.size() >= 2) at(s.way[0], s.way[1], &x, &y);
                 const float apart = s.show == Show::Spread ? dp(26 + 60 * ease) : dp(24), press = s.show == Show::Spread ? 1.f : tapping(u, 0.4f);
                 dab(g, x - apart, y + (s.show == Show::Spread ? apart * 0.5f : 0.f), press);
                 dab(g, x + apart, y - (s.show == Show::Spread ? apart * 0.5f : 0.f), press);
@@ -382,12 +250,13 @@ private:
     const float& d_;
     const font::Font& font_;
     const Lesson* lesson_ = nullptr;
-    int index_ = -1, step_ = 0, ptr_ = -1, down_ = -1;
+    int index_ = -1, step_ = 0, ptr_ = -1, down_ = -1, aimed_ = -1, pressed_ = 0;
+    float ax_ = 0.f, ay_ = 0.f, far_ = 0.f;
     bool fresh_ = false, busy_ = false, honest_ = true;
     int64_t t_ = 0, began_ = 0, cheer_ = 0, drawn_ = 0;
     Now from_;
     Ask ask_ = Ask::None;
-    Box card_{}, keys_[2]{};
+    Box card_{}, keys_[2]{}, shun_{};
     std::vector<std::string> lines_;
 };
 

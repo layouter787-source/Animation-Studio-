@@ -41,6 +41,7 @@ int main(int argc, char** argv) {
         std::copy(S.screen().begin(), S.screen().end(), px.begin());
         U.draw(px.data(), W * 4, S);
     };
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
     const auto run = [&](int ms) { for (int i = 0; i < ms; i += 40) { t += 40; S.tick(t); if (S.isOpen()) U.tick(S, t); d.tick(t); } };
     const auto feed = [&](int action, int id, float x, float y) {
         if (d.atHome()) { d.home().touch(action, id, x, y, t); return; }
@@ -63,14 +64,23 @@ int main(int argc, char** argv) {
     tapBox(d.home().boxOf(home::Btn::Learn));
     CHECK(d.home().page() == home::Page::Learn);
     paint(); keep("aprender0");
+    // aqui não há galeria: o que se pede ao telemóvel fica só pelo toque
+    const auto rare = [&] { return std::to_string(U.penLists.mine.size()) + " " + std::to_string(U.penLists.tunes.size()) + " " + std::to_string(U.inks.mine.size()) + " " + std::to_string(S.drawMode) + " " + std::to_string(S.dropMs) + " " + std::to_string(S.onionBefore) + " " + std::to_string(S.onionAfter) + " " + std::to_string(S.wandLoose) + " " + std::to_string(S.smoothing) + " " + std::to_string(S.stabilizer) + " " + std::to_string(S.opacity) + " " + std::to_string(U.frameWidth) + " " + std::to_string(U.timelineBottom) + std::to_string(U.toolsRight) + std::to_string(S.onion) + std::to_string(U.exportClear) + std::to_string(static_cast<int>(U.exportKind)); };
+    const std::string own = rare();
+    const std::string only = std::getenv("SO") ? std::getenv("SO") : "";
     const auto brush = S.brush; const auto color = S.color; const auto width = S.width;
     for (int l = 0; l < static_cast<int>(all.size()); ++l) {
         const learn::Lesson& lesson = all[static_cast<size_t>(l)];
         const std::string id = lesson.id;
+        if (!only.empty() && id != only) continue;
         CHECK(!d.home().knows(id));
         d.home().tick(t);
         ui::Box card = d.home().boxOf(home::Btn::Lesson, l);
-        if (card.y + card.h > H) { drag(W * 0.5f, H * 0.8f, W * 0.5f, H * 0.2f); run(1500); card = d.home().boxOf(home::Btn::Lesson, l); }
+        for (int k = 0; k < 60 && (card.w <= 0 || card.y + card.h > H); ++k) {  // devagar, para a lista não fugir
+            drag(W * 0.5f, H * 0.7f, W * 0.5f, H * 0.55f);
+            run(1000);
+            card = d.home().boxOf(home::Btn::Lesson, l);
+        }
         tapBox(card);
         run(200);
         CHECK(!d.atHome() && U.coach().on() && d.shelf().list().empty());
@@ -80,10 +90,11 @@ int main(int argc, char** argv) {
             run(120);
             const learn::Step& step = lesson.steps[static_cast<size_t>(s)];
             paint();
-            if (s < 9) keep(id + std::to_string(s));
+            if (s < 14) keep(id + std::to_string(s));
             const ui::Box b = U.spotBox(S, step.spot), c = U.coach().card();
             if (step.spot != learn::Spot::None && b.w <= 0) std::printf("%s, passo %d: o botão não se vê\n", id.c_str(), s);
             CHECK(step.spot == learn::Spot::None || b.w > 0);
+            if (step.spot != learn::Spot::None && b.w <= 0) break;
             // o cartão está no ecrã e não tapa o que se tem de tocar
             CHECK(c.x >= 0 && c.y >= 0 && c.x + c.w <= W && c.y + c.h <= H);
             if (b.w > 0) CHECK(c.x >= b.x + b.w || b.x >= c.x + c.w || c.y >= b.y + b.h || b.y >= c.y + c.h);
@@ -92,20 +103,25 @@ int main(int argc, char** argv) {
                 if (id == "pinceis" && s == 1) { ui::Box z{}; for (int i = 1; i < 400 && z.w <= 0; ++i) z = U.boxOf(S, ui::Btn::BrushItem, -1, i); tapBox(z); }
                 else if (id == "pinceis" && s == 4) { const ui::Box z = U.boxOf(S, ui::Btn::Slider); drag(z.x + z.w * 0.3f, z.y + z.h * 0.5f, z.x + z.w * 0.8f, z.y + z.h * 0.5f); }
                 else if (id == "cores" && s == 1) { const ui::Box z = U.boxOf(S, ui::Btn::Wheel); drag(z.x + z.w * 0.5f, z.y + z.h * 0.45f, z.x + z.w * 0.6f, z.y + z.h * 0.35f); }
-                else if (id == "movimento" && s == 4) drag(b.x + 16.f, by, b.x + 180.f, by);
                 else if (id == "som" && s == 1) tapBox(U.coach().keyBox(1));
-                else if (id == "exportar" && s == 2) away();
+                else if (step.spot == learn::Spot::MoveKey) drag(b.x + 16.f, by, b.x + 180.f, by);
+                else if (id == "efeitos") { const ui::Box z = U.boxOf(S, ui::Btn::Wheel); drag(z.x + z.w * 0.5f, z.y + z.h * 0.45f, z.x + z.w * 0.6f, z.y + z.h * 0.35f); tap(30, H - 12.f); }
+                else if (id == "texto") { U.typed(S, "Olá", 4, false); tap(W * 0.5f, H * 0.6f); }
+                else if (id == "exportar" || id == "importar" || id == "cenario3d") away();
                 else { std::printf("%s, passo %d: o aprendiz não sabe\n", id.c_str(), s); ++fails; }
             };
             switch (step.show) {
                 case Show::Press:
                     if (id == "som" && s == 1) { fill(); break; }
                     if (b.w > 0) tap(bx, by); else { float x, y; at(step.way[0], step.way[1], &x, &y); tap(x, y); }
-                    if (id == "studio" && s == 2) { run(80); tapBox(U.spotBox(S, step.spot)); }  // primeiro "animações", depois uma delas
+                    if (step.spot == learn::Spot::FilmList) { run(80); tapBox(U.spotBox(S, step.spot)); }  // primeiro "animações", depois uma delas
                     break;
                 case Show::Twice: tap(bx, by); tap(bx, by); break;
                 case Show::Still: { float x, y; at(step.way[0], step.way[1], &x, &y); const int had = S.drops(); feed(app::Down, 1, x, y); run(2400); feed(app::Up, 1, x, y); for (int k = 0; k < 100 && S.drops() == had; ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); run(20); } run(200); break; }
-                case Show::Pull: drag(bx, by, bx + 220.f, by); break;
+                case Show::Pull: drag(bx, by, bx + (step.spot == learn::Spot::Cell ? 130.f : 220.f), by); break;
+                case Show::Back: drag(bx, by, bx - (step.spot == learn::Spot::FilmEnd ? 40.f : 140.f), by); break;
+                case Show::Down: drag(bx, by, bx, by + 80.f); break;
+                case Show::Carry: feed(app::Down, 1, bx, by); run(600); for (int i = 1; i <= 12; ++i) { t += 16; feed(app::Move, 1, bx + 15.f * static_cast<float>(i), by); } run(80); feed(app::Up, 1, bx + 180.f, by); break;
                 case Show::Fill: { float x, y; at(step.way[0], step.way[1], &x, &y); drag(bx, by, x, y); break; }
                 case Show::Two: case Show::Three: {
                     float x, y;
@@ -117,8 +133,8 @@ int main(int argc, char** argv) {
                     break;
                 }
                 case Show::Spread: {
-                    float x, y;
-                    at(step.way[0], step.way[1], &x, &y);
+                    float x = bx, y = by;
+                    if (!step.way.empty()) at(step.way[0], step.way[1], &x, &y);
                     feed(app::Down, 1, x - 50, y); feed(app::Down, 2, x + 50, y);
                     for (int i = 1; i <= 10; ++i) { t += 16; feed(app::Move, 1, x - 50 - 12.f * static_cast<float>(i), y); feed(app::Move, 2, x + 50 + 12.f * static_cast<float>(i), y); }
                     feed(app::Up, 1, x - 170, y); feed(app::Up, 2, x + 170, y);
@@ -134,7 +150,7 @@ int main(int argc, char** argv) {
                             const float u = static_cast<float>(k) / 4.f;
                             at(step.way[was] + (step.way[i] - step.way[was]) * u, step.way[was + 1] + (step.way[i + 1] - step.way[was + 1]) * u, &x, &y);
                             feed(i == 0 && k == 1 ? app::Down : app::Move, 1, x, y);
-                            if (id == "camara") run(80); else t += 8;  // a gravar, o tempo conta
+                            if (id == "camara" || (id == "camara2d" && s == 7)) run(80); else t += 8;  // a gravar, o tempo conta
                         }
                     }
                     feed(app::Up, 1, x, y);
@@ -143,9 +159,15 @@ int main(int argc, char** argv) {
                 case Show::None: fill(); break;
             }
             run(900);
-            if (U.coach().step() == s) std::printf("%s, passo %d: não se cumpriu\n", id.c_str(), s);
+            if (U.coach().step() == s) { std::printf("%s, passo %d: não se cumpriu\n", id.c_str(), s); break; }
         }
         CHECK(U.coach().finished());
+        if (!U.coach().finished()) {  // para as outras se verem na mesma
+            for (int k = 0; k < 9 && !d.atHome(); ++k) d.back(t);
+            d.home().show();
+            d.home().teach();
+            continue;
+        }
         paint();
         if (l == 0) keep("fim");
         CHECK(U.coach().learned());
@@ -156,14 +178,16 @@ int main(int argc, char** argv) {
             for (const auto& e : std::filesystem::directory_iterator(root + "/treinos")) safety::keeper().settle(e.path().string());
             CHECK(std::filesystem::is_empty(root + "/treinos"));
         }
+        if (rare() != own) std::printf("%s: %s em vez de %s\n", id.c_str(), rare().c_str(), own.c_str());
+        CHECK(rare() == own);
         CHECK(S.brush == brush && S.color == color && S.width == width && S.tool == app::Tool::Pen);  // o que a pessoa tinha não muda
     }
+    if (!only.empty()) { std::error_code no; std::filesystem::remove_all(root, no); return fails ? 1 : 0; }  // SO=<lição> no ambiente: só essa
     paint(); keep("aprender1");
     // saltar logo o primeiro passo não conta; "próxima lição" abre a seguinte; o que se aprendeu fica guardado
     {
         run(100);
-        drag(W * 0.5f, H * 0.2f, W * 0.5f, H * 0.9f);
-        run(1500);
+        for (int i = 0; i < 12; ++i) { drag(W * 0.5f, H * 0.2f, W * 0.5f, H * 0.9f); run(1500); }
         tapBox(d.home().boxOf(home::Btn::Lesson, 0));
         run(200);
         paint();
@@ -182,6 +206,30 @@ int main(int argc, char** argv) {
         CHECK(again.home().knows("passos") && again.home().knows("exportar"));
         safety::keeper().settle(root + "/treinos/velho");
         CHECK(!std::filesystem::exists(root + "/treinos/velho"));
+    }
+    {   // a primeira vez que se abre a app: a primeira lição vem sozinha; daí segue-se para a outra, e quem sai cai nos projetos. Só uma vez
+        const std::string fresh = root + "/nova";
+        std::filesystem::create_directories(fresh);
+        for (const int way : {0, 1}) {
+            app::Session S3;
+            S3.dp = 2.f;
+            S3.setViewport(W, H);
+            desk::Desk first(fresh, S3, U);
+            first.home().layout(W, H);
+            CHECK(first.welcome(t) == (way == 0));
+            CHECK(!first.welcome(t));
+            if (way) { CHECK(first.atHome()); break; }
+            CHECK(!first.atHome() && U.coach().index() == 0 && first.shelf().list().empty());
+            const auto go = [&] { for (int i = 0; i < 4; ++i) { t += 40; U.tick(S3, t); first.tick(t); } S3.render(); std::copy(S3.screen().begin(), S3.screen().end(), px.begin()); U.draw(px.data(), W * 4, S3); };
+            go();
+            const auto press = [&](int k) { const ui::Box b = U.coach().keyBox(k); U.touch(S3, app::Down, 1, b.x + b.w / 2, b.y + b.h / 2, t); U.touch(S3, app::Up, 1, b.x + b.w / 2, b.y + b.h / 2, t += 30); };
+            while (!U.coach().finished()) { press(1); go(); }
+            press(1); go();
+            CHECK(U.coach().index() == 1);
+            press(0);
+            t += 40; first.tick(t);
+            CHECK(first.atHome() && first.home().page() == home::Page::Projects);
+        }
     }
     // sobra pode haver a de uma lição deixada a meio, que ainda se está a apagar
     std::error_code gone;

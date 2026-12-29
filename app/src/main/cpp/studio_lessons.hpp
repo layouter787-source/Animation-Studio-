@@ -1,0 +1,505 @@
+// As lições dos tutoriais: o que cada uma diz, que botão marca, que gesto mostra e quando se dá o passo por feito.
+// Todas as ferramentas da app têm aqui uma. Quem as conduz é o studio_learn.hpp; o studio_learn_test faz todas, do princípio ao fim.
+#pragma once
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "studio_glyphs.hpp"
+#include "studio_signs.hpp"
+
+namespace studio::learn {
+
+using ui::Sign;
+using ui::Tool;
+
+/** Os botões que uma lição pode marcar. */
+enum class Spot : int {
+    None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Layer, Effects, Motion, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
+    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone,
+    // a barra e o painel
+    Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
+    // pincéis e cores
+    Category, TabRecent, TabMine, KeepBrush, MyBrush, PenOpacity, PenEven, PenRope, ModeInside, ModeBehind, Advanced, TuneTab, TuneSlider, TuneReset,
+    ColorHarmony, ColorHsb, ColorRgb, ColorPalettes, ColorSlider, ColorBack, ColorKeep, ColorDrop,
+    // o laço
+    RectPick, CopyPick, PastePick, AllPick, NonePick, LeanPick, FlipAcross, FlipDown, AreaErase, AreaInvert, Loose,
+    // camadas
+    AddScenery, OnionMenu, DropperMenu, World3D, LayerName, LayerHide, LayerTwin, LayerErase, LayerOpacity, LoopOn, LoopMore, LoopEnd, Keep, NameDone,
+    Blend, BlendMode, LockAlpha, Pixels, Glow, GlowSize, GlowInk, OnionOn, OnionBefore, OnionAfter, OnionDone, DropperSlider, DropperDone,
+    // frames, menu e som
+    FrameTwice, FrameCopy, FramePaste, FrameNew, FrameErase, FrameMany, Import, ImportZip, Guides, ExportGif, ExportPng, ExportClear,
+    SoundClip, SoundMute, SoundVolume, SoundFade, SoundFollow, SoundSplit, SoundTwin, SoundErase,
+    // movimento
+    MovePrev, MoveCurve, MoveEase, MoveFade, MoveSlider,
+    // Studio
+    FilmRuler, FilmOther, FilmMove, FilmCut, FilmTwice, FilmLift, FilmMany, FilmGroup, FilmTrash, FilmUndo, FilmPrev, FilmEase, FilmRhythm, FilmFade,
+    FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat
+};
+/** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
+enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
+/** Com que começa a folha. */
+enum class Paper : int {
+    Blank, Shapes, Ball,
+    Walk, Long,        // uma bola a andar em 4 frames; o mesmo, com 6 frames para cada desenho
+    Tune,              // e com uma música
+    Film, Room         // no Studio, com essa animação; e com um cenário 3D
+};
+
+/** O que se passa na app, num instante. */
+struct Now {
+    int ink = 0, rubbed = 0, fills = 0;  // no desenho do frame atual
+    int layers = 0, frames = 0, frame = 0, keys = 0, sounds = 0, pieces = 0, drops = 0;
+    size_t picked = 0;
+    uint64_t placed = 0;
+    float zoom = 1.f, width = 0.f;
+    uint32_t color = 0;
+    std::string brush;
+    bool pen = false, eraser = false, lasso = false, wand = false, area = false, playing = false, moving = false, film = false, touching = false, styled = false;
+    bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
+    bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
+    int depth = 0;
+    int pressed = 0, carried = 0;      // quantas vezes se tocou no botão marcado; e se largaram frames levados na mão
+    int layer = 0, clips = 0, chosen = 0, lanes = 0;  // a camada ativa, os pedaços de som, os frames escolhidos, as faixas do filme
+    int64_t needle = 0;
+    uint64_t posed = 0;                // como está o pedaço escolhido do filme
+    float cell = 0.f;                  // a largura de um frame na fita
+    bool frameMenu = false, soundMenu = false, naming = false, easing = false, zip = false, writing = false, written = false, bottom = false, right = false;
+};
+
+struct Step {
+    const char* text;
+    Spot spot = Spot::None;
+    Show show = Show::None;
+    std::vector<float> way;                                  // por onde passa o dedo
+    std::function<bool(const Now& from, const Now& now)> done;  // [from]: como estava quando o passo começou
+};
+struct Lesson {
+    const char* id;
+    const char* name;
+    const char* about;
+    Tool icon;
+    Sign sign;       // em vez do ícone, se [signed_]
+    bool signed_;
+    Paper paper;
+    std::vector<Step> steps;
+};
+
+namespace detail {
+inline std::vector<float> wave() { std::vector<float> w; for (int i = 0; i <= 24; ++i) { const float u = static_cast<float>(i) / 24.f; w.push_back(0.25f + 0.5f * u); w.push_back(0.5f - 0.13f * std::sin(u * 6.28f)); } return w; }
+inline std::vector<float> ring(float x, float y, float rx, float ry) { std::vector<float> w; for (int i = 0; i <= 32; ++i) { const float a = static_cast<float>(i) * 6.2831853f / 32.f; w.push_back(x + rx * std::cos(a)); w.push_back(y + ry * std::sin(a)); } return w; }
+/** Tocou-se no botão marcado (e já se levantou o dedo). */
+inline bool did(const Now& a, const Now& b) { return !b.touching && b.pressed > a.pressed; }
+inline bool drew(const Now& a, const Now& b) { return b.ink > a.ink; }
+}  // namespace detail
+
+inline const std::vector<Lesson>& lessons() {
+    using N = const Now&;
+    using detail::ring;
+    using detail::wave;
+    using detail::did;
+    using detail::drew;
+    using P = Spot;
+    constexpr Show Tap = Show::Press;
+    static const std::vector<Lesson> all = {
+        {"passos", "Primeiros passos", "Desenhar e desfazer", Tool::Fit, Sign::Check, false, Paper::Blank, {
+            {"Desenha qualquer coisa na folha, com o dedo.", Spot::None, Show::Draw, wave(), [](N a, N b) { return b.ink > a.ink; }},
+            {"Enganaste-te? Toca com 2 dedos ao mesmo tempo para desfazer.", Spot::None, Show::Two, {0.5f, 0.5f}, [](N a, N b) { return b.ink < a.ink; }},
+            {"Com 3 dedos ao mesmo tempo, volta o que desfizeste.", Spot::None, Show::Three, {0.5f, 0.5f}, [](N a, N b) { return b.ink > a.ink; }},
+            {"Afasta 2 dedos na folha para ver mais de perto.", Spot::None, Show::Spread, {0.5f, 0.5f}, [](N a, N b) { return !b.touching && b.zoom > a.zoom * 1.12f; }},
+            {"Toca aqui para voltares a ver a folha toda.", Spot::Fit, Show::Press, {}, [](N a, N b) { return b.zoom < a.zoom * 0.95f; }},
+        }},
+        {"pinceis", "Pincéis", "Escolher e mudar o tamanho", Tool::Brush, Sign::Check, false, Paper::Blank, {
+            {"Este é o teu pincel. Toca nele para veres todos.", Spot::Brush, Show::Press, {}, [](N, N b) { return b.library; }},
+            {"Desliza a lista e toca no pincel de que gostares.", Spot::None, Show::None, {}, [](N a, N b) { return !b.library || b.brush != a.brush; }},
+            {"Experimenta-o: desenha na folha.", Spot::None, Show::Draw, wave(), [](N a, N b) { return b.ink > a.ink; }},
+            {"Agora toca 2 vezes seguidas no pincel, para o mudares.", Spot::Brush, Show::Twice, {}, [](N, N b) { return b.settings; }},
+            {"Arrasta o tamanho até ficar como queres.", Spot::None, Show::None, {}, [](N a, N b) { return !b.touching && b.width != a.width; }},
+            {"Toca fora para fechar e desenha outra vez. Nota-se a diferença?", Spot::None, Show::Draw, wave(), [](N a, N b) { return b.ink > a.ink; }},
+        }},
+        {"biblioteca", "Biblioteca de pincéis", "Famílias, recentes e guardados", Tool::Brush, Sign::Check, false, Paper::Blank, {
+            {"Toca no pincel já escolhido: abre-se a biblioteca.", P::Brush, Tap, {}, [](N, N b) { return b.library; }},
+            {"À esquerda estão as famílias. Toca numa; a lupa procura pelo nome.", P::Category, Tap, {}, did},
+            {"Aqui ficam os últimos que usaste.", P::TabRecent, Tap, {}, did},
+            {"E aqui os que guardares, já com o tamanho de que gostas.", P::TabMine, Tap, {}, did},
+            {"Guarda o pincel que tens agora.", P::KeepBrush, Tap, {}, did},
+            {"Ficou guardado. Toca nele sempre que o quiseres.", P::MyBrush, Tap, {}, [](N, N b) { return !b.library; }},
+        }},
+        {"afinar", "Afinar o pincel", "Opacidade, mão firme e avançadas", Tool::Brush, Sign::Check, false, Paper::Blank, {
+            {"Toca 2 vezes seguidas no pincel.", P::Brush, Show::Twice, {}, [](N, N b) { return b.settings; }},
+            {"Puxa a opacidade para trás: o traço fica mais transparente.", P::PenOpacity, Show::Back, {}, did},
+            {"A suavização tira o tremor da mão.", P::PenEven, Show::Pull, {}, did},
+            {"A corda puxa o traço atrás do dedo: boa para curvas lentas.", P::PenRope, Show::Pull, {}, did},
+            {"Há mais para mexer nas avançadas. Abre-as.", P::Advanced, Tap, {}, did},
+            {"Cada separador trata de uma parte do pincel. Toca neste.", P::TuneTab, Tap, {}, did},
+            {"Puxa e olha para a amostra: muda logo.", P::TuneSlider, Show::Pull, {}, did},
+            {"Não gostaste? Isto põe o pincel como era.", P::TuneReset, Tap, {}, did},
+            {"Toca fora para fechar e desenha.", P::None, Show::Draw, wave(), drew},
+        }},
+        {"dentro", "Dentro e por trás", "Pintar sem sair das linhas", Tool::Brush, Sign::Check, false, Paper::Shapes, {
+            {"Toca 2 vezes seguidas no pincel.", P::Brush, Show::Twice, {}, [](N, N b) { return b.settings; }},
+            {"Escolhe \"Dentro\": só pinta onde já há desenho.", P::ModeInside, Tap, {}, did},
+            {"Toca fora e risca por cima dos desenhos. Fora deles não pinta.", P::None, Show::Draw, {0.2f, 0.3f, 0.45f, 0.4f, 0.78f, 0.36f}, drew},
+            {"Outra vez 2 toques no pincel.", P::Brush, Show::Twice, {}, [](N, N b) { return b.settings; }},
+            {"Agora \"Por trás\": pinta por baixo do que já lá está.", P::ModeBehind, Tap, {}, did},
+            {"Risca outra vez por cima: o traço passa por trás.", P::None, Show::Draw, {0.2f, 0.6f, 0.45f, 0.52f, 0.78f, 0.66f}, drew},
+        }},
+        {"cores", "Cores e balde", "Escolher e encher", Tool::Swatch, Sign::Check, false, Paper::Blank, {
+            {"Esta é a tua cor. Toca nela.", Spot::Swatch, Show::Press, {}, [](N, N b) { return b.colors; }},
+            {"Arrasta na roda até encontrares uma cor bonita.", Spot::None, Show::None, {}, [](N a, N b) { return !b.touching && b.color != a.color; }},
+            {"Toca fora para fechar. Depois desenha uma bola bem fechada.", Spot::None, Show::Draw, ring(0.5f, 0.52f, 0.12f, 0.2f), [](N a, N b) { return b.ink > a.ink; }},
+            {"Arrasta a cor até ao meio da bola e larga: fica cheia.", Spot::Swatch, Show::Fill, {0.5f, 0.52f}, [](N a, N b) { return b.fills > a.fills; }},
+            {"Para apanhares uma cor da folha, segura o dedo parado 2 segundos em cima dela e larga.", Spot::None, Show::Still, {0.5f, 0.52f}, [](N a, N b) { return b.drops > a.drops; }},
+        }},
+        {"paletas", "Harmonia e paletas", "Cores que combinam", Tool::Swatch, Sign::Check, false, Paper::Blank, {
+            {"Toca na tua cor.", P::Swatch, Tap, {}, [](N, N b) { return b.colors; }},
+            {"A harmonia mostra as cores que combinam com a tua.", P::ColorHarmony, Tap, {}, did},
+            {"Aqui mudas a cor, a força e o brilho, um de cada vez.", P::ColorHsb, Tap, {}, did},
+            {"E aqui o vermelho, o verde e o azul.", P::ColorRgb, Tap, {}, did},
+            {"Puxa para mudares a cor.", P::ColorSlider, Show::Pull, {}, did},
+            {"Esta metade é a cor de antes. Toca para voltares a ela.", P::ColorBack, Tap, {}, did},
+            {"As paletas trazem cores já escolhidas.", P::ColorPalettes, Tap, {}, did},
+            {"Guarda aqui a tua cor, para a teres sempre à mão.", P::ColorKeep, Tap, {}, did},
+            {"Toca numa cor da paleta para a usares.", P::ColorDrop, Tap, {}, [](N, N b) { return !b.colors; }},
+        }},
+        {"gotas", "Conta-gotas", "Quanto se segura até abrir", Tool::More, Sign::Check, false, Paper::Shapes, {
+            {"O conta-gotas abre quando seguras o dedo na folha. Muda-se nos 3 pontos.", P::More, Tap, {}, [](N, N b) { return b.layerMenu; }},
+            {"Escolhe \"Configurar conta-gotas\".", P::DropperMenu, Tap, {}, did},
+            {"Puxa para trás: abre com menos tempo a segurar.", P::DropperSlider, Show::Back, {}, did},
+            {"Está bom. Fecha.", P::DropperDone, Tap, {}, did},
+            {"Experimenta: segura o dedo parado em cima do azul e larga.", P::None, Show::Still, {0.68f, 0.36f}, [](N a, N b) { return b.drops > a.drops; }},
+        }},
+        {"borracha", "Borracha", "Apagar só o que queres", Tool::Eraser, Sign::Check, false, Paper::Shapes, {
+            {"Toca na borracha.", Spot::Eraser, Show::Press, {}, [](N, N b) { return b.eraser; }},
+            {"Passa-a por cima de um dos desenhos.", Spot::None, Show::Draw, {0.22f, 0.4f, 0.3f, 0.5f, 0.38f, 0.62f}, [](N a, N b) { return b.rubbed > a.rubbed; }},
+            {"Ela também tem tamanho: toca 2 vezes seguidas na borracha.", Spot::Eraser, Show::Twice, {}, [](N, N b) { return b.settings; }},
+            {"Para voltares a desenhar, toca no pincel.", Spot::Brush, Show::Press, {}, [](N, N b) { return b.pen; }},
+        }},
+        {"laco", "Laço e varinha", "Escolher, mover e aumentar", Tool::Lasso, Sign::Check, false, Paper::Shapes, {
+            {"Toca no laço.", Spot::Lasso, Show::Press, {}, [](N, N b) { return b.lasso; }},
+            {"Dá a volta a um dos desenhos com o dedo.", Spot::None, Show::Draw, ring(0.3f, 0.52f, 0.15f, 0.27f), [](N, N b) { return b.picked > 0; }},
+            {"Arrasta-o para outro sítio. Os cantos aumentam, a pega de cima roda.", Spot::None, Show::Draw, {0.3f, 0.52f, 0.42f, 0.44f}, [](N a, N b) { return !b.touching && b.placed != a.placed; }},
+            {"Toca num sítio vazio para o largares.", Spot::None, Show::Press, {0.07f, 0.25f}, [](N, N b) { return b.picked == 0; }},
+            {"Agora a varinha: marca uma área inteira com um toque. Toca nela.", Spot::Wand, Show::Press, {}, [](N, N b) { return b.wand; }},
+            {"Toca num desenho, ou num espaço fechado por linhas: fica marcado.", Spot::None, Show::Press, {0.68f, 0.36f}, [](N, N b) { return b.area; }},
+            {"Toca aqui para encheres a área com a tua cor.", Spot::AreaFill, Show::Press, {}, [](N a, N b) { return b.fills > a.fills; }},
+        }},
+        {"copiar", "Retângulo, copiar e colar", "Levar um desenho para outro frame", Tool::Lasso, Sign::Check, false, Paper::Shapes, {
+            {"Toca no laço.", P::Lasso, Tap, {}, [](N, N b) { return b.lasso; }},
+            {"O laço também escolhe em retângulo. Toca aqui.", P::RectPick, Tap, {}, did},
+            {"Arrasta de um canto ao outro, à volta do desenho.", P::None, Show::Draw, {0.17f, 0.24f, 0.44f, 0.8f}, [](N, N b) { return b.picked > 0; }},
+            {"Copia-o.", P::CopyPick, Tap, {}, did},
+            {"Cria um frame novo.", P::AddFrame, Tap, {}, [](N a, N b) { return b.frames > a.frames; }},
+            {"Cola-o aqui.", P::PastePick, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Arrasta-o para onde quiseres.", P::None, Show::Draw, {0.3f, 0.52f, 0.5f, 0.52f}, [](N a, N b) { return !b.touching && b.placed != a.placed; }},
+            {"Larga a seleção.", P::NonePick, Tap, {}, [](N, N b) { return b.picked == 0; }},
+        }},
+        {"espelhar", "Espelhar e perspetiva", "Virar e deformar", Tool::Lasso, Sign::Check, false, Paper::Shapes, {
+            {"Toca no laço.", P::Lasso, Tap, {}, [](N, N b) { return b.lasso; }},
+            {"Este botão escolhe tudo o que está no frame.", P::AllPick, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Espelha para o lado.", P::FlipAcross, Tap, {}, did},
+            {"E de cima para baixo.", P::FlipDown, Tap, {}, did},
+            {"Liga a perspetiva: cada canto passa a mexer-se sozinho.", P::LeanPick, Tap, {}, did},
+            {"Puxa um dos cantos.", P::None, Show::Draw, {0.783f, 0.69f, 0.88f, 0.78f}, [](N a, N b) { return !b.touching && b.placed != a.placed; }},
+            {"Larga a seleção.", P::NonePick, Tap, {}, [](N, N b) { return b.picked == 0; }},
+        }},
+        {"varinha", "Varinha a fundo", "Semelhança, inverter e apagar", Tool::Lasso, Sign::Check, false, Paper::Shapes, {
+            {"Toca no laço.", P::Lasso, Tap, {}, [](N, N b) { return b.lasso; }},
+            {"Escolhe a varinha.", P::Wand, Tap, {}, [](N, N b) { return b.wand; }},
+            {"Toca no azul.", P::None, Tap, {0.68f, 0.36f}, [](N, N b) { return b.area; }},
+            {"A semelhança diz até onde a cor pode mudar. Puxa-a.", P::Loose, Show::Down, {}, did},
+            {"Inverter marca tudo o resto, em vez do que tocaste.", P::AreaInvert, Tap, {}, did},
+            {"E isto apaga o que está marcado: só fica o azul.", P::AreaErase, Tap, {}, did},
+        }},
+        {"camadas", "Camadas", "Desenhar sem estragar", Tool::More, Sign::Check, false, Paper::Shapes, {
+            {"As camadas são folhas transparentes empilhadas. Toca nos 3 pontos.", Spot::More, Show::Press, {}, [](N, N b) { return b.layerMenu; }},
+            {"Escolhe \"Adicionar camada\".", Spot::AddLayer, Show::Press, {}, [](N a, N b) { return b.layers > a.layers; }},
+            {"Desenha por cima. A camada de baixo não se estraga.", Spot::None, Show::Draw, wave(), [](N a, N b) { return b.ink > a.ink; }},
+            {"Toca na camada escolhida para veres o que se pode fazer com ela.", Spot::Layer, Show::Press, {}, [](N, N b) { return b.props; }},
+            {"Abre \"Efeitos\".", Spot::Effects, Show::Press, {}, [](N, N b) { return b.effects; }},
+            {"Liga a máscara de corte: esta camada só se vê onde há desenho em baixo.", Spot::Clip, Show::Press, {}, [](N, N b) { return b.styled; }},
+        }},
+        {"opcoes", "Opções da camada", "Opacidade, nome, esconder, duplicar", Tool::More, Sign::Check, false, Paper::Shapes, {
+            {"Toca na camada escolhida.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Puxa a opacidade: a camada toda fica mais transparente.", P::LayerOpacity, Show::Back, {}, did},
+            {"Esconde-a. O desenho não se perde.", P::LayerHide, Tap, {}, did},
+            {"Toca outra vez na camada.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"E mostra-a outra vez.", P::LayerHide, Tap, {}, did},
+            {"Toca outra vez na camada.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Duplica-a, com tudo o que tem. \"Duplicar vazia\" copia só as definições.", P::LayerTwin, Tap, {}, [](N a, N b) { return b.layers > a.layers; }},
+            {"Toca outra vez na camada.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Muda-lhe o nome.", P::LayerName, Tap, {}, [](N, N b) { return b.naming; }},
+            {"Escreve o que quiseres e confirma aqui.", P::NameDone, Tap, {}, [](N, N b) { return !b.naming; }},
+            {"Toca outra vez na camada.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Apaga-a. Dois dedos na folha desfazem.", P::LayerErase, Tap, {}, [](N a, N b) { return b.layers < a.layers; }},
+        }},
+        {"ordem", "Ordem das camadas", "Pôr uma por cima da outra", Tool::More, Sign::Check, false, Paper::Shapes, {
+            {"Abre os 3 pontos.", P::More, Tap, {}, [](N, N b) { return b.layerMenu; }},
+            {"Adiciona uma camada.", P::AddLayer, Tap, {}, [](N a, N b) { return b.layers > a.layers; }},
+            {"Desenha: fica por cima de tudo.", P::None, Show::Draw, {0.2f, 0.5f, 0.5f, 0.55f, 0.8f, 0.5f}, drew},
+            {"Esta seta abre a lista, para veres mais camadas.", P::Expand, Tap, {}, did},
+            {"Puxa esta pega para baixo: a camada passa para trás da outra.", P::LayerGrip, Show::Down, {}, [](N a, N b) { return !b.touching && b.layer != a.layer; }},
+        }},
+        {"efeitos", "Efeitos da camada", "Mistura, alpha, pixel e brilho", Tool::More, Sign::Check, false, Paper::Shapes, {
+            {"Toca na camada escolhida.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Abre \"Efeitos\".", P::Effects, Tap, {}, [](N, N b) { return b.effects; }},
+            {"O modo de mistura muda como ela se junta às de baixo.", P::Blend, Tap, {}, did},
+            {"Escolhe este.", P::BlendMode, Tap, {}, [](N, N b) { return b.effects; }},
+            {"Bloquear Alpha: a partir daqui só pintas em cima do que já existe.", P::LockAlpha, Tap, {}, did},
+            {"O efeito pixel transforma tudo em quadradinhos. Puxa.", P::Pixels, Show::Pull, {}, did},
+            {"Liga o brilho.", P::Glow, Tap, {}, did},
+            {"Este é o tamanho da luz.", P::GlowSize, Show::Pull, {}, did},
+            {"E aqui escolhes a cor dela.", P::GlowInk, Tap, {}, [](N, N b) { return b.colors; }},
+            {"Escolhe uma cor e toca fora para fechar.", P::None, Show::None, {}, [](N, N b) { return !b.colors; }},
+        }},
+        {"animar", "A primeira animação", "Uma bola que anda", Tool::AddFrame, Sign::Check, false, Paper::Ball, {
+            {"Já há uma bola neste frame. Toca no + para criares o seguinte.", Spot::AddFrame, Show::Press, {}, [](N a, N b) { return b.frames > a.frames; }},
+            {"A sombra é o frame de antes. Desenha a bola um pouco mais ao lado.", Spot::None, Show::Draw, ring(0.42f, 0.5f, 0.05f, 0.09f), [](N a, N b) { return b.ink > a.ink; }},
+            {"Mais um frame.", Spot::AddFrame, Show::Press, {}, [](N a, N b) { return b.frames > a.frames; }},
+            {"E a bola outra vez, ainda mais ao lado.", Spot::None, Show::Draw, ring(0.59f, 0.5f, 0.05f, 0.09f), [](N a, N b) { return b.ink > a.ink; }},
+            {"Agora vê a tua animação!", Spot::Play, Show::Press, {}, [](N, N b) { return b.playing; }},
+            {"Está viva. Toca outra vez para parar.", Spot::Play, Show::Press, {}, [](N, N b) { return !b.playing; }},
+            {"Puxa esta pega para o lado: o frame fica mais tempo à vista.", Spot::Hold, Show::Pull, {}, [](N a, N b) { return !b.touching && b.frames > a.frames; }},
+        }},
+        {"cenario", "Cenário", "Um fundo para todos os frames", Tool::More, Sign::Check, false, Paper::Walk, {
+            {"Aqui a bola já anda. Falta-lhe um chão. Toca nos 3 pontos.", P::More, Tap, {}, [](N, N b) { return b.layerMenu; }},
+            {"Escolhe \"Adicionar cenário\".", P::AddScenery, Tap, {}, [](N a, N b) { return b.layers > a.layers; }},
+            {"Desenha o chão uma só vez.", P::None, Show::Draw, {0.12f, 0.72f, 0.5f, 0.74f, 0.88f, 0.72f}, drew},
+            {"Reproduz: a bola mexe-se e o cenário fica em todos os frames.", P::Play, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"frames", "Ações dos frames", "Duplicar, copiar, colar e apagar", Tool::AddFrame, Sign::Check, false, Paper::Walk, {
+            {"Toca no frame onde estás, na fita.", P::Cell, Tap, {}, [](N, N b) { return b.frameMenu; }},
+            {"Duplica-o.", P::FrameTwice, Tap, {}, [](N a, N b) { return b.frames > a.frames; }},
+            {"Toca outra vez no frame.", P::Cell, Tap, {}, [](N, N b) { return b.frameMenu; }},
+            {"Copia-o.", P::FrameCopy, Tap, {}, did},
+            {"Toca outra vez no frame.", P::Cell, Tap, {}, [](N, N b) { return b.frameMenu; }},
+            {"Cola a cópia à direita. O primeiro botão cola à esquerda.", P::FramePaste, Tap, {}, [](N a, N b) { return b.frames > a.frames; }},
+            {"Toca outra vez no frame.", P::Cell, Tap, {}, [](N, N b) { return b.frameMenu; }},
+            {"Mete um frame vazio a seguir a este.", P::FrameNew, Tap, {}, [](N a, N b) { return b.frames > a.frames; }},
+            {"Toca outra vez no frame.", P::Cell, Tap, {}, [](N, N b) { return b.frameMenu; }},
+            {"E apaga este.", P::FrameErase, Tap, {}, [](N a, N b) { return b.frames < a.frames; }},
+        }},
+        {"varios", "Vários frames de uma vez", "Escolher, duplicar e levar", Tool::AddFrame, Sign::Check, false, Paper::Walk, {
+            {"Toca no frame onde estás, na fita.", P::Cell, Tap, {}, [](N, N b) { return b.frameMenu; }},
+            {"Toca em \"Vários\".", P::FrameMany, Tap, {}, did},
+            {"Arrasta por cima dos frames que queres.", P::Cell, Show::Pull, {}, [](N, N b) { return !b.touching && b.chosen > 1; }},
+            {"Toca nos escolhidos: o que fizeres vale para todos.", P::Chosen, Tap, {}, [](N, N b) { return b.frameMenu; }},
+            {"Duplica-os.", P::FrameTwice, Tap, {}, [](N a, N b) { return b.frames > a.frames; }},
+            {"Agora segura em cima deles e, sem largar, leva-os para outro sítio.", P::Chosen, Show::Carry, {}, [](N a, N b) { return b.carried > a.carried; }},
+        }},
+        {"passar", "Andar pelos frames", "Anterior, seguinte, desfazer", Tool::Play, Sign::Check, false, Paper::Walk, {
+            {"Vai ao frame seguinte.", P::Next, Tap, {}, [](N a, N b) { return b.frame > a.frame; }},
+            {"E volta ao anterior.", P::Prev, Tap, {}, [](N a, N b) { return b.frame < a.frame; }},
+            {"Afasta 2 dedos na fita: os frames ficam mais largos.", P::Strip, Show::Spread, {}, [](N a, N b) { return !b.touching && b.cell > a.cell; }},
+            {"Desenha qualquer coisa.", P::None, Show::Draw, wave(), drew},
+            {"Desfaz com este botão.", P::Undo, Tap, {}, [](N a, N b) { return b.ink < a.ink; }},
+            {"E refaz com este.", P::Redo, Tap, {}, [](N a, N b) { return b.ink > a.ink; }},
+        }},
+        {"cebola", "Sombras dos frames", "Ver o antes e o depois", Tool::More, Sign::Check, false, Paper::Walk, {
+            {"A sombra do frame de antes ajuda a desenhar o seguinte. Abre os 3 pontos.", P::More, Tap, {}, [](N, N b) { return b.layerMenu; }},
+            {"Escolhe \"Configurar onion\".", P::OnionMenu, Tap, {}, did},
+            {"Quantos frames de antes se veem?", P::OnionBefore, Show::Pull, {}, did},
+            {"E quantos a seguir?", P::OnionAfter, Show::Pull, {}, did},
+            {"Aqui ligas e desligas as sombras.", P::OnionOn, Tap, {}, did},
+            {"Já está. Fecha.", P::OnionDone, Tap, {}, did},
+        }},
+        {"loop", "Loop", "Repetir uma camada", Tool::Play, Sign::Check, false, Paper::Walk, {
+            {"Toca na camada escolhida.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Liga o loop: a camada repete-se sozinha.", P::LoopOn, Tap, {}, did},
+            {"Escolhe quantas vezes.", P::LoopMore, Tap, {}, did},
+            {"Ou deixa-a repetir até ao fim da animação.", P::LoopEnd, Tap, {}, did},
+            {"Vê.", P::Play, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"manter", "Manter o desenho", "Mudar só um bocadinho em cada frame", Tool::AddFrame, Sign::Check, false, Paper::Ball, {
+            {"Toca na camada escolhida.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Liga \"Manter\": o frame seguinte começa com o desenho deste.", P::Keep, Tap, {}, did},
+            {"Cria um frame novo.", P::AddFrame, Tap, {}, [](N a, N b) { return b.frames > a.frames; }},
+            {"A bola já cá está. Junta-lhe só o que muda.", P::None, Show::Draw, {0.4f, 0.4f, 0.5f, 0.5f, 0.4f, 0.6f}, drew},
+            {"Vê a diferença.", P::Play, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"movimento", "Movimento", "Um desenho anda sozinho", Tool::Camera, Sign::Check, false, Paper::Ball, {
+            {"Primeiro mais tempo: puxa esta pega para o lado.", Spot::Hold, Show::Pull, {}, [](N a, N b) { return !b.touching && b.frames >= a.frames + 3; }},
+            {"Toca na camada escolhida.", Spot::Layer, Show::Press, {}, [](N, N b) { return b.props; }},
+            {"Escolhe \"Movimento\".", Spot::Motion, Show::Press, {}, [](N, N b) { return b.moving; }},
+            {"Arrasta a bola um bocadinho. O sítio dela fica marcado neste frame.", Spot::None, Show::Draw, {0.25f, 0.5f, 0.3f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Desliza esta régua até outro frame.", Spot::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
+            {"Arrasta a bola para o outro lado da folha.", Spot::None, Show::Draw, {0.3f, 0.5f, 0.72f, 0.4f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Vê-a a andar sozinha!", Spot::MovePlay, Show::Press, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"ritmo", "Ritmo e transparência", "Movimentos com vida", Tool::Camera, Sign::Check, false, Paper::Long, {
+            {"Toca na camada escolhida.", P::Layer, Tap, {}, [](N, N b) { return b.props; }},
+            {"Escolhe \"Movimento\".", P::Motion, Tap, {}, [](N, N b) { return b.moving; }},
+            {"Arrasta a bola um bocadinho.", P::None, Show::Draw, {0.25f, 0.5f, 0.3f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Desliza a régua até outro frame.", P::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
+            {"Agora mexe-a outra vez, mais longe.", P::None, Show::Draw, {0.5f, 0.5f, 0.6f, 0.3f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Volta à marca anterior.", P::MovePrev, Tap, {}, [](N a, N b) { return b.frame < a.frame; }},
+            {"O ritmo diz como ela vai de uma marca à outra.", P::MoveCurve, Tap, {}, [](N, N b) { return b.easing; }},
+            {"Escolhe este e repara na diferença.", P::MoveEase, Tap, {}, [](N, N b) { return !b.easing; }},
+            {"A transparência também se marca.", P::MoveFade, Tap, {}, did},
+            {"Puxa: neste frame ela vê-se menos.", P::MoveSlider, Show::Back, {}, did},
+            {"Vê.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
+            {"Quando estiver bem, toca aqui.", P::MoveDone, Tap, {}, [](N, N b) { return !b.moving; }},
+        }},
+        {"camara2d", "Câmara do desenho", "Mexer o quadro e gravar com o dedo", Tool::Camera, Sign::Check, false, Paper::Long, {
+            {"Esta câmara mexe a folha toda. Toca nela.", P::Camera, Tap, {}, [](N, N b) { return b.moving; }},
+            {"Arrasta o quadro para enquadrares a bola.", P::None, Show::Draw, {0.5f, 0.5f, 0.42f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Desliza a régua até outro frame.", P::MoveKey, Show::None, {}, [](N a, N b) { return !b.touching && b.frame != a.frame; }},
+            {"Leva o quadro para o outro lado. Com 2 dedos aproximas.", P::None, Show::Draw, {0.42f, 0.5f, 0.58f, 0.46f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Vê a câmara a andar.", P::MovePlay, Tap, {}, [](N, N b) { return b.playing; }},
+            {"Para.", P::MovePlay, Tap, {}, [](N, N b) { return !b.playing; }},
+            {"A bola vermelha grava em tempo real. Toca nela.", P::MoveFade, Tap, {}, did},
+            {"Arrasta: a câmara vai atrás do dedo e fica tudo gravado.", P::None, Show::Draw, {0.45f, 0.5f, 0.5f, 0.42f, 0.56f, 0.5f}, [](N a, N b) { return !b.touching && b.keys != a.keys; }},
+            {"Acabou. Toca aqui.", P::MoveDone, Tap, {}, [](N, N b) { return !b.moving; }},
+        }},
+        {"som", "Som", "Juntar música ou voz", Tool::More, Sign::Music, true, Paper::Ball, {
+            {"O som também mora nos 3 pontos.", Spot::More, Show::Press, {}, [](N, N b) { return b.layerMenu; }},
+            {"Escolhe \"Adicionar som\" e depois um ficheiro do teu telemóvel.", Spot::AddSound, Show::Press, {}, [](N a, N b) { return b.sounds > a.sounds; }},
+            {"Aqui está ele. Toca em reproduzir para o ouvires com a animação.", Spot::Play, Show::Press, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"editarsom", "Editar o som", "Volume, partir, duplicar", Tool::More, Sign::Music, true, Paper::Tune, {
+            {"Aqui já há uma música. Toca nela, na fita.", P::SoundClip, Tap, {}, did},
+            {"Toca outra vez para abrires as opções.", P::SoundClip, Tap, {}, [](N, N b) { return b.soundMenu; }},
+            {"Este é o volume.", P::SoundVolume, Show::Back, {}, did},
+            {"E esta a entrada suave: o som começa baixinho.", P::SoundFade, Show::Pull, {}, did},
+            {"Isto faz a animação durar tanto como o som.", P::SoundFollow, Tap, {}, did},
+            {"Parte a música no frame onde estás.", P::SoundSplit, Tap, {}, [](N a, N b) { return b.clips > a.clips; }},
+            {"Toca no pedaço.", P::SoundClip, Tap, {}, [](N, N b) { return b.soundMenu; }},
+            {"Duplica-o.", P::SoundTwin, Tap, {}, [](N a, N b) { return b.clips > a.clips; }},
+            {"Toca num pedaço.", P::SoundClip, Tap, {}, did},
+            {"E outra vez, para as opções.", P::SoundClip, Tap, {}, [](N, N b) { return b.soundMenu; }},
+            {"E apaga-o.", P::SoundErase, Tap, {}, [](N a, N b) { return b.clips < a.clips; }},
+            {"Este botão cala a faixa toda.", P::SoundMute, Tap, {}, did},
+        }},
+        {"studio", "Modo Studio", "Juntar animações num filme", Tool::Studio, Sign::Check, false, Paper::Ball, {
+            {"No Studio juntas várias animações num só filme. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},
+            {"Toca no + para pores alguma coisa no filme.", Spot::FilmAdd, Show::Press, {}, [](N a, N b) { return b.pieces > a.pieces || b.menu; }},
+            {"Escolhe uma animação que já exista.", Spot::FilmList, Show::Press, {}, [](N a, N b) { return b.pieces > a.pieces || !b.film; }},
+            {"Vê o filme.", Spot::FilmPlay, Show::Press, {}, [](N, N b) { return b.playing || !b.film; }},
+            {"Esta seta leva-te de volta ao desenho.", Spot::FilmBack, Show::Press, {}, [](N, N b) { return !b.film; }},
+        }},
+        {"cortar", "Cortar e agrupar", "Montar o filme", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Desliza esta régua: a linha do meio é onde estás no filme.", P::FilmRuler, Show::Back, {}, [](N a, N b) { return !b.touching && b.needle > a.needle; }},
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Corta-a nessa linha.", P::FilmCut, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
+            {"Duplica este pedaço.", P::FilmTwice, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
+            {"Puxa a ponta dele para o encurtares.", P::FilmEnd, Show::Back, {}, did},
+            {"Para mexeres em vários ao mesmo tempo, toca aqui.", P::FilmMany, Tap, {}, did},
+            {"Toca noutro pedaço.", P::FilmOther, Tap, {}, did},
+            {"Agrupa-os: passam a andar juntos.", P::FilmGroup, Tap, {}, did},
+            {"Apaga-os.", P::FilmTrash, Tap, {}, [](N a, N b) { return b.pieces < a.pieces; }},
+            {"E traz tudo de volta.", P::FilmUndo, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
+        }},
+        {"passagens", "Passagens", "Dissolver, escurecer, empurrar", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Duplica-a, para teres duas seguidas.", P::FilmTwice, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
+            {"Toca na régua para não teres nada escolhido.", P::FilmRuler, Tap, {}, [](N, N b) { return b.picked == 0; }},
+            {"Entre as duas apareceu este botão. Toca nele.", P::FilmJoint, Tap, {}, [](N, N b) { return b.menu; }},
+            {"Escolhe \"Dissolver\".", P::FilmPassage, Tap, {}, did},
+            {"Puxa para a passagem durar mais.", P::FilmSlider, Show::Pull, {}, did},
+            {"Fecha.", P::FilmDone, Tap, {}, [](N, N b) { return !b.menu; }},
+        }},
+        {"faixas", "Faixas e transparência", "Pôr um por cima do outro", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Leva-a para a faixa de cima: o que lá está tapa o que está em baixo.", P::FilmLift, Tap, {}, [](N a, N b) { return b.lanes > a.lanes; }},
+            {"Arrasta-a no ecrã. Com 2 dedos cresce e roda.", P::None, Show::Draw, {0.5f, 0.5f, 0.6f, 0.4f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Agora a transparência.", P::FilmFade, Tap, {}, did},
+            {"Puxa.", P::FilmSlider, Show::Back, {}, did},
+            {"Este botão devolve-a ao lugar de onde saiu.", P::FilmReset, Tap, {}, did},
+        }},
+        {"filmemov", "Movimento no Studio", "Marcas, ritmo e transparência", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Escolhe o movimento.", P::FilmMove, Tap, {}, [](N, N b) { return b.moving; }},
+            {"Arrasta o desenho um bocadinho. Fica marcado neste instante.", P::None, Show::Draw, {0.5f, 0.5f, 0.56f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Desliza a régua para mais tarde.", P::FilmRuler, Show::Back, {}, [](N a, N b) { return !b.touching && b.needle > a.needle; }},
+            {"Leva-o para outro lado.", P::None, Show::Draw, {0.5f, 0.5f, 0.35f, 0.38f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Volta à marca anterior.", P::FilmPrev, Tap, {}, [](N a, N b) { return b.needle < a.needle; }},
+            {"Abre o ritmo.", P::FilmEase, Tap, {}, did},
+            {"Escolhe este.", P::FilmRhythm, Tap, {}, did},
+            {"A transparência também se marca.", P::FilmFade, Tap, {}, did},
+            {"Puxa.", P::FilmSlider, Show::Back, {}, did},
+            {"Pronto.", P::FilmDone, Tap, {}, [](N, N b) { return !b.moving; }},
+            {"Vê o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"texto", "Texto no filme", "Títulos, letras e cores", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca no +.", P::FilmAdd, Tap, {}, [](N, N b) { return b.menu; }},
+            {"Escolhe \"Texto\".", P::FilmWords, Tap, {}, [](N, N b) { return b.writing; }},
+            {"Escreve um título e toca fora do teclado.", P::None, Show::None, {}, [](N, N b) { return !b.writing && b.written; }},
+            {"Arrasta-o para onde quiseres.", P::None, Show::Draw, {0.5f, 0.5f, 0.5f, 0.7f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Muda-lhe o aspeto.", P::FilmStyle, Tap, {}, did},
+            {"Escolhe outra letra.", P::FilmFace, Tap, {}, did},
+            {"E outra cor.", P::FilmInk, Tap, {}, did},
+            {"Com isto, o texto aparece letra a letra.", P::FilmTyped, Tap, {}, did},
+        }},
+        {"juntar", "Som, imagens e vídeo no filme", "O que o + traz", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Se a animação tem som, o volume dela muda-se aqui.", P::FilmVolume, Tap, {}, did},
+            {"Puxa para baixares.", P::FilmSlider, Show::Back, {}, did},
+            {"Para trazeres mais, toca no +.", P::FilmAdd, Tap, {}, [](N, N b) { return b.menu; }},
+            {"Aqui vêm imagens e vídeos do telemóvel. O vídeo traz o som dele.", P::FilmPicture, Tap, {}, did},
+            {"Toca outra vez no +.", P::FilmAdd, Tap, {}, [](N, N b) { return b.menu; }},
+            {"E aqui música e vozes.", P::FilmSound, Tap, {}, did},
+        }},
+        {"camara", "Câmara com profundidade", "Gravar uma viagem com o dedo", Tool::Camera, Sign::Check, false, Paper::Ball, {
+            {"A câmara do filme mora no Studio. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},
+            {"Toca no +.", Spot::FilmAdd, Show::Press, {}, [](N, N b) { return b.menu || b.moving; }},
+            {"Escolhe \"Câmara\".", Spot::FilmCamera, Show::Press, {}, [](N, N b) { return b.moving; }},
+            {"Toca no botão vermelho. O filme só anda enquanto o dedo mexe.", Spot::FilmRecord, Show::Press, {}, [](N, N b) { return b.armed; }},
+            {"Arrasta devagar: o que fazes com o dedo fica gravado.", Spot::None, Show::Draw, {0.35f, 0.5f, 0.5f, 0.42f, 0.65f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Está gravado. Toca em Pronto.", Spot::FilmDone, Show::Press, {}, [](N, N b) { return !b.moving; }},
+            {"Agora toca no desenho, na fita.", Spot::FilmPiece, Show::Press, {}, [](N, N b) { return b.picked > 0; }},
+            {"Este botão diz a que distância ele está da câmara.", Spot::FilmDepth, Show::Press, {}, [](N, N b) { return b.deep; }},
+            {"Puxa para Longe: assim ele anda menos do que a câmara.", Spot::FilmSlider, Show::Pull, {}, [](N, N b) { return !b.touching && b.depth > 0; }},
+            {"Vê a viagem.", Spot::FilmPlay, Show::Press, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"cenario3d", "Cenário 3D", "Andar à volta e pôr o desenho lá dentro", Tool::Studio, Sign::Check, false, Paper::Room, {
+            {"Este é um cenário 3D. Arrasta para andares à volta dele.", P::None, Show::Draw, {0.3f, 0.3f, 0.42f, 0.26f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Com 2 dedos aproximas.", P::None, Show::Spread, {0.5f, 0.35f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Agora toca no desenho, na fita.", P::FilmPiece, Tap, {}, did},
+            {"Abre a distância.", P::FilmDepth, Tap, {}, [](N, N b) { return b.deep; }},
+            {"Põe o desenho dentro do cenário: passa a ficar entre as coisas.", P::FilmSeat, Tap, {}, [](N a, N b) { return b.posed != a.posed; }},
+            {"Leva-o mais para o fundo.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.depth != a.depth; }},
+            {"Pronto.", P::FilmDone, Tap, {}, [](N, N b) { return !b.deep; }},
+            {"Para usares um cenário teu, toca no +.", P::FilmAdd, Tap, {}, [](N, N b) { return b.menu; }},
+            {"E escolhe \"Cenário 3D\". Aceita GLB, OBJ e outros.", P::FilmWorld, Tap, {}, did},
+            {"Toca fora para fechar.", P::None, Show::None, {}, [](N, N b) { return !b.zip; }},
+            {"Volta ao desenho.", P::FilmBack, Tap, {}, [](N, N b) { return !b.film; }},
+            {"O cenário também se vê aqui. Abre os 3 pontos.", P::More, Tap, {}, [](N, N b) { return b.layerMenu; }},
+            {"Escondes e mostras o 3D neste botão.", P::World3D, Tap, {}, did},
+        }},
+        {"importar", "Importar", "Imagens, vídeo, GIF e ZIP", Tool::Menu, Sign::Zip, true, Paper::Ball, {
+            {"Abre o menu.", P::Menu, Tap, {}, [](N, N b) { return b.menu; }},
+            {"Toca em \"Importar\" e escolhe imagens ou um vídeo da tua galeria.", P::Import, Tap, {}, did},
+            {"Abre o menu.", P::Menu, Tap, {}, [](N, N b) { return b.menu; }},
+            {"Aqui entra um ZIP com muitas imagens: cada uma vira um frame.", P::ImportZip, Tap, {}, [](N, N b) { return b.zip; }},
+            {"Deste botão escolhes o ficheiro. Por agora, toca fora para fechar.", P::None, Show::None, {}, [](N, N b) { return !b.zip; }},
+        }},
+        {"referencia", "Imagem de referência", "Uma foto ao lado, para copiar", Tool::Reference, Sign::Check, false, Paper::Blank, {
+            {"Este botão abre uma foto numa janela, só para olhares para ela. Toca e escolhe uma.", P::Reference, Tap, {}, did},
+            {"Toca outra vez para a esconder ou mostrar. Segura nele para escolheres outra.", P::Reference, Tap, {}, did},
+        }},
+        {"guias", "Guias", "Linhas que não saem no vídeo", Tool::Menu, Sign::Check, false, Paper::Ball, {
+            {"Abre o menu.", P::Menu, Tap, {}, [](N, N b) { return b.menu; }},
+            {"Liga as guias.", P::Guides, Tap, {}, did},
+            {"Ajudam a centrar o desenho. Abre o menu outra vez.", P::Menu, Tap, {}, [](N, N b) { return b.menu; }},
+            {"E desliga-as.", P::Guides, Tap, {}, did},
+        }},
+        {"arrumar", "Arrumar o ecrã", "Mudar a barra e o painel de lado", Tool::Menu, Sign::Check, false, Paper::Ball, {
+            {"Puxa esta pega até ao outro lado: as ferramentas mudam-se.", P::PanelTab, Show::Fill, {0.98f, 0.6f}, [](N a, N b) { return !b.touching && b.right != a.right; }},
+            {"E esta leva a fita para o fundo do ecrã.", P::BarTab, Show::Fill, {0.6f, 0.95f}, [](N a, N b) { return !b.touching && b.bottom != a.bottom; }},
+        }},
+        {"exportar", "Exportar", "Vídeo, GIF ou PNG", Tool::Menu, Sign::Out, true, Paper::Ball, {
+            {"Abre o menu.", Spot::Menu, Show::Press, {}, [](N, N b) { return b.menu; }},
+            {"Toca em \"Exportar\".", Spot::Export, Show::Press, {}, [](N, N b) { return b.exporting; }},
+            {"Está em vídeo. Toca em GIF, para mandares por mensagem.", P::ExportGif, Tap, {}, did},
+            {"E em PNG saem as imagens, uma por frame.", P::ExportPng, Tap, {}, did},
+            {"Com isto saem sem fundo.", P::ExportClear, Tap, {}, did},
+            {"Aqui escolhes vídeo, GIF, PNG ou o projeto, e o tamanho. Toca fora para fechar.", Spot::None, Show::None, {}, [](N, N b) { return !b.exporting; }},
+        }},
+    };
+    return all;
+}
+inline const Lesson* find(int i) { return i < 0 || i >= static_cast<int>(lessons().size()) ? nullptr : &lessons()[static_cast<size_t>(i)]; }
+
+}  // namespace studio::learn

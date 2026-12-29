@@ -86,6 +86,7 @@ public:
     /** Espaço que a barra (recolhida) ocupa em cima ou em baixo; a folha ajusta-se fora dele. */
     float topReserve() const { return timelineBottom ? insetTop_ : insetTop_ + dp(79) + heard_; }
     float bottomReserve() const { return timelineBottom ? insetBottom_ + dp(79) + heard_ : insetBottom_; }
+    bool ready() const { return w_ > 0; }
     void fit(app::Session& S) { heard_ = rows_.height(S, false); S.fitView(dp(8), bottomReserve(), topReserve()); }
 
     /** De onde o conta-gotas lê o ecrã (a GPU); sem isto pinta-o ele. */
@@ -111,19 +112,31 @@ public:
     void teach(app::Session& S, int i) {
         const learn::Lesson* l = learn::find(i);
         if (!l || !S.isOpen()) return;
-        mine_ = {true, S.tool, S.color, S.width, S.eraserWidth, S.stabilizer, S.opacity, S.brush, S.penTune, S.lassoWand, S.lassoRect};
+        mine_ = habits(S);
+        mine_.on = true;
         S.tool = app::Tool::Pen;
-        S.lassoWand = S.lassoRect = false;
+        S.lassoWand = S.lassoRect = S.lassoLean = false;
+        S.drawMode = 0;
+        S.onion = true;
+        S.onionBefore = S.onionAfter = 1;
+        tab_ = LibraryTab::All; colorTab_ = ColorTab::Wheel; tuneTab_ = tune::Stroke; exportKind = Out::Film;
+        if (std::string(l->id) == "afinar") choose(S, indexOf("tinta.tecnica"));  // um que tem muito para afinar
         prepare(S, l->paper);
         coach_.start(i);
     }
     /** Acabou a lição: o pincel, a cor e o resto voltam a ser os que a pessoa tinha. */
     void unteach(app::Session& S) {
         coach_.stop();
-        if (!mine_.on) return;
-        S.tool = mine_.tool; S.color = mine_.color; S.width = mine_.width; S.eraserWidth = mine_.eraser; S.stabilizer = mine_.steady; S.opacity = mine_.opacity;
-        S.brush = mine_.brush; S.penTune = mine_.tune; S.lassoWand = mine_.wand; S.lassoRect = mine_.rect;
-        mine_.on = false;
+        if (mine_.on) wear(S, mine_);
+        mine_ = {};
+    }
+    /** Corre [what] com as preferências da pessoa, mesmo a meio de uma lição (para se guardarem as dela e não as do treino). */
+    template <class What> void owned(app::Session& S, What&& what) {
+        if (!mine_.on) { what(); return; }
+        const Habits now = habits(S), own = mine_;
+        wear(S, own);
+        what();
+        wear(S, now);
     }
     learn::Ask takeLesson() { return coach_.take(); }
     /** O botão que uma lição marca, onde está agora (sem largura: não se vê). */
@@ -148,9 +161,112 @@ public:
             case P::FilmCamera: return film(suite::Act::Camera);
             case P::FilmRecord: return film(suite::Act::Record);
             case P::FilmDone: return film(suite::Act::Done);
-            case P::FilmPiece: { const auto& v = suite_.reel().film().lanes; return suite_.on() && !v.empty() && !v[0].pieces.empty() ? suite_.boxOf(S, suite::Act::Piece, v[0].pieces[0].id) : Box{}; }
+            case P::FilmPiece: {  // a primeira animação do filme
+                if (suite_.on()) for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) if (p.kind != film::World && !l.sound) return suite_.boxOf(S, suite::Act::Piece, p.id);
+                return {};
+            }
             case P::FilmDepth: return film(suite::Act::Depth);
             case P::FilmSlider: return film(suite::Act::Slider);
+            case P::Category: return when(Popup::Library, Btn::Category, -1, 2);
+            case P::TabRecent: return when(Popup::Library, Btn::LibraryTab, -1, 1);
+            case P::TabMine: return when(Popup::Library, Btn::LibraryTab, -1, 2);
+            case P::KeepBrush: return when(Popup::Library, Btn::KeepBrush, -1, -1);
+            case P::MyBrush: return when(Popup::Library, Btn::MyBrush, -1, -1);
+            case P::PenOpacity: return when(Popup::Size, Btn::Slider, 1, -1);
+            case P::PenEven: return when(Popup::Size, Btn::Slider, kEven, -1);
+            case P::PenRope: return when(Popup::Size, Btn::Slider, kRope, -1);
+            case P::ModeInside: return when(Popup::Size, Btn::DrawMode, -1, 1);
+            case P::ModeBehind: return when(Popup::Size, Btn::DrawMode, -1, 2);
+            case P::Advanced: return when(Popup::Size, Btn::Advanced, -1, -1);
+            case P::TuneSlider: return when(Popup::Tune, Btn::Tune, -1, -1);
+            case P::TuneReset: return when(Popup::Tune, Btn::TuneReset, -1, -1);
+            case P::ColorHarmony: return when(Popup::Colors, Btn::ColorTab, -1, 1);
+            case P::ColorHsb: return when(Popup::Colors, Btn::ColorTab, -1, 2);
+            case P::ColorRgb: return when(Popup::Colors, Btn::ColorTab, -1, 3);
+            case P::ColorPalettes: return when(Popup::Colors, Btn::ColorTab, -1, 4);
+            case P::ColorSlider: return when(Popup::Colors, Btn::Slider, 0, -1);
+            case P::ColorBack: return when(Popup::Colors, Btn::ColorBack, -1, -1);
+            case P::ColorKeep: return when(Popup::Colors, Btn::KeepColor, -1, -1);
+            case P::ColorDrop: return when(Popup::Colors, Btn::Item, -1, -1);
+            case P::AddScenery: return when(Popup::LayerMenu, Btn::Item, -1, 1);
+            case P::OnionMenu: return when(Popup::LayerMenu, Btn::Item, -1, 3);
+            case P::DropperMenu: return when(Popup::LayerMenu, Btn::Item, -1, 4);
+            case P::World3D: return when(Popup::LayerMenu, Btn::Item, -1, 5);
+            case P::LayerName: return when(Popup::LayerProps, Btn::Item, -1, 0);
+            case P::LayerHide: return when(Popup::LayerProps, Btn::Item, -1, 1);
+            case P::LayerTwin: return when(Popup::LayerProps, Btn::Item, -1, 2);
+            case P::LayerErase: return when(Popup::LayerProps, Btn::Item, -1, 4);
+            case P::LayerOpacity: return when(Popup::LayerProps, Btn::Slider, 2, -1);
+            case P::LoopOn: return when(Popup::LayerProps, Btn::Time, -1, 0);
+            case P::LoopMore: return when(Popup::LayerProps, Btn::Time, -1, 2);
+            case P::LoopEnd: return when(Popup::LayerProps, Btn::Time, -1, 3);
+            case P::Keep: return when(Popup::LayerProps, Btn::Time, -1, kKeep);
+            case P::NameDone: return when(Popup::Rename, Btn::Done, -1, -1);
+            case P::Blend: return when(Popup::LayerStyle, Btn::StyleRow, -1, 0);
+            case P::BlendMode: return when(Popup::LayerMode, Btn::StyleMode, -1, 1);
+            case P::LockAlpha: return when(Popup::LayerStyle, Btn::StyleRow, -1, 1);
+            case P::Pixels: return when(Popup::LayerStyle, Btn::Slider, kPixels, -1);
+            case P::Glow: return when(Popup::LayerStyle, Btn::StyleRow, -1, 4);
+            case P::GlowSize: return when(Popup::LayerStyle, Btn::Slider, kSize, -1);
+            case P::GlowInk: return when(Popup::LayerStyle, Btn::StyleRow, -1, 5);
+            case P::OnionOn: return when(Popup::Onion, Btn::Item, -1, 0);
+            case P::OnionBefore: return when(Popup::Onion, Btn::Slider, 0, -1);
+            case P::OnionAfter: return when(Popup::Onion, Btn::Slider, 1, -1);
+            case P::OnionDone: return when(Popup::Onion, Btn::Item, -1, 1);
+            case P::DropperSlider: return when(Popup::Dropper, Btn::Slider, 0, -1);
+            case P::DropperDone: return when(Popup::Dropper, Btn::Item, -1, 2);
+            case P::FrameTwice: return when(Popup::FrameMenu, Btn::Item, -1, frames::Twice);
+            case P::FrameCopy: return when(Popup::FrameMenu, Btn::Item, -1, frames::Copy);
+            case P::FramePaste: return when(Popup::FrameMenu, Btn::Item, -1, frames::PasteRight);
+            case P::FrameNew: return when(Popup::FrameMenu, Btn::Item, -1, frames::NewRight);
+            case P::FrameErase: return when(Popup::FrameMenu, Btn::Item, -1, frames::Erase);
+            case P::FrameMany: return when(Popup::FrameMenu, Btn::Item, -1, frames::Many);
+            case P::Import: return when(Popup::Main, Btn::Item, -1, 0);
+            case P::ImportZip: return when(Popup::Main, Btn::Item, -1, 1);
+            case P::Guides: return when(Popup::Main, Btn::Item, -1, 2);
+            case P::ExportGif: return when(Popup::Export, Btn::ExportKind, -1, 1);
+            case P::ExportPng: return when(Popup::Export, Btn::ExportKind, -1, 2);
+            case P::ExportClear: return when(Popup::Export, Btn::ExportClear, -1, -1);
+            case P::SoundVolume: return when(Popup::Sound, Btn::Slider, 6, -1);
+            case P::SoundFade: return when(Popup::Sound, Btn::Slider, 7, -1);
+            case P::SoundFollow: return when(Popup::Sound, Btn::SoundFollow, -1, -1);
+            case P::SoundSplit: return when(Popup::Sound, Btn::SoundAct, -1, 0);
+            case P::SoundTwin: return when(Popup::Sound, Btn::SoundAct, -1, 1);
+            case P::SoundErase: return when(Popup::Sound, Btn::SoundAct, -1, 2);
+            case P::TuneTab: { if (popup_ != Popup::Tune) return {}; const brushspec::Knobs k = knobs(S); const std::vector<int> v = tuning::tabs(k.can, tuneNow(S, k), rubberOf(S)); return v.size() > 2 ? boxOf(S, Btn::TuneTab, -1, v[2]) : Box{}; }
+            case P::MovePrev: return move(moves::Act::Prev);
+            case P::MoveCurve: return move(moves::Act::Curve);
+            case P::MoveEase: return moves_.easing() ? moves_.boxOf(moves::Act::Ease, motion::Overshoot) : Box{};
+            case P::MoveFade: return move(moves::Act::Fade);
+            case P::MoveSlider: return move(moves::Act::Slider);
+            case P::FilmRuler: return suite_.on() ? suite_.ruler() : Box{};
+            case P::FilmOther: { if (!suite_.on()) return {}; for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) if (p.id != suite_.reel().chosen && !l.sound) return suite_.boxOf(S, suite::Act::Piece, p.id); return {}; }
+            case P::FilmJoint: { if (!suite_.on()) return {}; for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) if (const Box b = suite_.boxOf(S, suite::Act::Joint, p.id); b.w > 0) return b; return {}; }
+            case P::FilmPassage: return suite_.on() ? suite_.boxOf(S, suite::Act::Passage, film::Melt) : Box{};
+            case P::FilmRhythm: return suite_.on() ? suite_.boxOf(S, suite::Act::Rhythm, motion::Overshoot) : Box{};
+            case P::FilmFace: return suite_.on() ? suite_.boxOf(S, suite::Act::Face, 1) : Box{};
+            case P::FilmInk: return suite_.on() ? suite_.boxOf(S, suite::Act::Ink, 4) : Box{};
+            case P::FilmTyped: return suite_.on() ? suite_.boxOf(S, suite::Act::Face, text::Faces::kCount + 1) : Box{};
+            case P::FilmMove: return film(suite::Act::Move);
+            case P::FilmCut: return film(suite::Act::Cut);
+            case P::FilmTwice: return film(suite::Act::Twice);
+            case P::FilmLift: return film(suite::Act::Lift);
+            case P::FilmMany: return film(suite::Act::Many);
+            case P::FilmGroup: return film(suite::Act::Group);
+            case P::FilmTrash: return film(suite::Act::Trash);
+            case P::FilmUndo: return film(suite::Act::Undo);
+            case P::FilmPrev: return film(suite::Act::Prev);
+            case P::FilmEase: return film(suite::Act::Ease);
+            case P::FilmFade: return film(suite::Act::Fade);
+            case P::FilmVolume: return film(suite::Act::Volume);
+            case P::FilmReset: return film(suite::Act::Reset);
+            case P::FilmEnd: return film(suite::Act::Right);
+            case P::FilmWords: return film(suite::Act::Words);
+            case P::FilmStyle: return film(suite::Act::Style);
+            case P::FilmPicture: return film(suite::Act::Picture);
+            case P::FilmSound: return film(suite::Act::Sound);
+            case P::FilmWorld: return film(suite::Act::World);
+            case P::FilmSeat: return film(suite::Act::Seat);
             case P::MoveNext: return move(moves::Act::Next);
             case P::MoveKey: return move(moves::Act::Ruler);
             case P::MovePlay: return move(moves::Act::Play);
@@ -172,6 +288,36 @@ public:
             case P::Menu: return boxOf(S, Btn::Menu);
             case P::Wand: return boxOf(S, Btn::Picked, -1, kWand);
             case P::AreaFill: return boxOf(S, Btn::Picked, -1, kFill);
+            case P::Prev: return boxOf(S, Btn::Prev);
+            case P::Next: return boxOf(S, Btn::Next);
+            case P::Undo: return boxOf(S, Btn::Undo);
+            case P::Redo: return boxOf(S, Btn::Redo);
+            case P::Camera: return boxOf(S, Btn::Camera);
+            case P::Reference: return boxOf(S, Btn::Reference);
+            case P::BarTab: return boxOf(S, Btn::BarTab);
+            case P::PanelTab: return boxOf(S, Btn::PanelTab);
+            case P::Expand: return boxOf(S, Btn::Expand);
+            case P::Loose: return boxOf(S, Btn::Loose);
+            case P::RectPick: return boxOf(S, Btn::Picked, -1, kRect);
+            case P::CopyPick: return boxOf(S, Btn::Picked, -1, kCopy);
+            case P::PastePick: return boxOf(S, Btn::Picked, -1, kPaste);
+            case P::AllPick: return boxOf(S, Btn::Picked, -1, kAll);
+            case P::NonePick: return boxOf(S, Btn::Picked, -1, kNone);
+            case P::LeanPick: return boxOf(S, Btn::Picked, -1, kLean);
+            case P::FlipAcross: return boxOf(S, Btn::Picked, -1, kFlipH);
+            case P::FlipDown: return boxOf(S, Btn::Picked, -1, kFlipV);
+            case P::AreaErase: return boxOf(S, Btn::Picked, -1, kErase);
+            case P::AreaInvert: return boxOf(S, Btn::Picked, -1, kInvert);
+            case P::Cell: return boxOf(S, Btn::Frame, S.layer(), S.frame());
+            case P::Chosen: return boxOf(S, Btn::Frames);
+            case P::Strip: return arrange(S).strip;
+            case P::LayerGrip: return boxOf(S, Btn::LayerGrip, S.layer());
+            case P::SoundMute: return boxOf(S, Btn::Sound, static_cast<int>(tracks::Part::Mute));
+            case P::SoundClip: {  // o pedaço escolhido, ou o primeiro
+                Box first{};
+                for (int i = 0; const pdoc::Clip* c = tracks::Rows::nth(S, i); ++i) if (const Box b = boxOf(S, Btn::Sound, static_cast<int>(tracks::Part::Clip), i); b.w > dp(12)) { if (c->id == rows_.chosen) return b; if (first.w <= 0) first = b; }
+                return first;
+            }
             case P::Studio: return boxOf(S, Btn::Studio);
             default: return {};
         }
@@ -450,6 +596,7 @@ public:
     /** Toque. Devolve true se a interface consumiu o evento (a sessão não o vê). */
     bool touch(app::Session& S, int action, int id, float x, float y, int64_t tMs) {
         if (coach_.touch(action, id, x, y)) return true;
+        if (coach_.on()) coach_.watch(action == app::Down ? 0 : action == app::Move ? 1 : action == app::Up ? 2 : 3, id, x, y, action == app::Down && coach_.now() ? spotBox(S, coach_.now()->spot) : Box{});
         const bool mine = touching(S, action, id, x, y, tMs);
         tintGlow(S);
         return mine;
@@ -519,7 +666,7 @@ public:
         Hit d = down_;
         const bool dragged = dragging_, longDone = longDone_;
         if (dragged) drop(S, x, y, tMs);
-        if (frames_.holding()) { if (frames_.carrying()) seenLayer_ = -1; frames_.drop(S, dragged); }
+        if (frames_.holding()) { if (frames_.carrying()) { seenLayer_ = -1; ++carries_; } frames_.drop(S, dragged); }
         if (d.b == Btn::Slider) { S.endOpacity(true); S.endTracks(true); }
         if (lifted_ >= 0) seenLayer_ = -1;  // a lista fecha-se: volta a mostrar a camada que se moveu
         release();
@@ -557,6 +704,7 @@ public:
         if (!coach_.on() || loader_.active() || popup_ == Popup::Exporting || popup_ == Popup::Hearing) return;
         Painter g(dst, stride, w_, h_, &masks_);
         const learn::Step* const s = coach_.now();
+        coach_.shun(suite_.on() ? suite_.band() : Box{});
         coach_.draw(g, static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_ + (toast_.empty() ? 0.f : dp(48)), s ? spotBox(S, s->spot) : Box{}, popup_ == Popup::None ? Box{} : arrange(S).popup, suite_.on() ? suite_.view(S) : S.view(),
                     static_cast<float>(suite_.on() ? S.field().fw : S.sheetW()), static_cast<float>(suite_.on() ? S.field().fh : S.sheetH()), [this](Painter& p, const Box& b, float r) { card(p, b, r); });
     }
@@ -638,6 +786,19 @@ private:
         n.library = popup_ == Popup::Library; n.settings = popup_ == Popup::Size || popup_ == Popup::Tune; n.colors = popup_ == Popup::Colors;
         n.layerMenu = popup_ == Popup::LayerMenu; n.props = popup_ == Popup::LayerProps; n.effects = popup_ == Popup::LayerStyle;
         n.menu = popup_ == Popup::Main || (n.film && suite_.menuOpen()); n.exporting = popup_ == Popup::Export;
+        n.pressed = coach_.pressed(); n.carried = carries_;
+        n.layer = S.layer(); n.cell = frameWidth; n.bottom = timelineBottom; n.right = toolsRight;
+        for (const pdoc::Track& t : doc.tracks) n.clips += static_cast<int>(t.clips.size());
+        n.chosen = frames_.on(S) ? frames_.count() : 0;
+        n.frameMenu = popup_ == Popup::FrameMenu; n.soundMenu = popup_ == Popup::Sound; n.naming = popup_ == Popup::Rename; n.zip = popup_ == Popup::Zip;
+        n.easing = moves_.easing();
+        if (n.film) {
+            const film::Piece* p = suite_.reel().picked();
+            n.lanes = static_cast<int>(suite_.reel().film().lanes.size());
+            n.needle = suite_.reel().needle();
+            n.writing = suite_.writing(); n.written = p && p->kind == film::Text;
+            if (p) for (const float v : {p->base.dx, p->base.dy, p->base.scale, p->base.angle, p->turn, p->tilt, p->seat.on ? 1.f : 0.f}) n.posed = n.posed * 1000003u + static_cast<uint64_t>(std::lround(v * 1000.f));
+        }
         if (S.layer() >= 0 && S.layer() < n.layers) n.styled = doc.layers[static_cast<size_t>(S.layer())].style.clip;
         return n;
     }
@@ -665,12 +826,62 @@ private:
             }
             return v;
         };
-        if (what == learn::Paper::Ball) draw(round(w * 0.25f, h * 0.5f, h * 0.09f, 0, 1.f), 0xFFE0563Bu, h * 0.03f);
-        else {
+        if (what != learn::Paper::Shapes) {
+            const int many = what == learn::Paper::Ball ? 1 : 4, each = what >= learn::Paper::Film ? 12 : what >= learn::Paper::Long ? 6 : 1;
+            for (int i = 0; i < many; ++i) {
+                if (i) S.addFrame();
+                draw(round(w * (0.25f + 0.17f * static_cast<float>(i)), h * 0.5f, h * 0.09f, 0, 1.f), 0xFFE0563Bu, h * 0.03f);
+                for (int k = 1; k < each; ++k) S.holdStep(1);
+            }
+            if (what == learn::Paper::Tune || what == learn::Paper::Film) melody(S);
+            S.setFrame(what == learn::Paper::Tune ? S.length() / 2 : 0);
+        } else {
             draw(round(w * 0.3f, h * 0.52f, h * 0.18f, 5, 0.55f), 0xFFE8A31Cu, h * 0.045f);
             draw(round(w * 0.68f, h * 0.52f, h * 0.16f, 0, 1.f), 0xFF3B7DE0u, h * 0.045f);
         }
         S.color = color; S.width = width; S.brush = brush; S.stabilizer = steady; S.opacity = opacity; S.penTune = tune;
+        if (what < learn::Paper::Film) return;
+        openStudio(S, tickT_);
+        if (what != learn::Paper::Room) return;
+        const std::vector<uint8_t> file = room3d();
+        suite_.space(S, tr("Cenário 3D"), file, scenery::open(file).ready);
+    }
+    /** A música das folhas de treino: um arpejo de dois segundos, feito aqui mesmo. */
+    static void melody(app::Session& S) {
+        sound::Heard h;
+        h.name = tr("Música");
+        const int64_t n = sound::kRate * 2;
+        std::vector<int16_t> wave(static_cast<size_t>(n) * 2);
+        constexpr double kNotes[8] = {261.63, 329.63, 392.0, 523.25, 440.0, 392.0, 329.63, 293.66};
+        for (int64_t i = 0; i < n; ++i) {
+            const int64_t part = n / 8, k = i % part;
+            const double s = static_cast<double>(k) / sound::kRate, fade = std::min(1., static_cast<double>(k) / 300.) * std::exp(-s * 5.);
+            const auto v = static_cast<int16_t>(15000. * fade * (std::sin(6.283185307 * kNotes[i / part] * s) + 0.3 * std::sin(12.566370614 * kNotes[i / part] * s)));
+            wave[static_cast<size_t>(i) * 2] = wave[static_cast<size_t>(i) * 2 + 1] = v;
+        }
+        const auto* bytes = reinterpret_cast<const uint8_t*>(wave.data());
+        h.file.assign(bytes, bytes + 4096);
+        if (!h.pcm->begin(S.sound().folder()) || !h.pcm->add(wave.data(), n)) return;
+        h.pcm->end(true);
+        S.addSound(h, 0);
+    }
+    /** O cenário 3D das folhas de treino: um chão, uma casa e duas árvores aos blocos, em OBJ com cores. */
+    static std::vector<uint8_t> room3d() {
+        std::string at, faces;
+        int n = 0;
+        const auto block = [&](float x, float y, float z, float w, float h, float d, const char* rgb) {
+            for (int i = 0; i < 8; ++i) at += "v " + std::to_string(x + (i & 1 ? w : -w) * 0.5f) + " " + std::to_string(y + (i & 2 ? h : 0.f)) + " " + std::to_string(z + (i & 4 ? d : -d) * 0.5f) + " " + rgb + "\n";
+            constexpr int kSide[6][4] = {{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}};
+            for (const auto& f : kSide) { faces += "f"; for (const int k : f) faces += " " + std::to_string(n + k + 1); faces += "\n"; }
+            n += 8;
+        };
+        block(0.f, -0.2f, 0.f, 10.f, 0.2f, 8.f, "0.55 0.75 0.45");
+        block(-1.8f, 0.f, -1.6f, 2.4f, 1.7f, 2.f, "0.93 0.86 0.72");
+        block(-1.8f, 1.7f, -1.6f, 2.8f, 0.35f, 2.4f, "0.80 0.36 0.30");
+        block(-1.8f, 0.f, -0.58f, 0.55f, 1.f, 0.08f, "0.45 0.30 0.22");
+        for (const float x : {1.9f, 3.4f}) { const float z = x < 2.f ? 0.9f : -1.8f; block(x, 0.f, z, 0.3f, 0.9f, 0.3f, "0.50 0.35 0.24"); block(x, 0.9f, z, 1.2f, 1.3f, 1.2f, "0.27 0.58 0.36"); }
+        const std::string all = at + faces;
+        return {all.begin(), all.end()};
     }
     /** Passa a marcar keyframes da camada ativa ou da câmara. */
     void startMoving(app::Session& S, app::Session::Moving what, int64_t t) {
@@ -688,8 +899,50 @@ private:
     }
     /** Acabou-se com a câmara: a folha volta a ver-se como estava. */
     void unframe(app::Session& S) { if (framed_ && S.moving() == app::Session::Moving::Off) { framed_ = false; S.setView(viewFrom_); } }
+    int carries_ = 0;                     // quantas vezes se largaram frames levados na mão
     learn::Coach coach_{density, font_};  // os tutoriais
-    struct Mine { bool on = false; app::Tool tool{}; uint32_t color = 0; float width = 0, eraser = 0, steady = 0, opacity = 1; std::string brush; decltype(app::Session::penTune) tune{}; bool wand = false, rect = false; } mine_;
+    /** Tudo o que uma lição pode mudar e é da pessoa. */
+    struct Habits {
+        bool on = false;
+        app::Tool tool{};
+        uint32_t color = 0;
+        std::string brush, rubber;
+        float width = 0, eraserWidth = 0, opacity = 1, eraserOpacity = 1, taper = 0, eraserTaper = 0, hardness = 1, eraserHardness = 1, even = 0, rope = 0, loose = 0, cell = 0;
+        tune::Ref tune, eraserTune;
+        int drawMode = 0, before = 1, after = 1, drop = 0;
+        bool wand = false, rect = false, lean = false, onion = true, guides = false, clear = false;
+        brushlist::Lists pens, rubbers;
+        colors::Lists inks;
+        organize::Look look;
+        LibraryTab tab = LibraryTab::All;
+        ColorTab colorTab = ColorTab::Harmony;
+        int tuneTab = 0;
+        Out kind = Out::Film;
+    } mine_;
+    Habits habits(const app::Session& S) const {
+        Habits h;
+        h.tool = S.tool; h.color = S.color; h.brush = S.brush; h.rubber = S.eraserBrush;
+        h.width = S.width; h.eraserWidth = S.eraserWidth; h.opacity = S.opacity; h.eraserOpacity = S.eraserOpacity;
+        h.taper = S.taper; h.eraserTaper = S.eraserTaper; h.hardness = S.hardness; h.eraserHardness = S.eraserHardness;
+        h.even = S.smoothing; h.rope = S.stabilizer; h.loose = S.wandLoose; h.cell = frameWidth;
+        h.tune = S.penTune; h.eraserTune = S.eraserTune;
+        h.drawMode = S.drawMode; h.before = S.onionBefore; h.after = S.onionAfter; h.drop = S.dropMs;
+        h.wand = S.lassoWand; h.rect = S.lassoRect; h.lean = S.lassoLean; h.onion = S.onion; h.guides = exportGuides; h.clear = exportClear;
+        h.pens = penLists; h.rubbers = rubberLists; h.inks = inks; h.look = look();
+        h.tab = tab_; h.colorTab = colorTab_; h.tuneTab = tuneTab_; h.kind = exportKind;
+        return h;
+    }
+    void wear(app::Session& S, const Habits& h) {
+        S.tool = h.tool; S.color = h.color; S.brush = h.brush; S.eraserBrush = h.rubber;
+        S.width = h.width; S.eraserWidth = h.eraserWidth; S.opacity = h.opacity; S.eraserOpacity = h.eraserOpacity;
+        S.taper = h.taper; S.eraserTaper = h.eraserTaper; S.hardness = h.hardness; S.eraserHardness = h.eraserHardness;
+        S.smoothing = h.even; S.stabilizer = h.rope; S.wandLoose = h.loose; frameWidth = h.cell;
+        S.penTune = h.tune; S.eraserTune = h.eraserTune;
+        S.drawMode = h.drawMode; S.onionBefore = h.before; S.onionAfter = h.after; S.dropMs = h.drop;
+        S.lassoWand = h.wand; S.lassoRect = h.rect; S.lassoLean = h.lean; S.onion = h.onion; exportGuides = h.guides; exportClear = h.clear;
+        penLists = h.pens; rubberLists = h.rubbers; inks = h.inks; setLook(h.look);
+        tab_ = h.tab; colorTab_ = h.colorTab; tuneTab_ = h.tuneTab; exportKind = h.kind;
+    }
     moves::Bar moves_{density, font_};    // o movimento por keyframes
     suite::Suite suite_{density, font_};  // o modo Studio
     Xform viewFrom_;

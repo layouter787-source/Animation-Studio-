@@ -24,6 +24,7 @@ public:
         home_.density = u.density;
         u.room = [this] { return shelf_.room(); };
         home_.readLearned(root + "/licoes.txt");
+        welcomed_ = root + "/bemvindo.txt";
         practices_ = root + "/treinos";
         ::mkdir(practices_.c_str(), 0700);
         if (DIR* d = ::opendir(practices_.c_str())) {  // folhas de treino que ficaram, se a app se fechou a meio de uma lição
@@ -47,6 +48,17 @@ public:
     home::Home& home() { return home_; }
     shelf::Shelf& shelf() { return shelf_; }
     const std::string& current() const { return id_; }
+
+    /** A primeira vez que a app se abre começa logo na primeira lição, e uma só vez: quem sair dela vai para os projetos. true = começou. */
+    bool welcome(int64_t t) {
+        if (welcomed_.empty()) return false;
+        const std::string mark = std::exchange(welcomed_, std::string());
+        if (::access(mark.c_str(), F_OK) == 0 || !atHome() || job_.kind != home::Want::None || finder_.busy()) return false;  // abriu-se com um ficheiro na mão: fica para a próxima
+        if (std::FILE* f = std::fopen(mark.c_str(), "wb")) std::fclose(f); else return false;
+        greeting_ = true;
+        teach(0, t);
+        return !atHome();
+    }
 
     /** Uma vez por volta. true = é preciso voltar a desenhar. */
     bool tick(int64_t t) {
@@ -74,8 +86,9 @@ public:
         redraw = deliver(t) || redraw;
         if (lesson_ >= 0) if (const learn::Ask a = ui_.takeLesson(); a != learn::Ask::None) {
             const int next = lesson_ + 1;
+            const bool greeting = greeting_;
             leave(t);
-            if (a == learn::Ask::Next) teach(next, t);
+            if (a == learn::Ask::Next) { greeting_ = greeting; teach(next, t); }
             return true;
         }
         if (ui_.takeLeaving()) { leave(t); redraw = true; }
@@ -224,7 +237,7 @@ private:
         forget();
         lesson_ = -1;
         id_.clear();
-        home_.teach();
+        if (std::exchange(greeting_, false)) home_.show(); else home_.teach();
     }
     void forget() const { safety::keeper().discard(practice_); }
     void create(const home::Want& w, int64_t t) {
@@ -297,6 +310,8 @@ private:
     uint64_t shot_ = 0;
     int64_t warnAt_ = 0;
     std::string practices_, practice_;  // a pasta das folhas de treino e a que está aberta
+    std::string welcomed_;  // a marca de que já se deram as boas-vindas; vazio = já não há nada a ver
+    bool greeting_ = false; // está-se nelas
     int lesson_ = -1;       // a lição aberta; -1 = é um projeto a sério
 };
 

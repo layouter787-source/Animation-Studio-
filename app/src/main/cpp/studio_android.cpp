@@ -462,7 +462,7 @@ void onCommand(android_app* a, int32_t cmd) {
         case APP_CMD_PAUSE:
         case APP_CMD_SAVE_STATE:
             if (s.gpu && s.gpuFrames > 0) writeGpuFlag(a, "ok");
-            savePrefs(a, s);
+            s.ui.owned(s.session, [&] { savePrefs(a, s); });  // a meio de uma lição guardam-se as da pessoa
             if (cmd == APP_CMD_PAUSE) s.gallery.covered();
             s.fingers = 0;
             if (s.desk) s.desk->pause(nowMs());
@@ -579,6 +579,7 @@ void android_main(android_app* a) {
         if (gallery::Parcel p; gallery::Inbox::get().take(&p)) { s.desk->receive([p] { return gallery::open(p); }, nowMs()); s.redraw = true; }
         s.session.tick(nowMs());
         if (s.session.isOpen() && s.ui.tick(s.session, nowMs())) s.redraw = true;
+        if (a->window && s.ui.ready() && s.desk->welcome(nowMs())) s.redraw = true;
         if (s.desk->tick(nowMs())) s.redraw = true;
         if (const bool awake = s.desk->exporting() || (s.session.isOpen() && (s.ui.waitingImport() || s.ui.studio().moving())); awake != s.awake) {
             s.awake = awake;
