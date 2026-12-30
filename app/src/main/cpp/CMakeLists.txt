@@ -20,7 +20,7 @@ if(DEFINED ENV{GITHUB_SHA})
 endif()
 target_compile_definitions(animation_engine PRIVATE "STUDIO_BUILD=\"${STUDIO_BUILD}\"")
 
-# O Pro. STUDIO_LOJA=play: a versão para a Google Play, sem nada para comprar nem navegador. STUDIO_POLAR=producao: a loja a sério, com os dados dela.
+# O Pro. STUDIO_LOJA=play: a versão para a Google Play, sem nada para comprar nem navegador. STUDIO_POLAR=producao: a loja a sério.
 set(STUDIO_LOJA "propria" CACHE STRING "propria ou play")
 set(STUDIO_POLAR "teste" CACHE STRING "teste ou producao")
 if(STUDIO_LOJA STREQUAL "play")
@@ -29,13 +29,8 @@ elseif(NOT STUDIO_LOJA STREQUAL "propria")
     message(FATAL_ERROR "STUDIO_LOJA: propria ou play")
 endif()
 if(STUDIO_POLAR STREQUAL "producao")
-    foreach(falta STUDIO_POLAR_ORG STUDIO_POLAR_MENSAL STUDIO_POLAR_VITALICIO STUDIO_POLAR_PORTAL)
-        if(NOT ${falta})
-            message(FATAL_ERROR "Para a loja a sério falta ${falta}")
-        endif()
-    endforeach()
-    target_compile_definitions(animation_engine PRIVATE "STUDIO_PRO_API=\"https://api.polar.sh\"" "STUDIO_PRO_ORG=\"${STUDIO_POLAR_ORG}\""
-        "STUDIO_PRO_MONTH=\"${STUDIO_POLAR_MENSAL}\"" "STUDIO_PRO_LIFE=\"${STUDIO_POLAR_VITALICIO}\"" "STUDIO_PRO_PORTAL=\"${STUDIO_POLAR_PORTAL}\"")
+    # os planos e a organização estão no servidor (servidor/conta); a app só precisa da loja para ver se um pagamento já passou
+    target_compile_definitions(animation_engine PRIVATE "STUDIO_PRO_API=\"https://api.polar.sh\"")
 elseif(NOT STUDIO_POLAR STREQUAL "teste")
     message(FATAL_ERROR "STUDIO_POLAR: teste ou producao")
 endif()

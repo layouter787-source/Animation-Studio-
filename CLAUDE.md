@@ -504,22 +504,24 @@ Um setor à parte (`Sector::Photo`, `sector = photo`). Uma fotografia é um film
 - O que se junta entra direito e ao meio do que se vê, mesmo com a fotografia endireitada (`Reel::upright`).
 - Exporta em PNG ou JPG (`studio_jpeg.hpp`, nosso) do tamanho original. Testes: `studio_photo_ui_test` (de ponta a ponta), `studio_layers_test`, `studio_retouch_test`. **Ainda não visto no telemóvel.**
 
-## Pro (licença)
+## Pro (a conta)
 
-Só no ramo `pro-testes`, com a loja de testes da Polar. **`pro::on()` (`studio_pro.hpp`) é o único sítio que diz se a pessoa tem o Pro**; nas ferramentas pergunta-se `pro::may()`, que é o mesmo mais as lições (a folha de treino não se guarda).
-- **O que é do Pro** (o dono: "Sim, bloqueia essas ferramentas para quem não tem Pro"), em `pro::Tool`: ossos e Modo Boneco, malha, distância da câmara, 3D (cena nova e cenário 3D num filme), editor de vídeo (vídeo novo), gravar voz e boca que fala, GIF e fundo transparente. Tudo o resto é grátis: desenhar, camadas, pincéis, movimento, Modo Studio, sons, exportar em vídeo, PNG com papel e projeto.
+Só no ramo do Pro (`pro-testes` e os que saem dele), com a loja de testes da Polar. **`pro::on()` (`studio_pro.hpp`) é o único sítio que diz se a pessoa tem o Pro**; nas ferramentas pergunta-se `pro::may()`, que é o mesmo mais as lições (a folha de treino não se guarda).
+- **O que é do Pro** (o dono: "Sim, bloqueia essas ferramentas para quem não tem Pro"), em `pro::Tool`: ossos e Modo Boneco, malha, distância da câmara, 3D (cena nova e cenário 3D num filme), editor de vídeo (vídeo novo), gravar voz (na camada e no Modo Studio) e boca que fala, GIF e fundo transparente. Tudo o resto é grátis: desenhar, camadas, pincéis, movimento, Modo Studio, sons, fotografias, exportar em vídeo, PNG com papel e projeto.
 - **Só se pergunta à entrada da ferramenta** (`Ui::locked`, `Home::locked`). Um projeto que já as usa abre, toca e exporta em vídeo na mesma: ninguém perde trabalho. Uma cena 3D ou um vídeo já feitos continuam a abrir.
 - As lições das ferramentas do Pro veem-se e fazem-se sem ele, com a etiqueta ao lado (o dono: "pode ver sim, para incentivar ele a assinar"). Fora da lição a ferramenta está fechada.
 - Quem não tem o Pro vê uma etiqueta pequena "Pro" (`ui::proMark`). Tocar leva à montra dessa ferramenta (`Home::offer`) e, ao sair, volta-se ao mesmo projeto, frame e camada. Uma ferramenta nova do Pro: entra em `pro::Tool`, na montra e em `studio_lock_test`.
-- `pro::Keeper`: confirma a chave (`validate`) e só depois ocupa um lugar (`activate`); no mesmo telemóvel não gasta outro. Confirma de 3 em 3 dias; sem internet vale 30. Só a resposta da própria loja a dá por má: um erro ou o wi-fi de um hotel não tiram o Pro.
-- Só endpoints públicos de clientes. **Nunca pôr um segredo na app, nem uma chave de licença no repositório** (é público). O estado fica em `no_backup/pro.txt`, para uma cópia de segurança não o levar para outro telemóvel.
+- **Sem chaves nem códigos de licença** (o dono: "não queremos usar códigos que qualquer um pode pegar"): o Pro é da conta. Entra-se com um código que chega ao email (Supabase, sem palavra-passe) ou com o Google. O servidor (`servidor/conta`, ver `servidor/LEIA-ME.md`) pergunta à loja e devolve uma **autorização assinada** (Ed25519), com prazo de 14 dias e presa a esta instalação (sha256 do ANDROID_ID). `studio_account.hpp` (`pro::Account`) confere a assinatura com a chave pública `kSigner`, a instalação, a conta, o prazo e o relógio atrasado; renova uma vez por dia; sem internet vale até acabar. `studio_seal.hpp`: SHA-256, SHA-512 e a verificação Ed25519, nossos.
+- **Nunca falar de "aparelho", de "trocar" nem do telemóvel onde está instalado nos ecrãs** (o dono: "ficam muito medíocres e os usuários vão desconfiar"). O limite de instalações faz-se sozinho no servidor (3 ao mesmo tempo; a mais antiga sai sem perguntar).
+- **Nunca pôr um segredo na app nem no repositório** (é público). A chave pública do Supabase pode estar à vista. A conta fica em `no_backup/conta.txt`, para uma cópia de segurança não a levar para outro telemóvel. Os testes usam uma chave só deles (`tests/seal_cases.py`, `Account::defaults()`).
+- O Google abre-se no navegador do telemóvel (o Google não deixa entrar num navegador embutido) com PKCE e volta por `animationstudio://entrar` (o `activity-alias` Entrar no manifesto): `studio_door.hpp` guarda a volta num ficheiro e chama a app, que a lê ao voltar à frente.
 - `studio_courier.hpp`: os pedidos à internet, por JNI.
-- `studio_counter.hpp`: o ecrã todo do Pro (escolher como pagar, pagar, escrever a chave, "Tens o Pro", as compras). `studio_home.hpp` só lhe passa a vez.
+- `studio_counter.hpp`: o ecrã todo do Pro (planos, entrar, o código, pagar, "Tens o Pro", recibos, sair e apagar a conta com dois toques). `studio_home.hpp` só lhe passa a vez.
 - `studio_showcase.hpp`: a montra animada. Cada ferramenta do plano é uma cena desenhada pela app, e uma tira de frames com agulha mostra-as todas. O dono: "faz mais bonito, animado", "coloca todas as features dos planos", sem frases a explicar que se paga aqui. Só entram ferramentas que existem. Desenha-se a 30 imagens por segundo e só enquanto se vê (`Home::lively`).
-- `studio_till.hpp` (`pro::Till`): abre a compra, pergunta à loja de 3 em 3 segundos se está paga e vai buscar a chave, que se ativa sozinha. O passe do cliente e a chave só se aceitam vindos de polar.sh.
+- `studio_till.hpp` (`pro::Till`): a conta pede a página do pagamento ao servidor; daqui pergunta-se à loja de 3 em 3 segundos se está paga, e depois à conta, que traz o Pro. Só se abrem páginas de polar.sh.
 - `studio_shopfront.hpp`: colar, e o navegador embutido. **A barra é desenhada pela app; o Android só põe a página**, num `Dialog` com `WebView` no retângulo que `Counter::webBox` lhe dá. Enquanto se paga o ecrã fica ao alto, para se escrever o cartão, e depois volta a ficar de lado.
-- Gradle: `-Ploja=play` tira a compra e o navegador (o AAB já sai assim); `-Ppolar=producao -PpolarOrg= -PpolarMensal= -PpolarVitalicio= -PpolarPortal=` liga à loja a sério, e sem os dados não compila.
-- Testes: `studio_pro_test` (a licença) e `studio_till_test` (a compra e o ecrã), com uma loja e um navegador a fingir. **O navegador e o colar só se podem ver no telemóvel.**
+- Gradle: `-Ploja=play` tira a compra e o navegador (o AAB já sai assim; entrar na conta fica); `-Ppolar=producao` liga à loja a sério (os planos estão no servidor).
+- Testes: `studio_seal_test` (as assinaturas), `studio_pro_test` (a conta e os ataques do lado da app) e `studio_till_test` (entrar, pagar e o ecrã), com um servidor, uma loja e um navegador a fingir. **O navegador, o Google e o colar só se podem ver no telemóvel.**
 
 ## Setor 3D
 

@@ -596,7 +596,7 @@ private:
         middle(g, tr("Tens o Pro"), Box{b.x, b.y + dp(62), b.w, dp(30)}, dp(22), theme::kStrong);
         std::string plan = account && account->kind() == "vitalicio" ? tr("Para sempre") : tr("Por mês");
         if (account && account->ends() > 0) {
-            char d[16];
+            char d[40];
             const std::time_t e = static_cast<std::time_t>(account->ends());
             std::tm t{};
             gmtime_r(&e, &t);

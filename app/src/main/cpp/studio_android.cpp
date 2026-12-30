@@ -32,6 +32,7 @@
 #include "studio_gpu.hpp"
 #include "studio_meter.hpp"
 #include "studio_courier.hpp"
+#include "studio_door.hpp"
 #include "studio_outbox.hpp"
 #include "studio_shopfront.hpp"
 #include "studio_ui.hpp"
@@ -60,7 +61,9 @@ struct State {
     app::Session session;
     ui::Ui ui;
     std::unique_ptr<desk::Desk> desk;  // os projetos: a lista, abrir, guardar
-    shopfront::Window front;      // colar uma chave, e a loja
+    shopfront::Window front;      // colar o código do email, e a loja
+    std::string comeBack;         // onde fica a volta do Google (studio_door.hpp)
+    bool lookBack = true;         // ver se ela chegou
     gallery::Gallery gallery;     // as imagens do telemóvel
     outbox::Outbox outbox;        // guardar o que se exporta
     std::unique_ptr<gpu::Renderer> film;  // pinta o que se exporta, à parte do ecrã
@@ -596,7 +599,7 @@ void onCommand(android_app* a, int32_t cmd) {
         case APP_CMD_GAINED_FOCUS:
             s.redraw = true;
             break;
-        case APP_CMD_RESUME: s.gallery.uncovered(); break;
+        case APP_CMD_RESUME: s.gallery.uncovered(); s.lookBack = true; break;
         case APP_CMD_PAUSE:
         case APP_CMD_SAVE_STATE:
             if (s.gpu && s.gpuFrames > 0) writeGpuFlag(a, "ok");
@@ -658,6 +661,13 @@ void receive(android_app* a) {
 }
 
 void android_main(android_app* a) {
+    if (const std::string back = door::comeBack(a->activity); !back.empty()) {  // o Google mandou de volta: guarda-se e chama-se a app
+        const std::string file = std::string(a->activity->internalDataPath) + "/../no_backup/entrar.txt";
+        std::thread giving([a, back, file] { door::deliver(a->activity, back, file); });
+        idleUntilClosed(a);
+        giving.join();
+        return;
+    }
     if (gallery::Receiver::is(a->activity)) { receive(a); return; }
     const Only only(a->activity);
     if (only.second()) { ANativeActivity_finish(a->activity); idleUntilClosed(a); return; }
@@ -681,13 +691,19 @@ void android_main(android_app* a) {
     s.session.sound().speaker(std::make_unique<sound::Phone>());
     s.ui.voice().microphone(std::make_unique<sound::PhoneMic>());
     s.front.start(a->activity, a->looper);
-    {   // a licença é deste telemóvel: fica fora das cópias de segurança
+    {   // a conta: fora das cópias de segurança, para não ir parar a outro telemóvel
         const std::string keep = std::string(a->activity->internalDataPath) + "/../no_backup";
         ::mkdir(keep.c_str(), 0700);
-        s.desk->licence().open(keep + "/pro.txt");
+        pro::Account& account = s.desk->account();
+        account.device = door::device(a->activity);
+        account.name = door::model();
+        account.send = courier::send;
+        account.open(keep + "/conta.txt");
+        std::remove((keep + "/pro.txt").c_str());  // o das chaves, que já não existem
+        s.comeBack = keep + "/entrar.txt";
     }
-    s.desk->licence().post = courier::post;
     s.desk->home().pro().paste = [&s] { s.front.paste(); };
+    s.desk->home().pro().outside = [act = a->activity](const std::string& url) { door::outside(act, url); };
 #if STUDIO_SHOP
     s.desk->home().pro().till.get = courier::get;
     s.desk->home().pro().browser = &s.front;
@@ -739,6 +755,7 @@ void android_main(android_app* a) {
             ANativeActivity_setWindowFlags(a->activity, awake ? AWINDOW_FLAG_KEEP_SCREEN_ON : 0, awake ? 0 : AWINDOW_FLAG_KEEP_SCREEN_ON);
         }
         if (std::string text; s.front.take(&text)) { if (s.desk->atHome()) s.desk->home().pro().pasted(text); s.redraw = true; }
+        if (std::exchange(s.lookBack, false) && !s.comeBack.empty()) if (const std::string back = door::take(s.comeBack); !back.empty()) { s.desk->account().back(back); s.redraw = true; }
 #if STUDIO_SHOP
         s.front.tick(nowMs());
 #endif

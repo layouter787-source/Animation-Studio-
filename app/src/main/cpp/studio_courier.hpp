@@ -10,7 +10,7 @@
 namespace studio::courier {
 
 /** [body] nulo: só se pede. Nunca se segue para outra página: o endereço dela vem em Reply::to. */
-inline pro::Reply send(const std::string& url, const std::string* body, const std::string& pass) {
+inline pro::Reply send(const std::string& url, const std::string* body, const pro::Heads& extra) {
     pro::Reply r;
     if (url.compare(0, 8, "https://") != 0) return r;
     JNIEnv* e = java::here();
@@ -24,7 +24,7 @@ inline pro::Reply send(const std::string& url, const std::string* body, const st
     j.run(link, "setInstanceFollowRedirects", "(Z)V", jboolean(0));
     std::vector<std::pair<std::string, std::string>> heads{{"Accept", "application/json"}, {"User-Agent", "AnimationStudio"}};
     if (body) heads.emplace_back("Content-Type", "application/json");
-    if (!pass.empty()) heads.emplace_back("Authorization", "Bearer " + pass);
+    for (const auto& h : extra) if (h.first.find_first_of("\r\n:") == std::string::npos && h.second.find_first_of("\r\n") == std::string::npos) heads.push_back(h);
     for (const auto& h : heads) j.run(link, "setRequestProperty", "(Ljava/lang/String;Ljava/lang/String;)V", e->NewStringUTF(h.first.c_str()), e->NewStringUTF(h.second.c_str()));
     if (body) {
         j.run(link, "setRequestMethod", "(Ljava/lang/String;)V", e->NewStringUTF("POST"));
@@ -55,7 +55,7 @@ inline pro::Reply send(const std::string& url, const std::string* body, const st
     if (link) j.run(link, "disconnect", "()V");
     return r;
 }
-inline pro::Reply post(const std::string& url, const std::string& body) { return send(url, &body, {}); }
-inline pro::Reply get(const std::string& url, const std::string& pass) { return send(url, nullptr, pass); }
+/** Só pede, sem nada que identifique a pessoa. */
+inline pro::Reply get(const std::string& url) { return send(url, nullptr, {}); }
 
 }  // namespace studio::courier

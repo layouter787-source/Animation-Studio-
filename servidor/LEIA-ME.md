@@ -1,0 +1,33 @@
+# Servidor das contas (Supabase)
+
+Projeto Supabase **animation-studio** (`okrutfbrtqizigzjszzv`). A app só fala com:
+
+- o serviço de contas do Supabase (`/auth/v1/...`): pedir o código por email, entrar com ele, entrar com o Google, renovar a sessão, sair;
+- a função **`conta`** (`servidor/conta/index.ts`), a única porta para as tabelas: `plano`, `comprar`, `recibos`, `apagar`.
+
+As tabelas (`servidor/migracoes/`) não se leem nem escrevem de fora: só a função lá chega. Quem diz se o Pro está pago é sempre a loja (Polar),
+perguntada pela função. O Pro vai para a app numa autorização assinada (Ed25519) com prazo de 14 dias e presa à instalação; a app confere-a com
+a chave pública (`studio_account.hpp`, `kSigner`). A chave que assina nasceu no servidor e nunca sai de lá.
+
+Nenhum segredo está neste repositório nem na app. A chave pública do Supabase (`sb_publishable_...`) pode estar à vista: não abre nenhuma tabela.
+
+## O que só o dono pode fazer (no painel do Supabase e na conta Google dele)
+
+1. **Loja**: em Edge Functions → Secrets, o segredo `POLAR_TOKEN` (token de acesso da organização na Polar; de testes enquanto for a loja de
+   testes). Sem ele, "comprar" responde que a loja não está disponível.
+2. **Emails com código**: em Authentication → Emails, os modelos "Magic Link" e "Confirm signup" têm de mostrar `{{ .Token }}` (o código de 8
+   algarismos), em vez de só o link. Para emails a sério (não só para a equipa), ligar um serviço de envio próprio (SMTP: Resend, Brevo, …).
+3. **Entrar com o Google**:
+   - No Google Cloud Console (console.cloud.google.com): criar um projeto, preencher o ecrã de consentimento (OAuth consent screen, "External",
+     nome da app e email de contacto) e, em Credentials, criar um "OAuth client ID" do tipo **Web application**, com este endereço em
+     "Authorized redirect URIs": `https://okrutfbrtqizigzjszzv.supabase.co/auth/v1/callback`.
+   - No Supabase, em Authentication → Sign In / Providers → Google: ligar e colar o Client ID e o Client secret.
+   - No Supabase, em Authentication → URL Configuration → Redirect URLs: juntar `animationstudio://entrar` (é por aí que o Google volta à app).
+4. Um projeto grátis do Supabase pausa depois de uns dias sem uso: para a loja a sério, o plano pago, ou acordá-lo antes de cada teste.
+
+## Ataques já feitos
+
+Ao servidor (30/12): ler e escrever as tabelas e funções de fora, bilhetes forjados, pedidos estragados, dar-se privilégios, mudar o email,
+palavras-passe, códigos ao acaso, 20 telemóveis ao mesmo tempo, demasiados pedidos: tudo recusado. Do lado da app: `studio_pro_test`
+(ficheiro mexido, autorização copiada, assinada por outra chave, de outra conta, acabada, vinda do futuro, relógio atrasado, lixo).
+Limite honesto: uma app modificada (pirateada) pode sempre saltar as verificações locais; nenhuma app está livre disso.
