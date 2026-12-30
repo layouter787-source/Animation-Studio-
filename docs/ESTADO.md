@@ -4,7 +4,9 @@ Atualizado a 30/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 ## Agora
 
-- **Editor de fotos** (30/12): setor à parte, em curso. Motor feito (`studio_retouch.hpp`, `studio_darkroom.hpp`, `studio_layers.hpp`, `studio_jpeg.hpp`), falta ligar o ecrã, o setor, exportar PNG/JPG, testes e lições.
+- **Editor de fotos** (30/12): setor à parte, feito: retocar, cortar e endireitar, camadas, filtros, efeitos, textos, formas, PNG/JPG e cinco lições. Vai no próximo APK, com o editor de voz. **Falta o telemóvel.**
+- **Passagem entre setores refeita** (30/12; "não gostei daquelas transições", "cada setor não precisa ter cor própria"): obturador ao contrário, do meio do ecrã, e um só azul.
+- **Amostras dos efeitos e passagens** (30/12; "pouco nítidas", nas fotos e no vídeo): feitas a partir de uma imagem de perto.
 - **A seguir, por ordem do dono**: gravador e editor de voz profissional dentro do editor de vídeo ("para os áudios não saírem muito distorcidos, muito podres": primeiro tirar o ruído); depois os três pedidos de 30/12:
   - **Boneco peça por peça** ("o mesmo sistema que os outros aplicativos fazem, que é separar peça por peça em camadas diferentes"): cada parte na sua camada, importar PNG transparentes (um por peça), eixo de cada peça, presas ao osso, desenhos que se trocam (mãos, bocas). Pesquisar antes de fazer.
   - **Setor Desenho** (ilustração): mais definições de camadas e mais ferramentas de desenho.

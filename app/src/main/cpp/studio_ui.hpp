@@ -539,9 +539,9 @@ public:
     std::function<std::vector<std::pair<std::string, std::string>>()> scenes;
     std::function<media::Finder::Open(const std::string& id, const std::string& name)> scene;
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
-    bool waiting() const { return coach_.moving() || rolling_ || heeding_ || loader_.active() || (suite_.on() && clip::stills().working()) || suite_.listening() || thumbs_.working() || thumbs_.ready() || solids_.working(); }
+    bool waiting() const { return coach_.moving() || rolling_ || heeding_ || loader_.active() || (suite_.on() && clip::stills().working()) || suite_.listening() || thumbs_.working() || thumbs_.ready() || solids_.working() || (suite_.on() && (suite_.close.working() || suite_.close.ready())); }
     /** Espera por elas (para os testes). */
-    void finishThumbs() { thumbs_.wait(); solids_.wait(); }
+    void finishThumbs() { thumbs_.wait(); solids_.wait(); suite_.close.wait(); }
     /** Está uma camada levantada, à espera de lugar. */
     bool lifting() const { return lifted_ >= 0; }
     bool expanded() const { return expanded_; }
@@ -601,7 +601,7 @@ public:
             if (!name.empty()) announce(name, tMs, kToastMs);
             if (popup_ == Popup::Photos || album_.waiting()) redraw = tickPhotos(S, tMs) || redraw;
             redraw = tickSound(S, tMs) || redraw;
-            if (!suite_.holding() && thumbs_.ready()) redraw = true;
+            if (!suite_.holding() && (thumbs_.ready() || suite_.close.ready())) redraw = true;
             if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
             return redraw;
         }
@@ -827,7 +827,7 @@ public:
 private:
     void painting(uint8_t* dst, int stride, app::Session& S) {
         if (suite_.on()) {
-            thumbs_.begin();
+            thumbs_.begin(); suite_.close.begin();
             Painter g(dst, stride, w_, h_, &masks_);
             suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
             suite_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); }, [this](app::Session& s, int64_t id) -> const thumbs::Thumb& { return thumb(s, id); }, dst, stride);
@@ -916,7 +916,7 @@ private:
             n.tinting = suite_.tinting(); n.channel = suite_.channel();
             const dark::Darkroom& room = suite_.dark();
             n.darkroom = room.work() == dark::Darkroom::Work::Retouch ? 1 : room.work() == dark::Darkroom::Work::Slice ? 2 : 0;
-            n.retouch = room.tool(); n.dabbed = room.fresh(); n.sliced = suite_.reel().film().cut.on;
+            n.retouch = room.tool(); n.dabbed = room.fresh(); n.developed = room.ready(); n.sliced = suite_.reel().film().cut.on;
             if (suite_.photo()) {
                 const std::vector<size_t> pile = film::layers::list(suite_.reel().film());
                 for (size_t i = 0; i < pile.size(); ++i) { const film::Lane& l = suite_.reel().film().lanes[pile[i]]; n.hidden += l.hidden; if (l.pieces.front().id == suite_.reel().chosen) n.order = static_cast<int>(i); }

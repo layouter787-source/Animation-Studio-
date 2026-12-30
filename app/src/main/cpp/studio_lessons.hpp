@@ -82,7 +82,7 @@ struct Now {
     bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
     bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
     int tinting = 0, look = 0, strength = 100, light = 0;  // a dar cor (1 filtros, 2 ajustes, 3 efeitos), e a do pedaço escolhido
-    int darkroom = 0, retouch = -1, hidden = 0, order = 0; bool dabbed = false, sliced = false;  // nas fotografias: 1 a retocar, 2 a cortar; a ferramenta; as camadas escondidas, e em que lugar está a escolhida
+    int darkroom = 0, retouch = -1, hidden = 0, order = 0; bool dabbed = false, sliced = false, developed = false;  // nas fotografias: 1 a retocar, 2 a cortar; a ferramenta; as camadas escondidas, e em que lugar está a escolhida
     int figure = -1, stretch = 0, inked = 0, halo = -1, shade = -1;  // o aspeto do texto ou da forma
     bool beats = false;
     int ramp = 0, speed = 0;                                // a curva de velocidade, e a média dela
@@ -749,7 +749,7 @@ inline const std::vector<Lesson>& lessons() {
             {"Aqui escolhes vídeo, GIF, PNG ou o projeto, e o tamanho. Toca fora para fechar.", Spot::None, Show::None, {}, [](N, N b) { return !b.exporting; }},
         }},
         {"foto-retocar", "Retocar uma foto", "Tirar manchas e avivar", Tool::Reference, Sign::Check, false, Paper::Photo, {
-            {"Há uma mancha no céu. Toca em \"Retocar\".", P::PhotoRetouch, Tap, {}, [](N, N b) { return b.darkroom == 1; }},
+            {"Há uma mancha no céu. Toca em \"Retocar\".", P::PhotoRetouch, Tap, {}, [](N, N b) { return b.darkroom == 1 && b.developed; }},
             {"Pinta por cima da mancha e levanta o dedo.", P::None, Show::Draw, {0.225f, 0.25f, 0.275f, 0.25f}, [](N, N b) { return !b.touching && b.dabbed; }},
             {"Com esta as cores ficam mais vivas.", P::PhotoVivid, Tap, {}, [](N, N b) { return b.retouch == retouch::Vivid; }},
             {"Passa o dedo pelo monte.", P::None, Show::Draw, {0.35f, 0.8f, 0.65f, 0.8f}, [](N, N b) { return !b.touching && b.dabbed; }},

@@ -35,7 +35,7 @@ struct Ready {
     Vec middle;                      // onde está o que se vê, no primeiro instante, e até onde chega
     float reach = 1.f;
     int lens = -1;                   // a câmara que veio com ele
-    static constexpr int kFaceW = 128, kFaceH = 72;
+    static constexpr int kFaceW = 256, kFaceH = 144;
     std::vector<uint8_t> face;       // uma amostra pequena, sobre branco, para a fita
     float length = 0.f;              // quanto duram as animações, em segundos (0 = está parado)
 };

@@ -74,6 +74,8 @@ public:
         return k.thumb;
     }
 
+    /** Não guarda mais do que [n]: as outras fazem-se outra vez se voltarem a ser precisas. */
+    void keep(size_t n) { if (known_.size() > n && !working()) known_.clear(); }
     /** Há miniaturas novas para mostrar, ou ainda por pedir? */
     bool ready() const {
         std::lock_guard<std::mutex> g(m_);

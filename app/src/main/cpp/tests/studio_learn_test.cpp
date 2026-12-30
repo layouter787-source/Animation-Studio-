@@ -84,6 +84,12 @@ int main(int argc, char** argv) {
         if (!only.empty() && id != only) continue;
         if (learn::solid(lesson.paper)) continue;  // fazem-se no studio_sector_test
         CHECK(!d.home().knows(id));
+        if (const home::Sector to = lesson.paper == learn::Paper::Photo ? home::Sector::Photo : home::Sector::Motion; d.home().sector() != to) {  // cada setor tem as suas
+            d.home().back(); run(1000);
+            tapBox(d.home().boxOf(home::Btn::Sector, static_cast<int>(to))); run(1000);
+            tapBox(d.home().boxOf(home::Btn::Learn)); run(1000);
+            CHECK(d.home().sector() == to && d.home().page() == home::Page::Learn);
+        }
         d.home().tick(t);
         ui::Box card = d.home().boxOf(home::Btn::Lesson, l);
         for (int k = 0; k < 60 && (card.w <= 0 || card.y + card.h > H); ++k) {  // devagar, para a lista não fugir
@@ -117,7 +123,7 @@ int main(int argc, char** argv) {
                 else if (step.spot == learn::Spot::MoveKey) drag(b.x + 16.f, by, b.x + 180.f, by);
                 else if (id == "efeitos") { const ui::Box z = U.boxOf(S, ui::Btn::Wheel); drag(z.x + z.w * 0.5f, z.y + z.h * 0.45f, z.x + z.w * 0.6f, z.y + z.h * 0.35f); tap(30, H - 12.f); }
                 else if (id == "texto" || id == "letreiro") { U.typed(S, "Olá", 4, false); tap(W * 0.5f, H * 0.6f); }
-                else if (id == "exportar" || id == "importar" || id == "cenario3d") away();
+                else if (id == "exportar" || id == "foto-exportar" || id == "importar" || id == "cenario3d") away();
                 else { std::printf("%s, passo %d: o aprendiz não sabe\n", id.c_str(), s); ++fails; }
             };
             switch (step.show) {
@@ -174,6 +180,7 @@ int main(int argc, char** argv) {
                 }
                 case Show::None: fill(); break;
             }
+            for (int k = 0; k < 400 && U.studio().dark().waiting(); ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); run(40); }  // abrir a fotografia e tirar manchas é noutro fio
             run(900);
             for (int k = 0; k < 100 && ((id == "voz" && s == 3) || (id == "boca" && s == 2)) && U.coach().step() == s; ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); run(40); }  // a voz abre-se noutro fio
             if (U.coach().step() == s) { std::printf("%s, passo %d: não se cumpriu\n", id.c_str(), s); break; }

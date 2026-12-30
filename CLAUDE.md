@@ -448,8 +448,8 @@ aumenta-se pelo canto, dois dedos ampliam a imagem, três opacidades. Fica em `r
 
 ## Ecrã inicial: os setores
 
-Pedido do dono: os setores bem separados, com a troca animada. À esquerda uma barra com Animação, Modelar e Editar (`home::Sector`; Aprender e Definições em baixo). Cada setor tem os seus
-projetos, título, cor (`Home::tint`), botão de criar e lições; trocar desliza na vertical (`Home::slide`, 360 ms) e um toque acaba logo o deslize. Fica guardado em que setor se estava (`setor.txt`).
+Pedido do dono: os setores bem separados, com a troca animada. À esquerda uma barra com Animação, Modelar, Editar e Fotos (`home::Sector`; Aprender e Definições em baixo). Cada setor tem os seus
+projetos, título, botão de criar e lições. **Nenhum setor tem cor própria** (pedido do dono em 30/12/2026): todos usam o azul da ação. Fica guardado em que setor se estava (`setor.txt`).
 - **Editar**: um projeto de vídeo é um projeto normal com `sector = video` nos dados (`shelf::Card::cut`): abre direto no Studio, com as ferramentas de editor; sair volta à lista.
 - Um setor novo é uma linha em `Sector` e nas tabelas do `Home`. O `studio_sector_test` percorre-os todos com os dedos.
 
@@ -488,6 +488,18 @@ escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se
 - Com o ecrã ao alto cabem oito ferramentas na fila (`kInRow`); a mais, o Desenhar passa para o princípio de "Mais". O teste mede cada botão.
 - Falta: vídeo ao contrário. Testes: `studio_beat_test`, `studio_editor_test`, de ponta a ponta, `studio_trims_test`, `studio_lettering_test`, `studio_grade_test`, `studio_effects_test`, `studio_passages_test` e o da GPU; `studio_glfx_test` compara cada efeito na placa e no processador
   (precisa de EGL, fora da CI). **Ainda não visto no telemóvel.**
+
+- **Amostras dos painéis** (filtros, efeitos, passagens, máscaras; o dono: "pouco nítidas"): partem de uma imagem de perto, com pontos para encher o quadradinho (`Suite::close` para desenhos, `clip::Stills::close` para vídeos),
+  reduzida pela média e pousada em píxeis certos. Nunca partir das miniaturas da fita, que têm 60 a 72 de altura e ficavam esticadas.
+
+## Editor de fotos
+
+Um setor à parte (`Sector::Photo`, `sector = photo`). Uma fotografia é um filme de um só instante em que **cada faixa tem um pedaço, e a faixa é a camada** (`studio_layers.hpp`): cor, efeitos, máscaras, textos, formas e misturas são os do editor de vídeo.
+- `Suite::photo_` / `Reel::still`: o mesmo ecrã sem tempo. Em baixo a pilha das camadas (arrasta-se para mudar a ordem) e uma fila de ferramentas. Dois dedos aproximam a vista; com uma camada de cima escolhida, mexem nela.
+- `studio_darkroom.hpp` (`Darkroom`): retocar (`studio_retouch.hpp`: manchas, carimbo, pele, clarear, escurecer…) e cortar/endireitar. O retoque escreve uma imagem nova e **a original fica guardada** num desenho escondido (`Session::reshoot`, `firstShot`);
+  o que sobra dos retoques sai ao voltar a abrir (`sweep`). O corte é só um número (`Film::cut`, `Trimmed`, versão 12 do filme): volta-se atrás quando se quiser.
+- O que se junta entra direito e ao meio do que se vê, mesmo com a fotografia endireitada (`Reel::upright`).
+- Exporta em PNG ou JPG (`studio_jpeg.hpp`, nosso) do tamanho original. Testes: `studio_photo_ui_test` (de ponta a ponta), `studio_layers_test`, `studio_retouch_test`. **Ainda não visto no telemóvel.**
 
 ## Setor 3D
 
@@ -529,7 +541,7 @@ Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e 
 
 - **Moldar** (`studio_forge.hpp`): as ferramentas de modelagem. **Esculpir** (`studio_relief.hpp`): 44 pincéis em 4 famílias; mexem na forma, não pintam cor.
 - **Materiais e imagem** (`studio_print.hpp`): 28 materiais e a imagem do utilizador numa peça (4 maneiras de a assentar, 3 de a repetir, tamanho, rotação, relevo e lugar). Com o painel aberto a vista sobe, para a peça não ficar tapada.
-- **Passagem entre setores** (`studio_passage.hpp`, `studio_glpassage.hpp`): uma onda com a cor do setor para onde se vai.
+- **Passagem entre setores** (`studio_passage.hpp`, `studio_glpassage.hpp`, `Kind::Iris`): um obturador ao contrário, como o dono pediu: um ponto **ao meio do ecrã**, que gira e abre até se ver a página nova. Só ao trocar de setor, nunca a partir do sítio onde se tocou, e sem mudar de cor.
 - Um desenho posto num cenário fica com os pés no chão (`seat::standing`).
 
 ## Modo Studio

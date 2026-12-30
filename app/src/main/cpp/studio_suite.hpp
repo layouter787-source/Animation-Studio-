@@ -51,6 +51,8 @@ class Suite {
 public:
     Suite(const float& density, const font::Font& letters) : d_(density), font_(letters), dark_(density, letters) {}
     using Face = std::function<const thumbs::Thumb&(app::Session&, int64_t)>;
+    /** Os desenhos vistos de perto, para as amostras dos filtros, efeitos e passagens: as da fita são pequenas demais e ficavam desfocadas. */
+    mutable thumbs::Thumbs close;
     using Back = std::function<void(Painter&, const Box&, float)>;
 
     bool on() const { return on_; }
@@ -1227,7 +1229,7 @@ private:
     }
     void loosen() { if (gone_) dot_ = -1; gone_ = false; }
     void curves(Painter& g, app::Session& S, const film::Piece& p, const Face& face) const {
-        shrink(S, p, face, swatch_, 1.f);
+        shrink(S, p, face, swatch_);
         const Box b = graphBox();
         static constexpr uint32_t kInks[grade::kChannels] = {0, 0xFFE5484Du, 0xFF30A46Cu, 0xFF3E7BFAu};
         const uint32_t ink = channel_ ? kInks[channel_] : theme::kStrong;
@@ -2008,6 +2010,10 @@ private:
                 box = Box{(w - vw * k) * 0.5f, (h - vh * k) * 0.5f, vw * k, vh * k};
             }
             box = cropped(box, o->crop);
+            if (Box z; photo_ && (o->kind == film::Animation || o->kind == film::Picture) && spotOf(S, o->source, &z)) {  // à volta da fotografia, e não da folha
+                const float x0 = std::max(box.x, z.x), y0 = std::max(box.y, z.y), x1 = std::min(box.x + box.w, z.x + z.w), y1 = std::min(box.y + box.h, z.y + z.h);
+                if (x1 > x0 && y1 > y0) box = Box{x0, y0, x1 - x0, y1 - y0};
+            }
             if (o->kind == film::Text) {
                 const text::Lines l = text::arrange(o->name, o->look, w, h);
                 if (l.w <= 0.f) continue;
@@ -2131,14 +2137,10 @@ private:
         const int to = static_cast<int>(std::floor((fingers_.begin()->second.x - pileStrip().x + pile_) / dp(kPile)));
         reel_.preview([&](film::Film& f) { film::layers::move(f, id, to); return true; });
     }
-    /** A miniatura de uma fotografia sem o papel à volta dela. Guarda-se: só se volta a fazer quando o desenho muda. */
-    struct Face1 { uint32_t version = 0; int w = 0, h = 0; std::vector<uint8_t> px; };
-    const Face1& bare(app::Session& S, int64_t source, int64_t drawing, const thumbs::Thumb& f) const {
-        Face1& c = faces_[drawing];
-        if (c.version == f.version && !c.px.empty()) return c;
-        c.version = f.version; c.w = f.w; c.h = f.h; c.px = f.px;
+    /** Onde está a fotografia da animação [source], no quadro dela. */
+    static bool spotOf(app::Session& S, int64_t source, Box* out) {
         app::Session::Shot shot;
-        if (!S.shotOf(source, &shot)) return c;
+        if (!S.shotOf(source, &shot)) return false;
         const field::Field s = S.field();
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const float u : {0.f, shot.w}) for (const float v : {0.f, shot.h}) {
@@ -2146,16 +2148,28 @@ private:
             shot.to(u, v, &x, &y);
             x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
         }
-        const auto cell = [](float v, int from, int size, int n) { return (v - static_cast<float>(from)) * static_cast<float>(n) / static_cast<float>(std::max(1, size)); };
-        const int a = std::max(0, static_cast<int>(std::ceil(cell(x0, s.fx, s.fw, f.w)))), e = std::min(f.w, static_cast<int>(std::floor(cell(x1, s.fx, s.fw, f.w))));
-        const int b = std::max(0, static_cast<int>(std::ceil(cell(y0, s.fy, s.fh, f.h)))), d = std::min(f.h, static_cast<int>(std::floor(cell(y1, s.fy, s.fh, f.h))));
+        *out = Box{x0 - static_cast<float>(s.fx), y0 - static_cast<float>(s.fy), x1 - x0, y1 - y0};
+        return true;
+    }
+    /** A miniatura de uma fotografia sem o papel à volta dela. Guarda-se: só se volta a fazer quando o desenho muda. */
+    struct Face1 { uint32_t version = 0; int w = 0, h = 0; std::vector<uint8_t> px; };
+    const Face1& bare(app::Session& S, int64_t source, int64_t drawing, const thumbs::Thumb& f) const {
+        Face1& c = faces_[{drawing, f.w}];
+        if (c.version == f.version && !c.px.empty()) return c;
+        c.version = f.version; c.w = f.w; c.h = f.h; c.px = f.px;
+        Box z;
+        if (!spotOf(S, source, &z)) return c;
+        const field::Field s = S.field();
+        const auto cell = [](float v, int size, int n) { return v * static_cast<float>(n) / static_cast<float>(std::max(1, size)); };
+        const int a = std::max(0, static_cast<int>(std::ceil(cell(z.x, s.fw, f.w)))), e = std::min(f.w, static_cast<int>(std::floor(cell(z.x + z.w, s.fw, f.w))));
+        const int b = std::max(0, static_cast<int>(std::ceil(cell(z.y, s.fh, f.h)))), d = std::min(f.h, static_cast<int>(std::floor(cell(z.y + z.h, s.fh, f.h))));
         if (e - a < 2 || d - b < 2) return c;
         c.w = e - a; c.h = d - b;
         c.px.resize(static_cast<size_t>(c.w) * static_cast<size_t>(c.h) * 4);
         for (int y = 0; y < c.h; ++y) std::copy_n(&f.px[static_cast<size_t>((y + b) * f.w + a) * 4], static_cast<size_t>(c.w) * 4, &c.px[static_cast<size_t>(y * c.w) * 4]);
         return c;
     }
-    mutable std::map<int64_t, Face1> faces_;
+    mutable std::map<std::pair<int64_t, int>, Face1> faces_;
     /** A pilha das camadas, a de baixo à esquerda. */
     void pile(Painter& g, app::Session& S, const Face& face) const {
         const auto all = film::layers::list(reel_.film());
@@ -2900,13 +2914,20 @@ private:
     /** A imagem a encher [cw] x [ch], cortada ao meio e sobre branco. */
     static std::vector<uint8_t> filled(const std::vector<uint8_t>& px, int w, int h, int cw, int ch) {
         std::vector<uint8_t> out(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4, 255);
-        const float k = std::min(static_cast<float>(w) / static_cast<float>(cw), static_cast<float>(h) / static_cast<float>(ch)), ox = (static_cast<float>(w) - static_cast<float>(cw) * k) * 0.5f, oy = (static_cast<float>(h) - static_cast<float>(ch) * k) * 0.5f;
+        const float k = std::min(static_cast<float>(w) / static_cast<float>(cw), static_cast<float>(h) / static_cast<float>(ch));
+        const int taps = std::max(1, static_cast<int>(std::ceil(k)));  // a encolher, a média do que cabe em cada ponto
+        const float ox = (static_cast<float>(w) - static_cast<float>(cw) * k) * 0.5f, oy = (static_cast<float>(h) - static_cast<float>(ch) * k) * 0.5f;
         for (int y = 0; y < ch; ++y) for (int x = 0; x < cw; ++x) {
-            const float u = std::max(0.f, ox + (static_cast<float>(x) + 0.5f) * k - 0.5f), v = std::max(0.f, oy + (static_cast<float>(y) + 0.5f) * k - 0.5f);
-            const int i = std::min(w - 1, static_cast<int>(u)), j = std::min(h - 1, static_cast<int>(v)), i1 = std::min(w - 1, i + 1), j1 = std::min(h - 1, j + 1);
-            const float a = u - static_cast<float>(i), b = v - static_cast<float>(j);
-            const auto at = [&](int m, int n, int c) { const uint8_t* q = &px[(static_cast<size_t>(n) * static_cast<size_t>(w) + static_cast<size_t>(m)) * 4]; return 255.f + (static_cast<float>(q[c]) - 255.f) * static_cast<float>(q[3]) / 255.f; };
-            for (int c = 0; c < 3; ++c) out[(static_cast<size_t>(y) * static_cast<size_t>(cw) + static_cast<size_t>(x)) * 4 + static_cast<size_t>(c)] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, (at(i, j, c) * (1.f - a) + at(i1, j, c) * a) * (1.f - b) + (at(i, j1, c) * (1.f - a) + at(i1, j1, c) * a) * b + 0.5f)));
+            float sum[3] = {};
+            for (int q = 0; q < taps * taps; ++q) {
+                const float fx = (static_cast<float>(q % taps) + 0.5f) / static_cast<float>(taps), fy = (static_cast<float>(q / taps) + 0.5f) / static_cast<float>(taps);
+                const float u = std::max(0.f, ox + (static_cast<float>(x) + fx) * k - 0.5f), v = std::max(0.f, oy + (static_cast<float>(y) + fy) * k - 0.5f);
+                const int i = std::min(w - 1, static_cast<int>(u)), j = std::min(h - 1, static_cast<int>(v)), i1 = std::min(w - 1, i + 1), j1 = std::min(h - 1, j + 1);
+                const float a = u - static_cast<float>(i), b = v - static_cast<float>(j);
+                const auto at = [&](int m, int n, int c) { const uint8_t* o = &px[(static_cast<size_t>(n) * static_cast<size_t>(w) + static_cast<size_t>(m)) * 4]; return 255.f + (static_cast<float>(o[c]) - 255.f) * static_cast<float>(o[3]) / 255.f; };
+                for (int c = 0; c < 3; ++c) sum[c] += (at(i, j, c) * (1.f - a) + at(i1, j, c) * a) * (1.f - b) + (at(i, j1, c) * (1.f - a) + at(i1, j1, c) * a) * b;
+            }
+            for (int c = 0; c < 3; ++c) out[(static_cast<size_t>(y) * static_cast<size_t>(cw) + static_cast<size_t>(x)) * 4 + static_cast<size_t>(c)] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, sum[c] / static_cast<float>(taps * taps) + 0.5f)));
         }
         return out;
     }
@@ -2921,21 +2942,32 @@ private:
     static constexpr int kMaskFace = 8000, kBlendFace = 9000, kRampFace = 10000, kFoldFace = 7900;
     static constexpr int kFxFace = 1000;  // daqui para cima as miniaturas são de efeitos
     struct Swatch { int64_t id = 0; int w = 0, h = 0; std::vector<uint8_t> from, px; std::map<int, std::vector<uint8_t>> made; };
-    /** A imagem do pedaço em ponto pequeno. true = mudou. [fine]: quantos pontos por cada um do painel. */
-    bool shrink(app::Session& S, const film::Piece& p, const Face& face, Swatch& s, float fine) const {
-        if (p.kind == film::Coat) if (const film::Piece* q = beneath(p)) return shrink(S, *q, face, s, fine);
+    /** A imagem do pedaço, com um ponto por cada um do ecrã. true = mudou. */
+    bool shrink(app::Session& S, const film::Piece& p, const Face& face, Swatch& s) const {
+        if (p.kind == film::Coat) if (const film::Piece* q = beneath(p)) return shrink(S, *q, face, s);
         bool fresh = false;
         if (!reel_.playing() || s.px.empty() || (showing() && s.id != p.id)) {
             const int64_t at = std::max(p.start, std::min(p.end() - 1, eye()));
             const std::vector<uint8_t>* px = nullptr;
             int w = 0, h = 0;
-            if (p.kind == film::Video) px = clip::stills().at(clip::booth().folder + clip::nameOf(p.source), film::microseconds(film::shownAt(p, at)), &w, &h);
-            else if (p.kind == film::World) { if (const auto ready = scenery::cabinet().look(p.source, nullptr)) { px = &ready->face; w = scenery::Ready::kFaceW; h = scenery::Ready::kFaceH; } }
-            else if (const pdoc::Animation* a = S.document().animation(p.source)) if (const int64_t id = faceOf(S.document(), *a, film::frameOf(p, *a, S.fps(), at)); id >= 0) if (const thumbs::Thumb& m = face(S, id); !m.empty) {
-                if (photo_) { const Face1& c = bare(S, p.source, id, m); px = &c.px; w = c.w; h = c.h; } else { px = &m.px; w = m.w; h = m.h; }
-            }
             const Box in = pickStrip();
-            const int cw = std::max(8, static_cast<int>(std::lround(dp(66 - 8) * fine))), ch = std::max(8, static_cast<int>(std::lround((in.h - dp(21)) * fine)));
+            const int cw = std::max(8, static_cast<int>(std::lround(dp(66 - 8)))), ch = std::max(8, static_cast<int>(std::lround(in.h - dp(21))));
+            const auto cells = [&](float fw, float fh) { return std::max(static_cast<float>(cw) / std::max(1.f, fw), static_cast<float>(ch) / std::max(1.f, fh)); };  // para encher o quadradinho
+            if (p.kind == film::Video) {
+                const std::string path = clip::booth().folder + clip::nameOf(p.source);
+                const int64_t us = film::microseconds(film::shownAt(p, at));
+                px = clip::stills().at(path, us, &w, &h);
+                int W = 0, H = 0;
+                if (px && !reel_.playing() && !holding()) if (const std::vector<uint8_t>* one = clip::stills().close(path, us, static_cast<int>(std::ceil(static_cast<float>(h) * cells(static_cast<float>(w), static_cast<float>(h)) * 1.5f)), &W, &H)) { px = one; w = W; h = H; }
+            } else if (p.kind == film::World) { if (const auto ready = scenery::cabinet().look(p.source, nullptr)) { px = &ready->face; w = scenery::Ready::kFaceW; h = scenery::Ready::kFaceH; } }
+            else if (const pdoc::Animation* a = S.document().animation(p.source)) if (const int64_t id = faceOf(S.document(), *a, film::frameOf(p, *a, S.fps(), at)); id >= 0) {
+                const field::Field f = S.field();
+                const float k = cells(static_cast<float>(f.fw), static_cast<float>(f.fh)) * 1.5f;
+                close.keep(24);
+                const thumbs::Thumb* m = &close.get(S, id, static_cast<int>(std::ceil(static_cast<float>(f.fw) * k)), static_cast<int>(std::ceil(static_cast<float>(f.fh) * k)));
+                if (m->empty) m = &face(S, id);  // enquanto a de perto não chega
+                if (!m->empty) { if (photo_) { const Face1& c = bare(S, p.source, id, *m); px = &c.px; w = c.w; h = c.h; } else { px = &m->px; w = m->w; h = m->h; } }
+            }
             std::vector<uint8_t> sky;
             if (!px || px->size() != static_cast<size_t>(w) * static_cast<size_t>(h) * 4 || w < 1 || h < 1) {
                 if (s.id == p.id && !s.px.empty()) px = nullptr;  // fica a que havia
@@ -2956,11 +2988,11 @@ private:
     }
     /** Com cada filtro ou efeito. Só se volta a fazer quando a imagem muda. */
     const std::vector<uint8_t>& sample(app::Session& S, const film::Piece& p, const Face& face, int look) const {
-        shrink(S, p, face, swatch_, 1.f);
+        shrink(S, p, face, swatch_);
         const film::Piece* under = look >= kBlendFace && look < kRampFace ? beneath(p) : nullptr;  // a mistura vê-se com o que está mesmo por baixo
         if (look >= kBlendFace && look < kRampFace) {
             const int64_t was = before_.id;
-            if (under ? shrink(S, *under, face, before_, 1.f) || was != under->id : !before_.px.empty()) { if (!under) before_ = {}; swatch_.made.clear(); }
+            if (under ? shrink(S, *under, face, before_) || was != under->id : !before_.px.empty()) { if (!under) before_ = {}; swatch_.made.clear(); }
         }
         const auto had = swatch_.made.find(look);
         if (had != swatch_.made.end()) return had->second;
@@ -3004,12 +3036,11 @@ private:
                 const int kind = fancy ? kindOf(i) : moving ? choiceAt(i) : i;
                 name = tr(fancy ? fx::kEntries[kind].name : open_ == Open::Joint ? film::kJointList[kind].name : moving ? (tab_ == 2 ? film::kLoopNames[kind] : film::kComeNames[kind]) : open_ == Open::Mask ? film::kMaskNames[i] : open_ == Open::Fold ? warp::kReady[i] : open_ == Open::Blend ? style::kNames[i] : open_ == Open::Speed ? film::kRamps[i].name : grade::kLooks[i].name);
                 on = moving ? kind == choice() : fancy ? effect() && effect()->kind == kind : open_ == Open::Mask ? p->mask.shape == i : open_ == Open::Fold ? warp::netAt(p->warp, static_cast<float>(fxTick())) == warp::ready(i) : open_ == Open::Blend ? p->mode == i : open_ == Open::Speed ? p->ramp.kind == i : p->grade.look == i;
-                const Box b{z.x + dp(4), z.y + dp(3), z.w - dp(8), z.h - dp(21)};
+                const Box b{std::round(z.x + dp(4)), std::round(z.y + dp(3)), std::round(z.w - dp(8)), std::round(z.h - dp(21))};  // em pontos certos: a meio de dois ficava desfocada
                 const std::vector<uint8_t>& px = moving ? lively(S, *p, face, kind, &budget) : sample(S, *p, face, fancy ? kFxFace + kind : open_ == Open::Mask ? kMaskFace + i : open_ == Open::Fold ? kFoldFace + i : open_ == Open::Blend ? kBlendFace + i : open_ == Open::Speed ? kRampFace + i : i);
                 if (on) g.rrect(Box{b.x - dp(2.5f), b.y - dp(2.5f), b.w + dp(5), b.h + dp(5)}, dp(theme::kKey), theme::kBlue);
                 g.rrect(b, dp(5), theme::kWhite);
-                const int bw = static_cast<int>(std::lround(b.w)), bh = static_cast<int>(std::lround(b.h));
-                if (moving) g.thumbnail(filled(px, swatch_.w, swatch_.h, bw, bh), bw, bh, b, dp(5)); else g.thumbnail(px, swatch_.w, swatch_.h, b, dp(5));  // as que se mexem fazem-se mais pequenas
+                g.thumbnail(px, swatch_.w, swatch_.h, b, dp(5));
                 if (pressed) g.rrect(b, dp(5), theme::kPress);
                 if (fancy && wornAt(kind) >= 0) { g.circle(b.x + b.w - dp(8), b.y + dp(8), dp(6), theme::kBlue); sign(g, Sign::Check, Box{b.x + b.w - dp(14), b.y + dp(2), dp(12), dp(12)}, dp(9), theme::kWhite); }
             } else {
@@ -3586,8 +3617,8 @@ private:
     /** A miniatura de uma passagem ou de uma animação, à altura em que vai. */
     const std::vector<uint8_t>& lively(app::Session& S, const film::Piece& p, const Face& face, int kind, int* budget) const {
         film::Where w;
-        if (open_ == Open::Joint && film::find(reel_.film(), joint_, &w) && w.at > 0 && shrink(S, reel_.film().lanes[w.lane].pieces[w.at - 1], face, before_, 1.f / std::max(1.f, d_ * 0.8f))) swatch_.made.clear();
-        if (shrink(S, p, face, swatch_, 1.f / std::max(1.f, d_ * 0.8f)) || swatch_.made.empty()) {  // num vídeo cortado ao meio os dois lados são iguais: o que sai fica escuro, para se ver a passagem
+        if (open_ == Open::Joint && film::find(reel_.film(), joint_, &w) && w.at > 0 && shrink(S, reel_.film().lanes[w.lane].pieces[w.at - 1], face, before_)) swatch_.made.clear();
+        if (shrink(S, p, face, swatch_) || swatch_.made.empty()) {  // num vídeo cortado ao meio os dois lados são iguais: o que sai fica escuro, para se ver a passagem
             leaving_ = before_.px.size() == swatch_.px.size() ? before_.px : swatch_.px;
             double apart = 0.;
             for (size_t i = 0; i < leaving_.size(); ++i) apart += std::abs(leaving_[i] - swatch_.px[i]);

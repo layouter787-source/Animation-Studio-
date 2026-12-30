@@ -247,6 +247,9 @@ int main(int argc, char** argv) {
     int w = 0, h = 0;
     const std::string path = dir + "/" + clip::nameOf(main()[0].source);
     CHECK(soon([&] { return clip::stills().at(path, 5000000, &w, &h) != nullptr; }) && h == clip::Stills::kTall);
+    CHECK(soon([&] { return clip::stills().close(path, 3000000, 200, &w, &h) != nullptr; }) && h == 200 && w > clip::Stills::kTall);  // e uma só, vista de perto
+    CHECK(soon([&] { return !clip::stills().working(); }) && clip::stills().close(path, 3000000, 200, &w, &h) != nullptr);
+    CHECK(!clip::stills().close("nao-existe.mp4", 0, 200, &w, &h) && soon([&] { return !clip::stills().working(); }));
     U.studio().drop();
     clip::booth(true).clear();
     CHECK(soon([] { clip::booth().turn(); clip::booth(true).turn(); return FakeClip::alive() == 0; }));
