@@ -869,7 +869,7 @@ private:
      * movimento, fica no keyframe da agulha; senão, vai o pedaço inteiro, com os keyframes que tiver.
      */
     void shape(app::Session& S) {
-        if (walks_ && from0_.kind == film::World) { roam(S); stroll(S); return; }
+        if (walks_ && from0_.kind == film::World) { held_ = {}; roam(S); stroll(S); return; }
         if (rounding()) {
             held_ = {};
             motion::Pose p = live_ ? film::poseAt(from0_, eye_) : motion::Pose{};
@@ -1218,7 +1218,7 @@ private:
         }
         if (fingers_.size() != 2 || (pace_ <= 0.f && !step(S))) return;
         const Finger &a = fingers_.begin()->second, &b = std::next(fingers_.begin())->second;
-        const float k = pace_ / dp(38), ahead = (std::hypot(a.x - b.x, a.y - b.y) - std::hypot(a.x0 - b.x0, a.y0 - b.y0)) * k;
+        const float k = pace_ / dp(60), ahead = (std::hypot(a.x - b.x, a.y - b.y) - std::hypot(a.x0 - b.x0, a.y0 - b.y0)) * k;
         const float side = -(a.x + b.x - a.x0 - b.x0) * 0.25f * k, up = (a.y + b.y - a.y0 - b.y0) * 0.25f * k;  // o que se vê segue os dedos
         const float hand = turned_ ? -1.f : 1.f, fx = way_[1] * hand, fz = -way_[0] * hand;  // em frente é a direito, mesmo a olhar para o chão
         went_ = look0_;
@@ -1239,7 +1239,8 @@ private:
         const float n = std::max(1e-4f, std::hypot(eye.m[0], eye.m[2]));
         way_[0] = eye.m[0] / n; way_[1] = eye.m[2] / n;
         turned_ = shot.place.flip;
-        pace_ = scenery::pace(*ready, seen);
+        shot.walk = {};
+        pace_ = std::min(scenery::pace(*ready, seen), scenery::pace(*ready, scenery::view(*ready, shot)) * 1.5f);  // num campo aberto não se dispara para longe
         return true;
     }
     void stroll(app::Session& S) {
