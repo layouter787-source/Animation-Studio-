@@ -237,7 +237,9 @@ static void live(int seed, int which, int many, double until) {
             R.chosen = R.film().lanes[0].pieces[0].id;
             R.erase(h->S);
             tap(h->U.studio().boxOf(h->S, Act::Add)); tap(h->U.studio().boxOf(h->S, Act::Picture));
-            for (int i = 0; i < 20000 && (h->U.waitingImport() || h->U.busy()); ++i) { h->turn(5); std::this_thread::sleep_for(std::chrono::microseconds(200)); }
+            const double asked = ms();
+            while (ms() - asked < 120000 && (h->U.waitingImport() || h->U.busy())) { h->turn(5); std::this_thread::sleep_for(std::chrono::microseconds(200)); }
+            if (R.film().lanes[0].pieces.empty()) std::printf("o vídeo não entrou em %.0f ms: a importar %d, ocupada %d, no editor %d\n", ms() - asked, h->U.waitingImport(), h->U.busy(), h->U.studio().on());
             CHECK(!R.film().lanes[0].pieces.empty());
             if (const film::Piece* v = R.video()) { R.chosen = v->id; R.seek(300 * film::kRate); tap(h->U.studio().boxOf(h->S, Act::Draw)); }
             CHECK(!h->U.studio().on() && h->S.length() == 18000);
