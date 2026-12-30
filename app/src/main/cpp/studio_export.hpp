@@ -78,6 +78,15 @@ inline Frame frameFor(int sheetW, int sheetH, int side) {
     return f;
 }
 
+/** O mesmo para uma fotografia: ao pixel, sem formato de vídeo. [side]: o lado maior; 0 = tal como está. */
+inline Frame photoFor(int w, int h, int side) {
+    const double k = side > 0 && side < std::max(w, h) ? static_cast<double>(side) / std::max(w, h) : 1.0;
+    Frame f;
+    f.w = std::max(1, static_cast<int>(std::lround(w * k))); f.h = std::max(1, static_cast<int>(std::lround(h * k)));
+    f.view.scale = k == 1.0 ? 1.f : std::max(static_cast<float>(f.w) / static_cast<float>(w), static_cast<float>(f.h) / static_cast<float>(h));
+    return f;
+}
+
 /** Os frames que é preciso pintar e quanto dura cada um: frames seguidos com os mesmos desenhos, no mesmo sítio, são uma imagem só. */
 struct Take { int64_t frame = 0; int hold = 1; };
 inline std::vector<Take> takesOf(const pdoc::Doc& doc) {
@@ -154,6 +163,20 @@ public:
         int total = 0;
         for (const Take& t : takes_) total += t.hold;
         begin(S, total, rate_, what.length(), std::move(to));
+    }
+    /** Uma fotografia: uma imagem só, com o que o corte dela mostra. [side]: o lado maior, 0 = tal como está. */
+    void photo(app::Session& S, const film::Film& what, int side, std::unique_ptr<Sink> to) {
+        stop();
+        rate_ = film::rate(what, S.fps());
+        montage_ = true;
+        movie_ = what;
+        takes_ = {Take{0, 1}};
+        const field::Field now = film::screenOf(what, S.field());
+        const bool cut = what.cut.on;
+        size_ = photoFor(cut ? static_cast<int>(std::lround(what.cut.w)) : now.fw, cut ? static_cast<int>(std::lround(what.cut.h)) : now.fh, side);
+        size_.view = size_.view.after(what.cut.out());
+        rule(S, false);
+        begin(S, 1, rate_, what.length(), std::move(to));
     }
     /** Outro trabalho, sem conta de frames. */
     void task(std::function<bool()> what) {

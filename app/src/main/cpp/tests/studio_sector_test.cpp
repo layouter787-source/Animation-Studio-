@@ -2,6 +2,7 @@
 // cena que ficou estragada, e levá-la para dentro de uma animação. [letra] [pasta das imagens]
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include "pro_on.hpp"
 #include "studio_desk.hpp"
@@ -46,6 +47,7 @@ struct Out : out::Device {
     std::string room() override { return where; }
     bool keep(const std::string& p, const std::string& n) override { name = n; return std::rename(p.c_str(), (where + "/saiu.glb").c_str()) == 0; }
 };
+std::string slurp(const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); }
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -118,6 +120,44 @@ int main(int argc, char** argv) {
     OK(tap(h, Btn::Card, castle));
     run(*D, S);
     OK(D->making() && D->current() == id);
+    // exportar pelos três pontos: pergunta o formato, e cada ficheiro volta a abrir-se com a mesma forma, no mesmo sítio
+    {
+        w.layout(W, H);
+        const auto size = [](const world::World& q, world::Vec* lo, world::Vec* hi) {
+            size_t n = 0;
+            *lo = {1e9f, 1e9f, 1e9f}; *hi = {-1e9f, -1e9f, -1e9f};
+            const std::vector<world::Mat> at = modelout::places(q);
+            for (size_t i = 0; i < q.nodes.size(); ++i) if (q.nodes[i].mesh >= 0) for (const world::Part& p : q.meshes[static_cast<size_t>(q.nodes[i].mesh)]->parts) {
+                n += p.index.size() / 3;
+                for (const uint32_t k : p.index) { const world::Vec v = at[i].point(p.at[k]); *lo = {std::min(lo->x, v.x), std::min(lo->y, v.y), std::min(lo->z, v.z)}; *hi = {std::max(hi->x, v.x), std::max(hi->y, v.y), std::max(hi->z, v.z)}; }
+            }
+            return n;
+        };
+        world::Vec lo, hi;
+        size_t many = 0;
+        const char* const ends[] = {".glb", ".gltf", ".zip", ".stl"};
+        for (int k = 0; k < modelout::kKinds; ++k) {
+            OK(key(w, Act::Gear) && key(w, Act::Send));
+            if (!k) { std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4), top(px.size()); w.draw(top.data(), W * 4); if (!shots.empty()) { w.drawPlain(px.data(), W * 4); for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<uint8_t>(top[i] + px[i] * (255 - top[i | 3]) / 255); ppm(px, "exportar3d"); } }
+            std::remove((root + "/saiu.glb").c_str());
+            OK(key(w, Act::Format, k));
+            run(*D, S, 1);
+            for (int i = 0; i < 2000 && ::access((root + "/saiu.glb").c_str(), F_OK) != 0; ++i) { ::usleep(2000); run(*D, S, 1); }
+            run(*D, S, 3);
+            OK(out.name == std::string("Castelo") + ends[k] || out.name.substr(out.name.rfind('.')) == ends[k]);
+            const std::string file = slurp(root + "/saiu.glb");
+            const scenery::Opened back = scenery::open(std::vector<uint8_t>(file.begin(), file.end()));
+            OK(back.ready != nullptr);
+            if (!back.ready) { std::printf("não abriu: %s\n", ends[k]); continue; }
+            world::Vec a, b;
+            const size_t n = size(back.ready->world, &a, &b);
+            if (!k) { many = n; lo = a; hi = b; OK(n > 10); continue; }
+            OK(n == many);
+            for (const float d : {a.x - lo.x, a.y - lo.y, a.z - lo.z, b.x - hi.x, b.y - hi.y, b.z - hi.z}) OK(std::fabs(d) < 1e-3f);
+            if (k == 1) OK(back.ready->world.clips.size() > 0 || back.ready->world.nodes.size() > 1);
+        }
+        OK(D->making());
+    }
     D->pause(t);
     OK(D->making() && D->leave(t));
     D->finish();

@@ -13,6 +13,7 @@
 #include "studio_clip.hpp"
 #include "studio_cover.hpp"
 #include "studio_film.hpp"
+#include "studio_layers.hpp"
 #include "studio_scene.hpp"
 #include "studio_scenery.hpp"
 
@@ -34,6 +35,7 @@ public:
     const Piece* piece(int64_t id) const { return pieceOf(const_cast<Film&>(film_), id); }
     const Piece* picked() const { return piece(chosen); }
     int64_t chosen = 0;
+    bool still = false;      // é uma fotografia: cada faixa é uma camada (studio_layers.hpp), e o tempo não anda
     std::set<int64_t> more;  // os que se escolheram com ele; não vale se ele não estiver cá dentro
     /** Sobe sempre que o filme muda. */
     uint64_t revision() const { return revision_; }
@@ -45,12 +47,18 @@ public:
         if (other) { undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; more.clear(); serial_ = S.projectSerial(); }
         held_ = playing_ = false;
         const bool known = !other || doc.film.empty() || decode(doc.film, &film_);  // um filme que não se percebe não serve para saber que vídeos sobram
+        if (other) sure_ = known;
         if (other && (doc.film.empty() || !known)) {
             film_ = {};
             film_.lanes.resize(1);
             const auto kind = doc.meta.find("sector");
-            if (kind == doc.meta.end() || kind->second != "video") film::insert(film_, 0, pieceFor(S, doc.number, 0));
-            else film_.back = 0;  // um vídeo do setor de edição começa vazio, em fundo preto
+            if (kind == doc.meta.end() || (kind->second != "video" && kind->second != "photo")) film::insert(film_, 0, pieceFor(S, doc.number, 0));
+            else if (kind->second == "video") film_.back = 0;  // um vídeo do setor de edição começa vazio, em fundo preto; uma foto, numa folha branca
+        }
+        if (other && known && still) {  // o que ficou dos retoques anteriores já não se desfaz: não vale a pena guardá-lo
+            std::set<int64_t> used;
+            for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) used.insert(p.source);
+            S.sweep(used);
         }
         cover::shelve(S);
         clip::booth().folder = clip::booth(true).folder = clip::folderOf(S.project()->path());
@@ -73,12 +81,23 @@ public:
         S.backdrop.piece = chosen;  // no Desenho, o 3D vê-se como neste pedaço; sem nenhum escolhido, como no que está na agulha
         if (!chosen) for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == Animation && holds(p, shown())) S.backdrop.piece = p.id;
         clip::booth().clear();
-        if (S.isOpen()) S.sound().changed(*S.project());
+        if (S.isOpen()) S.listen();
+    }
+    /** O projeto está gravado e vai fechar-se: já não se desfaz nada, e os vídeos que o filme não usa saem do disco. */
+    void leave(app::Session& S) {
+        if (!sure_ || serial_ != S.projectSerial()) return;
+        clip::booth().clear();
+        clip::booth(true).clear();
+        std::set<int64_t> files;
+        for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == Video) files.insert(p.source);
+        clip::tidy(clip::folderOf(S.project()->path()), files);
     }
     /** O projeto fechou. */
     void drop() { scenery::cabinet().clear(); clip::booth().clear(); clip::stills().clear(); film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; more.clear(); serial_ = 0; held_ = playing_ = false; }
 
     // ---------- mudar ----------
+    /** Daqui para trás já não se desfaz: uma fotografia nova começa com ela lá. */
+    void anew() { undo_.clear(); redo_.clear(); }
     /** Uma mudança, num passo de desfazer. [how] devolve false se não deu. */
     bool edit(app::Session& S, const std::function<bool(Film&)>& how) {
         end(S, true);
@@ -129,18 +148,30 @@ public:
         return film::insert(f, film::laneFor(f, p.kind, p.start, p.length), p);
     }
     field::Field screen(const app::Session& S) const { return screenOf(film_, S.field()); }
+    /** Como entra o que se junta: direito e ao meio do que se vê. Uma fotografia já cortada e endireitada vê-se inclinada em relação à folha. */
+    motion::Pose upright(const app::Session& S, float size = 1.f) const {
+        motion::Pose p;
+        p.scale = size;
+        const Trimmed& c = film_.cut;
+        if (!still || !c.on) return p;
+        const field::Field f = screen(S);
+        const float w = static_cast<float>(f.fw), h = static_cast<float>(f.fh);
+        p.dx = c.x - w * 0.5f; p.dy = c.y - h * 0.5f; p.angle = c.angle;
+        p.scale = size * std::min(c.w / std::max(1.f, w), c.h / std::max(1.f, h));
+        return p;
+    }
     /** Entra na faixa principal, junto à agulha, e fica escolhida. */
     /** [over]: por cima do resto, em vez de na faixa principal, e com o tamanho [size]. */
     bool add(app::Session& S, int64_t animation, bool over = false, float size = 1.f) {
         Piece p = pieceFor(S, animation, needle_);
-        p.base.scale = size;
-        if (!edit(S, [&](Film& f) { return enter(f, p, over); })) return false;
+        p.base = upright(S, size);
+        if (!edit(S, [&](Film& f) { return still ? layers::put(f, p) : enter(f, p, over); })) return false;
         chosen = p.id;
         if (const Piece* q = picked()) seek(q->start);
         return true;
     }
     /** Um som, a começar na agulha. */
-    bool add(app::Session& S, sound::Heard& h) {
+    bool add(app::Session& S, sound::Heard& h, const vocal::Recipe& voice = {}) {
         if (h.file.empty() || h.pcm->ready() < sound::kShortest) return false;
         Piece p;
         p.id = S.freshId();
@@ -148,6 +179,7 @@ public:
         p.name = h.name;
         p.start = needle_;
         p.length = p.total = h.pcm->ready();
+        p.voice = voice;
         p.source = S.project()->keepFile(std::move(h.file));
         S.sound().put(p.source, h.pcm);
         if (!edit(S, [&](Film& f) { return film::insert(f, laneFor(f, Sound, p.start, p.length), p); })) return false;
@@ -203,8 +235,8 @@ public:
             Piece q;
             q.id = fresh; q.kind = Sound; q.name = p->name; q.source = p->video.voice; q.total = p->video.spoken; q.speed = p->speed;
             q.start = p->start + skip; q.from = std::max<int64_t>(0, from); q.length = std::min(p->length - skip, toFilm(q.total - q.from, q.speed));
-            q.volume = p->volume; q.fadeIn = p->fadeIn; q.fadeOut = p->fadeOut;
-            p->video.voice = -1;
+            q.volume = p->volume; q.voice = p->voice; q.fadeIn = p->fadeIn; q.fadeOut = p->fadeOut;
+            p->video.voice = -1; p->voice = {};
             return q.length > 0 && film::insert(f, laneFor(f, Sound, q.start, q.length), q);
         });
     }
@@ -245,8 +277,74 @@ public:
         chosen = fresh;
         return true;
     }
+    /** Congela por três segundos o que o pedaço escolhido mostra na agulha. ([cx], [cy]): o meio do filme. */
+    bool freeze(app::Session& S, float cx, float cy) {
+        const int64_t fresh = S.freshId(), rest = S.freshId(), at = needle_;
+        if (!edit(S, [&](Film& f) { return film::freeze(f, chosen, at, kRate * 3, fresh, rest, cx, cy); })) return false;
+        chosen = fresh;
+        if (const Piece* q = picked()) seek(q->start);
+        return true;
+    }
+    /** Uma camada de ajuste por cima de tudo o que se vê, desde a agulha até ao fim do que lá está. */
+    bool coat(app::Session& S) {
+        Piece p;
+        p.id = S.freshId();
+        p.kind = Coat;
+        p.start = needle_;
+        p.length = std::max(kStill, length() - needle_);
+        if (still) { if (!edit(S, [&](Film& f) { return layers::put(f, p, chosen); })) return false; chosen = p.id; return true; }
+        if (!edit(S, [&](Film& f) {
+            size_t top = 0;
+            for (size_t i = 0; i < f.lanes.size(); ++i) if (!f.lanes[i].sound) top = i;
+            if (f.lanes.empty()) return false;
+            if (top > 0 && freeSpot(f.lanes[top], p.length, p.start) == p.start) return film::insert(f, top, p);
+            f.lanes.insert(f.lanes.begin() + static_cast<std::ptrdiff_t>(top) + 1, Lane{});
+            return film::insert(f, top + 1, p);
+        })) return false;
+        chosen = p.id;
+        return true;
+    }
+    /** O vídeo que está na agulha: o de cima. */
+    const Piece* video() const {
+        const Piece* top = nullptr;
+        for (const Lane& l : film_.lanes) if (!l.sound && !l.hidden) if (const Piece* p = pieceAt(l, shown()); p && p->kind == Video) top = p;
+        return top;
+    }
+    /** Para se desenhar por cima do vídeo [id]: escolhe a animação que já lá está por cima, na agulha, ou põe uma em branco, do tamanho dele. false = não deu. */
+    bool sketch(app::Session& S, int64_t id) {
+        Where w;
+        if (!find(film_, id, &w)) return false;
+        const Piece v = film_.lanes[w.lane].pieces[w.at];
+        if (!holds(v, shown())) seek(needle_ < v.start ? v.start : v.end() - 1);
+        for (size_t l = w.lane + 1; l < film_.lanes.size(); ++l)
+            if (!film_.lanes[l].sound && !film_.lanes[l].hidden) if (const Piece* p = pieceAt(film_.lanes[l], shown()); p && p->kind == Animation) { chosen = p->id; more.clear(); return true; }
+        const int frames = static_cast<int>(sound::frameAt(v.length - 1, S.fps())) + 1;
+        const int64_t n = S.newOverlay(frames);
+        if (n < 0) return false;
+        Piece p = pieceFor(S, n, v.start);
+        p.kind = Animation;
+        p.total = sound::atFrame(frames, S.fps());
+        p.length = std::min(p.total, v.length);
+        p.name = tr("Desenho");
+        if (!edit(S, [&](Film& f) {
+            size_t at = w.lane + 1;
+            while (at < f.lanes.size() && !f.lanes[at].sound && freeSpot(f.lanes[at], p.length, p.start) != p.start) ++at;
+            if (at >= f.lanes.size() || f.lanes[at].sound) f.lanes.insert(f.lanes.begin() + static_cast<std::ptrdiff_t>(at), Lane{});
+            return film::insert(f, at, p);
+        })) return false;
+        chosen = p.id;
+        more.clear();
+        return true;
+    }
     bool canCut() const { const Piece* p = picked(); return p && needle_ - p->start >= kLeast && p->end() - needle_ >= kLeast; }
     bool twice(app::Session& S) {
+        if (still) {
+            const int64_t fresh = S.freshId();
+            const float step = static_cast<float>(std::min(screen(S).fw, screen(S).fh)) * 0.04f;
+            if (!edit(S, [&](Film& f) { return layers::twice(f, chosen, fresh, step); })) return false;
+            chosen = fresh;
+            return true;
+        }
         if (several()) {
             std::vector<int64_t> made;
             const std::set<int64_t> ids = picks();
@@ -271,24 +369,32 @@ public:
     }
     bool onMain() const { Where w; return find(film_, chosen, &w) && w.lane == 0; }
     bool erase(app::Session& S) {
+        if (still) { if (!edit(S, [&](Film& f) { return layers::remove(f, chosen); })) return false; chosen = 0; return true; }
         if (!edit(S, [&](Film& f) { bool any = false; for (const int64_t k : picks()) any = film::remove(f, k) || any; return any; })) return false;
         chosen = 0;
         return true;
     }
 
     // ---------- reproduzir ----------
-    void play(app::Session& S, bool on, int64_t tMs) {
+    /** [silent]: anda pelo relógio, sem som (a gravar uma voz, o altifalante entrava no microfone). */
+    void play(app::Session& S, bool on, int64_t tMs, bool silent = false) {
         if (on == playing_) return;
         if (on) {
             end(S, true);
             if (length() < 1) return;
             if (needle_ >= length()) needle_ = 0;
             from_ = needle_; since_ = tMs;
-            ear_ = S.sound().play(needle_, length() + kRate, tMs);  // com um segundo de silêncio: pára-se antes de dar a volta
+            ear_ = !silent && S.sound().play(needle_, length() + kRate, tMs);  // com um segundo de silêncio: pára-se antes de dar a volta
         } else {
             S.sound().stop();
         }
         playing_ = on;
+    }
+    /** Ouve-se o filme com o som [blob] tal como veio; -1: como está no filme. Nada muda no projeto. */
+    void hear(app::Session& S, int64_t blob) {
+        Film f = film_;
+        if (blob >= 0) for (Lane& l : f.lanes) for (Piece& p : l.pieces) if ((p.kind == Sound ? p.source : p.video.voice) == blob) p.voice = {};
+        S.sound().changed(*S.project(), tracksOf(f, S.project()->doc), true);
     }
     /** true = vê-se outro frame. */
     bool tick(app::Session& S, int64_t tMs) {
@@ -351,6 +457,7 @@ private:
     Film film_, before_;
     std::vector<Film> undo_, redo_;
     int64_t needle_ = 0, from_ = 0, since_ = 0;
+    bool sure_ = false;  // o filme que está no projeto percebeu-se todo
     uint64_t serial_ = 0, revision_ = 0;
     bool held_ = false, same_ = false, playing_ = false, ear_ = false;
 };

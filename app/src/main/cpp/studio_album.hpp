@@ -39,11 +39,12 @@ public:
     }
     Box filesBox(const Box& M) const { return Box{M.x + dp(8), M.y + M.h - dp(38), M.w - dp(16), dp(30)}; }
 
-    /** Abre a galeria; [image]: só se quer uma imagem. Close: está aberta a do telemóvel. Show: é preciso o painel. */
-    Step open(media::Source* from, bool image = false) {
+    /** Abre a galeria; [image]: só se quer uma imagem. [still]: as que se quiser, mas nenhum vídeo. Close: está aberta a do telemóvel. Show: é preciso o painel. */
+    Step open(media::Source* from, bool image = false, bool still = false) {
         scroll_ = 0.f;
         clear();
         image_ = image;
+        still_ = still || image;
         allowed_ = from->allowed();
         if (!allowed_) { from->ask(); return Step::Show; }
         return launch(from);
@@ -63,8 +64,8 @@ public:
             if (c == media::Source::Choice::Broken) { from->refresh(); return Step::Show; }
             // a galeria não diz por que ordem se tocaram: vão da mais antiga para a mais nova
             std::stable_sort(all.begin(), all.end(), [](const media::Entry& a, const media::Entry& b) { return a.date != b.date ? a.date < b.date : a.id < b.id; });
-            for (const media::Entry& e : all) if (e.ms < 0) chosen.push_back({e.id, 1}); else if (!image_) films.push_back(e);
-            if (chosen.empty() && !image_ && !all.empty()) { film = all.front(); filmed = true; }
+            for (const media::Entry& e : all) if (e.ms < 0) chosen.push_back({e.id, 1}); else if (!still_) films.push_back(e);
+            if (chosen.empty() && !still_ && !all.empty()) { film = all.front(); filmed = true; }
             return chosen.empty() && !filmed ? Step::None : Step::Chosen;
         }
         if (!panel) return Step::None;
@@ -79,7 +80,7 @@ public:
         if (!all || i < 0 || i >= static_cast<int>(all->size())) return Step::None;
         const media::Entry& e = (*all)[static_cast<size_t>(i)];
         if (e.ms >= 0) {
-            if (image_) return Step::None;
+            if (still_) return Step::None;
             film = e; filmed = true;
             films = {e};
             return Step::Chosen;
@@ -165,7 +166,7 @@ private:
 
     float dp(float v) const { return v * density_; }
     Step launch(media::Source* from) {
-        waiting_ = from->pick(image_);
+        waiting_ = still_ && !image_ ? from->pickStills() : from->pick(image_);
         if (waiting_) return Step::Close;
         from->refresh();
         return Step::Show;
@@ -192,7 +193,7 @@ private:
     const float& density_;
     const font::Font& font_;
     float scroll_ = 0.f;
-    bool allowed_ = false, image_ = false, waiting_ = false;
+    bool allowed_ = false, image_ = false, still_ = false, waiting_ = false;
 };
 
 /** As imagens escolhidas na galeria como uma sequência, uma por frame, pela ordem em que se tocaram. */

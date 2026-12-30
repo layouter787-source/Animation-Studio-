@@ -240,6 +240,13 @@ int main() {
     const float bow[] = {0, 0, 100, 100, 100, 0, 0, 100};
     CHECK(dlasso::inside(bow, 4, 10, 50) && dlasso::inside(bow, 4, 90, 50) && !dlasso::inside(bow, 4, 50, 10));
     CHECK(dlasso::select(P, d, lasso, 2).seen.empty());  // menos de 3 pontos: nada
+    {   // um risco todo direito, com os pontos à mesma distância, não tem lado nenhum: não pode ficar às voltas
+        for (const auto& [dx, dy] : {std::pair{29.f, 0.f}, {0.f, 15.f}, {7.f, 15.f}, {0.f, 0.f}}) for (int n = 3; n <= 17; ++n) {
+            std::vector<float> line;
+            for (int k = 0; k < n; ++k) { line.push_back(10.f + dx * static_cast<float>(k)); line.push_back(20.f + dy * static_cast<float>(k)); }
+            for (const bool whole : {false, true}) dlasso::select(P, d, line.data(), static_cast<size_t>(n), {}, dlasso::Join::New, whole, nullptr, true);
+        }
+    }
 
     CHECK(std::fabs(box.x0 - 17.f) < 0.01f && std::fabs(box.x1 - 63.f) < 0.01f && std::fabs(box.y0 - 17.f) < 0.01f);
 

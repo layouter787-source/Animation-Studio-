@@ -57,7 +57,7 @@ inline void record(Motion& m, const std::vector<Key>& take, float smooth, float 
     const std::vector<Key> want = steady(take, smooth * reach);
     slack = std::max(1e-3f, slack * (1.f + 3.f * smooth));
     const auto away = [&](const Pose& a, const Pose& b) {
-        return (std::hypot(a.dx - b.dx, a.dy - b.dy) + size * (std::fabs(std::log(a.scale / b.scale)) + std::fabs(a.angle - b.angle) + std::fabs(a.turn - b.turn) + std::fabs(a.tilt - b.tilt))) / slack + std::fabs(a.alpha - b.alpha) * 60.f;
+        return (std::hypot(a.dx - b.dx, a.dy - b.dy) + size * (std::fabs(std::log(a.scale / b.scale)) + std::fabs(a.angle - b.angle) + std::fabs(a.turn - b.turn) + std::fabs(a.tilt - b.tilt) + std::fabs(a.walk.yaw - b.walk.yaw) + std::fabs(a.walk.pitch - b.walk.pitch) + 2.f * std::hypot(a.walk.x - b.walk.x, std::hypot(a.walk.y - b.walk.y, a.walk.z - b.walk.z)))) / slack + std::fabs(a.alpha - b.alpha) * 60.f;
     };
     const auto knot = [&](size_t i) { Key k = want[i]; k.ease = Smooth; return k; };
     replace(m, {knot(0), knot(want.size() - 1)});

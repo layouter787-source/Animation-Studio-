@@ -208,6 +208,8 @@ private:
             if (!(m["emissiveTexture"]["texCoord"].index() > 0)) o.lamp = image(m["emissiveTexture"]);
             if (const Value& more = m["extensions"]["KHR_materials_emissive_strength"]) for (float& g : o.glow) g *= std::max(0.f, std::min(64.f, more["emissiveStrength"].real(1)));
             o.bothSides = m["doubleSided"].yes();
+            o.wrap = std::max(0.f, std::min(1e4f, m["extras"]["wrap"].real(0)));  // o que esta app escreve (studio_glbout.hpp)
+            o.smoke = m["extras"]["smoke"].yes();
             o.flat = static_cast<bool>(m["extensions"]["KHR_materials_unlit"]);
             o.glass = m["alphaMode"].str() == "BLEND";
             if (const float clear = part(m["extensions"]["KHR_materials_transmission"]["transmissionFactor"], 0); clear > 0.f) { o.glass = true; o.color[3] *= 1.f - 0.85f * clear; }
@@ -297,6 +299,9 @@ private:
         }
         std::vector<size_t> line;
         const Value& scene = scenes.at(static_cast<size_t>(std::max<int64_t>(0, d_["scene"].index())));
+        const Value& own = scene["extras"];  // a luz de uma cena feita aqui (studio_glbout.hpp)
+        w_->mood = static_cast<int>(std::max(0.f, std::min(100.f, own["mood"].real(0))));
+        w_->sky = own["sky"].real(0) > 0; w_->lamps = own["lamps"].real(0) > 0; w_->cinema = own["cinema"].real(0) > 0;
         std::set<size_t> had;
         if (scene) for (size_t k = 0; k < scene["nodes"].size(); ++k) {
             const int64_t r = scene["nodes"].at(k).index();

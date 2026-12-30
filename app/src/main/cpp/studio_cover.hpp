@@ -168,6 +168,16 @@ inline Picture paint(const Scene& c, bool clear = false) {
 /** O filme num instante, com os desenhos já lidos: pinta-se em qualquer fio. */
 struct Shot { film::Scene scene; std::map<int64_t, std::vector<dpaint::Item>> items; std::vector<std::shared_ptr<const clip::Shot>> videos; std::vector<std::shared_ptr<const scenery::Ready>> worlds; bool free = false; };  // [free]: pinta também fora do quadro do filme
 using seat::sightOf;
+/** Onde fica a cor de um pedaço: a do vídeo segue a imagem dele, a do resto o quadro do filme. */
+inline grade::Where whereOf(const film::Part& p, const film::Scene& c) {
+    grade::Where at;
+    at.film = c.view; at.piece = p.frame;
+    at.w = c.w; at.h = c.h; at.iw = c.w; at.ih = c.h;
+    if (p.file >= 0) { const clip::Spot b = clip::spotIn(p.w, p.h, c.w, c.h); at.x = b.x; at.y = b.y; at.iw = b.w; at.ih = b.h; }
+    at.seed = p.seed;
+    return at;
+}
+inline fx::Where fxOf(const film::Part& p, const film::Scene& c) { return {whereOf(p, c), (p.file >= 0 || p.world >= 0) && !p.cut, p.coat ? 1.f : p.opacity}; }
 /** De onde se leem os cenários: do projeto aberto. */
 inline void shelve(app::Session& S) {
     scenery::cabinet().project = S.projectSerial();
@@ -182,6 +192,10 @@ inline Shot shotOf(app::Session& S, film::Scene c, bool exact = false) {
     for (const film::Part& p : c.parts) s.videos.push_back(p.file < 0 ? nullptr : exact ? videos.exact(p.piece, p.file, p.us) : videos.look(p.piece, p.file, p.us, &late));
     for (const film::Part& p : c.parts) s.worlds.push_back(p.world < 0 ? nullptr : exact ? scenery::cabinet().exact(p.world) : scenery::cabinet().look(p.world, &late));
     for (const film::Part& p : c.parts) for (const film::Sheet& d : p.sheets) if (!s.items.count(d.drawing)) dpaint::loadDrawing(*S.project(), d.drawing, &s.items[d.drawing]);
+    if (!exact && S.live.image) for (auto& [id, items] : s.items) for (dpaint::Item& it : items) if (it.isImage && it.blob == S.live.blob) {  // a fotografia que se está a retocar
+        dpaint::resizeImage(&it, S.live.image->w, S.live.image->h);
+        it.img.rgba = S.live.image->rgba;
+    }
     s.scene = std::move(c);
     return s;
 }
@@ -217,7 +231,9 @@ inline void paintFilm(const Shot& given, uint8_t* out, int stride, int w, int h)
         return in(std::min(u, c.w - u) * X.scale) * in(std::min(v, c.h - v) * X.scale);
     };
     float ax, ay, bx, by;
-    c.view.apply(0.f, 0.f, &ax, &ay); c.view.apply(c.w, c.h, &bx, &by);
+    const film::Scene::Window seen = c.window();
+    ax = ay = 1e9f; bx = by = -1e9f;
+    for (const float u : {0.f, seen.w}) for (const float v : {0.f, seen.h}) { float x, y; seen.view.apply(u, v, &x, &y); ax = std::min(ax, x); ay = std::min(ay, y); bx = std::max(bx, x); by = std::max(by, y); }
     if (shot.free) { ax = ay = 0.f; bx = static_cast<float>(w); by = static_cast<float>(h); }
     const int x0 = std::max(0, static_cast<int>(ax)), y0 = std::max(0, static_cast<int>(ay)), x1 = std::min(w, static_cast<int>(bx) + 1), y1 = std::min(h, static_cast<int>(by) + 1);
     if (x1 <= x0 || y1 <= y0) return;
@@ -232,14 +248,39 @@ inline void paintFilm(const Shot& given, uint8_t* out, int stride, int w, int h)
             for (size_t i = 0; i < sum.size(); ++i) sum[i] = rgb[i & 3] * p.opacity + sum[i] * (1.f - p.opacity);
             continue;
         }
+        if (p.coat) {  // o que já lá está, com a cor e os efeitos dela por cima
+            const std::vector<float> was = sum;
+            grade::apply(p.grade, whereOf(p, c), sum, x0, y0, x1 - x0, y1 - y0, 255.f);
+            fx::apply(p.effects, fxOf(p, c), sum, x0, y0, x1 - x0, y1 - y0, 255.f);
+            for (size_t i = 0; i < sum.size(); i += 4) { const float a = std::min(1.f, sum[i + 3] / 255.f) * p.opacity; for (size_t k = 0; k < 4; ++k) sum[i + k] = sum[i + k] * p.opacity + was[i + k] * (1.f - a); }
+            continue;
+        }
         const bool pair = at + 1 < c.parts.size() && c.parts[at + 1].mixed;
+        const auto join = [](float* over, const float* under, int mode) {  // [over] fica com o que dá pô-lo por cima de [under]
+            float d[4], s[4];
+            for (int k = 0; k < 4; ++k) { d[k] = under[k] / 255.f; s[k] = std::min(1.f, over[k] / 255.f); }
+            style::over(d, s, mode, false);
+            for (int k = 0; k < 4; ++k) over[k] = d[k] * 255.f;
+        };
+        const int alone = pair || p.mixed ? 0 : p.mode;
         if (pair) { page.swap(sum); sum.assign(n * 4, 0.f); }
         const float keep = p.mixed ? 0.f : 1.f;  // a dissolver, somam-se
         struct Join {  // no fim do par, junta-se ao que lá estava
-            std::vector<float>&sum, &page; const bool last;
-            ~Join() { if (last) for (size_t i = 0; i < sum.size(); i += 4) { const float a = std::min(1.f, sum[i + 3] / 255.f); for (size_t k = 0; k < 4; ++k) sum[i + k] += page[i + k] * (1.f - a); } }
-        } join{sum, page, p.mixed};
+            std::vector<float>&sum, &page; const bool last; const int mode; const decltype(join)& join_;
+            ~Join() { if (last && mode) { for (size_t i = 0; i < sum.size(); i += 4) join_(&sum[i], &page[i], mode); return; } if (last) for (size_t i = 0; i < sum.size(); i += 4) { const float a = std::min(1.f, sum[i + 3] / 255.f); for (size_t k = 0; k < 4; ++k) sum[i + k] += page[i + k] * (1.f - a); } }
+        } joined{sum, page, p.mixed, p.mode, join};
         if (pinned) continue;
+        struct Dye {  // um pedaço com cor pinta-se sozinho, e só depois se junta
+            std::vector<float>&sum, under; const film::Part& p; const film::Scene& c; const float keep; const int x, y, w, h, mode; const decltype(join)& join_;
+            Dye(std::vector<float>& s, const film::Part& part, const film::Scene& scene, float k, int x0, int y0, int x1, int y1, int m, const decltype(join)& j) : sum(s), p(part), c(scene), keep(k), x(x0), y(y0), w(x1 - x0), h(y1 - y0), mode(m), join_(j) { if (p.dyed() || mode) { under.assign(sum.size(), 0.f); under.swap(sum); } }
+            ~Dye() {
+                if (under.empty()) return;
+                grade::apply(p.grade, whereOf(p, c), sum, x, y, w, h, 255.f);
+                fx::apply(p.effects, fxOf(p, c), sum, x, y, w, h, 255.f);
+                if (mode) { for (size_t i = 0; i < sum.size(); i += 4) join_(&sum[i], &under[i], mode); return; }
+                for (size_t i = 0; i < sum.size(); i += 4) { const float a = std::min(1.f, sum[i + 3] / 255.f) * keep; for (size_t k = 0; k < 4; ++k) sum[i + k] += under[i + k] * (1.f - a); }
+            }
+        } dye(sum, p, c, keep, x0, y0, x1, y1, alone, join);
         if (const auto shown = at < shot.videos.size() ? shot.videos[at] : nullptr) {
             const clip::Spot b = clip::spotIn(p.w, p.h, c.w, c.h);
             const yuv::Weights k = yuv::weights(shown->bt, shown->full);

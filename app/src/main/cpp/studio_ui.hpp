@@ -104,7 +104,7 @@ public:
     suite::Suite& studio() { return suite_; }
     const suite::Suite& studio() const { return suite_; }
     /** A app vai para trás. */
-    void rest(app::Session& S, int64_t t) { if (voice_.on()) endVoice(S, t); S.endBetween(); suite_.rest(S, t); }
+    void rest(app::Session& S, int64_t t) { if (voice_.on()) endVoice(S, t); S.endBetween(); suite_.rest(S, t); halt(); clip::booth().clear(); }
     /** Há algo que muda com o tempo (um aviso para apagar). */
     bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || popup_ == Popup::Voice || ear_.busy() || filling_ || opening_; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
@@ -150,7 +150,8 @@ public:
     Box spotBox(const app::Session& S, learn::Spot s) const {
         using P = learn::Spot;
         const auto when = [&](Popup p, Btn b, int layer, int frame) { return popup_ == p ? boxOf(S, b, layer, frame) : Box{}; };
-        const auto film = [&](suite::Act a) { return suite_.on() ? suite_.boxOf(S, a) : Box{}; };
+        const auto desk = [&](console::Ctl c, int i) { return suite_.on() ? suite_.desk().boxOf(c, i) : Box{}; };
+        const auto film = [&](suite::Act a) { return suite_.on() ? suite_.wayTo(S, a) : Box{}; };
         const auto move = [&](moves::Act a) { return S.moving() != app::Session::Moving::Off ? moves_.boxOf(a) : Box{}; };
         switch (s) {
             case P::None: return {};
@@ -192,7 +193,41 @@ public:
                 return {};
             }
             case P::FilmDepth: return film(suite::Act::Depth);
+            case P::FilmFilter: return film(suite::Act::Filter);
+            case P::FilmLook: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 3) : Box{};
+            case P::FilmSwap: return film(suite::Act::Swap);
             case P::FilmSlider: return film(suite::Act::Slider);
+            case P::FilmEffects: return film(suite::Act::Effects);
+            case P::FilmShelf: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 1 + fx::Glitches) : Box{};
+            case P::FilmEnliven: return film(suite::Act::Enliven);
+            case P::FilmLeave: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 1) : Box{};
+            case P::FilmCrop: return film(suite::Act::Crop);
+            case P::FilmCorner: return suite_.on() ? suite_.corner(S) : Box{};
+            case P::FilmMask: return film(suite::Act::Mask);
+            case P::FilmRound: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 3) : Box{};
+            case P::FilmShape: return suite_.on() ? suite_.middle(S) : Box{};
+            case P::FilmCurves: return film(suite::Act::Curves);
+            case P::FilmGraph: { const Box b = suite_.on() ? suite_.boxOf(S, suite::Act::Graph) : Box{}; return b.w > 0 ? Box{b.x + b.w * 0.4f, b.y + b.h * 0.4f, b.w * 0.2f, b.h * 0.2f} : b; }
+            case P::FilmChannel: return suite_.on() ? suite_.boxOf(S, suite::Act::Channel, 3) : Box{};
+            case P::FilmBlend: return film(suite::Act::Blend);
+            case P::FilmFreeze: return film(suite::Act::Freeze);
+            case P::FilmCoat: return film(suite::Act::Coat);
+            case P::FilmRise: return film(suite::Act::Rise);
+            case P::FilmSink: return film(suite::Act::Sink);
+            case P::FilmKeep: return film(suite::Act::Mark);
+            case P::FilmPunch: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 1) : Box{};
+            case P::FilmBeats: return film(suite::Act::Beats);
+            case P::FilmSpeed: return film(suite::Act::Speed);
+            case P::FilmFold: return film(suite::Act::Fold);
+            case P::FilmDot: return suite_.on() ? suite_.foldDot(S, 5) : Box{};
+            case P::FilmMark: return suite_.on() ? suite_.boxOf(S, suite::Act::Stamp) : Box{};
+            case P::FilmFigure: return film(suite::Act::Shape);
+            case P::FilmHeart: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, figure::Heart) : Box{};
+            case P::FilmNeon: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 7) : Box{};
+            case P::FilmStyles: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 0) : Box{};
+            case P::FilmShadow: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 5) : Box{};
+            case P::FilmStamp: return film(suite::Act::Stamp);
+            case P::FilmRun: return film(suite::Act::Run);
             case P::Category: return when(Popup::Library, Btn::Category, -1, 2);
             case P::TabRecent: return when(Popup::Library, Btn::LibraryTab, -1, 1);
             case P::TabMine: return when(Popup::Library, Btn::LibraryTab, -1, 2);
@@ -273,11 +308,21 @@ public:
             case P::FilmRuler: return suite_.on() ? suite_.ruler() : Box{};
             case P::FilmOther: { if (!suite_.on()) return {}; for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) if (p.id != suite_.reel().chosen && !l.sound) return suite_.boxOf(S, suite::Act::Piece, p.id); return {}; }
             case P::FilmJoint: { if (!suite_.on()) return {}; for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) if (const Box b = suite_.boxOf(S, suite::Act::Joint, p.id); b.w > 0) return b; return {}; }
-            case P::FilmPassage: return suite_.on() ? suite_.boxOf(S, suite::Act::Passage, film::Melt) : Box{};
+            case P::FilmPassage: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 1) : Box{};
             case P::FilmRhythm: return suite_.on() ? suite_.boxOf(S, suite::Act::Rhythm, motion::Overshoot) : Box{};
             case P::FilmFace: return suite_.on() ? suite_.boxOf(S, suite::Act::Face, 1) : Box{};
             case P::FilmInk: return suite_.on() ? suite_.boxOf(S, suite::Act::Ink, 4) : Box{};
             case P::FilmTyped: return suite_.on() ? suite_.boxOf(S, suite::Act::Face, text::Faces::kCount + 1) : Box{};
+            case P::PhotoRetouch: return film(suite::Act::Retouch);
+            case P::PhotoSlice: return film(suite::Act::Slice);
+            case P::PhotoEye: return film(suite::Act::Eye);
+            case P::PhotoDown: return film(suite::Act::Down);
+            case P::PhotoOut: return film(suite::Act::Export);
+            case P::PhotoOk: return suite_.on() && suite_.dark().on() ? suite_.dark().okBox() : Box{};
+            case P::PhotoVivid: return suite_.on() && suite_.dark().on() ? suite_.dark().reach(retouch::Vivid) : Box{};
+            case P::PhotoSquare: return suite_.on() && suite_.dark().on() ? suite_.dark().reach(1) : Box{};
+            case P::PhotoTurn: case P::PhotoBefore: return suite_.on() && suite_.dark().on() ? suite_.dark().sideBox(0) : Box{};
+            case P::PhotoLean: return suite_.on() && suite_.dark().on() ? suite_.dark().sliderBox(0) : Box{};
             case P::FilmMove: return film(suite::Act::Move);
             case P::FilmCut: return film(suite::Act::Cut);
             case P::FilmTwice: return film(suite::Act::Twice);
@@ -297,6 +342,17 @@ public:
             case P::FilmPicture: return film(suite::Act::Picture);
             case P::FilmSound: return film(suite::Act::Sound);
             case P::FilmWorld: return film(suite::Act::World);
+            case P::FilmMic: return film(suite::Act::Mic);
+            case P::FilmFoley: return film(suite::Act::Foley);
+            case P::FilmVocal: return film(suite::Act::Vocal);
+            case P::FilmVoice: if (suite_.on()) for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) if (p.kind == film::Sound) return suite_.boxOf(S, suite::Act::Piece, p.id); return {};
+            case P::DeskReady: return desk(console::Ctl::Pad, 3);
+            case P::DeskClean: return desk(console::Ctl::Tab, 1);
+            case P::DeskNoise: return desk(console::Ctl::Knob, vocal::Clean);
+            case P::DeskPauses: return desk(console::Ctl::Pauses, 0);
+            case P::DeskPad: return desk(console::Ctl::Pad, 0);
+            case P::DeskJoin: return desk(console::Ctl::Join, 0);
+            case P::DeskOk: return desk(console::Ctl::Ok, 0);
             case P::FilmSeat: return film(suite::Act::Seat);
             case P::MoveNext: return move(moves::Act::Next);
             case P::MoveKey: return move(moves::Act::Ruler);
@@ -355,6 +411,8 @@ public:
     }
     const reference::Window& reference() const { return ref_; }
     const font::Font& letters() const { return font_; }
+    /** O projeto está gravado e vai fechar-se: nada do que ainda vinha a caminho interessa. */
+    void part(app::Session& S) { listener_.drop(); suite_.part(S); }
     /** Abriu-se outro projeto: nada do que estava a meio passa para ele. */
     void enter(app::Session& S) {
         release();
@@ -410,19 +468,30 @@ public:
     void stopImport(app::Session& S) { if (loader_.active()) cancelImport(S); listener_.finish(); }
 
     // ---------- exportar ----------
-    enum class Out : int { None, Film, Gif, Images, Project };
+    enum class Out : int { None, Film, Gif, Images, Project, Png, Jpg };
     Out exportKind = Out::Film;
     int exportSide = 1080;  // o tamanho escolhido, 480, 720 ou 1080: o lado menor da imagem
     int exportRate = 0;     // no Studio, as imagens por segundo; 0 = as que o filme pede
     bool exportGuides = false, exportClear = false;  // com as guias por cima; sem o papel (só nas imagens)
     bool guidesOut() const { return exportGuides && !justVideo(); }
-    bool clearOut() const { return exportClear && !justVideo(); }
+    bool clearOut() const { return exportClear && (!justVideo() || exportKind == Out::Png); }
+    /** O lado maior de uma fotografia que se exporta; 0 = tal como está. */
+    int photoOut() const { return photoSides()[static_cast<size_t>(std::min(photoSide_, sides() - 1))]; }
     /** O lado menor do que se exporta. Um GIF não comprime como um vídeo: os dois tamanhos dele são mais pequenos. */
     static constexpr int sideOf(int i) { return i == 0 ? 480 : i == 1 ? 720 : 1080; }
-    int sides() const { return exportKind == Out::Gif ? 2 : 3; }  // um GIF não passa dos 720
+    int sides() const { return photo() ? static_cast<int>(photoSides().size()) : exportKind == Out::Gif ? 2 : 3; }  // um GIF não passa dos 720
     int exportHeight() const { return std::min(exportSide, sideOf(sides() - 1)); }
     /** Mostra o que se pode exportar. */
-    void askExport(app::Session& S) { release(); S.unpick(); popup_ = Popup::Export; }
+    void askExport(app::Session& S) {
+        release(); S.unpick(); popup_ = Popup::Export;
+        const bool still = exportKind == Out::Png || exportKind == Out::Jpg;
+        if (photo() != still) exportKind = photo() ? Out::Jpg : Out::Film;
+        if (!photo()) return;
+        const film::Trimmed& c = suite_.reel().film().cut;
+        const field::Field f = suite_.screen(S);
+        photoW_ = c.on ? std::max(1, static_cast<int>(std::lround(c.w))) : f.fw; photoH_ = c.on ? std::max(1, static_cast<int>(std::lround(c.h))) : f.fh;
+        photoSide_ = 0;
+    }
     /** O que se pediu; lê-se uma vez. Quem exporta responde com [exporting] e, no fim, [exported]. */
     Out takeExport() { return std::exchange(out_, Out::None); }
     bool takeStop() { return std::exchange(stop_, false); }
@@ -453,7 +522,6 @@ public:
             if (!s.opened.ready) { announce(tr(scenery::why(s.opened.trouble)), t, 5000); return; }
             openStudio(S, t);
             if (!suite_.on() || !suite_.space(S, s.name, std::move(s.file), s.opened.ready)) announce(tr("Não se conseguiu ler este cenário"), t, 4000);
-            else say(tr("Um dedo anda à volta do cenário, dois aproximam"), t);
         }
         else if (film_->tune()) {  // um som não se pergunta: vai para a timeline
             std::string name = film_->name;
@@ -488,9 +556,9 @@ public:
     std::function<std::vector<std::pair<std::string, std::string>>()> scenes;
     std::function<media::Finder::Open(const std::string& id, const std::string& name)> scene;
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
-    bool waiting() const { return coach_.moving() || loader_.active() || (suite_.on() && clip::stills().working()) || thumbs_.working() || thumbs_.ready() || solids_.working(); }
+    bool waiting() const { return coach_.moving() || rolling_ || heeding_ || loader_.active() || (suite_.on() && clip::stills().working()) || suite_.listening() || thumbs_.working() || thumbs_.ready() || solids_.working() || (suite_.on() && (suite_.close.working() || suite_.close.ready())); }
     /** Espera por elas (para os testes). */
-    void finishThumbs() { thumbs_.wait(); solids_.wait(); }
+    void finishThumbs() { thumbs_.wait(); solids_.wait(); suite_.close.wait(); }
     /** Está uma camada levantada, à espera de lugar. */
     bool lifting() const { return lifted_ >= 0; }
     bool expanded() const { return expanded_; }
@@ -550,14 +618,16 @@ public:
             if (!name.empty()) announce(name, tMs, kToastMs);
             if (popup_ == Popup::Photos || album_.waiting()) redraw = tickPhotos(S, tMs) || redraw;
             redraw = tickSound(S, tMs) || redraw;
-            if (!suite_.holding() && thumbs_.ready()) redraw = true;
+            if (!suite_.holding() && (thumbs_.ready() || suite_.close.ready())) redraw = true;
             if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
             return redraw;
         }
+        redraw = glideOn(S, dt, tMs);
+        { const int way = S.sound().calm(tMs); heeding_ = way != 0; clip::booth().rolling = S.playing() || way > 0; }
         if (S.moving() != app::Session::Moving::Off) {
             std::string name;
             place(S);
-            redraw = moves_.tick(S, tMs, dt, &name);
+            redraw = moves_.tick(S, tMs, dt, &name) || redraw;
             redraw = rigs_.tick(tMs, &name) || redraw;
             redraw = nets_.tick(tMs, &name) || redraw;
             redraw = S.kneading() || redraw;
@@ -671,6 +741,7 @@ public:
         if (S.betweening()) return true;  // os desenhos do meio ainda se estão a pintar
         if (tie(S, action, id, x, y)) return true;
         if ((ref_.holding() || (action == app::Down && popup_ == Popup::None && !loader_.active())) && ref_.touch(action, id, x, y, tMs)) return true;
+        if (action == app::Down) halt();
         if (action == app::Down) {
             if (ptr_ >= 0) return startPinch(S, id, x, y);
             const Layout L = arrange(S);
@@ -773,7 +844,7 @@ public:
 private:
     void painting(uint8_t* dst, int stride, app::Session& S) {
         if (suite_.on()) {
-            thumbs_.begin();
+            thumbs_.begin(); suite_.close.begin();
             Painter g(dst, stride, w_, h_, &masks_);
             suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
             suite_.draw(g, S, [this](Painter& p, const Box& b, float r) { card(p, b, r); }, [this](app::Session& s, int64_t id) -> const thumbs::Thumb& { return thumb(s, id); }, dst, stride);
@@ -814,7 +885,9 @@ private:
     void drawToast(Painter& g, float up = 0.f) const {
         if (!toast_.empty()) {
             const float ts = dp(12), tw = font_.width(toast_, ts) + dp(24);
-            const Box b{(w_ - tw) * 0.5f, h_ - bottomReserve() - dp(48) - up, tw, dp(32)};
+            // no editor de vídeo fica em cima do filme: em baixo tapava as ferramentas, ou a fita
+            const float y = justVideo() ? suite_.band().y - dp(w_ > h_ ? 40 : 84) : h_ - bottomReserve() - dp(48) - up;
+            const Box b{(w_ - tw) * 0.5f, y, tw, dp(32)};
             card(g, b, dp(theme::kPanel));
             g.text(font_, toast_, b.x + dp(12), b.y + b.h * 0.5f + ts * 0.36f, ts, theme::kInk);
         }
@@ -857,6 +930,22 @@ private:
             const film::Piece* p = suite_.reel().picked();
             n.moving = suite_.marking(); n.armed = suite_.armed(); n.deep = suite_.deep(); n.picked = p ? 1 : 0;
             n.depth = p ? p->depth : 0;
+            n.tinting = suite_.tinting(); n.channel = suite_.channel();
+            n.desk = static_cast<int>(suite_.desk().work());
+            if (p && p->voice.any()) for (const int16_t v : p->voice.v) n.treated = n.treated * 31 + v + 7;
+            const dark::Darkroom& room = suite_.dark();
+            n.darkroom = room.work() == dark::Darkroom::Work::Retouch ? 1 : room.work() == dark::Darkroom::Work::Slice ? 2 : 0;
+            n.retouch = room.tool(); n.dabbed = room.fresh(); n.developed = room.ready(); n.sliced = suite_.reel().film().cut.on;
+            if (suite_.photo()) {
+                const std::vector<size_t> pile = film::layers::list(suite_.reel().film());
+                for (size_t i = 0; i < pile.size(); ++i) { const film::Lane& l = suite_.reel().film().lanes[pile[i]]; n.hidden += l.hidden; if (l.pieces.front().id == suite_.reel().chosen) n.order = static_cast<int>(i); }
+            }
+            for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& q : l.pieces) { n.coats += q.kind == film::Coat; n.frozen = n.frozen || q.still >= 0; }
+            if (p) { n.cropped = !p->crop.none(); n.mask = p->mask.shape; n.maskAt = p->mask.x * 1000.f + p->mask.y; n.blend = p->mode; for (const grade::Bend& b : p->grade.curves) for (const grade::Dot& d : b) n.bends = n.bends * 1.5f + static_cast<float>(d.x + 3 * d.y); }
+            if (p) { n.come = p->lively.come; n.go = p->lively.go; n.look = p->grade.look; n.strength = p->grade.strength; n.light = p->grade.v[grade::Light]; n.worn = static_cast<int>(p->effects.size()); if (n.worn) { n.force = p->effects[0].force; n.stamps = static_cast<int>(p->effects[0].knots.size()); } }
+            if (p) { n.folds = static_cast<int>(p->warp.knots.size()); for (const float v : p->warp.knots.empty() ? p->warp.net : p->warp.knots.back().net) n.fold = n.fold * 1.3f + v; }
+            if (p) { n.beats = p->beats; n.ramp = p->ramp.kind; n.speed = p->speed; }
+            if (p) { n.rise = p->fadeIn; n.sink = p->fadeOut; n.figure = p->look.figure; n.stretch = p->look.stretch; n.inked = static_cast<int>(p->look.rgb); n.halo = p->look.halo; n.shade = p->look.shade; }
             n.keys = p ? static_cast<int>(p->move.keys.size()) : 0;
         }
         n.touching = holding() || S.strokeActive() || S.navigating();
@@ -874,7 +963,7 @@ private:
             n.lanes = static_cast<int>(suite_.reel().film().lanes.size());
             n.needle = suite_.reel().needle();
             n.writing = suite_.writing(); n.written = p && p->kind == film::Text;
-            if (p) for (const float v : {p->base.dx, p->base.dy, p->base.scale, p->base.angle, p->turn, p->tilt, p->seat.on ? 1.f : 0.f}) n.posed = n.posed * 1000003u + static_cast<uint64_t>(std::lround(v * 1000.f));
+            if (p) for (const float v : {p->base.dx, p->base.dy, p->base.scale, p->base.angle, p->turn, p->tilt, p->walk.x, p->walk.z, p->walk.yaw, p->walk.pitch, p->seat.on ? 1.f : 0.f}) n.posed = n.posed * 1000003u + static_cast<uint64_t>(std::lround(v * 1000.f));
         }
         if (S.layer() >= 0 && S.layer() < n.layers) n.styled = doc.layers[static_cast<size_t>(S.layer())].style.clip;
         return n;
@@ -882,6 +971,7 @@ private:
     /** Desenha o que a folha de treino traz, como se fosse à mão, sem mexer no pincel nem na cor de quem aprende. */
     void prepare(app::Session& S, learn::Paper what) {
         if (what == learn::Paper::Blank) return;
+        if (what == learn::Paper::Photo) { photograph(S); return; }
         const auto color = S.color; const auto width = S.width; const auto brush = S.brush; const auto steady = S.stabilizer; const auto opacity = S.opacity; const auto tune = S.penTune;
         S.brush.clear(); S.penTune = {}; S.stabilizer = 0.f; S.opacity = 1.f;
         const float w = static_cast<float>(S.sheetW()), h = static_cast<float>(S.sheetH());
@@ -932,7 +1022,7 @@ private:
                 draw(round(w * (0.25f + 0.17f * static_cast<float>(i)), h * 0.5f, h * 0.09f, 0, 1.f), 0xFFE0563Bu, h * 0.03f);
                 for (int k = 1; k < each; ++k) S.holdStep(1);
             }
-            if (what == learn::Paper::Tune || what == learn::Paper::Film) melody(S);
+            if (what == learn::Paper::Tune || what == learn::Paper::Film || what == learn::Paper::Edit) melody(S);
             if (what == learn::Paper::Talk) talk(S);
             S.setFrame(what == learn::Paper::Tune ? S.length() / 2 : 0);
         } else {
@@ -941,10 +1031,37 @@ private:
         }
         S.color = color; S.width = width; S.brush = brush; S.stabilizer = steady; S.opacity = opacity; S.penTune = tune;
         if (what < learn::Paper::Film) return;
-        openStudio(S, tickT_);
+        const bool cuts = what == learn::Paper::Edit || what == learn::Paper::Voiced;
+        openStudio(S, tickT_, cuts);
+        if (cuts) suite_.paint(S, 0x2F4B8F);  // a folha é branca: é na cor de trás que se vê o que saiu
+        if (what == learn::Paper::Voiced) if (sound::Heard h; said(S, &h, true)) { suite_.sound(S, h); suite_.reel().chosen = 0; suite_.reel().seek(0); }
         if (what != learn::Paper::Room) return;
         const std::vector<uint8_t> file = room3d();
         suite_.space(S, tr("Cenário 3D"), file, scenery::open(file).ready);
+    }
+    /** A fotografia das folhas de treino, feita aqui mesmo: céu, montes, sol, e uma mancha para tirar. */
+    void photograph(app::Session& S) {
+        const int w = 960, h = 540;
+        std::vector<uint8_t> px(static_cast<size_t>(w * h) * 4, 255);
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+            const float u = static_cast<float>(x) / static_cast<float>(w), v = static_cast<float>(y) / static_cast<float>(h), fx = static_cast<float>(x), fy = static_cast<float>(y);
+            const float far = 0.56f + 0.05f * std::sin(u * 7.f + 1.f) + 0.02f * std::sin(u * 19.f), near = 0.72f + 0.07f * std::sin(u * 4.5f + 3.6f) + 0.012f * std::sin(u * 31.f);
+            const float sun = std::hypot(fx - 0.74f * 960.f, fy - 0.27f * 540.f), glow = std::exp(-sun / 130.f), spot = std::hypot(fx - 0.25f * 960.f, fy - 0.25f * 540.f), grain = static_cast<float>((x * 73 + y * 151 + x * y * 7) % 9) - 4.f;
+            float c[3] = {88.f + 150.f * v + 90.f * glow, 142.f + 90.f * v + 60.f * glow, 206.f + 14.f * v - 30.f * glow};
+            const auto lay = [&](float r, float g, float b, float k) { k = std::max(0.f, std::min(1.f, k)); c[0] += (r - c[0]) * k; c[1] += (g - c[1]) * k; c[2] += (b - c[2]) * k; };
+            lay(255, 243, 205, 34.f - sun);
+            lay(118.f + 30.f * glow, 142.f, 160.f, (v - far) * 540.f);
+            lay(74.f + 40.f * (v - near), 112.f - 90.f * (v - near), 66.f, (v - near) * 540.f);
+            lay(58, 52, 50, 13.f - spot);
+            for (int i = 0; i < 3; ++i) px[static_cast<size_t>((y * w + x) * 4 + i)] = static_cast<uint8_t>(std::max(0.f, std::min(255.f, c[i] + grain * 0.6f)));
+        }
+        stills::Png one;
+        S.beginImages();
+        S.addImage(one.encode(px.data(), w, h, false), w, h);
+        const std::vector<int64_t> made = S.endPictures();
+        openStudio(S, tickT_, true, true);
+        suite_.pictures(S, made);
+        suite_.begun();
     }
     /** A música das folhas de treino: um arpejo de dois segundos, feito aqui mesmo. */
     static void melody(app::Session& S) {
@@ -966,13 +1083,15 @@ private:
         S.addSound(h, 0);
     }
     /** A voz da folha de treino da boca, feita aqui mesmo: um zumbido como o da garganta, com os ecos que a boca faz em cada vogal. */
-    static void talk(app::Session& S) {
+    static void talk(app::Session& S) { if (sound::Heard h; said(S, &h)) S.addSound(h, 0); }
+    /** [slow]: com pausas compridas entre as falas, para haver o que cortar. */
+    static bool said(app::Session& S, sound::Heard* to, bool slow = false) {
         struct Say { float ms, f1, f2, f3, loud; };
         static constexpr Say kSay[] = {{200, 300, 1000, 2200, 0.f}, {110, 280, 1000, 2200, .12f}, {230, 750, 1250, 2500, 1.f}, {90, 280, 1000, 2200, .12f}, {230, 780, 1300, 2500, 1.f}, {260, 300, 1000, 2200, 0.f},
                                        {240, 480, 850, 2400, 1.f}, {90, 280, 900, 2200, .12f}, {240, 330, 2250, 2950, .8f}, {110, 280, 1000, 2200, .12f}, {260, 330, 760, 2300, .9f}, {240, 300, 1000, 2200, 0.f}};
         std::vector<int16_t> wave;
         float a1[3] = {}, a2[3] = {}, now[4] = {300, 1000, 2200, 0.f}, turn = 0.f, flow = 0.f;
-        for (const Say& s : kSay) for (int i = 0; i < static_cast<int>(s.ms * sound::kRate / 1000.f); ++i) {
+        for (const Say& s : kSay) for (int i = 0; i < static_cast<int>(s.ms * (slow && s.loud == 0.f ? 4.f : 1.f) * sound::kRate / 1000.f); ++i) {
             const float to[4] = {s.f1, s.f2, s.f3, s.loud};
             for (int k = 0; k < 4; ++k) now[k] += (to[k] - now[k]) * 0.0012f;  // a boca não salta de uma vogal para a outra
             turn += (125.f + 12.f * std::sin(static_cast<float>(wave.size()) * 0.00006f)) / sound::kRate;
@@ -988,9 +1107,8 @@ private:
             wave.push_back(static_cast<int16_t>(std::lround(std::max(-1.f, std::min(1.f, x * now[3] * 9.f)) * 32000.f)));
         }
         sound::lift(wave);
-        sound::Heard h;
-        h.name = tr("Voz");
-        if (h.open(S.sound().folder(), [&](std::vector<uint8_t>* f) { *f = sound::wav(wave); return true; })) S.addSound(h, 0);
+        to->name = tr("Voz");
+        return to->open(S.sound().folder(), [&](std::vector<uint8_t>* f) { *f = sound::wav(wave); return true; });
     }
     /** O cenário 3D das folhas de treino: um chão, uma casa e duas árvores aos blocos, em OBJ com cores. */
     static std::vector<uint8_t> room3d() {
@@ -1119,6 +1237,8 @@ private:
     bool filling_ = false;                // os do meio ainda se estão a pintar
     bool mouthing_ = false;               // com a tira das bocas à vista
     sound::Recorder voice_;               // a voz que se está a gravar
+    int64_t voiceAt_ = -1;                // e no filme, onde começou
+    bool spoken_ = false;                 // o som que se está a abrir é uma voz gravada para o filme
     int64_t voiceFrom_ = -1;              // a que horas a animação começou a andar; -1 = o microfone ainda se está a ligar
     tracks::Rows rows_{density, font_};
     solids::Row solids_{density, font_};
@@ -1302,7 +1422,7 @@ private:
             if (b.h <= 0) return;
             add(b, Btn::Layer, layer);
             if (n > 1) add(Box{b.x + b.w - dp(24), b.y, dp(24), b.h}, Btn::LayerGrip, layer);
-            for (int i = 0; i < L.frames; ++i) {  // também os que a camada só segura até ao fim da animação
+            for (int i = std::max(0, static_cast<int>(scroll_ / cellW()) - 1); i < L.frames && L.strip.x + i * cellW() - scroll_ < L.strip.x + L.strip.w; ++i) {  // só os que se veem; também os que a camada só segura até ao fim da animação
                 const float left = L.strip.x + i * cellW() + dp(1.5f) - scroll_;
                 const float x0 = std::max(left, L.strip.x), x1 = std::min(left + cellW() - dp(3), L.strip.x + L.strip.w);
                 if (x1 > x0) add(Box{x0, b.y, x1 - x0, b.h}, Btn::Frame, layer, i);
@@ -1462,10 +1582,11 @@ private:
                 else if (film_) { add(filmButton(M, 0), Btn::FilmLayer); add(filmButton(M, 1), Btn::FilmProject); }
             }
             else if (popup_ == Popup::Export) {
-                for (int i = 0; i < kOuts; ++i) add(kindBox(M, i), Btn::ExportKind, -1, i);
+                for (int i = 0; i < outs(); ++i) add(kindBox(M, i), Btn::ExportKind, -1, i);
                 if (exportKind != Out::Project) {
                     for (int i = 0; i < sides(); ++i) add(sideBox(M, i), Btn::ExportSide, -1, i);
-                    if (suite_.on()) for (int i = 0; i < kOutRateCount; ++i) add(outRateBox(M, i), Btn::ExportRate, -1, i);
+                    if (photo()) { if (exportKind == Out::Png) for (int i = 0; i < 2; ++i) add(backingBox(M, i), Btn::ExportClear, -1, i); }
+                    else if (suite_.on()) for (int i = 0; i < kOutRateCount; ++i) add(outRateBox(M, i), Btn::ExportRate, -1, i);
                     if (justVideo()) {}  // um vídeo não tem guias, e tem sempre fundo
                     else if (exportKind == Out::Film) for (int i = 0; i < 2; ++i) add(askBox(M, i), Btn::ExportGuides, -1, i);
                     else { add(guidesBox(M), Btn::ExportGuides, -1, exportGuides ? 0 : 1); add(clearBox(M), Btn::ExportClear); }
@@ -1716,7 +1837,7 @@ private:
         }
         if (popup_ == Popup::Voice) {  // uma tira do lado contrário à timeline: a gravar, vê-se a animação
             w = std::min(w_ - dp(16), dp(250)); h = dp(44);
-            return Box{std::round((w_ - w) * 0.5f), timelineBottom ? insetTop_ + dp(6) : h_ - insetBottom_ - h - dp(6), w, h};
+            return Box{std::round((w_ - w) * 0.5f), timelineBottom || suite_.on() ? insetTop_ + dp(6) : h_ - insetBottom_ - h - dp(6), w, h};
         }
         if (popup_ == Popup::LayerProps) { w = dp(kProps + kTime); h = dp(kPropsTall); }
         if (popup_ == Popup::LayerStyle) { w = dp(kLook + (styleOf(S).glow ? kShine : 0.f)); h = dp(12 + 5 * kLookRow + 18); }
@@ -1730,7 +1851,7 @@ private:
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Export || popup_ == Popup::Exporting) {
-            w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(284)); h = popup_ == Popup::Exporting ? dp(98) : exportKind == Out::Project ? dp(124) : dp(suite_.on() ? 192 : 158);
+            w = popup_ == Popup::Exporting ? dp(190) : std::min(w_ - dp(12), dp(284)); h = popup_ == Popup::Exporting ? dp(98) : exportKind == Out::Project ? dp(124) : dp(photo() ? (exportKind == Out::Png ? 192 : 158) : suite_.on() ? 192 : 158);
             return Box{std::round((w_ - w) * 0.5f), std::round(insetTop_ + (h_ - insetTop_ - insetBottom_ - h) * 0.5f), w, h};
         }
         if (popup_ == Popup::Photos) {  // pequeno, ao centro
@@ -1760,6 +1881,41 @@ private:
         return Box{std::max(dp(4), std::min(x, w_ - w - dp(4))), std::max(dp(4), std::min(y, h_ - h - dp(4))), w, h};
     }
 
+    // ---------- rolar a linha do tempo ----------
+    /**
+     * Os frames andam com o dedo e o desenho com eles, como se tocasse: a marca do frame atual fica no sítio e é a fita que passa por ela; onde a fita
+     * acaba, anda a marca. Numa fita que cabe toda no ecrã, a marca vai atrás do dedo.
+     */
+    void roll(app::Session& S, float dx, int64_t tMs) {
+        if (S.strokeActive()) return;
+        if (S.playing()) S.play(false, tMs);
+        const Layout L = arrange(S);
+        const float cell = cellW(), most = maxScroll(L);
+        if (!rolling_ || static_cast<int>(std::min<double>(spot_, S.length() - 1)) != S.frame()) spot_ = S.frame() + 0.5;
+        if (!rolling_) { rolling_ = true; speed_ = 0.f; rolledT_ = tMs; }
+        const double was = std::min<double>(spot_, S.length());
+        const float pin = std::max(0.f, std::min(static_cast<float>(spot_ * cell) - scroll_, L.strip.w));
+        spot_ = std::max(0., std::min(spot_ - (most > 0.f ? dx : -dx) / cell, static_cast<double>(L.span) - 0.01));
+        scroll_ = std::max(0.f, std::min(static_cast<float>(spot_ * cell) - pin, most));
+        S.setFrame(static_cast<int>(spot_));
+        seenFrame_ = S.frame();
+        const auto at = [&](double f) { return static_cast<int64_t>(f * static_cast<double>(sound::kRate) / S.fps()); };
+        S.sound().chase(at(was), at(std::min<double>(spot_, S.length())), tMs);
+        if (tMs > rolledT_) { speed_ = speed_ * 0.6f + 0.4f * dx / static_cast<float>(tMs - rolledT_); rolledT_ = tMs; }
+    }
+    /** Largou-se a fita em andamento: continua e vai parando. */
+    bool glideOn(app::Session& S, float dt, int64_t tMs) {
+        if (!rolling_ || ptr_ >= 0) return false;
+        const float was = scroll_;
+        const double had = spot_;
+        if (tMs - rolledT_ > 60 || std::fabs(speed_) < dp(0.03f)) { rolling_ = false; return false; }
+        const float v = speed_ * std::exp(-dt / 180.f);
+        roll(S, speed_ * dt, tMs);
+        speed_ = v;
+        if (scroll_ == was && spot_ == had) rolling_ = false;
+        return true;
+    }
+
     static Hit hitAt(const Layout& L, float x, float y, Btn skip = Btn::None) {
         for (size_t i = L.zones.size(); i-- > 0;)
             if (L.zones[i].box.has(x, y) && (skip == Btn::None || L.zones[i].hit.b != skip)) return L.zones[i].hit;
@@ -1767,6 +1923,7 @@ private:
     }
 
     void release() { ptr_ = ptr2_ = -1; down_ = Hit{}; dragging_ = false; lifted_ = -1; glide_.clear(); }
+    void halt() { rolling_ = false; speed_ = 0.f; }
 
     void drag(app::Session& S, float x, float y, int64_t tMs) {
         if (std::fabs(y - dy0_) > rowH() * (frames_.carrying() ? 0.75f : 0.5f)) { carried_ = true; }
@@ -1776,7 +1933,7 @@ private:
                 const Layout L = arrange(S);
                 if (frames_.on(S) && !frames_.holding() && down_.layer == S.layer() && frames::Pick::real(S, down_.layer, down_.frame)) frames_.begin(S, down_.frame, x);
                 if (frames_.holding()) frames_.drag(S, framesView(S, L), x, y);
-                else scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(L)));
+                else roll(S, x - lx_, tMs);
                 break;
             }
             case Btn::Frames: {
@@ -1793,10 +1950,10 @@ private:
                 const auto part = static_cast<tracks::Part>(down_.layer);
                 if (rows_.holding() || rows_.grab(S, v, part, down_.frame, dx0_)) rows_.drag(S, v, x, y);
                 else if (part == tracks::Part::Name || part == tracks::Part::Mute) rows_.roll(S, v, ly_ - y);
-                else scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(L)));
+                else roll(S, x - lx_, tMs);
                 break;
             }
-            case Btn::Solid: scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(arrange(S)))); break;
+            case Btn::Solid: roll(S, x - lx_, tMs); break;
             case Btn::LayerGrip:  // pela pega a camada levanta-se logo
                 if (lifted_ < 0) lift(S, down_.layer);
                 break;
@@ -2080,11 +2237,11 @@ private:
                 else if (ownAt(h.frame) < own_.size()) { const auto o = own_[ownAt(h.frame)]; seek_ = scene(o.first, o.second); reading(S); }
                 break;
             case Btn::FilmLayer: bring(S, std::move(film_), t, room ? room() : -1); break;
-            case Btn::ExportSide: exportSide = sideOf(h.frame); break;
+            case Btn::ExportSide: if (photo()) photoSide_ = h.frame; else exportSide = sideOf(h.frame); break;
             case Btn::ExportRate: exportRate = kOutRates[h.frame]; break;
-            case Btn::ExportKind: exportKind = static_cast<Out>(h.frame + 1); break;
+            case Btn::ExportKind: exportKind = outAt(h.frame); break;
             case Btn::ExportGuides: exportGuides = h.frame == 1; break;
-            case Btn::ExportClear: exportClear = !exportClear; break;
+            case Btn::ExportClear: exportClear = photo() ? h.frame == 1 : !exportClear; break;
             case Btn::ExportGo: if ((exportKind != Out::Gif && (exportKind != Out::Images || !clearOut())) || !locked(pro::Export)) out_ = exportKind; break;
             case Btn::ExportStop: stop_ = true; popup_ = Popup::None; break;
             case Btn::FilmProject: wantsProject_ = true; popup_ = Popup::None; break;
@@ -2230,7 +2387,7 @@ private:
                     if (h.frame == kLayerVoice) { if (!locked(pro::Voice)) openVoice(S, t); break; }
                     if (h.frame == 3) { popup_ = Popup::Onion; break; }
                     if (h.frame == 4) { popup_ = Popup::Dropper; break; }
-                    if (h.frame == 5) { S.backdrop.shown = !S.backdrop.shown; fit(S); }
+                    if (h.frame == 5) { S.backdrop.shown = !S.backdrop.shown; S.listen(); fit(S); }
                     else if (h.frame == 0) S.addLayer(); else S.addScenery();
                 }
                 else if (popup_ == Popup::LayerProps) {
@@ -2648,7 +2805,16 @@ private:
         voiceFrom_ = -1;
         voice_.start();
     }
-    void quitVoice(app::Session& S) { voice_.drop(); S.dub(false, tickT_); voiceFrom_ = -1; popup_ = Popup::None; }
+    /** A gravar, a imagem anda calada: a animação ou, no editor de vídeo, o filme, que no fim volta a onde se começou. */
+    void rollVoice(app::Session& S, bool on, int64_t t) {
+        if (!suite_.on()) { S.dub(on, t); return; }
+        film::Reel& r = suite_.reel();
+        if (on) { voiceAt_ = r.needle(); if (r.needle() < r.length()) r.play(S, true, t, true); return; }
+        if (r.playing()) r.play(S, false, t);
+        if (voiceAt_ >= 0) r.seek(voiceAt_);
+        voiceAt_ = -1;
+    }
+    void quitVoice(app::Session& S) { voice_.drop(); rollVoice(S, false, tickT_); voiceFrom_ = -1; popup_ = Popup::None; }
     void endVoice(app::Session& S, int64_t t) {
         const bool rolling = voiceFrom_ >= 0;
         std::vector<int16_t> heard = rolling ? voice_.take(voiceFrom_) : std::vector<int16_t>{};
@@ -2658,12 +2824,14 @@ private:
         const std::string word = tr("Voz");
         int n = 1;
         for (const pdoc::Track& k : S.tracks()) n += k.name.compare(0, word.size() + 1, word + " ") == 0;
+        spoken_ = suite_.on();
+        if (spoken_) for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) n += p.kind == film::Sound && p.name.compare(0, word.size() + 1, word + " ") == 0;
         const int64_t ms = static_cast<int64_t>(heard.size()) * 1000 / sound::kRate;
         hearSong(S, word + " " + std::to_string(n), ms, [s = std::move(heard)](std::vector<uint8_t>* f) { *f = sound::wav(s); return true; });
         (void)t;
     }
     bool tickVoice(app::Session& S, int64_t t) {
-        if (popup_ != Popup::Voice) { if (voice_.on()) { voice_.drop(); S.dub(false, t); } return false; }
+        if (popup_ != Popup::Voice) { if (voice_.on()) { voice_.drop(); rollVoice(S, false, t); } return false; }
         if (!voice_.on()) return false;
         if (voice_.lost()) {
             const bool some = voiceFrom_ >= 0;
@@ -2671,7 +2839,7 @@ private:
             announce(some ? tr("O microfone desligou-se: ficou o que se gravou") : tr("Não se conseguiu ligar o microfone"), t, 4000);
             return true;
         }
-        if (voiceFrom_ < 0 && voice_.count() > 0) { voiceFrom_ = t; S.dub(true, t); }  // já se está a ouvir: a animação começa
+        if (voiceFrom_ < 0 && voice_.count() > 0) { voiceFrom_ = t; rollVoice(S, true, t); }  // já se está a ouvir: a animação começa
         if (voice_.full()) endVoice(S, t);
         return true;
     }
@@ -2729,7 +2897,7 @@ private:
             return true;
         }
         if (suite_.on()) {
-            const bool ok = listener_.good() && suite_.sound(S, *listener_.heard());
+            const bool said = std::exchange(spoken_, false), ok = listener_.good() && (said ? suite_.spoke(S, *listener_.heard()) : suite_.sound(S, *listener_.heard()));
             listener_.drop();
             popup_ = Popup::None;
             if (!ok) announce(tr("Não se conseguiu ler este som"), t, 4000);
@@ -2750,7 +2918,7 @@ private:
     void middleText(Painter& g, const std::string& text, const Box& b, float size) const {
         g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, theme::kInk);
     }
-    void quitHearing() { listener_.drop(); came_.reset(); films_.clear(); popup_ = Popup::None; }
+    void quitHearing() { spoken_ = false; listener_.drop(); came_.reset(); films_.clear(); popup_ = Popup::None; }
     void drawHearing(Painter& g, const Box& M) const {
         const sound::Heard* const h = listener_.heard();
         const Box bar{M.x + dp(14), M.y + dp(38), M.w - dp(28), dp(6)};
@@ -2961,31 +3129,38 @@ private:
         if (!ref) S.unpick();
         forRef_ = ref;
         layerName_.clear();
-        if (album_.open(photos, ref) == album::Step::Show) popup_ = Popup::Photos;
+        if (album_.open(photos, ref, photo()) == album::Step::Show) popup_ = Popup::Photos;
     }
     // ---------- modo Studio ----------
     bool quit_ = false;
 public:
     /** Um vídeo do setor de edição: vive no Studio, e sair do Studio é sair dele. */
-    static bool cutting(const app::Session& S) { const auto& m = S.document().meta; const auto it = m.find("sector"); return it != m.end() && it->second == "video"; }
+    static bool cutting(const app::Session& S) { const auto& m = S.document().meta; const auto it = m.find("sector"); return it != m.end() && (it->second == "video" || it->second == "photo"); }
+    /** Uma fotografia do setor delas. */
+    static bool photoOf(const app::Session& S) { const auto& m = S.document().meta; const auto it = m.find("sector"); return it != m.end() && it->second == "photo"; }
+    /** Vai-se trocar entre o Desenho e o Studio: quem anima a passagem fotografa o ecrã como está. */
+    std::function<void()> parting;
     bool takeQuit() { return std::exchange(quit_, false); }
     /** Um vídeo novo: entra tudo o que se escolheu na galeria, e a agulha volta ao princípio. */
     void gather(app::Session& S, std::vector<media::Entry> films, std::vector<media::Loader::Want> images) {
         fresh_ = true;
         haul(S, std::move(films), std::move(images));
     }
-    void openStudio(app::Session& S, int64_t t) {
+    /** [editing]: com as ferramentas do editor de vídeo, mesmo num projeto de desenho (as folhas de treino). */
+    void openStudio(app::Session& S, int64_t t, bool editing = false, bool photo = false) {
+        if (parting && !suite_.on()) parting();
         if (S.playing()) S.play(false, t);
         S.unpick();
         popup_ = Popup::None;
         frames_.clear();
         suite_.layout(static_cast<float>(w_), static_cast<float>(h_), insetTop_, insetBottom_);
-        suite_.enter(S, cutting(S));
+        suite_.enter(S, cutting(S) || editing || photo, photo || photoOf(S));
     }
 private:
     /** Volta ao Desenho, na animação que está aberta. */
     void closeStudio(app::Session& S) {
         if (!suite_.on()) return;
+        if (parting) parting();
         suite_.leave(S);
         seenFrame_ = seenLength_ = seenLayer_ = seenLayers_ = -1;
         fit(S);
@@ -2998,6 +3173,7 @@ private:
                 const film::Piece* const p = suite_.reel().picked();
                 const pdoc::Animation* const a = p ? S.document().animation(p->source) : nullptr;
                 if (!a) break;
+                if (parting) parting();
                 const int64_t n = a->number, frame = film::frameOf(*p, *a, S.fps(), std::max(p->start, std::min(p->end() - 1, suite_.reel().needle())));
                 suite_.leave(S);
                 S.openAnimation(n);
@@ -3012,6 +3188,7 @@ private:
             case suite::Ask::Depth: locked(pro::Camera); break;
             case suite::Ask::World: if (locked(pro::Solid)) break; forWorld_ = true; own_ = scenes && scene ? scenes() : decltype(own_){}; ownFrom_ = 0; popup_ = Popup::Zip; break;
             case suite::Ask::Sound: openSongs(S, t); break;
+            case suite::Ask::Voice: if (!locked(pro::Voice)) openVoice(S, t); break;
             case suite::Ask::Export: askExport(S); break;
             default: break;
         }
@@ -3066,7 +3243,9 @@ private:
             v->us = t.back() - t.front() + 1000000 / v->fps;
             v->w = s->size().first; v->h = s->size().second;
             v->ok = true;
-            return s->lift(f, &raw->late);
+            const bool heard = s->lift(f, &raw->late);
+            if (const int64_t had = clip::twin(clip::folderOf(path), v->file); had >= 0) { std::remove(path.c_str()); v->file = had; }  // o mesmo vídeo outra vez não ocupa a dobrar
+            return heard;
         });
         popup_ = Popup::Hearing;
     }
@@ -3133,7 +3312,15 @@ private:
     }
     // exportar: em cima o quê, por baixo como, e o botão
     static constexpr int kOuts = 4;
-    Box kindBox(const Box& M, int i) const { const float w = (M.w - dp(16)) / kOuts; return Box{M.x + dp(8) + static_cast<float>(i) * w, M.y + dp(50), w, dp(30)}; }
+    /** O que se pode exportar: uma fotografia não é um vídeo. */
+    int outs() const { return photo() ? 3 : kOuts; }
+    Out outAt(int i) const { return !photo() ? static_cast<Out>(i + 1) : i == 0 ? Out::Jpg : i == 1 ? Out::Png : Out::Project; }
+    bool photo() const { return suite_.on() && suite_.photo(); }
+    /** Os tamanhos: como está, e os mais pequenos do que isso. */
+    std::vector<int> photoSides() const { std::vector<int> v{0}; for (const int s : {2048, 1080}) if (s < std::max(photoW_, photoH_)) v.push_back(s); return v; }
+    int photoSide_ = 0, photoW_ = 1, photoH_ = 1;
+    Box backingBox(const Box& M, int i) const { const float w = (M.w - dp(16)) * 0.5f; return Box{M.x + dp(8) + static_cast<float>(i) * w, M.y + dp(118), w, dp(30)}; }
+    Box kindBox(const Box& M, int i) const { const float w = (M.w - dp(16)) / static_cast<float>(outs()); return Box{M.x + dp(8) + static_cast<float>(i) * w, M.y + dp(50), w, dp(30)}; }
     Box sideBox(const Box& M, int i) const { return Box{M.x + dp(8) + static_cast<float>(i) * sideWide(M), M.y + dp(84), sideWide(M), dp(30)}; }
     float sideWide(const Box& M) const { return justVideo() ? (M.w - dp(16)) / static_cast<float>(sides()) : dp(44); }
     /** É o editor de vídeo. */
@@ -3170,8 +3357,10 @@ private:
         const bool studio = suite_.on();
         const int rate = outRate(S), many = studio ? static_cast<int>(sound::frameAt(suite_.reel().length() - 1, rate)) + 1 : S.length();
         const int tenths = static_cast<int>(std::lround(many * 10.0 / std::max(1, rate)));
-        const std::string time = tenths < 600 ? std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s" : std::to_string(tenths / 600) + " min " + std::to_string(tenths % 600 / 10) + " s";
-        g.text(font_, lang::with(many == 1 ? tr("% frame a % por segundo") : tr("% frames a % por segundo"), {std::to_string(many), std::to_string(rate)}), M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
+        const out::Frame size = out::photoFor(photoW_, photoH_, photo() ? photoOut() : 0);
+        const std::string time = photo() ? std::to_string(size.w) + " × " + std::to_string(size.h) : tenths < 600 ? std::to_string(tenths / 10) + "," + std::to_string(tenths % 10) + " s" : std::to_string(tenths / 600) + " min " + std::to_string(tenths % 600 / 10) + " s";
+        if (photo()) g.text(font_, tr("Fotografia"), M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
+        else g.text(font_, lang::with(many == 1 ? tr("% frame a % por segundo") : tr("% frames a % por segundo"), {std::to_string(many), std::to_string(rate)}), M.x + dp(14), M.y + dp(43), dp(theme::kNote), theme::kAccent);
         g.text(font_, time, M.x + M.w - dp(14) - font_.width(time, dp(theme::kNote)), M.y + dp(43), dp(theme::kNote), theme::kAccent);
         const auto part = [&](const std::string& text, const Box& b, float size, bool on) {
             if (on) g.rrect(b.inset(dp(2)), dp(theme::kKey - 1.5f), theme::kAccent);
@@ -3179,10 +3368,17 @@ private:
         };
         const auto under = [&](const Box& a, const Box& z) { g.rrect(Box{a.x, a.y, z.x + z.w - a.x, a.h}, dp(theme::kKey), theme::kTint); };
         static constexpr const char* kKinds[kOuts] = {"Vídeo", "GIF", "PNG", "Projeto"};
-        under(kindBox(M, 0), kindBox(M, kOuts - 1));
-        for (int i = 0; i < kOuts; ++i) part(tr(kKinds[i]), kindBox(M, i), 13, exportKind == static_cast<Out>(i + 1));
+        static constexpr const char* kStills[3] = {"JPG", "PNG", "Projeto"};
+        under(kindBox(M, 0), kindBox(M, outs() - 1));
+        for (int i = 0; i < outs(); ++i) part(tr(photo() ? kStills[i] : kKinds[i]), kindBox(M, i), 13, exportKind == outAt(i));
         if (exportKind != Out::Project) {
             under(sideBox(M, 0), sideBox(M, sides() - 1));
+            if (photo()) {
+                for (int i = 0; i < sides(); ++i) part(i ? std::to_string(photoSides()[static_cast<size_t>(i)]) : tr("Tamanho original"), sideBox(M, i), 12, std::min(photoSide_, sides() - 1) == i);
+                if (exportKind == Out::Png) { under(backingBox(M, 0), backingBox(M, 1)); for (int i = 0; i < 2; ++i) part(i ? tr("Transparente") : tr("Com fundo"), backingBox(M, i), 12, exportClear == (i == 1)); }
+                button(tr("Exportar"), goBox(M), true);
+                return;
+            }
             for (int i = 0; i < sides(); ++i) part(std::to_string(sideOf(i)) + "p", sideBox(M, i), 11, exportHeight() == sideOf(i));
             if (studio) {
                 const Box r = outRateBox(M, 0);
@@ -3951,7 +4147,7 @@ private:
     }
     const char* itemName(app::Session& S, int i) const {
         static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
-        const char* const kLayer[kLayerCount + 1] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D", "Gravar voz"};
+        const char* const kLayer[kLayerCount + 1] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.filmed(S.document()) ? S.backdrop.shown ? "Esconder o vídeo" : "Mostrar o vídeo" : S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D", "Gravar voz"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Do meio", "Apagar", "Novo", "Colar"};
         const char* const props[kPropCount + 2] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos", "Ossos", "Malha"};
         return tr(popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i]);
@@ -3968,7 +4164,7 @@ private:
             case Btn::SoundAct: { static constexpr const char* kActs[4] = {"Partir aqui", "Duplicar", "Apagar", "Boca que fala"}; return tr(kActs[h.frame]); }
             case Btn::Menu: return tr("Menu");
             case Btn::More: return tr("Camadas");
-            case Btn::Camera: return tr("Câmara");
+            case Btn::Camera: return tr("Câmara do desenho");
             case Btn::Fit: return tr("Ver a folha inteira");
             case Btn::Studio: return tr("Modo Studio");
             case Btn::Brush: return tr("Pincel");
@@ -4151,6 +4347,10 @@ private:
     int w_ = 0, h_ = 0;
     float insetTop_ = 0.f, insetBottom_ = 0.f;
     float scroll_ = 0.f;
+    bool rolling_ = false, heeding_ = false;  // a fita anda com o dedo, ou com o balanço; [heeding_]: e ouve-se
+    double spot_ = 0;          // onde está a marca, em frames
+    float speed_ = 0.f;
+    int64_t rolledT_ = 0;
     float holdBarX_ = 0.f;  // onde estava a barra quando se pegou na pega
     int ptr2_ = -1;  // segundo dedo na linha do tempo (esticar/comprimir)
     float x2_ = 0.f, pinchSpan_ = 1.f, pinchCell_ = kCellDefault, pinchFrame_ = 0.f;

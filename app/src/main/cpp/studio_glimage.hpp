@@ -80,6 +80,46 @@ public:
         if (blob >= 0) known_[blob] = p;
         return p;
     }
+    /** Mudou um bocado da imagem ([x0], [y0]) a ([x1], [y1]): envia-se só esse, em todas as reduções. */
+    static void patch(const Picture& p, const png::Image& img, int x0, int y0, int x1, int y1) {
+        if (img.w != p.w || img.h != p.h) return;
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, p.tex);
+        x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(img.w, x1); y1 = std::min(img.h, y1);
+        std::vector<uint8_t> was, px;
+        int wx = 0, wy = 0, ww = 0, wh = 0;  // o bocado que se enviou no tamanho anterior
+        for (int k = 0; x1 > x0 && y1 > y0; ++k) {
+            const int W = std::max(1, img.w >> k), H = std::max(1, img.h >> k);
+            if (k) {  // o de metade, com os pontos inteiros por cima do que mudou
+                x0 = std::max(0, x0 / 2); y0 = std::max(0, y0 / 2); x1 = std::min(W, (x1 + 1) / 2); y1 = std::min(H, (y1 + 1) / 2);
+                if (x1 <= x0) { x0 = std::min(x0, W - 1); x1 = x0 + 1; }
+                if (y1 <= y0) { y0 = std::min(y0, H - 1); y1 = y0 + 1; }
+            }
+            const int w = x1 - x0, h = y1 - y0;
+            px.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+            for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+                uint8_t* o = &px[(static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4];
+                if (!k) {
+                    const uint8_t* q = &img.rgba[(static_cast<size_t>(y0 + y) * static_cast<size_t>(img.w) + static_cast<size_t>(x0 + x)) * 4];
+                    for (int c = 0; c < 3; ++c) o[c] = static_cast<uint8_t>((q[c] * q[3] + 127) / 255);
+                    o[3] = q[3];
+                    continue;
+                }
+                int s[4] = {2, 2, 2, 2};
+                for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
+                    const int u = std::max(0, std::min(ww - 1, (x0 + x) * 2 + i - wx)), v = std::max(0, std::min(wh - 1, (y0 + y) * 2 + j - wy));
+                    const uint8_t* q = &was[(static_cast<size_t>(v) * static_cast<size_t>(ww) + static_cast<size_t>(u)) * 4];
+                    for (int c = 0; c < 4; ++c) s[c] += q[c];
+                }
+                for (int c = 0; c < 4; ++c) o[c] = static_cast<uint8_t>(s[c] / 4);
+            }
+            glTexSubImage2D(GL_TEXTURE_2D, k, x0, y0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            if (W == 1 && H == 1) break;
+            was.swap(px); wx = x0; wy = y0; ww = w; wh = h;
+        }
+    }
+    /** O que cá está de [blob] já não é o que está guardado: volta a enviar-se quando fizer falta. */
+    void forget(int64_t blob) { known_.erase(blob); }
     /** [m]: a imagem na folha; [X]: a vista com o lugar. O alvo tem [w] x [h]. */
     void draw(const Picture& p, const image::Affine& m, const Xform& X, int w, int h, GLuint emptyVao) {
         Xform flat = X.straight();

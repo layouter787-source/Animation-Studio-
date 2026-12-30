@@ -12,6 +12,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <chrono>
+#include <memory>
+#include <set>
 #include <vector>
 
 #include "studio_dedit.hpp"
@@ -155,7 +158,83 @@ inline void joinEnds(Sheet& s, const pdoc::Drawing& d) {
     }
 }
 
-inline Sheet read(pstore::Project& P, int64_t drawingId, int W, int H) {
+/**
+ * O que o balde já leu de um desenho. Ler uma folha com centenas de traços é pintá-los todos; ora entre dois toques do balde a tinta é a mesma, por isso
+ * só se pinta o que entretanto se juntou. [warm] adianta esse trabalho aos bocadinhos, enquanto ninguém mexe, para o primeiro toque também ser logo.
+ */
+class Memory {
+public:
+    enum Bit : uint8_t { Ink = 1, Under = 2, Rough = 4 };  // tinta; o que está por baixo dela (baldes, imagens) e o que o apaga; com textura
+
+    /** Lê o que falta. false = acabou-se o tempo ([ms] < 0: sem limite). */
+    bool follow(pstore::Project& P, int64_t drawing, int w, int h, double ms = -1) {
+        const auto d = P.doc.drawings.find(drawing);
+        if (d == P.doc.drawings.end()) return true;
+        if (w != w_ || h != h_ || drawing != drawing_) { clear(); w_ = w; h_ = h; drawing_ = drawing; }
+        const auto from = std::chrono::steady_clock::now();
+        const auto late = [&] { return ms >= 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count() > ms; };
+        std::vector<pdoc::Stroke>& all = d->second.strokes;
+        bits.assign(all.size(), 0);
+        bool under = false;
+        for (size_t i = 0; i < all.size(); ++i) {
+            pdoc::Stroke& s = all[i];
+            if (s.mode == dpaint::kGapCloser) continue;
+            if (!s.uid) s.uid = pdoc::freshUid();
+            const bool below = s.fillBlob >= 0 || s.imageBlob >= 0;
+            under = under || below;
+            bits[i] = static_cast<uint8_t>((below ? 0 : Ink) | (below || s.erase ? Under : 0));
+        }
+        if (!paint(P, d->second, Ink, ink_, late)) return false;
+        if (!under) { paint_ = {}; }
+        else if (!paint(P, d->second, Under, paint_, late)) return false;
+        for (size_t i = 0; i < all.size(); ++i) if ((bits[i] & Ink) && rough_.count(all[i].uid)) bits[i] |= Rough;
+        return true;
+    }
+    const canvas::Layer* ink() const { return ink_.layer.get(); }
+    const canvas::Layer* paint() const { return paint_.layer.get(); }
+    void clear() { ink_ = {}; paint_ = {}; rough_.clear(); bits.clear(); drawing_ = -1; }
+
+    std::vector<uint8_t> bits;  // um por traço do documento
+
+private:
+    struct Had {
+        uint64_t uid; Xform place; uint32_t set; std::vector<std::shared_ptr<const pdoc::Cut>> cuts;
+        bool is(const pdoc::Stroke& s) const { return uid == s.uid && place == s.place && set == s.set && cuts == s.cuts; }
+    };
+    struct Kept { std::vector<Had> had; std::unique_ptr<canvas::Layer> layer; };
+
+    template <class Late> bool paint(pstore::Project& P, const pdoc::Drawing& d, uint8_t which, Kept& k, const Late& late) {
+        std::vector<size_t> list;
+        for (size_t i = 0; i < d.strokes.size(); ++i) if (bits[i] & which) list.push_back(i);
+        bool same = k.layer && k.had.size() <= list.size();
+        for (size_t i = 0; same && i < k.had.size(); ++i) same = k.had[i].is(d.strokes[list[i]]);
+        if (same && !k.had.empty() && k.had.size() < list.size()) same = !k.had.back().set || k.had.back().set != d.strokes[list[k.had.size()]].set;  // um conjunto pinta-se inteiro
+        if (!same) { k.had.clear(); k.layer = std::make_unique<canvas::Layer>(w_, h_); }
+        constexpr size_t kAtOnce = 4;  // um por núcleo: quem toca no ecrã não espera
+        while (k.had.size() < list.size()) {
+            if (late()) return false;
+            std::vector<dpaint::Item> items;
+            const size_t first = k.had.size();
+            for (size_t n = first; n < list.size() && (n < first + kAtOnce || (d.strokes[list[n]].set && d.strokes[list[n]].set == d.strokes[list[n - 1]].set)); ++n) {
+                const pdoc::Stroke& s = d.strokes[list[n]];
+                k.had.push_back({s.uid, s.place, s.set, s.cuts});
+                dpaint::Item it;
+                if (!dpaint::itemAt(P, drawing_, list[n], true, &it)) continue;
+                if (which == Ink && !render::isErase(it.el) && it.el.spec.kind != stroke::SOLID && it.el.spec.kind != stroke::SOFT_STACK) rough_.insert(s.uid);
+                items.push_back(std::move(it));
+            }
+            dpaint::paintItems(*k.layer, items, nullptr, [](const dpaint::Item&) { return true; });
+        }
+        return true;
+    }
+
+    int64_t drawing_ = -1;
+    int w_ = 0, h_ = 0;
+    Kept ink_, paint_;
+    std::set<uint64_t> rough_;
+};
+
+inline Sheet read(pstore::Project& P, int64_t drawingId, int W, int H, Memory* memory = nullptr) {
     Sheet s;
     Ground& g = s.ground;
     g.w = W; g.h = H;
@@ -163,10 +242,9 @@ inline Sheet read(pstore::Project& P, int64_t drawingId, int W, int H) {
     const auto found = P.doc.drawings.find(drawingId);
     if (found == P.doc.drawings.end()) return s;
     const pdoc::Drawing& d = found->second;
-    std::vector<dpaint::Item> items;
-    dpaint::loadDrawing(P, drawingId, &items, true);
-    bool under = false, rough = false;
-    for (const dpaint::Item& it : items) under = under || it.isImage || render::isFill(it.el);
+    Memory own;
+    Memory& M = memory ? *memory : own;
+    M.follow(P, drawingId, W, H);
     const auto read = [&](const canvas::Layer& L, auto put) {
         for (int ty = 0; ty < L.tileRows(); ++ty) for (int tx = 0; tx * canvas::kTile < W; ++tx) {
             const canvas::Tile* const t = L.tile(tx, ty);
@@ -178,25 +256,22 @@ inline Sheet read(pstore::Project& P, int64_t drawingId, int W, int H) {
             }
         }
     };
-    {
-        canvas::Layer L(W, H);
-        dpaint::paintItems(L, items, nullptr, [](const dpaint::Item& it) { return !it.isImage && !render::isFill(it.el); });
-        for (const pdoc::Stroke& s0 : d.strokes) {  // as linhas de fecho de falhas: tinta opaca, só para o balde
-            if (s0.mode != dpaint::kGapCloser || s0.pts.empty()) continue;
-            pdoc::Stroke c = s0;
-            c.mode = 0; c.erase = false; c.brush.clear(); c.color = 0xFF000000u; c.hardness = 1.f; c.taper = 0.f;
-            c.tune.reset();
-            c.fillBlob = c.imageBlob = -1;
-            dpaint::Item it;
-            if (dpaint::inkItem(c, false, &it)) dpaint::paintItem(L, it);
-        }
-        read(L, [&](size_t i, const uint8_t* p) { g.ink[i] = p[3]; });
+    if (M.ink()) read(*M.ink(), [&](size_t i, const uint8_t* p) { g.ink[i] = p[3]; });
+    std::unique_ptr<canvas::Layer> gaps;
+    for (const pdoc::Stroke& s0 : d.strokes) {  // as linhas de fecho de falhas: tinta opaca, só para o balde
+        if (s0.mode != dpaint::kGapCloser || s0.pts.empty()) continue;
+        pdoc::Stroke c = s0;
+        c.mode = 0; c.erase = false; c.brush.clear(); c.color = 0xFF000000u; c.hardness = 1.f; c.taper = 0.f;
+        c.tune.reset();
+        c.fillBlob = c.imageBlob = -1;
+        dpaint::Item it;
+        if (!gaps) gaps = std::make_unique<canvas::Layer>(W, H);
+        if (dpaint::inkItem(c, false, &it)) dpaint::paintItem(*gaps, it);
     }
-    if (under) {
+    if (gaps) read(*gaps, [&](size_t i, const uint8_t* p) { g.ink[i] = static_cast<uint8_t>(p[3] + (g.ink[i] * (255 - p[3]) + 127) / 255); });
+    if (M.paint()) {
         g.paint.assign(g.size(), 0u);
-        canvas::Layer L(W, H);
-        dpaint::paintItems(L, items, nullptr, [](const dpaint::Item& it) { return it.isImage || render::isFill(it.el) || render::isErase(it.el); });
-        read(L, [&](size_t i, const uint8_t* p) {
+        read(*M.paint(), [&](size_t i, const uint8_t* p) {
             const int a = p[3];
             if (a == 255) { g.paint[i] = 0xFF000000u | static_cast<uint32_t>(p[0]) << 16 | static_cast<uint32_t>(p[1]) << 8 | p[2]; return; }
             uint32_t v = static_cast<uint32_t>(a) << 24;
@@ -206,14 +281,13 @@ inline Sheet read(pstore::Project& P, int64_t drawingId, int W, int H) {
     }
     g.axis = axes(d, W, H);
     // o corpo dos traços com textura: o papel que se vê lá dentro é grão
-    std::vector<uint8_t> grainy(d.strokes.size(), 0);
-    for (const dpaint::Item& it : items) if (!it.isImage && !render::isFill(it.el) && !render::isErase(it.el) && it.el.spec.kind != stroke::SOLID && it.el.spec.kind != stroke::SOFT_STACK) grainy[it.stroke] = 1, rough = true;
+    const bool rough = std::any_of(M.bits.begin(), M.bits.end(), [](uint8_t b) { return b & Memory::Rough; });
     if (rough) g.body.assign(g.size(), 0);
     walls(d, [&](const pdoc::Stroke& s0, const std::vector<pdoc::Pt>& p, const std::vector<float>& wide) {
         std::vector<float> xy;
         for (const pdoc::Pt& q : p) { xy.push_back(q.x); xy.push_back(q.y); }
         fillaa::addPolyline(s.segs, xy.data(), p.size(), 0.f, wide.data());
-        if (!grainy[static_cast<size_t>(&s0 - d.strokes.data())]) return;
+        if (!(M.bits[static_cast<size_t>(&s0 - d.strokes.data())] & Memory::Rough)) return;
         for (size_t i = 0; i < p.size(); ++i) {
             const pdoc::Pt &a = p[i ? i - 1 : 0], &b = p[i];
             const float r = wide[i] * 0.45f, len = std::hypot(b.x - a.x, b.y - a.y);
@@ -392,9 +466,9 @@ inline bool lay(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W,
  * Um toque: preenche a região de (sx, sy) com [argb]; em tinta cheia, muda-lhe a cor. false se não há onde. Com uma área marcada
  * ([cuts]) nunca se muda a cor de um traço, que sairia dela.
  */
-inline bool bucket(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, int sx, int sy, uint32_t argb, const FillParams& params = FillParams{}, bool inside = false, cut::Cuts cuts = {}) {
+inline bool bucket(dedit::Editor& ed, pstore::Project& P, int64_t drawingId, int W, int H, int sx, int sy, uint32_t argb, const FillParams& params = FillParams{}, bool inside = false, cut::Cuts cuts = {}, Memory* memory = nullptr) {
     if (sx < 0 || sy < 0 || sx >= W || sy >= H || P.doc.drawings.find(drawingId) == P.doc.drawings.end()) return false;
-    const Sheet s = read(P, drawingId, W, H);
+    const Sheet s = read(P, drawingId, W, H, memory);
     FillDetail d;
     const std::vector<int32_t> data = regionSmooth(s, sx, sy, params, &d);
     if (d.onInk && cuts.empty()) return dye(ed, P, drawingId, W, H, sx, sy, argb);

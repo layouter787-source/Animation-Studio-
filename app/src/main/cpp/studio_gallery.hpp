@@ -234,7 +234,7 @@ public:
         if (app) j.run(a->clazz, "startActivity", "(Landroid/content/Intent;)V", app);  // traz para a frente a que já estiver aberta
         ANativeActivity_finish(a);
     }
-    /** Ao abrir a app: o que ficou de uma vez que não acabou. */
+    /** Ao abrir a app: o que ficou de uma vez que não acabou (de antes deste processo; o que já chegou a este ainda se vai abrir). */
     static void tidy(const std::string& root, const std::vector<std::string>& keep) {
         const std::string folder = root + "/recebidos";
         DIR* d = opendir(folder.c_str());
@@ -242,14 +242,13 @@ public:
         while (const dirent* f = readdir(d)) {
             const std::string path = folder + "/" + f->d_name;
             struct stat st{};
-            timespec t{};
-            clock_gettime(CLOCK_REALTIME, &t);
-            if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && t.tv_sec - st.st_mtime > 86400 && std::find(keep.begin(), keep.end(), path) == keep.end()) std::remove(path.c_str());
+            if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_mtime < born && std::find(keep.begin(), keep.end(), path) == keep.end()) std::remove(path.c_str());
         }
         closedir(d);
     }
 
 private:
+    inline static const time_t born = time(nullptr);
     static bool copy(int in, const std::string& path) {
         const int out = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
         if (out < 0) return false;
@@ -325,9 +324,13 @@ public:
         return ok;
     }
     bool pick(bool image) override {
+        return pickAs(image ? kImage : kAny);
+    }
+    bool pickStills() override { return pickAs(kImages); }
+    bool pickAs(int what) {
         if (sdk() < 33 || broken_ || fd_ < 0) return false;
         { std::lock_guard<std::mutex> g(m_); picks_.clear(); choice_ = Choice::Waiting; }
-        pick_ = image ? kImage : kAny;
+        pick_ = what;
         ask();
         return true;
     }
@@ -478,7 +481,7 @@ private:
     // A galeria do Android. O que ela dá a quem a chamou são endereços kPicked + número, com acesso de leitura que se pode guardar; esse
     // sinal ("pode-se guardar") tira-se antes de a abrir, por isso no fim só o têm as coisas escolhidas desta vez.
     static constexpr int kRead = 1, kKeep = 0x40;
-    enum : int { kAny = 1, kImage, kSound };  // o que se quer escolher
+    enum : int { kAny = 1, kImage, kSound, kImages };  // o que se quer escolher
     static std::string pickedFolder() { return "content://media/picker/" + std::to_string(getuid() / 100000) + "/com.android.providers.media.photopicker/media"; }
 
     void launch(java::Java& j, int what) {
@@ -495,8 +498,8 @@ private:
         if (sound) {
             j.get(intent, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;", e->NewStringUTF("android.intent.category.OPENABLE"));
             j.get(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", e->NewStringUTF("audio/*"));
-        } else if (what == kImage) j.get(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", e->NewStringUTF("image/*"));
-        else j.get(intent, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;", e->NewStringUTF("android.provider.extra.PICK_IMAGES_MAX"), 100);
+        } else if (what == kImage || what == kImages) j.get(intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", e->NewStringUTF("image/*"));
+        if (!sound && what != kImage) j.get(intent, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;", e->NewStringUTF("android.provider.extra.PICK_IMAGES_MAX"), 100);
         j.get(intent, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", e->NewStringUTF("android.intent.extra.LOCAL_ONLY"), static_cast<jboolean>(JNI_TRUE));  // o que está só na nuvem não se saberia qual é
         seeking_ = sound;
         out_ = 1;

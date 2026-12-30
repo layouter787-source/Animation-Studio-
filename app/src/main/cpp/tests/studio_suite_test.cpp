@@ -542,7 +542,7 @@ int main(int argc, char** argv) {
         R.seek(main()[1].start);
         press(Act::Joint, next);
         look("w_passagens");
-        press(Act::Passage, film::Melt);
+        press(Act::Pick, 1);
         CHECK(R.piece(next)->joint == film::Melt && R.piece(next)->blend == film::kUsualJoint && R.playing());
         idle(200);
         look("x_a_dissolver");
@@ -552,9 +552,11 @@ int main(int argc, char** argv) {
         idle(6000);
         CHECK(Z.scene(S).parts.size() >= 2);
         look("y_passagem");
-        press(Act::Passage, film::Straight);
+        press(Act::Pick, 0);
         CHECK(R.piece(next)->joint == film::Straight && Z.boxOf(S, Act::Slider).w <= 0);
-        press(Act::Passage, film::Push);
+        press(Act::Tab, film::Going);
+        press(Act::Pick, 0);
+        CHECK(R.piece(next)->joint == film::Push);
         tapAt(W * 0.5f, 100);
         CHECK(!Z.menuOpen());
         look("z_marca");
@@ -668,6 +670,48 @@ int main(int argc, char** argv) {
         R.edit(S, [&](film::Film& f) { f.camera = film::Film{}.camera; return true; });
         look("z3_cenario");
         R.seek(K / 2);
+        {   // andar por dentro: um dedo olha, dois andam; marca-se, grava-se, e desfaz-se
+            const auto two = [&](float s0, float s1, float dx, float dy, int n) {
+                t += 500; touch(app::Down, 1, 720 - s0, 200); touch(app::Down, 7, 720 + s0, 200);
+                for (int i = 1; i <= n; ++i) { const float u = static_cast<float>(i) / static_cast<float>(n), s = s0 + (s1 - s0) * u; t += 16; touch(app::Move, 1, 720 - s + dx * u, 200 + dy * u); touch(app::Move, 7, 720 + s + dx * u, 200 + dy * u); U.tick(S, t); S.tick(t); }
+                touch(app::Up, 1, 720 - s1 + dx, 200 + dy); touch(app::Up, 7, 720 + s1 + dx, 200 + dy);
+            };
+            const std::vector<uint8_t> still = film::encode(R.film());
+            two(60, 140, 0, 0, 20);
+            const motion::Walk one = me().walk;
+            std::printf("andar: %.3f %.3f %.3f\n", one.x, one.y, one.z);
+            CHECK(std::hypot(one.x, one.z) > 0.1f && std::hypot(one.x, one.z) < 1.2f && std::fabs(one.y) < 1e-4f && one.yaw == 0.f && me().turn == 0.f);
+            two(140, 60, 0, 0, 20);  // e volta atrás
+            CHECK(std::hypot(me().walk.x, me().walk.z) < std::hypot(one.x, one.z) * 0.6f);
+            two(100, 100, 0, 90, 20);
+            CHECK(me().walk.y > 0.02f);
+            const motion::Walk high = me().walk;
+            drag(720, 200, 820, 180);
+            CHECK(me().walk.yaw < -0.05f && me().walk.pitch > 0.01f && std::fabs(me().walk.x - high.x) < 1e-5f);
+            look("z3_andar");
+            { film::Film g; CHECK(film::decode(film::encode(R.film()), &g) && film::pieceOf(g, id)->walk == me().walk); }
+            for (int i = 0; i < 12 && !me().walk.still(); ++i) R.undo(S);
+            CHECK(me().walk.still() && film::encode(R.film()) == still);
+            R.seek(0);
+            press(Act::Move); press(Act::Mark);
+            CHECK(me().move.keys.size() == 1 && Z.marking());
+            R.seek(K);
+            two(60, 130, 0, 0, 20);
+            CHECK(me().move.keys.size() == 2 && me().walk.still() && !me().move.keys[1].pose.walk.still() && me().move.keys[0].pose.walk.still());
+            look("z3_andar_marcado");
+            R.seek(K / 4);
+            press(Act::Record);
+            CHECK(Z.armed());
+            two(60, 160, 0, 0, 50);
+            std::printf("passeio: %zu keyframes\n", me().move.keys.size());
+            CHECK(me().move.keys.size() >= 3 && me().move.keys.size() < 25);
+            { film::Film g; CHECK(film::decode(film::encode(R.film()), &g) && film::pieceOf(g, id)->move == me().move); }
+            press(Act::Done);
+            for (int i = 0; i < 12 && !me().move.empty(); ++i) R.undo(S);
+            CHECK(me().move.empty() && film::encode(R.film()) == still);
+            R.seek(K / 2);
+            press(Act::Walk);
+        }
         drag(820, 250, 920, 210);
         CHECK(me().turn < -0.1f && me().tilt > 0.05f && me().base.still());
         look("z3_de_lado");

@@ -5,6 +5,7 @@
 
 #include <vector>
 
+#include "studio_glgrow.hpp"
 #include "studio_glstroke.hpp"
 #include "studio_xform.hpp"
 
@@ -25,19 +26,24 @@ inline constexpr const char* kBlockVs =
 
 /** Quadradinhos na memória da GPU: pares (coluna, linha). */
 struct BlockBuffer {
-    GLuint vao = 0, vbo = 0;
+    GLuint vao = 0;
+    Growing data;
     int count = 0;
-    void upload(const std::vector<float>& at) {
-        count = static_cast<int>(at.size() / 2);
-        if (!count) return;
-        if (!vao) { glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); }
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(at.size() * sizeof(float)), at.data(), GL_STATIC_DRAW);
+    /** Troca tudo por estes. */
+    void upload(const std::vector<float>& at) { data.restart(); count = 0; add(at); }
+    /** Junta estes ao fim. */
+    void add(const std::vector<float>& at) {
+        if (at.empty()) return;
+        if (!vao) glGenVertexArrays(1, &vao);
+        data.add(at.data(), at.size() * sizeof(float));
+        count += static_cast<int>(at.size() / 2);
     }
+    void copy(const BlockBuffer& o) { data.copy(o.data); count = o.count; if (data.used && !vao) glGenVertexArrays(1, &vao); }
     void release() {
-        if (vao) { glDeleteVertexArrays(1, &vao); glDeleteBuffers(1, &vbo); }
-        vao = vbo = 0;
+        if (vao) glDeleteVertexArrays(1, &vao);
+        vao = 0;
         count = 0;
+        data.release();
     }
 };
 
@@ -67,7 +73,7 @@ struct BlockProgram {
         glUniform2f(from, fx, fy);
         glUniform1f(side, s);
         glBindVertexArray(b.vao);
-        glBindBuffer(GL_ARRAY_BUFFER, b.vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, b.data.id);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, reinterpret_cast<const void*>(static_cast<size_t>(first) * 2 * sizeof(float)));
         glEnableVertexAttribArray(0);
         glVertexAttribDivisor(0, 1);

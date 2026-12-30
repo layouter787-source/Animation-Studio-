@@ -237,6 +237,28 @@ int main() {
             if (decode(bad, &x)) for (const Lane& l : x.lanes) { int64_t t = 0; for (const Piece& p : l.pieces) { CHECK(p.start >= t && p.length >= 1); t = p.end(); } }
         }
     }
+    // a curva de velocidade: por dentro muda, por fora dura e mostra o mesmo; cortada em qualquer sítio não salta
+    for (int kind = 1; kind <= kRampCount; ++kind) {
+        Film f;
+        f.lanes.resize(1);
+        Piece p;
+        p.id = 1; p.kind = Video; p.source = 1; p.total = 20 * s; p.from = s; p.speed = 1500; p.length = 6 * s; p.ramp.kind = kind;
+        f.lanes[0].pieces.push_back(p);
+        if (kind == kRampCount) { f.lanes[0].pieces[0].ramp.kind = 99; tidy(f); CHECK(!f.lanes[0].pieces[0].ramp.kind); break; }  // o que não existe não entra
+        CHECK(passed(p, 0) == 0 && passed(p, p.length) == toSource(p.length, p.speed) && reached(p, toSource(p.length, p.speed)) == p.length);
+        int64_t last = -1;
+        for (int64_t t = 0; t <= p.length; t += s / 50) { const int64_t v = passed(p, t); CHECK(v >= last); last = v; if (t > 0 && t < p.length) CHECK(std::llabs(reached(p, v) - t) < 12); }
+        const auto fast = [&](double u) { const int64_t at = static_cast<int64_t>(u * static_cast<double>(p.length)); return static_cast<double>(passed(p, at + s / 20) - passed(p, at)) / (s / 20); };
+        if (kind == 1) CHECK(fast(0.48) < 0.6 && fast(0.02) > 2.);
+        Film g;
+        CHECK(decode(encode(f), &g) && g.lanes[0].pieces[0].ramp == p.ramp && encode(g) == encode(f));
+        for (const double u : {0.13, 0.5, 0.71}) {
+            Film h = f;
+            const int64_t at = static_cast<int64_t>(u * static_cast<double>(p.length));
+            CHECK(split(h, 1, at, 2) && h.lanes[0].pieces.size() == 2);
+            for (int64_t t = 0; t < p.length; t += s / 40) { const Piece& q = h.lanes[0].pieces[t < at ? 0 : 1]; CHECK(std::llabs(sourceAt(q, t) - sourceAt(p, t)) < s / 100); }
+        }
+    }
     if (!fails) std::printf("studio_film_test OK\n");
     return fails ? 1 : 0;
 }

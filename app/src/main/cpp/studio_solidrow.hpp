@@ -1,5 +1,5 @@
 // O cenário 3D na linha do tempo do Desenho (pedido do dono): uma linha com o que se vê dele em cada frame, e os keyframes dele e da câmara do
-// filme. Cada miniatura pinta-se uma vez, noutro fio; frames em que se vê o mesmo usam a mesma. É só para se ver: os keyframes marcam-se no Studio.
+// filme. Por cima de um vídeo, a linha é a dele: as imagens e a onda do som, frame a frame. Cada miniatura pinta-se uma vez, noutro fio; frames em que se vê o mesmo usam a mesma. É só para se ver: os keyframes marcam-se no Studio.
 #pragma once
 #include <algorithm>
 #include <condition_variable>
@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "studio_app.hpp"
+#include "studio_clip.hpp"
 #include "studio_cover.hpp"
 #include "studio_motionbar.hpp"
 #include "studio_scenery.hpp"
@@ -103,7 +104,7 @@ public:
     void draw(Painter& g, app::Session& S, const Box& name, const Box& strip, float cell, float scroll) {
         const float ts = dp(10.5f);
         g.rrect(name, dp(theme::kKey), theme::kTint);
-        g.text(font_, tr("Cenário 3D"), name.x + dp(8), name.y + name.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
+        g.text(font_, tr(S.backdrop.filmed(S.document()) ? "Vídeo" : "Cenário 3D"), name.x + dp(8), name.y + name.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
         { const float x = name.x + name.w - dp(13), y = name.y + name.h * 0.5f; g.line(x - dp(3), y - dp(4), x + dp(1), y, dp(1.5f), theme::kSoft); g.line(x + dp(1), y, x - dp(3), y + dp(4), dp(1.5f), theme::kSoft); }
         g.clip(strip);
         const int h = std::max(1, static_cast<int>(std::lround(strip.h))), w = std::max(1, static_cast<int>(std::lround(strip.h * static_cast<float>(S.field().fw) / static_cast<float>(std::max(1, S.field().fh)))));
@@ -112,10 +113,12 @@ public:
         view = field::onFrame(view, S.field());
         fresh(S, view);
         cover::shelve(S);
+        const bool filmed = S.backdrop.filmed(S.document());
         const int every = std::max(1, static_cast<int>(std::ceil(dp(22) / cell)));
         cells(strip, cell, scroll, frames(S), dp(3), [&](const Box& b, int64_t i) {
-            const Faces::Px px = face(S, i, view, w, h);
-            if (px) { g.thumbnail(*px, w, h, b, dp(theme::kCel)); last_ = px; }
+            const Faces::Px px = filmed ? nullptr : face(S, i, view, w, h);
+            if (filmed) still(g, S, i, view, b, strip);
+            else if (px) { g.thumbnail(*px, w, h, b, dp(theme::kCel)); last_ = px; }
             else if (last_ && last_->size() == static_cast<size_t>(w) * static_cast<size_t>(h) * 4) g.thumbnail(*last_, w, h, b, dp(theme::kCel));  // enquanto não chega, a do lado
             else g.rrect(b, dp(theme::kCel), theme::kTint);
             if (i >= S.length()) g.rrect(b, dp(theme::kCel), (theme::kBar & 0xFFFFFFu) | 0x90000000u);          // depois do fim da animação
@@ -124,6 +127,7 @@ public:
             const float ns = dp(8.5f);
             g.text(font_, std::to_string(i + 1), b.x + std::min(dp(4), b.w * 0.15f), b.y + dp(3) + ns * 0.74f, ns, theme::kNight);
         });
+        if (filmed) wave(g, S, strip, cell, scroll);
         for (const int64_t k : S.backdrop.marks(S.document(), S.fps())) {
             const float x = strip.x + (static_cast<float>(k) + 0.5f) * cell - scroll, y = strip.y + dp(25);
             if (x < strip.x - dp(5) || x > strip.x + strip.w + dp(5)) continue;
@@ -131,10 +135,10 @@ public:
             moves::Bar::diamond(g, x, y, dp(4), theme::kBlue);
         }
         g.unclip();
-        seen_ = faces_.news(); opened_ = scenery::cabinet().news();
+        seen_ = faces_.news(); opened_ = scenery::cabinet().news(); stills_ = clip::stills().news();
     }
     /** Chegou alguma miniatura, ou o cenário acabou de se abrir? */
-    bool ready(const app::Session& S) const { return on(S) && (faces_.news() != seen_ || scenery::cabinet().news() != opened_); }
+    bool ready(const app::Session& S) const { return on(S) && (faces_.news() != seen_ || clip::stills().news() != stills_ || scenery::cabinet().news() != opened_); }
     bool working() const { return faces_.working(); }
     void wait() { faces_.wait(); }
 
@@ -151,11 +155,53 @@ private:
         scenes_.clear();
         found_.clear();
     }
+    const film::Scene& sceneOf(const app::Session& S, int64_t frame, const Xform& view) {
+        const size_t i = static_cast<size_t>(frame);
+        if (scenes_.size() <= i) scenes_.resize(i + 1);
+        if (!scenes_[i]) scenes_[i] = std::make_unique<film::Scene>(S.backdrop.at(S.document(), S.field(), S.fps(), frame, view));
+        return *scenes_[i];
+    }
+    /** A imagem do vídeo de cima neste frame, a encher a célula. */
+    void still(Painter& g, app::Session& S, int64_t frame, const Xform& view, const Box& b, const Box& strip) {
+        const film::Scene& c = sceneOf(S, frame, view);
+        const std::vector<uint8_t>* px = nullptr;
+        int w = 0, h = 0;
+        for (const film::Part& p : c.parts) if (p.file >= 0) if (const auto* q = clip::stills().at(clip::folderOf(S.project()->path()) + clip::nameOf(p.file), p.us, &w, &h)) px = q;
+        g.rrect(b, dp(theme::kCel), theme::kTint);
+        if (!px || w < 1 || h < 1) return;
+        const float x0 = std::max(b.x, strip.x), x1 = std::min(b.x + b.w, strip.x + strip.w), wide = std::max(b.w, b.h * static_cast<float>(w) / static_cast<float>(h));
+        if (x1 <= x0) return;
+        g.clip(Box{x0, b.y, x1 - x0, b.h});
+        g.thumbnail(*px, w, h, Box{b.x + (b.w - wide) * 0.5f, b.y, wide, b.h}, 0.f);
+        g.clip(strip);
+    }
+    /** O que se ouve com ele, por cima das imagens: vê-se onde é que a pessoa fala. */
+    void wave(Painter& g, const app::Session& S, const Box& strip, float cell, float scroll) const {
+        const sound::Tracks songs = S.backdrop.songs(S.document(), S.fps());
+        const float step = dp(2), tall = dp(11), low = strip.y + strip.h, end = strip.x + std::min(strip.w, static_cast<float>(frames(S)) * cell - scroll);
+        const double each = static_cast<double>(step / cell) * static_cast<double>(sound::kRate) / S.fps();
+        if (songs.size() <= S.tracks().size()) return;
+        g.rect(Box{strip.x, low - tall, std::max(0.f, end - strip.x), tall}, 0x66000000u);
+        for (int64_t k = static_cast<int64_t>(std::ceil(scroll / step)); ; ++k) {
+            const float x = strip.x + static_cast<float>(k) * step - scroll;
+            if (x >= end) break;
+            const int64_t a = static_cast<int64_t>(static_cast<double>(k) * each), b = a + std::max<int64_t>(1, static_cast<int64_t>(each));
+            float most = 0.f;
+            for (size_t i = S.tracks().size(); i < songs.size(); ++i) if (!songs[i].muted) for (const pdoc::Clip& c : songs[i].clips) {
+                if (a < c.start || a >= c.start + c.length) continue;
+                const auto pcm = S.sound().pcm(c.blob);
+                if (!pcm || pcm->ready() <= 0) continue;
+                const int64_t from = c.from + (a - c.start) * c.speed / 1000;
+                most = std::max(most, static_cast<float>(pcm->peak(from, std::max(from + 1, from + (b - a) * c.speed / 1000))) / 255.f * static_cast<float>(c.volume * songs[i].volume) / 10000.f);
+            }
+            const float half = std::max(dp(0.4f), std::min(1.f, most) * (tall * 0.5f - dp(1)));
+            g.rect(Box{x, low - tall * 0.5f - half, dp(1.2f), 2 * half}, 0xF0F1F2F5u);
+        }
+    }
     Faces::Px face(const app::Session& S, int64_t frame, const Xform& view, int w, int h) {
         const size_t i = static_cast<size_t>(frame);
         if (found_.size() > i && found_[i]) return found_[i];
-        if (scenes_.size() <= i) scenes_.resize(i + 1);
-        if (!scenes_[i]) scenes_[i] = std::make_unique<film::Scene>(S.backdrop.at(S.document(), S.field(), S.fps(), frame, view));
+        sceneOf(S, frame, view);
         if (scenes_[i]->parts.empty()) return nullptr;
         std::vector<std::shared_ptr<const scenery::Ready>> worlds;
         for (const film::Part& p : scenes_[i]->parts) {
@@ -180,7 +226,7 @@ private:
     Sign sign_;
     std::vector<std::unique_ptr<film::Scene>> scenes_;
     std::vector<Faces::Px> found_;   // a de cada frame, para não a procurar em cada imagem
-    uint64_t seen_ = 0, opened_ = 0, made_ = 0;
+    uint64_t seen_ = 0, opened_ = 0, made_ = 0, stills_ = 0;
 };
 
 }  // namespace studio::ui::solids

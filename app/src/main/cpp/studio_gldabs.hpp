@@ -89,18 +89,22 @@ inline void fit(const std::vector<float>& all, DabStroke* s) {
 
 /** Os toques de um desenho na memória da GPU. */
 struct DabBuffer {
-    GLuint vao = 0, vbo = 0;
+    GLuint vao = 0;
+    Growing data;
+    size_t count() const { return data.used / (dabs::kStride * sizeof(float)); }
+    /** Troca tudo por estes. */
     void upload(const std::vector<float>& all) { upload(all.data(), all.size()); }
-    void upload(const float* v, size_t n) {
-        if (!vao) { glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); }
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(n * sizeof(float)), v, GL_STATIC_DRAW);
+    void upload(const float* v, size_t n) { data.restart(); add(v, n); }
+    /** Junta estes ao fim. */
+    void add(const float* v, size_t n) {
+        if (!vao) glGenVertexArrays(1, &vao);
+        data.add(v, n * sizeof(float));
     }
+    void copy(const DabBuffer& o) { data.copy(o.data); if (data.used && !vao) glGenVertexArrays(1, &vao); }
     void release() {
-        if (!vao) return;
-        glDeleteVertexArrays(1, &vao);
-        glDeleteBuffers(1, &vbo);
-        vao = vbo = 0;
+        if (vao) glDeleteVertexArrays(1, &vao);
+        vao = 0;
+        data.release();
     }
 };
 
@@ -442,7 +446,7 @@ public:
         glUseProgram(dab_);
         dabBend_.set(X);
         glBindVertexArray(b.vao);
-        glBindBuffer(GL_ARRAY_BUFFER, b.vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, b.data.id);
         const GLsizei stride = dabs::kStride * sizeof(float);
         const size_t from = static_cast<size_t>(s.first) * stride;
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(from));

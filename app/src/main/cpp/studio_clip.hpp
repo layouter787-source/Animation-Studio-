@@ -2,6 +2,7 @@
 // a agulha anda, sempre umas imagens à frente. Quem abre o ficheiro é o telemóvel (studio_video.hpp) ou, nos testes, um vídeo a fingir.
 #pragma once
 #include <dirent.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <atomic>
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -46,6 +48,26 @@ inline std::vector<std::string> filesIn(const std::string& folder) {
 }
 /** Apaga os que o filme já não usa. */
 inline void tidy(const std::string& folder, const std::set<int64_t>& used) { for (const std::string& n : filesIn(folder)) if (!used.count(numberOf(n))) std::remove((folder + n).c_str()); }
+
+/** O mesmo vídeo já cá está? O número do que é igual a [n], byte por byte; -1 = não há. */
+inline int64_t twin(const std::string& folder, int64_t n) {
+    struct File { std::FILE* f; ~File() { if (f) std::fclose(f); } };
+    struct stat mine{}, st{};
+    if (::stat((folder + nameOf(n)).c_str(), &mine) != 0) return -1;
+    for (const std::string& o : filesIn(folder)) {
+        if (numberOf(o) == n || ::stat((folder + o).c_str(), &st) != 0 || st.st_size != mine.st_size) continue;
+        const File a{std::fopen((folder + nameOf(n)).c_str(), "rb")}, b{std::fopen((folder + o).c_str(), "rb")};
+        std::vector<char> x(1u << 18), y(1u << 18);
+        bool same = a.f && b.f;
+        for (int64_t left = mine.st_size; same && left > 0;) {
+            const size_t k = static_cast<size_t>(std::min<int64_t>(left, static_cast<int64_t>(x.size())));
+            same = std::fread(x.data(), 1, k, a.f) == k && std::fread(y.data(), 1, k, b.f) == k && std::memcmp(x.data(), y.data(), k) == 0;
+            left -= static_cast<int64_t>(k);
+        }
+        if (same) return numberOf(o);
+    }
+    return -1;
+}
 
 // ---------- uma imagem ----------
 /** Tal como sai do descodificador: a luz inteira e a cor (dois a dois) com metade do tamanho. [turn]: quanto se roda para ficar direita. */
@@ -366,24 +388,60 @@ public:
         for (int64_t k = std::max<int64_t>(0, std::min(n - 1, us * n / s.length)); k >= 0; --k) if (!s.px[static_cast<size_t>(k)].empty()) { *w = s.w; *h = s.h; return &s.px[static_cast<size_t>(k)]; }
         return nullptr;
     }
+    /** Uma só imagem, a do instante [us], com [tall] de altura: para se ver bem de perto num painel. Enquanto não chega, nula. Vale o último pedido. */
+    const std::vector<uint8_t>* close(const std::string& path, int64_t us, int tall, int* w, int* h) {
+        std::lock_guard<std::mutex> g(m_);
+        for (const Near& n : near_) if (n.path == path && n.us == us && n.tall == tall) { *w = n.w; *h = n.h; return n.px.empty() ? nullptr : &n.px; }
+        for (Near& n : asks_) if (n.path == path) { n.us = us; n.tall = tall; return nullptr; }
+        asks_.push_back({path, us, tall, 0, 0, {}});
+        if (!worker_.joinable()) worker_ = std::thread([this] { work(); });
+        wake_.notify_all();
+        return nullptr;
+    }
     uint64_t news() const { return news_; }
-    bool working() const { std::lock_guard<std::mutex> g(m_); return busy_ || !line_.empty(); }
+    bool working() const { std::lock_guard<std::mutex> g(m_); return busy_ || !line_.empty() || !asks_.empty(); }
     /** O projeto fechou. */
     void clear() {
-        { std::lock_guard<std::mutex> g(m_); quit_ = true; line_.clear(); }
+        { std::lock_guard<std::mutex> g(m_); quit_ = true; line_.clear(); asks_.clear(); }
         wake_.notify_all();
         if (worker_.joinable()) worker_.join();
-        all_.clear();
+        all_.clear(); near_.clear();
         quit_ = busy_ = false;
     }
 
 private:
+    struct Near { std::string path; int64_t us = 0; int tall = 0, w = 0, h = 0; std::vector<uint8_t> px; };
+    /** As imagens de perto que se pediram. O vídeo fica aberto enquanto se continuar a pedir do mesmo. */
+    void nearer(std::unique_lock<std::mutex>& g) {
+        std::string path;
+        std::shared_ptr<Source> from;
+        while (!quit_ && !asks_.empty()) {
+            Near n = asks_.front();
+            asks_.erase(asks_.begin());
+            g.unlock();
+            if (!from || path != n.path) { from.reset(); from = opener() ? opener()(n.path) : nullptr; path = n.path; }
+            Shot shot;
+            if (from && !from->frames().empty() && from->shot(indexAt(from->frames(), n.us), &shot)) {
+                n.h = n.tall;
+                n.w = std::max(1, std::min(n.tall * 4, n.tall * from->size().first / std::max(1, from->size().second)));
+                n.px = small(shot, n.w, n.h);
+            }
+            g.lock();
+            near_.push_back(std::move(n));  // se não se conseguiu ler fica vazia, e não se volta a tentar
+            if (near_.size() > 6) near_.erase(near_.begin());
+            ++news_;
+        }
+    }
     void work() {
         std::unique_lock<std::mutex> g(m_);
         for (;;) {
             busy_ = false;
-            wake_.wait(g, [&] { return quit_ || !line_.empty(); });
+            wake_.wait(g, [&] { return quit_ || !line_.empty() || !asks_.empty(); });
             if (quit_) return;
+            busy_ = true;
+            nearer(g);
+            if (quit_) return;
+            if (line_.empty()) continue;
             const std::string path = line_.front();
             line_.erase(line_.begin());
             busy_ = true;
@@ -412,6 +470,7 @@ private:
                 g.lock();
                 if (!quit_) s.px[k] = std::move(px);
                 ++news_;
+                nearer(g);  // quem está a olhar passa à frente da fita
             }
         }
     }
@@ -419,6 +478,7 @@ private:
     std::condition_variable wake_;
     std::map<std::string, Strip> all_;
     std::vector<std::string> line_;
+    std::vector<Near> near_, asks_;
     std::atomic<uint64_t> news_{0};
     bool quit_ = false, busy_ = false;
     std::thread worker_;

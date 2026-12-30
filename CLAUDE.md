@@ -26,6 +26,8 @@ do RoughAnimator. Fala com o dono em português.
   arrancar, a app mostra "Versão C++ <sha>". O dono instala o APK por cima do que tem e diz "verde" quando o CI passa.
 - Testes no computador: a tarefa `testNativeCpp` em `app/build.gradle.kts` tem a lista. Cada um compila sozinho, a partir de
   `app/src/main/cpp`: `g++ -std=c++17 -O1 -Wall -Wextra -pthread -I. -Itests tests/studio_<nome>_test.cpp -o /tmp/t && /tmp/t`
+  Testes de carga (o dono: "testes intensos para a app não travar"): `studio_monkey_test` faz gestos ao acaso em toda a app e reprova se uma imagem demorar demais (com `LENTO=1` e `-fsanitize=address,undefined`
+  apanha o que a fecharia); `studio_paint_test` pinta com todos os pincéis e tamanhos (`TUDO=1`: meia hora). Na CI corre a volta curta. Mexer em estado partilhado ou em memória = correr o do acaso a sério.
 
 ## Telemóvel de teste
 
@@ -46,7 +48,7 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Zoom: cada imagem volta a desenhar os traços (nunca se estica uma imagem pronta), por isso só se faz conta onde ela muda alguma
   coisa. `studio_blocks.hpp` parte a folha em quadradinhos (`studio_glblocks.hpp` pinta-os): no balde, o meio é cor lisa e só a
   borda se calcula; num pincel de toques, só os quadradinhos por onde passou; da interface, só os que têm alguma coisa.
-- Desenho com balde e sem borrachas: uma só passagem, baldes primeiro e tinta depois. Com borrachas são dois grupos. Um atalho novo
+- Desenho com balde: a tinta fica à parte (`inkGroup`) e um balde novo só pinta a cor por baixo dela; a tinta que se juntou depois acrescenta-se. Um atalho novo
   tem de dar a mesma imagem que o caminho comprido (`Renderer::shortcuts = false`): o teste da GPU compara-os em vários zooms.
 - Miniaturas dos frames (`studio_thumbs.hpp`): pintam-se noutro fio; a interface mostra a anterior até a nova estar pronta. Nada que
   cresça com o número de traços pode correr no fio principal depois de um traço.
@@ -59,6 +61,8 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   cada imagem só se pinta a ponta; nas formas (erva, folhas) refaz-se só o retângulo onde caiu uma nova. O teste da GPU percorre a
   biblioteca toda e exige zero píxeis de diferença para o traço pintado de uma vez. Um toque já dado não pode depender do
   comprimento do traço, senão recomeça tudo. No alvo com várias amostras não limitar com o scissor: usar o modo 3 de `quad`.
+- A tinta de cada desenho cresce na placa sem se reenviar (`studio_glgrow.hpp`, `gl::Growing`: só se acrescenta no fim) e não fica cópia dela na memória da app. Todos os
+  desenhos juntos têm um limite (`kInkBudget`, 160 MB): o que há mais tempo não se vê sai, e volta a fazer-se quando se vir.
 - A caneta atual é `caneta-b` (escolhida pelo dono). Traços antigos mantêm o aspeto.
 
 ## Pincéis
@@ -92,6 +96,8 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Debaixo de uma linha cada região vai até ao **eixo** e nunca o passa, seja qual for a espessura ou o pincel. Papel dentro de um traço com textura é grão, não região (`body`).
 - Frestas: só se a cor chegar à beira da folha. Primeiro pelas pontas dos traços (`joinEnds`, até 24), depois pelo fecho morfológico.
 - Repintar com cor cheia tira o balde de baixo (`buried`). Tocar em tinta cheia muda a cor do traço (`dye`); a até 4 píxeis da beira conta a região ao lado.
+- Ler a folha é pintar todos os traços: o `dfill::Memory` guarda-a entre dois toques e só junta o que há de novo; com o balde na mão, o `Session::tick` adianta-o aos bocadinhos
+  (`pouring`). Tem de dar sempre o mesmo que ler do princípio (`remember`, no teste).
 - `studio_bucket_test`: espessuras 0,3 a 60, a biblioteca toda, cores, repintar, frestas e 96 folhas de linhas ao acaso com cada zona de sua cor. Mexer no balde = passar neste.
 
 ## Camadas
@@ -226,6 +232,8 @@ texto novo = linha nova em `studio_words.hpp`. Uma língua nova é mais uma colu
 - O ficheiro só cresce: cada gravação acrescenta e fecha com uma marca; um corte de energia perde, no máximo, a última. `studio_safety.hpp`
   mantém a cópia noutro fio. `studio_rescue.hpp` junta o que está são no ficheiro e na cópia, escreve um novo, confirma-o, e guarda o
   estragado ao lado (`.danificado-<hora>`). Abrir recupera sozinho e diz o que aconteceu.
+- **Espaço no telemóvel** (o dono: 1,43 GB com um modelo e um ou dois vídeos): o que se tira de um projeto sai mesmo do disco. Ao fechar, `Keeper::slim` reescreve o ficheiro só com o que se usa, se o resto pesar;
+  `sweep`/`tidy` tiram cópias e restos; `Reel::leave` apaga os vídeos que já ninguém usa; `clip::twin` não deixa o mesmo vídeo entrar duas vezes. Cada projeto diz quanto pesa (`shelf::weight`) e os Apagados têm "Esvaziar". `studio_space_test`.
 - `studio_painter.hpp`: a pintura partilhada pelos dois ecrãs.
 
 ## Teclado
@@ -440,21 +448,61 @@ aumenta-se pelo canto, dois dedos ampliam a imagem, três opacidades. Fica em `r
 
 ## Ecrã inicial: os setores
 
-Pedido do dono: os setores bem separados, com a troca animada. À esquerda uma barra com Animação, Modelar e Editar (`home::Sector`; Aprender e Definições em baixo). Cada setor tem os seus
-projetos, título, cor (`Home::tint`), botão de criar e lições; trocar desliza na vertical (`Home::slide`, 360 ms) e um toque acaba logo o deslize. Fica guardado em que setor se estava (`setor.txt`).
+Pedido do dono: os setores bem separados, com a troca animada. À esquerda uma barra com Animação, Modelar, Editar e Fotos (`home::Sector`; Aprender e Definições em baixo). Cada setor tem os seus
+projetos, título, botão de criar e lições. **Nenhum setor tem cor própria** (pedido do dono em 30/12/2026): todos usam o azul da ação. Fica guardado em que setor se estava (`setor.txt`).
 - **Editar**: um projeto de vídeo é um projeto normal com `sector = video` nos dados (`shelf::Card::cut`): abre direto no Studio, com as ferramentas de editor; sair volta à lista.
 - Um setor novo é uma linha em `Sector` e nas tabelas do `Home`. O `studio_sector_test` percorre-os todos com os dedos.
 
 ## Editor de vídeo
 
 O dono: "Isso não é editor de animação, é editor de vídeo". **Nunca se pergunta formato nem FPS antes de abrir.** "+ Novo vídeo" abre a galeria (`Home::filming_`, `home::Haul`); o projeto só nasce depois de se
-escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se consiga abrir; desistir não deixa nada. `Suite::enter(S, edits)`: com `edits_`, ferramentas com nome (`kTools`) sem nada escolhido e as
-ações do pedaço (`kOrder`, `briefOf`) com ele escolhido; à direita com o ecrã deitado, em baixo com ele ao alto. O Studio de uma animação fica como era, mais a Velocidade.
+escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se consiga abrir; desistir não deixa nada. `Suite::enter(S, edits)`: com `edits_`, ferramentas com nome; à direita com o ecrã deitado, em baixo com ele ao alto. O Studio de uma animação fica como era, mais a Velocidade.
+- **Uma fila só** (o dono: "separar todas as ferramentas que têm relação uma com a outra em menus"): à vista as de sempre, as outras por famílias (`families()`): Som, Cor, Movimento e Mais com um pedaço
+  escolhido; Tela e Animação sem nenhum. Tocar abre a fila da família; a seta, o botão de voltar ou escolher outra coisa fecham-na. Uma família com uma só ferramenta possível mostra logo essa ferramenta.
+  Uma ferramenta nova entra numa família, não na fila principal.
+- **Deitado ou ao alto**: o editor vira com o telemóvel, como a pessoa quiser (`turnScreen`); o resto da app é sempre deitado. Virar não fecha painéis nem perde a escolha (studio_editor_test).
 - **Formato**: `Film::w/h` (0 = o da folha). `film::screenOf` dá o quadro do filme com o meio da folha: quem desenha um filme usa-o, nunca `S.field()`. `film::reshape` contém sempre a folha inteira, por isso nada muda de tamanho.
 - **Fundo**: `Film::back` (-1 = branco, como dantes); gravado na versão 8 do filme só quando existe. Um vídeo novo começa com preto.
 - **Velocidade**: de 0,1x a 10x, normal ao meio. O som vai atrás (`pdoc::Clip::speed`, `Mix::stretched`), e o tom muda com ela: não há correção do tom.
 - **Exportar**: 480/720/1080 e 24/25/30/60 escolhem-se aí (`exportRate`, 0 = as que o filme pede).
-- Não há ainda filtros, ajustes de imagem nem efeitos. Testes: `studio_editor_test`, de ponta a ponta. **Ainda não visto no telemóvel.**
+- **Filtros e ajustes de cor** (`studio_grade.hpp`; na GPU `studio_glgrade.hpp`, com as mesmas contas): cada pedaço tem um `Grade`: um filtro (`kLooks`) com a sua força e, por cima, onze ajustes (`Knob`: gravam-se
+  por esta ordem, um novo entra no fim). Um pedaço com cor pinta-se sozinho e só depois se junta (`put` no `studio_gpu.hpp`, `Dye` no `studio_cover.hpp`); sem cor nada muda nem custa. Versão 9 do filme, só quando há cor.
+  O painel fica no lugar da fita (`Open::Filter`, `Open::Adjust`); segurar no filme mostra como era; o botão de baixo põe a mesma cor no filme todo. No Studio de uma animação há só o botão dos filtros, e de lá passa-se aos ajustes.
+- **Efeitos** (`studio_effects.hpp`): 80, em oito famílias (`kEntries`: gravam-se pelo número, um novo entra no fim). Cada um escreve-se **uma vez** com `STUDIO_FX`, na língua que o C++ e a placa têm em comum, e corre nos dois
+  (`studio_gleffects.hpp`): o ecrã e o vídeo não podem sair diferentes. Até seis por pedaço (`Piece::effects`), com força e segundo cursor em keyframes (`Knot`) e rapidez. Versão 10 do filme, só quando há efeitos ou animações.
+  O painel (`Open::Effects`): famílias, miniaturas da própria imagem, cursor e o tempo do pedaço com o losango. Segurar no filme mostra como era.
+- **Passagens e animações** (`studio_passages.hpp`): 44 passagens (`Joint`, `crossAt`), 23 maneiras de entrar e sair (`Come`) e 14 de mexer sem parar (`Loop`); também gravadas por ordem. Cada uma é só uma conta: para onde o quadro vai,
+  quanto se vê e que efeitos leva; a pintura não sabe que existem. O mesmo painel (`shelved()`), com miniaturas que se mexem: fazem-se poucas por imagem (`budget`), para o ecrã nunca esperar. Cortar um pedaço deixa a entrada numa metade e a saída na outra.
+- **Recortar, máscaras, curvas, misturar, congelar, espelhar e camada de ajuste** (`studio_trims.hpp`, `Piece::crop/mask/mode/still`, `Grade::curves`, `film::Coat`): versão 11 do filme, com um número de partes que cada pedaço traz (`more(p)`).
+  A mistura faz-se com o que está mesmo por baixo; a camada de ajuste muda tudo o que está abaixo dela.
+- **Textos e formas** (`studio_text.hpp`, `studio_figure.hpp`): um `Look` diz letra, cor, degradê, contorno, sombra, brilho, placa, linhas e arco. `text::paint` faz tudo em C++ e a placa só mostra essa imagem: ecrã e vídeo não podem sair diferentes.
+  Uma forma (`Look::figure`, `figure::Kind`: gravam-se pelo número, uma nova entra no fim) é um texto sem letras, e por isso tem os mesmos estilos, efeitos, animações e keyframes. Um estilo pronto (`kStyles`) dá as cores e não mexe na letra nem no arranjo.
+  No editor o painel é `Open::Dress`; no Studio de uma animação continua o painel simples (`Open::Look`). Uma cor nova da `Look` entra no fim de `kMore`.
+- **O som a entrar e a sair** (`Act::Rise`, `Act::Sink`): vale para o pedaço todo (`pdoc::Clip::Swell`), mesmo que a animação tenha vários sons seguidos; a onda na fita mostra-o.
+- **Dobrar** (`studio_warp.hpp`, `Piece::warp`): 4×4 pontos e uma superfície lisa por eles, com keyframes no tempo da fonte e 12 formas feitas. É um passo da fila de efeitos (`fx::kFolding`), depois do recorte e da máscara; a placa e o processador pintam a mesma rede de triângulos. Bandeira 64 em `more(p)`.
+- **Curva de velocidade** (`film::Ramp`, `kRamps`): `speed` é a média e a curva diz como muda pelo caminho. O tempo de um pedaço conta-se sempre por `passed`/`reached`, nunca por `toSource(t, speed)`; cortar deixa a cada metade a sua parte.
+  O som vai em 64 bocados, cada um à sua velocidade (`pour`, em `studio_scene.hpp`). Bandeira 512 em `more(p)`. Uma curva nova entra no fim da lista.
+- **Batidas** (`studio_beat.hpp`, `Piece::beats`, `Act::Beats`): ouve a música noutro fio, marca-a na fita e o que se leva ou apara agarra-se a ela (`film::snap`). As batidas não se gravam, só o pedido (bandeira 1024).
+- **Voz** (família Áudio: Música, Gravar voz, Sons; e "Editar voz" num som ou vídeo; pedido do dono: "não sair voz com ruído"). `studio_recipe.hpp` (os botões, `Knob`: gravam-se por ordem, um novo entra no fim; as vozes prontas), `studio_vocal.hpp` (as contas: ruído, S, volume,
+  tom sem mudar a duração, eco…; e `Kitchen`, o fio que as faz), `studio_console.hpp` (a mesa, no lugar da fita), `studio_foley.hpp` (28 sons feitos por contas). O som original nunca muda: `Piece::voice` é só a receita (bandeira 2048 em `more(p)`); a voz tratada fica em memória ou no disco temporário e refaz-se.
+  Enquanto se faz, ouve-se a anterior (`Mix`, `spare`); exportar espera por ela (`waiting`), por isso sai o que se ouviu. Mudar a voz vale para todos os bocados do mesmo som com a mesma receita. "Cortar pausas" é `film::dense`. Uma voz gravada aqui entra com a receita "Limpa", e o filme anda calado a gravar.
+- **Desenhar por cima** (`Act::Draw`; pedido do dono: um boneco no ombro de quem fala): leva o filme, a linha do tempo e o som para o flipbook. A imagem do vídeo é só para ver por trás da folha
+  (`Session::backdrop`): não entra na animação nem no que se exporta dela. Rolar a fita mostra e ouve cada frame, como a tocar sem estar a tocar.
+- Com o ecrã ao alto cabem oito ferramentas na fila (`kInRow`); a mais, o Desenhar passa para o princípio de "Mais". O teste mede cada botão.
+- Falta: vídeo ao contrário. Testes: `studio_console_test` e `studio_vocal_test` (voz), `studio_beat_test`, `studio_editor_test`, de ponta a ponta, `studio_trims_test`, `studio_lettering_test`, `studio_grade_test`, `studio_effects_test`, `studio_passages_test` e o da GPU; `studio_glfx_test` compara cada efeito na placa e no processador
+  (precisa de EGL, fora da CI). **Ainda não visto no telemóvel.**
+
+- **Amostras dos painéis** (filtros, efeitos, passagens, máscaras; o dono: "pouco nítidas"): partem de uma imagem de perto, com pontos para encher o quadradinho (`Suite::close` para desenhos, `clip::Stills::close` para vídeos),
+  reduzida pela média e pousada em píxeis certos. Nunca partir das miniaturas da fita, que têm 60 a 72 de altura e ficavam esticadas.
+
+## Editor de fotos
+
+Um setor à parte (`Sector::Photo`, `sector = photo`). Uma fotografia é um filme de um só instante em que **cada faixa tem um pedaço, e a faixa é a camada** (`studio_layers.hpp`): cor, efeitos, máscaras, textos, formas e misturas são os do editor de vídeo.
+- `Suite::photo_` / `Reel::still`: o mesmo ecrã sem tempo. Em baixo a pilha das camadas (arrasta-se para mudar a ordem) e uma fila de ferramentas. Dois dedos aproximam a vista; com uma camada de cima escolhida, mexem nela.
+- `studio_darkroom.hpp` (`Darkroom`): retocar (`studio_retouch.hpp`: manchas, carimbo, pele, clarear, escurecer…) e cortar/endireitar. O retoque escreve uma imagem nova e **a original fica guardada** num desenho escondido (`Session::reshoot`, `firstShot`);
+  o que sobra dos retoques sai ao voltar a abrir (`sweep`). O corte é só um número (`Film::cut`, `Trimmed`, versão 12 do filme): volta-se atrás quando se quiser.
+- O que se junta entra direito e ao meio do que se vê, mesmo com a fotografia endireitada (`Reel::upright`).
+- Exporta em PNG ou JPG (`studio_jpeg.hpp`, nosso) do tamanho original. Testes: `studio_photo_ui_test` (de ponta a ponta), `studio_layers_test`, `studio_retouch_test`. **Ainda não visto no telemóvel.**
 
 ## Pro (licença)
 
@@ -476,11 +524,29 @@ Só no ramo `pro-testes`, com a loja de testes da Polar. **`pro::on()` (`studio_
 ## Setor 3D
 
 Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e leva-se para uma animação. Entra-se pela barra dos setores (ver "Ecrã inicial").
-- `studio_solid.hpp` (`solid::`): a malha (faces com qualquer número de cantos), as formas e as operações: extrudar, moldura, chanfrar, cortar em anel, dividir, juntar, fechar, virar, suavizar.
+- `studio_solid.hpp` (`solid::`): a malha (faces com qualquer número de cantos), as formas e as operações: extrudar, moldura, chanfrar (com degraus), cortar em anel (vários), dividir, juntar, fechar, virar, suavizar, ponte, dissolver, separar.
   Só contas. Uma operação que não dá devolve falso e deixa a malha como estava.
 - `studio_maker.hpp` (`maker::`): a cena (objetos, tintas), o desfazer (`Bench`: cada gesto é um passo), gravar e ler (`cena.3d`; estragado, abre a cópia anterior) e passar para `world::World`.
+- `studio_key3d.hpp` (`key3d::`): os keyframes da cena 3D (objetos e câmara), só contas. Suave não para nos keyframes do meio nem passa do
+  marcado; cada keyframe guarda as voltas inteiras (`rounds`, `axis`), senão rodar 360° ficava parado. `mark()` acerta-as ao pôr um no meio.
+- `studio_dope.hpp` (`dope::Sheet`): a linha do tempo dessa cena, medidas, toques e desenho. O que cada toque faz está no `Workshop` ("animar").
+  Com keyframes, `Thing::place` é onde o objeto está no frame da agulha (`Bench::pose`, que não conta para desfazer). A animar, mexer marca
+  sozinho; fora disso, mexer leva a animação toda. A reproduzir não se refaz a cena: só mudam os lugares (`places()`).
+- Presos (`Thing::parent`): `place` é sempre no mundo, e `local` (e os keyframes) em relação ao outro. Quem muda um `place` chama `Scene::rework`
+  (leva a animação) ou `sit`, e no fim `follow()`. Apagar é por `Scene::erase`, para ninguém ficar preso ao que já não existe. Quem está preso não
+  se deforma quando o outro estica (`bulk`). `maker::pivot` muda o ponto de apoio andando com a malha ao contrário.
+- Para fora: `maker::animate()` mete no GLB uma medida por frame e a câmara (`glb::write` escreve `animations` e `cameras`); é por aí que o
+  cenário entra a mexer nos projetos.
+- **Eixos (pedido do dono, 29/12):** o **Z aponta para cima**, o X vem para a frente, o Y vai para o lado; X vermelho, Y verde, Z azul. Por dentro a ordem é a do GLB (x lado, y cima, z frente) e
+  não muda: só as letras, as cores e a ordem nas filas, por `kAxisName`, `kAxisRow` e `kAxis` (`studio_workshop.hpp`). Nunca escrever `'X' + i`.
+- Materiais: `studio_fabric.hpp` faz as texturas (metal, carbono, couro, pedra, relva, fumo…) por contas, sem ficheiros; `studio_sample.hpp` as amostras dos painéis Material e Luz.
+  `studio_glcinema.hpp` é o acabamento (sombra dos cantos, brilho que sai para fora e, só a exportar, o arrasto do que anda depressa: tantas imagens por frame quantas o movimento pede).
 - `studio_workshop.hpp` (`Workshop`): o ecrã e os dedos. Não pinta a cena: diz o que se vê (`sight()`, `studio_wire.hpp`), e quem pinta é o `studio_glworld.hpp`, o mesmo do Studio, com as linhas do
-  `studio_glwire.hpp` por cima. A cena só se repinta quando muda ou a vista anda. Sem GPU, `drawPlain`.
+  `studio_glwire.hpp` por cima. Cada eixo acaba numa ponta que se vê e se agarra (pedido do dono): seta para mover, cubo para esticar, duas setas no aro para rodar. A cena só se repinta quando muda ou a vista anda. Sem GPU, `drawPlain`.
+- **Arrumação do ecrã** (pedido do dono: "muita coisa espalhada", "espaço mais amplo"): cada coisa vive num de quatro sítios. Em cima à esquerda, um botão só com o modo (`Act::Desk`: Objeto,
+  Editar, Esculpir, Animar); pontos, arestas e faces só aparecem ao lado dele em Editar. À esquerda, a barra da mão (mover, rodar, tamanho, vários). Em cima à direita, ⋮ (encaixar, sem perspetiva,
+  grelha), lista e cor. Em baixo, uma doca (`strip()`) com o que se usa mais, e uma família (`kin()`) com o resto. Ferramenta nova entra na doca ou na família, nunca num botão solto; `wayTo()` diz por onde se chega lá.
+- A grelha parece não ter fim: vai com quem olha, perde-se ao longe na placa gráfica (`Sight::hub/reach`), e os quadrados crescem cinco vezes de cada vez com a distância. São sempre poucas linhas.
 - `Desk` abre, guarda (1,5 s depois da última mudança, noutro fio), faz a capa e exporta GLB (`studio_glbout.hpp`). Para a animação vai uma cópia em GLB: +, Cenário 3D.
 - **Esculpir** (`Mode::Sculpt`, o quinto modo; precisa de um objeto escolhido). `studio_sculpt.hpp` (`sculpt::Clay`): a peça em barro, com os dez pincéis; só mexe nos pontos debaixo do dedo, e só
   esses blocos vão para a GPU. `studio_remesh.hpp`: refaz a malha em quadrados iguais e funde o que se atravessa. `studio_sculptor.hpp` (`Sculptor`): prepara o barro noutro fio, faz os
@@ -488,8 +554,15 @@ Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e 
   Ao entrar, uma peça simples ganha uns 24 mil quadrados (`solid::rounded` primeiro, para o que parecia redondo passar a sê-lo): é um passo de desfazer. Um traço é um passo só.
   Enquanto se esculpe, o objeto não está em `sight_.is` mas em `sight_.clay` (nó `seat`); a capa, `drawPlain` e exportar levam a peça que está na cena. O barro e a peça acabada têm de
   dar a mesma imagem (studio_workgl_test mede-o). O segundo dedo que chega logo (260 ms) desfaz o traço: era para andar à volta.
+- **Exportar** (menu ⋮; pedido do dono: pergunta o formato): `studio_modelout.hpp`, GLB, GLTF, OBJ (num zip, com as cores e as imagens) e STL. O GLTF e o OBJ não trazem o que o formato não tem:
+  o OBJ e o STL saem parados. `studio_sector_test` abre outra vez cada ficheiro e compara a forma.
 - As faces (`solid::Faces`) e as malhas do `world::World` são partilhadas entre cópias: mexer numa peça não copia as outras, e a GPU guarda os pontos pela malha.
 - As lições dele (`Paper::Solid`, `SolidCube`, `SolidBall`) correm dentro do `Workshop`, com o mesmo `Coach`, e fazem-se no `studio_sector_test`. `studio_workgl_test` (GPU) corre à mão, fora do CI.
+
+- **Moldar** (`studio_forge.hpp`): as ferramentas de modelagem. **Esculpir** (`studio_relief.hpp`): 44 pincéis em 4 famílias; mexem na forma, não pintam cor.
+- **Materiais e imagem** (`studio_print.hpp`): 28 materiais e a imagem do utilizador numa peça (4 maneiras de a assentar, 3 de a repetir, tamanho, rotação, relevo e lugar). Com o painel aberto a vista sobe, para a peça não ficar tapada.
+- **Passagem entre setores** (`studio_passage.hpp`, `studio_glpassage.hpp`, `Kind::Iris`): um obturador ao contrário, como o dono pediu: um ponto **ao meio do ecrã**, que gira e abre até se ver a página nova. Só ao trocar de setor, nunca a partir do sítio onde se tocou, e sem mudar de cor.
+- Um desenho posto num cenário fica com os pés no chão (`seat::standing`).
 
 ## Modo Studio
 
@@ -524,6 +597,10 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
   para a vista em que lá foi posta; o que está à frente tapa-a, vê-se em perspetiva ao andar à volta e faz sombra. Aí `depth` vai da frente ao fundo do cenário e, vista de onde foi
   posta, não muda de sítio nem de tamanho. Cada um pinta-se à parte já do tamanho com que se vê (`seat::settle`) e é o cenário que o põe (`scenery::Pin`), na GPU e na CPU por
   igual. Camadas com distâncias diferentes são cartões diferentes. No Desenho vê-se de frente, como foi posto. Só com eles o filme é a versão 7.
+- **Andar** (`Act::Walk`, `motion::Walk`, `Piece::walk` e `Pose::walk`): passear por dentro do cenário, em vez de à volta dele. Liga-se sozinho ao importar. Só dedos: um olha à
+  volta; dois andam (afastar vai em frente, juntar volta, arrastar leva para os lados, cima e baixo). O dono não quer comandos por cima do filme ("parece app de criança"). O passo
+  mede-se ao pousar os dedos pelo que está perto (`scenery::pace`), e fica até os levantar. Marca-se e grava-se em Movimento, como tudo o resto. Bandeiras 128 e 256 do ficheiro.
+- As câmaras não se juntam (pedido do dono): "Câmara do desenho" (ícone por cima do Studio), "Câmara do filme" (+ do Studio), Andar, e a câmara da cena 3D.
 - **Câmara com profundidade**: `Film::camera` é um pedaço que dura o filme todo (`film::kCamera`), com os mesmos keyframes e a mesma gravação; entra-se por +, Câmara, ou pela
   linha dela na fita. `Piece::depth` e `Piece::depths` (por camada): -100 perto, 0 o plano da câmara, 100 o horizonte, que não se mexe. As contas são só `film::seenFrom`/`lensAt`; com a
   câmara parada a distância não muda nada, e a ordem de quem tapa continua a ser a das camadas. O dedo mexe no que se vê: `Suite::within` passa o gesto para trás da câmara.

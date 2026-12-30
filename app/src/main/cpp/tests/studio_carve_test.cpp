@@ -16,7 +16,16 @@ struct Hand {
     Workshop& w;
     int64_t t = 1000;
     void tap(float x, float y) { w.touch(app::Down, 0, x, y, t += 400); w.touch(app::Up, 0, x, y, t += 30); }
-    bool key(Act a, int i = 0) { for (const auto& z : w.zones()) if (z.act == a && z.i == i) { tap(z.box.x + z.box.w * 0.5f, z.box.y + z.box.h * 0.5f); return true; } return false; }
+    /** Toca numa ferramenta; se está guardada, abre primeiro o que a guarda. */
+    bool key(Act a, int i = 0) {
+        for (int n = 0; n < 4; ++n) {
+            const auto z = w.wayTo(a, i);
+            if (z.box.w <= 0) return false;
+            tap(z.box.x + z.box.w * 0.5f, z.box.y + z.box.h * 0.5f);
+            if (z.act == a && z.i == i) return true;
+        }
+        return false;
+    }
     void drag(float x, float y, float dx, float dy, int n = 12) {
         w.touch(app::Down, 0, x, y, t += 400);
         for (int i = 1; i <= n; ++i) w.touch(app::Move, 0, x + dx * static_cast<float>(i) / static_cast<float>(n), y + dy * static_cast<float>(i) / static_cast<float>(n), t += 16);

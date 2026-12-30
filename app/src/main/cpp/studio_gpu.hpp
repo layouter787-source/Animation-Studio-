@@ -25,6 +25,8 @@
 #include "studio_blocks.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_glclip.hpp"
+#include "studio_gleffects.hpp"
+#include "studio_glgrade.hpp"
 #include "studio_glwire.hpp"
 #include "studio_glworld.hpp"
 #include "studio_glstyle.hpp"
@@ -110,7 +112,7 @@ public:
             "  c = color * (floor(sum * 255.0 / float(n * n) + 0.5) / 255.0); }";
         fill_ = gl::link(gl::kBlockVs, fill.c_str());
         flat_ = gl::link(gl::kBlockVs, "#version 300 es\nprecision highp float; uniform vec4 color; out vec4 c; void main(){ c = color; }");
-        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !worlds_.init() || !wires_.init() || !styles_.init() || !flexer_.init()) return false;
+        if (!quad_ || !fill_ || !flat_ || !strokes_.init() || !dabs_.init() || !marks_.init() || !cutter_.init() || !images_.init() || !clips_.init() || !grades_.init() || !worlds_.init() || !wires_.init() || !styles_.init() || !flexer_.init()) return false;
         quadAt_.find(quad_); fillAt_.find(fill_); flatAt_.find(flat_); fillBend_.find(fill_);
         flatColor_ = glGetUniformLocation(flat_, "color");
         fInv_ = glGetUniformLocation(fill_, "inv");
@@ -206,17 +208,13 @@ public:
     /** Desenha o ecrã no framebuffer [out]. [flip]: a primeira linha do alvo é a de baixo (janela). */
     void draw(app::Session& S, GLuint out, bool flip) {
         if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
-        for (GLuint& t : parts_) glDeleteTextures(1, &t);  // eram do modo Studio
-        parts_.clear();
-        clips_.trim();
-        late_ = unmade_ = false;
         at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper(), false, true};
         compose(S, out, flip);
     }
     /** O mesmo no modo Studio: o filme, tal como está em [now]. [soon]: o que vem a seguir, para se ir preparando. */
     void draw(app::Session& S, const film::Scene& now, const std::vector<film::Scene>& soon, GLuint out, bool flip) {
         if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
-        at_ = Look{0, now.view, S.viewportW(), S.viewportH(), false, {now.view, now.w, now.h}};
+        at_ = Look{0, now.view, S.viewportW(), S.viewportH(), false, {now.window().view, now.window().w, now.window().h}};
         compose(S, now, soon, out, flip);
     }
     /**
@@ -232,7 +230,7 @@ public:
     }
     /** O mesmo para o filme do modo Studio, tal como está em [now]. */
     bool film(app::Session& S, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba, bool clear = false) {
-        return photograph(S, Look{0, now.view, w, h, true, {now.view, now.w, now.h}, clear}, [&] { at_.view = now.view; compose(S, now, {}, filmFbo_, false); }, rgba);
+        return photograph(S, Look{0, now.view, w, h, true, {now.window().view, now.window().w, now.window().h}, clear}, [&] { at_.view = now.view; compose(S, now, {}, filmFbo_, false); }, rgba);
     }
 
     /** Liberta tudo (com o contexto ainda ativo). */
@@ -246,6 +244,9 @@ public:
         cutter_.release();
         images_.release();
         clips_.release();
+        dropUnder();
+        grades_.release();
+        effects_.release();
         worlds_.release();
         wires_.release();
         if (bench_) glDeleteTextures(1, &bench_);
@@ -271,15 +272,17 @@ public:
     /** Vale a pena voltar a desenhar, mesmo sem nada ter mudado: abriu-se uma imagem que faltava, ou há mais para preparar. */
     bool wants() const { return more_ || (waiting_ && photo::opener().arrivals() != arrivals_) || (late_ && clip::booth().news() != news_) || (unmade_ && scenery::cabinet().news() != made_); }
 
+    /** O que os traços guardados ocupavam na GPU na última imagem. */
+    size_t inkBytes() const { return inkBytes_; }
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
     /** Só para os testes: false pinta tudo pelo caminho comprido (sem quadradinhos, em dois grupos). A imagem tem de ser a mesma. */
     bool shortcuts = true;
-    int fullPaints = 0, appendPaints = 0, liftPaints = 0, posedPaints = 0, glows = 0, inherited = 0;
+    int fullPaints = 0, appendPaints = 0, liftPaints = 0, posedPaints = 0, glows = 0, inherited = 0, inkPaints = 0;
     Stats stats;
 
 private:
     /** O que se está a pintar: o ecrã, ou uma imagem para exportar. */
-    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; bool bare = false, behind = false; bones::Ref skin{}; };  // [bare]: sem papel; [behind]: com o 3D do filme por trás da folha
+    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; bool bare = false, behind = false; bones::Ref skin{}; bool under = false; };  // [under]: é o filme que vai ficar por baixo da folha; [bare]: sem papel; [behind]: com o 3D do filme por trás da folha
 
     void begin(app::Session& S) {
         resize(at_.w, at_.h);
@@ -366,6 +369,7 @@ private:
      */
     void compose(app::Session& S, const film::Scene& given, const std::vector<film::Scene>& soon, GLuint out, bool flip) {
         begin(S);
+        retouched(S);
         dropBehind();
         made_ = scenery::cabinet().news();
         unmade_ = false;
@@ -425,7 +429,7 @@ private:
         late_ = false;
         videos.turn();
         std::vector<bool> inside(n, false);
-        const auto put = [&](size_t i, float turned) {
+        const auto plainly = [&](size_t i, float turned) {
             const film::Part& p = now.parts[i];
             if (inside[i]) return;
             if (p.plain) {
@@ -446,17 +450,43 @@ private:
             for (size_t k = 0; k < p.sheets.size(); ++k)
                 if (direct[i][k]) quad(direct[i][k], p.whole ? 0 : 4, 0, 0, turned, p.opacity * static_cast<float>(p.sheets[k].opacity) / 100.f, none);
         };
+        // [to]: a textura do alvo, ou 0 se for [out]; [add]: soma-se ao que lá está. Um pedaço com cor pinta-se sozinho, e só depois se junta
+        const auto put = [&](size_t i, float turned, GLuint to, bool add = false, GLuint below = 0) {  // [below]: o que já está pintado, para uma camada de ajuste
+            const film::Part& p = now.parts[i];
+            if (p.coat && !below) return;
+            if (!p.dyed() || inside[i]) { if (add) glBlendFunc(GL_ONE, GL_ONE); plainly(i, turned); return; }
+            if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            GLuint alone = parts_[used];
+            clear(aim(alone), 0.f);
+            if (below) { glDisable(GL_BLEND); quad(below, 0, 0, 0, 0.f, 1.f, none); gl::blendFor(canvas::Layer::OVER); } else plainly(i, 0.f);
+            // a cor e os efeitos, uns a seguir aos outros; só o último vai para o alvo
+            const size_t steps = p.effects.size() + (p.grade.still() ? 0 : 1);
+            if (steps > 1 && used + 1 == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            GLuint other = steps > 1 ? parts_[used + 1] : 0;
+            const fx::Where where = cover::fxOf(p, now);
+            const auto step = [&](size_t k, float over) {
+                if (!p.grade.still()) { if (k == 0) { grades_.draw(alone, p.grade, where.in, w_, h_, over, empty_); return; } --k; }
+                effects_.draw(alone, p.effects[k], where, w_, h_, over, grades_, empty_);
+            };
+            for (size_t k = 0; k + 1 < steps; ++k) { clear(aim(other), 0.f); gl::blendFor(canvas::Layer::OVER); step(k, 0.f); std::swap(alone, other); }
+            if (to) aim(to); else glBindFramebuffer(GL_FRAMEBUFFER, out);
+            gl::blendFor(canvas::Layer::OVER);
+            if (add) glBlendFunc(GL_ONE, GL_ONE);
+            step(steps - 1, turned);
+            gl::blendFor(canvas::Layer::OVER);
+        };
         for (scenery::Pin& p : pins) {
             if (p.opacity <= 0.f) continue;
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
-            clear(aim(parts_[used]), 0.f);
-            put(p.part, 0.f);
             p.tex = parts_[used++];
+            clear(aim(p.tex), 0.f);
+            put(p.part, 0.f, p.tex);
         }
         for (size_t i = 0; i < n; ++i) if (worlds[i]) {
             std::vector<scenery::Pin> mine;
             for (const scenery::Pin& p : pins) if (p.host == i) mine.push_back(p);
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
+            worlds_.film = at_.film;
             if (worlds_.draw(now.parts[i].world, worlds[i], cover::sightOf(now.parts[i], now.w, now.h), parts_[used], w_, h_, mine)) apart[i] = parts_[used++];
             clear(plainFbo_, 0.f, false);
         }
@@ -467,18 +497,49 @@ private:
             if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_));
             pair[i] = parts_[used++];
             clear(aim(pair[i]), 0.f);
-            put(i - 1, 0.f);
-            glBlendFunc(GL_ONE, GL_ONE);
-            put(i, 0.f);
+            put(i - 1, 0.f, pair[i]);
+            put(i, 0.f, pair[i], true);
         }
-        clear(out, at_.bare ? 0.f : 1.f);
-        for (size_t i = 0; i < n; ++i) {
-            if (i + 1 < n && pair[i + 1]) continue;
-            if (pair[i]) quad(pair[i], 0, 0, 0, fh, 1.f, none); else put(i, fh);
+        // com um modo de mistura ou uma camada de ajuste é preciso ler o que está por baixo: pinta-se à parte, de uma textura para a outra
+        const bool reads = std::any_of(now.parts.begin(), now.parts.end(), [](const film::Part& p) { return p.coat || p.mode; });
+        if (!reads) {
+            clear(out, at_.bare ? 0.f : 1.f);
+            for (size_t i = 0; i < n; ++i) {
+                if (i + 1 < n && pair[i + 1]) continue;
+                if (pair[i]) quad(pair[i], 0, 0, 0, fh, 1.f, none); else put(i, fh, 0);
+            }
+        } else {
+            const auto room = [&] { if (used == parts_.size()) parts_.push_back(makeTexture(w_, h_)); return parts_[used++]; };
+            GLuint had = room(), next = room();
+            const GLuint lone = room();
+            clear(aim(had), at_.bare ? 0.f : 1.f);
+            gl::blendFor(canvas::Layer::OVER);
+            for (size_t i = 0; i < n; ++i) {
+                const film::Part& p = now.parts[i];
+                if ((i + 1 < n && pair[i + 1]) || inside[i]) continue;
+                if (p.coat) {
+                    if (!p.dyed()) continue;
+                    clear(aim(lone), 0.f);
+                    put(i, 0.f, lone, false, had);
+                    aim(had);
+                    quad(lone, 0, 0, 0, 0.f, p.opacity, none);
+                } else if (p.mode) {
+                    if (!pair[i]) { clear(aim(lone), 0.f); put(i, 0.f, lone); }
+                    aim(next);
+                    styles_.mix(pair[i] ? pair[i] : lone, {}, 1.f, p.mode, had, false, 0.f, empty_);
+                    std::swap(had, next);
+                } else if (aim(had); pair[i]) quad(pair[i], 0, 0, 0, 0.f, 1.f, none);
+                else put(i, 0.f, had);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, out);
+            glDisable(GL_BLEND);
+            quad(had, 0, 0, 0, fh, 1.f, none);
+            gl::blendFor(canvas::Layer::OVER);
         }
         clips_.trim();
         worlds_.trim();
         for (auto it = words_.begin(); it != words_.end();) if (std::exchange(it->second.used, false)) ++it; else { glDeleteTextures(1, &it->second.tex); it = words_.erase(it); }
+        if (at_.under) return;
         surroundings(S, fh);
         overlay(fh);
         trim();
@@ -520,12 +581,53 @@ private:
         for (Behind& b : behind_) glDeleteTextures(1, &b.tex);
         behind_.clear();
     }
+    /**
+     * Por cima de um vídeo, o que está por baixo da folha é o próprio filme: pinta-se à parte, tal como no editor, e a folha assenta nele.
+     * Só se volta a pintar quando muda: enquanto se desenha, é sempre a mesma imagem.
+     */
+    struct Under { film::Scene is; GLuint tex = 0, fbo = 0; int w = 0, h = 0; uint64_t project = 0, arrivals = 0; bool waiting = false; };
+    void dropUnder() {
+        if (under_.tex) glDeleteTextures(1, &under_.tex);
+        if (under_.fbo) glDeleteFramebuffers(1, &under_.fbo);
+        under_ = {};
+    }
+    void setUnder(app::Session& S) {
+        low_ = at_.behind ? S.backdrop.at(S.document(), S.field(), S.fps(), at_.frame, at_.view) : film::Scene{};
+        if (std::none_of(low_.parts.begin(), low_.parts.end(), [](const film::Part& p) { return p.world < 0; })) {
+            dropUnder();
+            for (GLuint& t : parts_) glDeleteTextures(1, &t);
+            parts_.clear();
+            grades_.rest();
+            effects_.rest();
+            clips_.trim();
+            late_ = unmade_ = false;
+            return;
+        }
+        cover::shelve(S);
+        clip::booth().folder = clip::folderOf(S.project()->path());
+        const bool same = under_.tex && under_.w == at_.w && under_.h == at_.h && under_.project == S.projectSerial() && under_.is.parts == low_.parts && under_.is.view == low_.view &&
+                          under_.is.w == low_.w && under_.is.h == low_.h;
+        if (same && !(late_ && clip::booth().news() != news_) && !(unmade_ && scenery::cabinet().news() != made_) && !(under_.waiting && photo::opener().arrivals() != under_.arrivals)) return;
+        if (under_.w != at_.w || under_.h != at_.h) dropUnder();
+        const Look mine = at_;
+        at_ = Look{0, low_.view, mine.w, mine.h, false, {low_.view, low_.w, low_.h}, true, false, {}, true};
+        if (!under_.tex) {
+            begin(S);
+            under_.tex = makeTexture(mine.w, mine.h);
+            glGenFramebuffers(1, &under_.fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, under_.fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, under_.tex, 0);
+        }
+        compose(S, low_, {}, under_.fbo, false);
+        under_.is = low_; under_.w = mine.w; under_.h = mine.h; under_.project = S.projectSerial(); under_.waiting = waiting_; under_.arrivals = arrivals_;
+        at_ = mine;
+    }
     void setBehind(app::Session& S) {
-        const film::Scene now = at_.behind ? S.backdrop.at(project_->doc, S.field(), S.fps(), at_.frame, at_.view) : film::Scene{};
+        const film::Scene now = under_.tex ? film::Scene{} : std::move(low_);
         if (!at_.behind && !behind_.empty()) dropBehind();
         if (now.parts.empty()) {
             dropBehind();
-            worlds_.trim();
+            if (!under_.tex) worlds_.trim();
             return;
         }
         cover::shelve(S);
@@ -547,7 +649,9 @@ private:
         clear(plainFbo_, 0.f, false);
     }
     void compose(app::Session& S, GLuint out, bool flip) {
+        setUnder(S);
         begin(S);
+        waiting_ = under_.tex && under_.waiting;
         const int w = at_.w, h = at_.h;
         // 1. o que se vê, de baixo para cima (como na composição da CPU)
         const pdoc::Doc& doc = project_->doc;
@@ -600,6 +704,7 @@ private:
         at_.skin = nullptr;
         setBehind(S);
         if (styled) for (size_t i = behind_.size(); i-- > 0;) { Leaf f; f.tex = behind_[i].tex; f.opacity = behind_[i].opacity; leaves.insert(leaves.begin(), f); }
+        if (styled && under_.tex) { Leaf f; f.tex = under_.tex; f.opacity = 1.f; leaves.insert(leaves.begin(), f); }
         if (!S.lifted() && hold_.drawing >= 0) dropHold();
         missing_ = waiting_;
         if (!live && !S.lifted() && !S.navigating()) ahead(S);
@@ -609,6 +714,7 @@ private:
         const float fh = flip ? static_cast<float>(h) : 0.f;
         if (styled) stack(leaves, 0, fh, at_.bare ? 0.f : 1.f, out);
         else {
+            if (under_.tex) ghost(under_.tex, 0, fh, 1.f);
             for (const Behind& b : behind_) if (b.tex) ghost(b.tex, 0, fh, b.opacity);
             for (const Shown& s : list) if (s.tex) ghost(s.tex, s.tint, fh, static_cast<float>(s.opacity) / 100.f);
         }
@@ -812,6 +918,7 @@ private:
     static constexpr float kNone[4] = {0.f, 0.f, 0.f, 0.f};
 
     static constexpr size_t kBudget = size_t{120} << 20;  // texturas de desenhos guardadas
+    static constexpr size_t kInkBudget = size_t{160} << 20;  // e os traços deles
 
     /** O que um item manda para a GPU: as peças da malha (uma; quatro na borda suave) ou os toques. */
     struct Shape {
@@ -861,12 +968,14 @@ private:
         std::vector<Shape> mesh;       // um por item (vazio nos que não vão por geometria)
         std::vector<Grid> grids;       // um por item: a grelha de cada balde (vazia = ainda não enviada)
         size_t gridBytes = 0;
-        gl::Mesh geo, shaded;          // lisos; com sombra
-        gl::Buffers buf, shadedBuf;
-        std::vector<float> dabs;       // os toques de todos os itens
-        gl::DabBuffer dabBuf;
-        std::vector<float> cells;      // os quadradinhos que os traços de toques tocam
-        gl::BlockBuffer cellBuf;
+        gl::Buffers buf, shadedBuf;    // lisos; com sombra
+        gl::DabBuffer dabBuf;          // os toques de todos os itens
+        gl::BlockBuffer cellBuf;       // os quadradinhos que os traços de toques tocam
+        gl::Mesh geo, shaded;          // o que ainda vai a caminho da GPU: depois de lá estar, já cá não está
+        std::vector<float> dabs, cells;
+        size_t inkBytes() const { return buf.bytes() + shadedBuf.bytes() + dabBuf.data.room + cellBuf.data.room; }
+        /** A tinta que lá está deixa de contar: a próxima começa do princípio. */
+        void restart() { geo = {}; shaded = {}; dabs.clear(); cells.clear(); buf.restart(); shadedBuf.restart(); dabBuf.data.restart(); cellBuf.data.restart(); cellBuf.count = 0; }
         size_t strokes = 0;  // traços do documento já lidos
         uint32_t rewrite = 0;
         uint64_t placed = 0;  // [app::Session::placedSerial] com que os lugares foram lidos
@@ -941,22 +1050,26 @@ private:
         s.detail = r.detail;
         s.parts = r.parts;
         s.toned = !r.tones.empty();
-        if (!r.polys.empty()) { s.part[0] = s.toned ? gl::append(c.shaded, r.polys, &r.tones) : gl::append(c.geo, r.polys); s.parts = 1; }
-        for (int i = 0; i < r.parts; ++i) { s.part[i] = gl::append(c.geo, r.spine[i], 0.12f / (kMeshScale * r.detail)); s.strength[i] = r.strength[i]; }
+        const auto put = [](gl::Stroke k, const gl::Buffers& after) { k.first += static_cast<int>(after.marks()); return k; };
+        if (!r.polys.empty()) { s.part[0] = s.toned ? put(gl::append(c.shaded, r.polys, &r.tones), c.shadedBuf) : put(gl::append(c.geo, r.polys), c.buf); s.parts = 1; }
+        for (int i = 0; i < r.parts; ++i) { s.part[i] = put(gl::append(c.geo, r.spine[i], 0.12f / (kMeshScale * r.detail)), c.buf); s.strength[i] = r.strength[i]; }
         if (!r.dabs.dabs.empty()) {
             s.dabs = gl::append(c.dabs, r.dabs);
-            s.dabs.cells = static_cast<int>(c.cells.size() / 2);
+            s.dabs.first += static_cast<int>(c.dabBuf.count());
+            s.dabs.cells = c.cellBuf.count + static_cast<int>(c.cells.size() / 2);
             s.dabs.cellCount = static_cast<int>(r.cover.at.size() / 2);
             s.dabs.cellSide = r.cover.side;
             c.cells.insert(c.cells.end(), r.cover.at.begin(), r.cover.at.end());
         }
         return s;
     }
+    /** Leva para a GPU o que se juntou, para o fim do que ela já tem. */
     static void upload(Cel& c) {
-        if (!c.geo.idx.empty()) c.buf.upload(c.geo);
-        if (!c.shaded.idx.empty()) c.shadedBuf.upload(c.shaded);
-        if (!c.dabs.empty()) c.dabBuf.upload(c.dabs);
-        if (!c.cells.empty()) c.cellBuf.upload(c.cells);
+        c.buf.add(c.geo);
+        c.shadedBuf.add(c.shaded);
+        if (!c.dabs.empty()) c.dabBuf.add(c.dabs.data(), c.dabs.size());
+        c.cellBuf.add(c.cells);
+        c.dabs = {}; c.cells = {};
     }
 
     /** Traz as imagens que entretanto se abriram; se alguma se perdeu, o desenho volta a ler-se. */
@@ -1008,7 +1121,7 @@ private:
             const auto had = cels_.find(id);
             if (had != cels_.end() && had->second->loaded && !had->second->waiting) { had->second->used = tick_; continue; }
             if (had != cels_.end() && had->second->loaded && photo::opener().arrivals() == ahead_) { waiting_ = true; continue; }
-            if (bytes_ > kBudget / 2) return;  // só com espaço: senão tirava o que está à vista
+            if (bytes_ > kBudget / 2 || inkBytes_ > kInkBudget / 2) return;  // só com espaço: senão tirava o que está à vista
             ahead_ = photo::opener().arrivals();
             Cel& c = cel(S, id, true);
             if (c.waiting) waiting_ = true;
@@ -1026,8 +1139,7 @@ private:
         for (const dpaint::Item& it : o.items) if (!it.uid || it.stroke >= d.strokes.size() || d.strokes[it.stroke].uid != it.uid || d.strokes[it.stroke].set != it.set || !(d.strokes[it.stroke].place == it.place)) return;
         c.items = o.items;
         c.mesh = o.mesh;
-        c.geo = o.geo; c.shaded = o.shaded; c.dabs = o.dabs; c.cells = o.cells;
-        upload(c);
+        c.buf.copy(o.buf); c.shadedBuf.copy(o.shadedBuf); c.dabBuf.copy(o.dabBuf); c.cellBuf.copy(o.cellBuf);
         c.grids.resize(o.grids.size());  // os baldes enviam-se quando se pintarem
         for (size_t i = 0; i < o.grids.size(); ++i) if ((c.grids[i].picture = o.grids[i].picture)) c.gridBytes += c.grids[i].picture->bytes();
         c.strokes = o.strokes;
@@ -1046,6 +1158,25 @@ private:
         c.valid = true;
         c.ink = c.generation = ++generation_;
         ++inherited;
+    }
+    /** Uma fotografia que se está a retocar: envia-se só o bocado que mudou, e pinta-se outra vez o desenho que a mostra. */
+    void retouched(app::Session& S) {
+        app::Session::Live& l = S.live;
+        if (spoiled_ >= 0 && l.blob != spoiled_) {  // acabou-se: o que se enviou já não é o que está guardado
+            images_.forget(spoiled_);
+            for (auto it = cels_.begin(); it != cels_.end();) {
+                const Cel& c = *it->second;
+                if (std::any_of(c.items.begin(), c.items.end(), [&](const dpaint::Item& i) { return i.isImage && i.blob == spoiled_; })) { drop(*it->second); it = cels_.erase(it); } else ++it;
+            }
+            spoiled_ = -1;
+        }
+        if (l.blob < 0 || !l.image || l.x1 <= l.x0) return;
+        const auto p = images_.find(l.blob);
+        if (!p) return;
+        gl::Images::patch(*p, *l.image, l.x0, l.y0, l.x1, l.y1);
+        spoiled_ = l.blob;
+        l.x0 = l.y0 = l.x1 = l.y1 = 0;
+        for (auto& c : cels_) for (const Grid& g : c.second->grids) if (g.picture == p) c.second->valid = false;
     }
     Cel& cel(app::Session& S, int64_t id, bool early = false) {
         std::unique_ptr<Cel>& slot = cels_[id];
@@ -1120,8 +1251,8 @@ private:
         c.rewrite = rewrite;
         c.loaded = true;
         // a malha que já ninguém usa: quando pesa mais do que a que se usa, faz-se de novo
-        if (reload && c.geo.idx.size() + c.shaded.idx.size() + c.dabs.size() / dabs::kStride > 2 * kept + 60000) {
-            c.geo = {}; c.shaded = {}; c.dabs.clear(); c.cells.clear();
+        if (reload && c.buf.marks() + c.shadedBuf.marks() + c.dabBuf.count() > 2 * kept + 60000) {
+            c.restart();
             todo.resize(c.items.size());
             for (size_t i = 0; i < todo.size(); ++i) todo[i] = i;
         }
@@ -1204,10 +1335,37 @@ private:
     static gl::Box meet(const gl::Box& a, const gl::Box& b) { return {std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)}; }
     void whole(Cel& c, GLuint target, const Xform& X) { whole(c, target, looking(X)); }
     void whole(Cel& c, GLuint target, const Looks& X) {
-        if (!c.anyFill || c.plain) { paint(c, target, false, X, 0, c.items.size(), c.anyFill ? Ordered : All); return; }
-        if (!group_) group_ = makeTexture(w_, h_);
-        paint(c, group_, false, X, 0, c.items.size(), Ink);
+        if (!c.anyFill || (c.plain && X.cut)) { paint(c, target, false, X, 0, c.items.size(), c.anyFill ? Ordered : All); return; }
+        inkGroup(c, X);
         paint(c, target, false, X, 0, c.items.size(), Fills, group_);
+    }
+    /**
+     * A tinta do desenho, sem os baldes, na textura [group_]. Um balde novo não mexe nela: numa folha com centenas de traços pinta-se só a cor e
+     * põe-se a tinta por cima, em vez de se fazer tudo outra vez.
+     */
+    struct Held {
+        struct One { uint64_t uid; uint32_t set; Xform place; bool operator==(const One& o) const { return uid == o.uid && set == o.set && place == o.place; } };
+        std::vector<One> ink;
+        Xform view;
+        bool on = false;
+    };
+    void inkGroup(Cel& c, const Looks& X) {
+        if (!group_) group_ = makeTexture(w_, h_);
+        const std::vector<size_t> pick = pickOf(c, 0, c.items.size(), Ink);
+        Held now;
+        now.on = !X.cut;
+        now.view = X.all[0].view;
+        for (const size_t i : pick) {
+            const dpaint::Item& it = c.items[i];
+            now.on = now.on && !it.isImage && it.uid;
+            now.ink.push_back({it.uid, it.set, it.place});
+        }
+        const size_t had = held_.ink.size();
+        const bool same = now.on && held_.on && held_.view == now.view && had <= pick.size() && std::equal(held_.ink.begin(), held_.ink.end(), now.ink.begin()) &&
+                          std::none_of(now.ink.begin() + static_cast<std::ptrdiff_t>(had), now.ink.end(), [](const Held::One& o) { return o.set != 0; });
+        if (!same) { paint(c, group_, false, X, 0, c.items.size(), Ink); ++inkPaints; }
+        else if (had < pick.size()) paint(c, group_, true, X, pick[had], c.items.size(), Ink);
+        held_ = std::move(now);
     }
     /** O desenho dobrado pelos ossos, na textura dele. */
     void posed(Cel& c, GLuint target, const Xform& X, const bones::Skin& skin) {
@@ -1385,8 +1543,7 @@ private:
     }
     void clearLive(const dpaint::Item& it) {
         liveCel_.items.assign(1, it);
-        for (gl::Mesh* m : {&liveCel_.geo, &liveCel_.shaded}) { m->verts.clear(); m->idx.clear(); m->tones.clear(); }
-        liveCel_.dabs.clear();
+        liveCel_.restart();
     }
 
     enum Group { All, Ink, Fills, Ordered };  // Ordered: os baldes e depois a tinta
@@ -1533,6 +1690,7 @@ private:
                 else stepsOf(c, V, p.pick, p.units, r.first.from, r.first.to, &used, &steps);
             }
             if (!last && !group_) group_ = makeTexture(w_, h_);
+            if (!last) held_ = {};
             if (last && hold_.parts.size() > 1) steps.push_back({0, group_});
             run(c, last ? c.tex : group_, false, V, steps);
         }
@@ -1861,6 +2019,8 @@ private:
         sets_.clear();
         for (GLuint& t : parts_) glDeleteTextures(1, &t);
         parts_.clear();
+        grades_.rest();
+        effects_.rest();
         dropBehind();
         for (GLuint& t : spare_) glDeleteTextures(1, &t);
         spare_.clear();
@@ -1869,6 +2029,7 @@ private:
         if (color_) glDeleteRenderbuffers(1, &color_);
         if (live_) glDeleteTextures(1, &live_);
         if (group_) glDeleteTextures(1, &group_);
+        held_ = {};
         if (page_) glDeleteTextures(1, &page_);
         stencil_ = color_ = live_ = group_ = page_ = 0;
         w_ = h_ = 0;
@@ -1914,20 +2075,23 @@ private:
         liveCel_.buf.release();
         liveCel_.shadedBuf.release();
         liveCel_.dabBuf.release();
+        liveCel_.cellBuf.release();
     }
     /** Acima do orçamento saem os desenhos usados há mais tempo (nunca os do ecrã atual). */
     void trim() {
         bytes_ = 0;
         const size_t each = static_cast<size_t>(w_) * h_ * 4;
-        size_t bytes = 0;
-        for (const auto& kv : cels_) bytes += (kv.second->tex ? each : 0) + kv.second->gridBytes;
+        size_t bytes = 0, ink = 0;
+        for (const auto& kv : cels_) { bytes += (kv.second->tex ? each : 0) + kv.second->gridBytes; ink += kv.second->inkBytes(); }
         bytes_ = bytes;
-        while (bytes > kBudget) {
+        inkBytes_ = ink;
+        while (bytes > kBudget || ink > kInkBudget) {
             auto victim = cels_.end();
             for (auto it = cels_.begin(); it != cels_.end(); ++it)
                 if (it->second->used != tick_ && (victim == cels_.end() || it->second->used < victim->second->used)) victim = it;
             if (victim == cels_.end()) return;
             bytes -= (victim->second->tex ? each : 0) + victim->second->gridBytes;
+            ink -= victim->second->inkBytes();
             drop(*victim->second);
             cels_.erase(victim);
         }
@@ -1945,7 +2109,7 @@ private:
         s.x0 = s.y0 = 8.5f;
         s.x1 = s.y1 = 56.5f;
         gl::Buffers b;
-        b.upload(m);
+        b.add(m);
         const GLuint tex = makeTexture(64, 64);
         const uint8_t black[3] = {0, 0, 0};
         Xform X;
@@ -1999,6 +2163,7 @@ private:
     Msaa ext_;
     int samples_ = 0, w_ = 0, h_ = 0, uiW_ = 0, uiH_ = 0;
     std::map<int64_t, Words> words_;
+    Held held_;  // o que está em [group_]
     GLuint fill_ = 0, flat_ = 0, quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0, page_ = 0;
     gl::BlockProgram quadAt_, fillAt_, flatAt_;
     gl::BlockBuffer uiAt_;  // onde a interface tem alguma coisa
@@ -2015,6 +2180,10 @@ private:
     Hold hold_;
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     gl::Clips clips_;
+    Under under_;
+    film::Scene low_;     // o que há por trás da folha nesta imagem
+    gl::Grades grades_;
+    gl::Effects effects_;
     gl::Worlds worlds_;
     gl::Wires wires_;
     GLuint bench_ = 0;       // a cena 3D que se está a modelar, já pintada
@@ -2025,6 +2194,7 @@ private:
     gl::Styles styles_;
     gl::Flexer flexer_;
     std::list<Light> lights_;
+    int64_t spoiled_ = -1;  // a imagem que cá está diferente da que está guardada
     std::vector<GLuint> spare_;  // texturas para juntar camadas com aspeto
     size_t spared_ = 0;          // quantas esta imagem já usou
     uint64_t news_ = 0;   // quantas imagens de vídeo tinham chegado quando se pintou
@@ -2045,7 +2215,7 @@ private:
     };
     Tip tip_;
     pstore::Project* project_ = nullptr;
-    size_t bytes_ = 0;                       // o que os desenhos guardados ocupavam na última imagem
+    size_t bytes_ = 0, inkBytes_ = 0;                       // o que os desenhos guardados ocupavam na última imagem
     uint64_t arrivals_ = 0, ahead_ = ~uint64_t{0};  // [photo::Opener::arrivals] da última vez
     bool waiting_ = false, more_ = false, missing_ = false;
     Look at_;

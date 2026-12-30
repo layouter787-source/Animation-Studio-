@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "studio_maker.hpp"
 #include "studio_seat.hpp"
 #include "world_case.hpp"
 
@@ -74,5 +75,30 @@ int main() {
     // sem o cenário, vê-se como os outros
     Bend way;
     CHECK(!seat::seenAt(film::Film{}, g.lanes[1].pieces[0], 0, 160, 90, &way));
+    {   // posta num chão, fica com os pés nele: nem enterrada nem a pairar
+        maker::Scene m;
+        maker::Thing t; t.id = m.next++; t.place.size = {40, 0.002f, 40}; t.place.at = {0, -0.001f, 0};
+        solid::Mesh box = solid::cube(); const int ink = m.paint({}); for (auto& f : box.faces) f.paint = ink;
+        t.mesh = std::make_shared<const solid::Mesh>(box); m.things.push_back(t);
+        maker::Builder build;
+        const auto floor = build.make(m);
+        film::Seat on; on.on = true; on.tilt = -0.4f;
+        scenery::Shot at; at.fw = W; at.fh = H; at.tilt = on.tilt;
+        const scenery::View v = scenery::view(*floor, at);
+        const world::Vec eye = world::inverse(v.back).point({0, 0, 0});
+        CHECK(eye.y > 1.f);
+        int seen = 0;
+        for (const float y : {50.f, 60.f, 75.f, 88.f}) for (const float x : {60.f, 80.f, 110.f}) {
+            int32_t depth = 7;
+            if (!seat::standing(*floor, on, x, y, W, H, &depth)) { CHECK(depth == 7); continue; }
+            ++seen;
+            const world::Vec foot = seat::planeOf(*floor, on, depth, at).at(x, y);
+            CHECK(std::abs(depth) < 100 && foot.y > -0.003f && foot.y < 0.02f * floor->reach);
+        }
+        std::printf("no chão: %d\n", seen);
+        CHECK(seen >= 6);
+        int32_t none = 7;
+        CHECK(!seat::standing(*floor, on, 80, -400, W, H, &none) && none == 7);  // só céu
+    }
     std::printf("studio_seat_test OK\n");
 }

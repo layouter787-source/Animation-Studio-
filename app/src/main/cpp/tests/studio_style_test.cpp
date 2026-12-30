@@ -21,7 +21,7 @@ static Rgb at(const cover::Picture& p, int x, int y) { const uint8_t* c = &p.rgb
 
 int main(int argc, char** argv) {
     // 1. fórmulas
-    const float want[style::kModes] = {0.8f, 0.4f, 0.32f, 0.25f, 0.8f, 1.f, 0.64f, 0.f, 0.76f, 0.4f, 0.56f};
+    const float want[style::kModes] = {0.8f, 0.4f, 0.32f, 0.25f, 0.8f, 1.f, 0.64f, 0.f, 0.76f, 0.4f, 0.56f, 0.88f, 1.f, 0.f};
     for (int m = 0; m < style::kModes; ++m) if (m != style::SoftLight) CHECK(std::fabs(style::blend(m, 0.4f, 0.8f) - want[m]) < 1e-4f);
     CHECK(std::fabs(style::blend(style::SoftLight, 0.4f, 0.8f) - (0.4f + 0.6f * (std::sqrt(0.4f) - 0.4f))) < 1e-4f);
     for (int m = 0; m < style::kModes; ++m) for (float b = 0.f; b <= 1.f; b += 0.125f) for (float s = 0.f; s <= 1.f; s += 0.125f) { const float v = style::blend(m, b, s); CHECK(v >= -1e-5f && v <= 1.00001f); }

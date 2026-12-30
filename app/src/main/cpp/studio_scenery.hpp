@@ -11,6 +11,7 @@
 
 #include "studio_gltf.hpp"
 #include "studio_mesh3d.hpp"
+#include "studio_motion.hpp"
 #include "studio_photo.hpp"
 #include "studio_prisma.hpp"
 #include "studio_light.hpp"
@@ -28,14 +29,53 @@ constexpr size_t kMost = size_t{120} << 20;  // o maior ficheiro que se aceita
 /** Um cenário pronto a pintar, com as imagens já abertas. */
 struct Ready {
     world::World world;
-    std::vector<png::Image> images;  // a par de world.pictures; as que não se abriram ficam vazias
+    std::vector<std::shared_ptr<const png::Image>> images;  // a par de world.pictures; as que não se abriram faltam. Partilham-se: a mesma textura noutra cena não se copia
+    struct Lamp { int node; Vec at; float size; float ink[3]; };
+    std::vector<Lamp> lamps;         // o que tem luz própria, para iluminar o resto
     Vec middle;                      // onde está o que se vê, no primeiro instante, e até onde chega
     float reach = 1.f;
     int lens = -1;                   // a câmara que veio com ele
-    static constexpr int kFaceW = 128, kFaceH = 72;
+    static constexpr int kFaceW = 256, kFaceH = 144;
     std::vector<uint8_t> face;       // uma amostra pequena, sobre branco, para a fita
     float length = 0.f;              // quanto duram as animações, em segundos (0 = está parado)
 };
+/** Procura o que tem luz própria. Todas ficam na lista: as mais fortes escolhem-se em cada instante, que o que se anima cresce e apaga-se. */
+inline void ignite(Ready& r) {
+    r.lamps.clear();
+    if (!r.world.lamps) return;
+    for (size_t i = 0; i < r.world.nodes.size(); ++i) if (r.world.nodes[i].mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(r.world.nodes[i].mesh)]->parts) {
+        if (p.material < 0 || p.at.empty()) continue;
+        const world::Material& m = r.world.materials[static_cast<size_t>(p.material)];
+        if (std::max({m.glow[0], m.glow[1], m.glow[2]}) < 0.02f) continue;
+        Vec low = p.at[0], high = low;
+        for (const Vec& v : p.at) { low = {std::min(low.x, v.x), std::min(low.y, v.y), std::min(low.z, v.z)}; high = {std::max(high.x, v.x), std::max(high.y, v.y), std::max(high.z, v.z)}; }
+        float area = 0.f;  // conta a pele que dá luz, e não a caixa: um aro fino e largo dá pouca
+        for (size_t t = 0; t + 2 < p.index.size(); t += 3) { const Vec o = p.at[p.index[t]], n = world::cross(p.at[p.index[t + 1]] - o, p.at[p.index[t + 2]] - o); area += std::sqrt(world::dot(n, n)) * 0.5f; }
+        r.lamps.push_back({static_cast<int>(i), (low + high) * 0.5f, std::sqrt(area / 12.566371f), {m.glow[0], m.glow[1], m.glow[2]}});
+    }
+    const auto power = [&](const Ready::Lamp& l) { const Vec s = r.world.nodes[static_cast<size_t>(l.node)].place.size; return l.size * l.size * std::max({l.ink[0], l.ink[1], l.ink[2]}) * std::fabs(s.x * s.y * s.z); };
+    std::stable_sort(r.lamps.begin(), r.lamps.end(), [&](const auto& a, const auto& b) { return power(a) > power(b); });
+}
+/** Onde estão e quanto dão, com cada coisa no seu lugar [pose]. */
+inline int lit(const Ready& r, const std::vector<Mat>& pose, light::Lamp out[light::kLamps]) {
+    int n = 0;
+    float power[light::kLamps];
+    for (const Ready::Lamp& l : r.lamps) {
+        const Mat& m = pose[static_cast<size_t>(l.node)];
+        const float big = std::cbrt(std::fabs(world::dot(world::cross({m.m[0], m.m[1], m.m[2]}, {m.m[4], m.m[5], m.m[6]}), {m.m[8], m.m[9], m.m[10]}))), s = l.size * big;
+        if (!(s > 0.f) || !std::isfinite(s)) continue;
+        const float strong = s * s * std::max({l.ink[0], l.ink[1], l.ink[2]});
+        int at = n;
+        while (at > 0 && power[at - 1] < strong) --at;
+        if (at == light::kLamps) continue;
+        n = std::min(n + 1, light::kLamps);
+        for (int k = n - 1; k > at; --k) { out[k] = out[k - 1]; power[k] = power[k - 1]; }
+        power[at] = strong;
+        out[at].at = m.point(l.at); out[at].wide = s * s;
+        for (int k = 0; k < 3; ++k) out[at].ink[k] = l.ink[k] * s * s * light::kGlowing;
+    }
+    return n;
+}
 struct Shot;
 struct Pin;
 struct View;
@@ -93,7 +133,7 @@ inline Opened open(const std::vector<uint8_t>& file) {
         std::vector<uint8_t> f = std::move(w.pictures[i].file);
         png::Image img;
         if (f.empty() || !photo::open(f.data(), f.size(), &img)) continue;
-        r->images[i] = std::max(img.w, img.h) > side ? photo::reduced(img, side) : std::move(img);
+        r->images[i] = std::make_shared<const png::Image>(std::max(img.w, img.h) > side ? photo::reduced(img, side) : std::move(img));
     }
     const std::vector<Mat> pose = w.pose(0);
     const world::World::Box b = w.box(pose);
@@ -103,6 +143,7 @@ inline Opened open(const std::vector<uint8_t>& file) {
     if (!std::isfinite(r->reach) || !std::isfinite(r->middle.x + r->middle.y + r->middle.z)) return {nullptr, world::Trouble::Broken};
     for (size_t i = 0; i < w.nodes.size() && r->lens < 0; ++i) if (w.nodes[i].lens >= 0) r->lens = static_cast<int>(i);
     r->length = w.length();
+    ignite(*r);
     portrait(*r);
     return {std::move(r), world::Trouble::None};
 }
@@ -125,7 +166,8 @@ struct Shot {
     Xform place;             // no filme, que tem [fw] x [fh]
     Xform frame;             // do filme para a imagem
     float fw = 1.f, fh = 1.f;
-    bool operator==(const Shot& o) const { return time == o.time && turn == o.turn && tilt == o.tilt && place == o.place && frame == o.frame && fw == o.fw && fh == o.fh; }
+    motion::Walk walk;       // e quanto se andou por dentro dele
+    bool operator==(const Shot& o) const { return time == o.time && turn == o.turn && tilt == o.tilt && place == o.place && frame == o.frame && fw == o.fw && fh == o.fh && walk == o.walk; }
 };
 struct View {
     std::vector<Mat> pose;   // onde está cada coisa do cenário
@@ -183,10 +225,24 @@ inline View view(const Ready& r, const Shot& s) {
     Mat flip;
     if (s.place.flip) flip.m[0] = -1.f;
     v.back = move({(x - cx) / (unit * grow), -(y - cy) / (unit * grow), far - far / grow}) * spin({0, 0, 1}, -s.place.angle) * flip * world::inverse(eye);
+    if (!s.walk.still()) {  // sai-se do sítio e olha-se à volta daí, com os pés no chão: para os lados é sempre em pé
+        const Mat was = world::inverse(v.back);
+        const Vec p = was.point({}), to = p + Vec{s.walk.x, s.walk.y, s.walk.z} * r.reach;
+        v.back = world::inverse(move(to) * spin({0, 1, 0}, s.walk.yaw) * move({-p.x, -p.y, -p.z}) * was * spin({1, 0, 0}, s.walk.pitch));
+    }
     v.eye = world::inverse(v.back).point({});
     v.plane = far / grow;
     v.mirrored = s.place.flip != s.frame.flip;
     return v;
+}
+/** Quanto se anda num segundo a partir de [v], em tamanhos do cenário: devagar entre as coisas, depressa quando está tudo longe. Conta o que está mais perto (um em cada vinte pontos), para uma serra ao fundo não fazer correr. */
+inline float pace(const Ready& r, const View& v) {
+    std::vector<float> d;
+    for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)]->parts) for (const Vec q : r.world.points(o, p, v.pose)) d.push_back(world::dot(q - v.eye, q - v.eye));
+    if (d.empty()) return 0.45f;
+    const auto k = d.begin() + static_cast<std::ptrdiff_t>(d.size() / 20);
+    std::nth_element(d.begin(), k, d.end());
+    return std::max(0.004f, std::min(0.45f, 0.9f * std::sqrt(*k) / r.reach));
 }
 /** De diante da câmara para a imagem de [w] x [h]: a primeira linha é a de cima, e a profundidade vai de -1 ([near]) a 1 ([far]). */
 inline Mat lens(const View& v, const Shot& s, int w, int h, float near, float far) {
@@ -313,9 +369,13 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
     const View v = own ? *own : view(r, shot);
     const Mat to = lens(v, shot, width, height, 1.f, 2.f) * v.back;  // a profundidade que conta é 1/w
     std::vector<float> near(static_cast<size_t>(W) * static_cast<size_t>(H), 0.f), ink(near.size() * 4, 0.f);
-    struct Corner { float x, y, w; Vec at, normal; float uv[2], tint[4]; };
+    struct Corner { float x, y, w; Vec at, normal, raw, face; float uv[2], tint[4]; };
     const auto clipW = [&](Vec p) { return to.m[3] * p.x + to.m[7] * p.y + to.m[11] * p.z + to.m[15]; };
     const float least = r.reach * 1e-3f;
+    const light::Mood& mood = light::mood(r.world.mood);
+    light::Lamp lamps[light::kLamps];
+    const int many = lit(r, v.pose, lamps);
+    const auto there = [&](int i) { return i >= 0 && r.images[static_cast<size_t>(i)] && r.images[static_cast<size_t>(i)]->w > 0; };
     const auto shown = [](float x) { x = std::max(0.f, std::min(1.f, x)); return x <= 0.0031308f ? x * 12.92f : 1.055f * std::pow(x, 1.f / 2.4f) - 0.055f; };
     const auto lit = [](uint8_t c) { static const std::vector<float> t = [] { std::vector<float> q; for (int i = 0; i < 256; ++i) q.push_back(world::light(static_cast<float>(i) / 255.f)); return q; }(); return t[c]; };
     const auto sample = [&](const png::Image& img, const world::Picture& p, float u, float w, float out[4]) {
@@ -333,14 +393,14 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
         }
     };
     // o que o sol vê: a distância a ele do que lhe está mais perto, em cada ponto
-    const Mat sun = light::fromSun(r.middle, r.reach);
+    const Mat sun = light::fromSun(mood, r.middle, r.reach);
     constexpr int D = light::kDark;
     std::vector<float> dark(static_cast<size_t>(D) * static_cast<size_t>(D), 1.f);
     for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)]->parts) {
         static const world::Material none;
         const world::Material& m = p.material >= 0 ? r.world.materials[static_cast<size_t>(p.material)] : none;
         if (m.glass) continue;
-        const bool holes = m.cut > 0 && m.picture >= 0 && !p.uv.empty() && r.images[static_cast<size_t>(m.picture)].w > 0;
+        const bool holes = m.cut > 0 && m.picture >= 0 && !p.uv.empty() && there(m.picture);
         std::vector<Vec> at = r.world.points(o, p, v.pose);
         for (Vec& e : at) { e = sun.point(e); e = {(e.x * 0.5f + 0.5f) * D, (e.y * 0.5f + 0.5f) * D, e.z * 0.5f + 0.5f}; }
         for (size_t t = 0; t + 2 < p.index.size(); t += 3) {
@@ -359,7 +419,7 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
                 if (!(now < z)) continue;
                 if (holes) {
                     float tex[4];
-                    sample(r.images[static_cast<size_t>(m.picture)], r.world.pictures[static_cast<size_t>(m.picture)], p.uv[ia][0] * f + p.uv[ib][0] * g + p.uv[ic][0] * h, p.uv[ia][1] * f + p.uv[ib][1] * g + p.uv[ic][1] * h, tex);
+                    sample(*r.images[static_cast<size_t>(m.picture)], r.world.pictures[static_cast<size_t>(m.picture)], p.uv[ia][0] * f + p.uv[ib][0] * g + p.uv[ic][0] * h, p.uv[ia][1] * f + p.uv[ib][1] * g + p.uv[ic][1] * h, tex);
                     if (tex[3] * m.color[3] < m.cut) continue;
                 }
                 z = now;
@@ -393,7 +453,8 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
     const auto draw = [&](const world::Node& o, const world::Part& p) {
         static const world::Material plain;
         const world::Material& m = p.material >= 0 ? r.world.materials[static_cast<size_t>(p.material)] : plain;
-        const auto has = [&](int i) { return i >= 0 && !p.uv.empty() && r.images[static_cast<size_t>(i)].w > 0; };
+        const auto has = [&](int i) { return (m.wrap > 0 || !p.uv.empty()) && there(i); };
+        const Vec grow = o.place.size * (m.wrap > 0 ? 1.f / m.wrap : 1.f);  // a textura não estica com a peça
         const std::vector<Vec> at = r.world.points(o, p, v.pose);
         const Mat& place = v.pose[static_cast<size_t>(&o - r.world.nodes.data())];
         const bool bent = o.bones >= 0 && !p.bone.empty();
@@ -414,7 +475,7 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
             for (size_t k = 0; k < 3; ++k) {
                 const uint32_t i = p.index[t + k];
                 Corner& z = in[k];
-                z.at = at[i]; z.normal = normalOf(i);
+                z.at = at[i]; z.normal = normalOf(i); z.raw = p.at[i]; z.face = p.normal[i];
                 ws[k] = clipW(z.at);
                 for (size_t j = 0; j < 2; ++j) z.uv[j] = p.uv.empty() ? 0.f : p.uv[i][j];
                 for (size_t j = 0; j < 4; ++j) z.tint[j] = p.tint.empty() ? 1.f : p.tint[i][j];
@@ -426,6 +487,7 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
                     const float u = (least - ws[k]) / (ws[e] - ws[k]);
                     Corner z;
                     z.at = in[k].at + (in[e].at - in[k].at) * u; z.normal = in[k].normal + (in[e].normal - in[k].normal) * u;
+                    z.raw = in[k].raw + (in[e].raw - in[k].raw) * u; z.face = in[k].face + (in[e].face - in[k].face) * u;
                     for (int j = 0; j < 2; ++j) z.uv[j] = in[k].uv[j] + (in[e].uv[j] - in[k].uv[j]) * u;
                     for (int j = 0; j < 4; ++j) z.tint[j] = in[k].tint[j] + (in[e].tint[j] - in[k].tint[j]) * u;
                     q[n++] = z;
@@ -455,27 +517,50 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
                     if (deep < near[i]) continue;
                     f /= deep; g /= deep; h /= deep;
                     float k4[4], tex[4] = {1, 1, 1, 1};
-                    const float tu = A.uv[0] * f + B.uv[0] * g + C.uv[0] * h, tv = A.uv[1] * f + B.uv[1] * g + C.uv[1] * h;
-                    const auto look = [&](int which, float* to4) { if (!has(which)) return false; sample(r.images[static_cast<size_t>(which)], r.world.pictures[static_cast<size_t>(which)], tu, tv, to4); return true; };
+                    float tu = A.uv[0] * f + B.uv[0] * g + C.uv[0] * h, tv = A.uv[1] * f + B.uv[1] * g + C.uv[1] * h;
+                    Vec turned3;  // para onde está virada, sem o que a peça estica
+                    int side = -1;
+                    if (m.wrap > 0) {
+                        const Vec q = A.raw * f + B.raw * g + C.raw * h, w3 = A.face * f + B.face * g + C.face * h;
+                        const std::array<float, 2> uv = world::wrapped({q.x * grow.x, q.y * grow.y, q.z * grow.z}, turned3 = world::unit(Vec{w3.x / grow.x, w3.y / grow.y, w3.z / grow.z}), &side);
+                        tu = uv[0]; tv = uv[1];
+                    }
+                    const auto look = [&](int which, float* to4) { if (!has(which)) return false; sample(*r.images[static_cast<size_t>(which)], r.world.pictures[static_cast<size_t>(which)], tu, tv, to4); return true; };
                     look(m.picture, tex);
+                    const float veiled = m.smoke ? tex[0] : 1.f;
+                    if (m.smoke) tex[0] = tex[1] = tex[2] = tex[3] = 1.f;
                     for (size_t j = 0; j < 4; ++j) k4[j] = m.color[j] * tex[j] * (A.tint[j] * f + B.tint[j] * g + C.tint[j] * h);
                     if (k4[3] < m.cut) continue;
                     if (!m.glass) k4[3] = 1.f;
                     if (!m.flat) {
                         Vec e = world::unit(A.normal * f + B.normal * g + C.normal * h);
                         const Vec here = A.at * f + B.at * g + C.at * h;
+                        if (m.smoke) k4[3] *= light::veil(e, world::unit(v.eye - here), veiled);
                         const float sun1 = sunny(here, front ? e : e * -1.f);
                         float finish[4] = {1, 1, 1, 1}, shade[4] = {1, 1, 1, 1}, bump[4];
                         look(m.finish, finish);
                         look(m.shade, shade);
-                        if (look(m.bump, bump)) {
+                        if (side >= 0 && look(m.bump, bump)) {
+                            const float bx = (bump[0] * 2 - 1) * m.bumpy, by = (bump[1] * 2 - 1) * m.bumpy, bz = bump[2] * 2 - 1;
+                            const Vec q = side == 0 ? Vec{turned3.x * bz, turned3.y + by, turned3.z + bx} : side == 1 ? Vec{turned3.x + bx, turned3.y * bz, turned3.z - by} : Vec{turned3.x + bx, turned3.y + by, turned3.z * bz};
+                            e = place.face({q.x * grow.x, q.y * grow.y, q.z * grow.z});
+                        } else if (side < 0 && look(m.bump, bump)) {
                             const Vec x = B.at - A.at, y = C.at - A.at, u = world::cross(y, e), w = world::cross(e, x);
                             const float s = world::dot(e, world::cross(x, y)) < 0.f ? -1.f : 1.f, a0 = B.uv[0] - A.uv[0], a1 = B.uv[1] - A.uv[1], b0 = C.uv[0] - A.uv[0], b1 = C.uv[1] - A.uv[1];
                             const float up[3] = {(bump[0] * 2 - 1) * m.bumpy, (bump[1] * 2 - 1) * m.bumpy, bump[2] * 2 - 1};
                             e = light::raised(e, (u * a0 + w * b0) * s, (u * a1 + w * b1) * s, up);
                         }
                         if (!front) e = e * -1.f;
-                        light::shade(k4, m.metal * finish[2], m.rough * finish[1], 1.f + (shade[0] - 1.f) * m.corners, sun1, e, world::unit(v.eye - here));
+                        const Vec back = world::unit(v.eye - here);
+                        float more[3] = {0, 0, 0};
+                        if (many) light::lamps(lamps, many, k4, m.metal * finish[2], m.rough * finish[1], here, e, back, more);
+                        light::shade(mood, k4, m.metal * finish[2], m.rough * finish[1], 1.f + (shade[0] - 1.f) * m.corners, sun1, e, back);
+                        for (size_t j = 0; j < 3; ++j) k4[j] += more[j];
+                        if (r.world.sky) {
+                            const Vec d = here - v.eye;
+                            const float u = 1.f - std::exp(-mood.mist * std::sqrt(world::dot(d, d)) / (r.reach * 20.f));
+                            for (size_t j = 0; j < 3; ++j) k4[j] += (mood.edge[j] - k4[j]) * u;
+                        }
                     }
                     float lamp[4] = {1, 1, 1, 1};
                     look(m.lamp, lamp);
@@ -510,6 +595,20 @@ inline std::vector<uint8_t> paint(const Ready& r, const Shot& shot, int width, i
     for (const Pin& p : pins) if (p.px && p.opacity > 0.f) clear.push_back({-p.deep * v.plane, {nullptr, nullptr, &p}});
     std::stable_sort(clear.begin(), clear.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& c : clear) if (c.second.pin) card(*c.second.pin); else draw(*c.second.node, *c.second.part);
+    if (r.world.sky) {  // o céu, por trás de tudo
+        const float up = std::tan(v.yfov * 0.5f), wide = up * static_cast<float>(width) / static_cast<float>(height);
+        const Mat out3 = world::inverse(v.back);
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+            float* const q = &ink[(static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x)) * 4];
+            if (q[3] >= 1.f) continue;
+            const Vec d{((static_cast<float>(x) + 0.5f) / static_cast<float>(W) * 2.f - 1.f) * wide, (1.f - (static_cast<float>(y) + 0.5f) / static_cast<float>(H) * 2.f) * up, -1.f};
+            float c[3];
+            light::sky(mood, world::unit(out3.point(d) - out3.point({})), c);
+            light::develop(c);
+            for (size_t j = 0; j < 3; ++j) q[j] += shown(c[j]) * (1.f - q[3]);
+            q[3] = 1.f;
+        }
+    }
     std::vector<uint8_t> out(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
     for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) for (size_t c = 0; c < 4; ++c) {
         float sum = 0.f;

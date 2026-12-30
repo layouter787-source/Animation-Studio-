@@ -188,10 +188,36 @@ static void pace() {
     const auto v = std::chrono::steady_clock::now();
     std::printf("1920x1080, 300 traços: ler %.0f ms, região e borda %.0f ms\n", std::chrono::duration<double, std::milli>(u - t).count(), std::chrono::duration<double, std::milli>(v - u).count());
 }
+/** O que o balde guarda de uma vez para a outra dá sempre o mesmo que ler a folha do princípio, seja o que for que entretanto se fez. */
+static void remember() {
+    std::mt19937 rnd(11);
+    const char* const brushes[] = {"", "natureza.pinho", "forma.confete", "caneta-b"};
+    for (int round = 0; round < 3; ++round) {
+        Doc D;
+        dfill::Memory M;
+        const auto spot = [&] { return static_cast<float>(20 + rnd() % 260); };
+        for (int k = 0; k < 40; ++k) {
+            auto& all = D.P.doc.drawings[D.d].strokes;
+            const uint32_t what = rnd() % 10;
+            if (what < 4 || all.empty()) {
+                pdoc::Stroke s = mk(dense({{spot(), spot()}, {spot(), spot()}, {spot(), spot()}}), 1.f + static_cast<float>(rnd() % 14), brushes[rnd() % 4], 0xFF000000u | (rnd() & 0xFFFFFFu));
+                s.erase = rnd() % 4 == 0;
+                if (rnd() % 6 == 0) { s.mode = dpaint::kGapCloser; s.brush.clear(); }
+                D.ink(std::move(s));
+            } else if (what < 7) dfill::bucket(*D.e, D.P, D.d, W, H, static_cast<int>(spot()), static_cast<int>(spot()), 0xFF000000u | (rnd() & 0xFFFFFFu), {}, false, {}, &M);
+            else if (what == 7) D.e->undo();
+            else if (what == 8) D.e->redo();
+            else D.e->removeStrokes(D.d, {rnd() % all.size()});
+            if (rnd() % 3 == 0) for (int i = 0; i < 3; ++i) M.follow(D.P, D.d, W, H, 0.0);  // a meio, sem acabar
+            const dfill::Sheet a = dfill::read(D.P, D.d, W, H, &M), b = dfill::read(D.P, D.d, W, H);
+            CHECK(a.ground.ink == b.ground.ink && a.ground.paint == b.ground.paint && a.ground.body == b.ground.body && a.ground.axis == b.ground.axis && a.ground.joins == b.ground.joins);
+        }
+    }
+}
 int main(int argc, char** argv) {
     const int part = argc > 1 ? std::atoi(argv[1]) : -1;
     if (part == 5 || part < 0) pace();
-    std::vector<std::function<void()>> jobs = {widths, brushes, [] { again(); gaps(); }, [] { quilt(0, 48); }, [] { quilt(48, 96); }};
+    std::vector<std::function<void()>> jobs = {widths, brushes, [] { again(); gaps(); remember(); }, [] { quilt(0, 48); }, [] { quilt(48, 96); }};
     std::vector<std::thread> crew;
     for (int i = 0; i < 5; ++i) if (part < 0 || part == i) crew.emplace_back(jobs[static_cast<size_t>(i)]);
     for (std::thread& c : crew) c.join();

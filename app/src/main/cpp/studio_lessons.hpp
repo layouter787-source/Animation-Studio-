@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "studio_retouch.hpp"
 #include "studio_bones.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_pro.hpp"
@@ -20,7 +21,7 @@ using ui::Tool;
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
     None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Between, BetweenMore, BetweenMake, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
-    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmSlider, MoveNext, MoveKey, MovePlay, MoveDone,
+    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmSpeed, FilmPunch, FilmBeats, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, FilmCrop, FilmCorner, FilmMask, FilmRound, FilmShape, FilmCurves, FilmGraph, FilmChannel, FilmBlend, FilmFreeze, FilmCoat, FilmFigure, FilmHeart, FilmNeon, FilmStyles, FilmShadow, FilmRise, FilmSink, FilmFold, FilmDot, FilmMark, FilmKeep, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
     // pincéis e cores
@@ -39,9 +40,13 @@ enum class Spot : int {
     // Studio
     FilmRuler, FilmOther, FilmMove, FilmCut, FilmTwice, FilmLift, FilmMany, FilmGroup, FilmTrash, FilmUndo, FilmPrev, FilmEase, FilmRhythm, FilmFade,
     FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat,
+    FilmVoice, FilmVocal, FilmMic, FilmFoley, DeskReady, DeskClean, DeskNoise, DeskPauses, DeskPad, DeskJoin, DeskOk,
+    // as fotografias
+    PhotoRetouch, PhotoVivid, PhotoOk, PhotoBefore, PhotoSlice, PhotoSquare, PhotoTurn, PhotoLean, PhotoEye, PhotoDown, PhotoOut,
     // o setor 3D
     SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
-    SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSideX, SolidSmooth, SolidMould, SolidDetail, SolidRemake
+    SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSide, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
+    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk, SolidTab, SolidFabric, SolidGear, SolidLight, SolidSend, SolidMood, SolidSky, SolidForge, SolidTwist, SolidChain, SolidShelf, SolidSkin, SolidTrim, SolidPicture, SolidArt, SolidCast, SolidKnob
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
@@ -52,8 +57,9 @@ enum class Paper : int {
     Tune, Talk,        // e com uma música; ou com uma voz
     Face,              // uma cara
     Puppet, Parts,     // um boneco com ossos, pronto a mexer; e um com cada parte na sua camada, no modo Boneco
-    Film, Room,        // no Studio, com essa animação; e com um cenário 3D
-    Solid, SolidCube, SolidBall   // uma cena 3D vazia; e com um cubo, ou uma esfera, já escolhidos
+    Photo,             // uma fotografia, no setor delas
+    Film, Edit, Voiced, Room,  // no Studio, com essa animação; no editor de vídeo; aí com uma voz na fita; e com um cenário 3D
+    Solid, SolidCube, SolidBall, SolidArt   // uma cena 3D vazia; e com um cubo, ou uma esfera, já escolhidos; e com um cubo ao pé de um quadro com uma imagem
 };
 
 /** O que se passa na app, num instante. */
@@ -77,18 +83,29 @@ struct Now {
     bool pen = false, eraser = false, lasso = false, wand = false, area = false, playing = false, moving = false, film = false, touching = false, styled = false;
     bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
     bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
+    int tinting = 0, look = 0, strength = 100, light = 0;  // a dar cor (1 filtros, 2 ajustes, 3 efeitos), e a do pedaço escolhido
+    int darkroom = 0, retouch = -1, hidden = 0, order = 0; bool dabbed = false, sliced = false, developed = false;  // nas fotografias: 1 a retocar, 2 a cortar; a ferramenta; as camadas escondidas, e em que lugar está a escolhida
+    int figure = -1, stretch = 0, inked = 0, halo = -1, shade = -1;  // o aspeto do texto ou da forma
+    bool beats = false;
+    int desk = 0, treated = 0;  // a mesa de som: 1 a voz, 2 os efeitos sonoros; e a receita da voz do pedaço, num número só
+    int ramp = 0, speed = 0;                                // a curva de velocidade, e a média dela
+    int folds = 0; float fold = 0.f;                        // a dobra: os keyframes, e a forma num número
+    int64_t rise = 0, sink = 0;                             // quanto o som leva a entrar e a sair
+    int come = 0, go = 0;                                   // como ele entra e sai
+    int worn = 0, force = 0, stamps = 0;                    // quantos efeitos ele tem, a força do primeiro e os keyframes dele
+    bool cropped = false, frozen = false; int mask = 0, blend = 0, channel = 0, coats = 0; float maskAt = 0.f, bends = 0.f;  // o recorte, a máscara, a mistura e as curvas dele
     int depth = 0;
     int pressed = 0, carried = 0;      // quantas vezes se tocou no botão marcado; e se largaram frames levados na mão
     int layer = 0, clips = 0, chosen = 0, lanes = 0;  // a camada ativa, os pedaços de som, os frames escolhidos, as faixas do filme
     int64_t needle = 0;
     uint64_t posed = 0;                // como está o pedaço escolhido do filme
     float cell = 0.f;                  // a largura de um frame na fita
-    struct { int things = 0, mode = 0, picked = 0, panel = 0, brush = 0, even = 0; bool ready = false; float turn = 0, far = 0; uint64_t revision = 0; } solid;  // na cena 3D
+    struct { int things = 0, mode = 0, picked = 0, panel = 0, brush = 0, even = 0; bool ready = false; float turn = 0, far = 0; uint64_t revision = 0; int frame = 0, keys = 0, sights = 0; bool playing = false, through = false; } solid;  // na cena 3D
     bool frameMenu = false, soundMenu = false, naming = false, easing = false, zip = false, writing = false, written = false, bottom = false, right = false;
 };
 
 /** É uma lição do setor de modelar? */
-inline bool solid(Paper p) { return p == Paper::Solid || p == Paper::SolidCube || p == Paper::SolidBall; }
+inline bool solid(Paper p) { return p == Paper::Solid || p == Paper::SolidCube || p == Paper::SolidBall || p == Paper::SolidArt; }
 
 struct Step {
     const char* text;
@@ -340,6 +357,7 @@ inline const std::vector<Lesson>& lessons() {
         {"passar", "Andar pelos frames", "Anterior, seguinte, desfazer", Tool::Play, Sign::Check, false, Paper::Walk, {
             {"Vai ao frame seguinte.", P::Next, Tap, {}, [](N a, N b) { return b.frame > a.frame; }},
             {"E volta ao anterior.", P::Prev, Tap, {}, [](N a, N b) { return b.frame < a.frame; }},
+            {"Rola a fita: vês e ouves tudo a passar debaixo do dedo.", P::Cell, Show::Pull, {}, [](N a, N b) { return !b.touching && b.frame > a.frame; }},
             {"Afasta 2 dedos na fita: os frames ficam mais largos.", P::Strip, Show::Spread, {}, [](N a, N b) { return !b.touching && b.cell > a.cell; }},
             {"Desenha qualquer coisa.", P::None, Show::Draw, wave(), drew},
             {"Desfaz com este botão.", P::Undo, Tap, {}, [](N a, N b) { return b.ink < a.ink; }},
@@ -564,10 +582,134 @@ inline const std::vector<Lesson>& lessons() {
             {"Toca outra vez no +.", P::FilmAdd, Tap, {}, [](N, N b) { return b.menu; }},
             {"E aqui música e vozes.", P::FilmSound, Tap, {}, did},
         }},
+        {"cor", "Filtros de cor", "Mudar o ambiente de um pedaço", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Os três círculos abrem os filtros.", P::FilmFilter, Tap, {}, [](N, N b) { return b.tinting == 1; }},
+            {"Escolhe um.", P::FilmLook, Tap, {}, [](N, N b) { return b.look > 0; }},
+            {"Puxa para a esquerda: fica mais leve.", P::FilmSlider, Show::Back, {}, [](N a, N b) { return !b.touching && b.strength < a.strength; }},
+            {"Aqui passas para os ajustes à mão.", P::FilmSwap, Tap, {}, [](N, N b) { return b.tinting == 2; }},
+            {"Dá-lhe mais ou menos brilho.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.light != a.light; }},
+            {"Pronto. A segurar no filme vês como era.", P::FilmDone, Tap, {}, [](N, N b) { return !b.tinting; }},
+        }},
+        {"efeitos-video", "Efeitos no filme", "Glitch, tremer, luz… e mudá-los com o tempo", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"A estrela abre os efeitos.", P::FilmEffects, Tap, {}, [](N, N b) { return b.tinting == 3; }},
+            {"Estão arrumados por famílias. Abre o Glitch.", P::FilmShelf, Tap, {}, did},
+            {"Escolhe um: vê-se logo no filme. Podes juntar até seis.", P::FilmLook, Tap, {}, [](N, N b) { return b.worn > 0; }},
+            {"Aqui dás-lhe mais ou menos força.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.force != a.force; }},
+            {"O losango marca a força que tem neste momento.", P::FilmStamp, Tap, {}, [](N, N b) { return b.stamps == 1; }},
+            {"Arrasta para outro momento do pedaço.", P::FilmRun, Show::Pull, {}, [](N a, N b) { return !b.touching && b.needle != a.needle; }},
+            {"Muda a força aqui: o efeito vai de uma à outra sozinho.", P::FilmSlider, Show::Back, {}, [](N, N b) { return !b.touching && b.stamps > 1; }},
+            {"Vê o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"animar-video", "Entrar e sair", "Dar vida a uma imagem, a um vídeo ou a um texto", Tool::Studio, Sign::Check, false, Paper::Film, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Este botão dá-lhe vida.", P::FilmEnliven, Tap, {}, [](N, N b) { return b.tinting == 4; }},
+            {"Escolhe como ele entra. Vês logo no filme.", P::FilmLook, Tap, {}, [](N, N b) { return b.come > 0; }},
+            {"Aqui dizes quanto tempo demora.", P::FilmSlider, Show::Pull, {}, did},
+            {"Passa para o Sair.", P::FilmLeave, Tap, {}, did},
+            {"E escolhe como ele se vai embora.", P::FilmLook, Tap, {}, [](N, N b) { return b.go > 0; }},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"recortar", "Recortar e máscaras", "Cortar as beiras e dar uma forma à imagem", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"O recortar mora aqui.", P::FilmCrop, Tap, {}, [](N, N b) { return b.tinting == 5; }},
+            {"Puxa uma das bolas: o que fica escuro sai.", P::FilmCorner, Show::Pull, {}, [](N, N b) { return !b.touching && b.cropped; }},
+            {"Agora a máscara: vê-se só por dentro de uma forma.", P::FilmMask, Tap, {}, [](N, N b) { return b.tinting == 6; }},
+            {"Escolhe o círculo.", P::FilmRound, Tap, {}, [](N, N b) { return b.mask > 0; }},
+            {"Arrasta a forma no filme para onde quiseres.", P::FilmShape, Show::Pull, {}, [](N a, N b) { return !b.touching && b.maskAt != a.maskAt; }},
+            {"Aqui a beira fica mais suave.", P::FilmSlider, Show::Pull, {}, did},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"curvas", "Curvas e misturar", "Mandar na luz e juntar imagens", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"As curvas mandam na luz e em cada cor.", P::FilmCurves, Tap, {}, [](N, N b) { return b.tinting == 7; }},
+            {"Pega na linha e puxa: para cima clareia, para baixo escurece.", P::FilmGraph, Show::Pull, {}, [](N a, N b) { return !b.touching && b.bends != a.bends; }},
+            {"E aqui só o azul. As bolas são as cores.", P::FilmChannel, Tap, {}, [](N, N b) { return b.channel == 3; }},
+            {"Misturar junta esta imagem à que está por baixo.", P::FilmBlend, Tap, {}, [](N, N b) { return b.tinting == 8; }},
+            {"Experimenta um modo.", P::FilmRound, Tap, {}, [](N, N b) { return b.blend > 0; }},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"letreiro", "Textos com estilo", "Néon, contorno, sombra e arco", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca em \"Texto\".", P::FilmWords, Tap, {}, [](N, N b) { return b.writing; }},
+            {"Escreve um título e toca fora do teclado.", P::None, Show::None, {}, [](N, N b) { return !b.writing && b.written; }},
+            {"Aqui vestes o texto.", P::FilmStyle, Tap, {}, [](N, N b) { return b.tinting == 9; }},
+            {"Escolhe um estilo pronto.", P::FilmNeon, Tap, {}, [](N, N b) { return b.halo >= 0; }},
+            {"Cada nome é uma parte do texto. Toca na sombra.", P::FilmShadow, Tap, {}, did},
+            {"Escolhe a cor dela.", P::FilmRound, Tap, {}, [](N, N b) { return b.shade >= 0; }},
+            {"Puxa: a sombra cai mais longe.", P::FilmSlider, Show::Pull, {}, did},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"formas", "Formas", "Setas, balões, estrelas e corações", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca nas formas.", P::FilmFigure, Tap, {}, [](N, N b) { return b.figure >= 0; }},
+            {"Escolhe o coração.", P::FilmHeart, Tap, {}, [](N, N b) { return b.figure == 10; }},
+            {"Puxa: fica mais largo.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.stretch != a.stretch; }},
+            {"Os estilos dos textos também são para as formas.", P::FilmStyles, Tap, {}, did},
+            {"Escolhe um.", P::FilmNeon, Tap, {}, [](N, N b) { return b.halo >= 0; }},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"dobrar", "Dobrar uma imagem", "Pôr uma imagem ou um vídeo a ondular", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Dobrar está dentro de \"Movimento\".", P::FilmFold, Tap, {}, [](N, N b) { return b.tinting == 12; }},
+            {"O losango guarda a forma neste instante.", P::FilmMark, Tap, {}, [](N, N b) { return b.folds > 0; }},
+            {"Escolhe uma forma já feita.", P::FilmRound, Tap, {}, [](N a, N b) { return b.fold != a.fold; }},
+            {"Ou leva um ponto com o dedo.", P::FilmDot, Show::Pull, {}, [](N a, N b) { return !b.touching && b.fold != a.fold; }},
+            {"Mais à frente, muda-a outra vez: ela vai de uma à outra sozinha. Fecha aqui.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"arranque", "Curva de velocidade", "Depressa até ao golpe, e aí em câmara lenta", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Aqui muda-se a velocidade.", P::FilmSpeed, Tap, {}, [](N, N b) { return b.tinting == 13; }},
+            {"\"Golpe\" vai depressa, trava a meio e volta a acelerar.", P::FilmPunch, Tap, {}, [](N, N b) { return b.ramp > 0; }},
+            {"O cursor muda a velocidade de tudo.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.speed != a.speed; }},
+            {"Vê o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"entrar", "O som a entrar e a sair", "Sem começar nem acabar de repente", Tool::Studio, Sign::Music, false, Paper::Edit, {
+            {"Toca na animação, na fita. Ela tem música.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Aqui o som entra a pouco e pouco.", P::FilmRise, Tap, {}, [](N, N b) { return b.tinting == 10; }},
+            {"Puxa: vês quanto tempo ele leva.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.rise > a.rise; }},
+            {"E aqui sai a pouco e pouco.", P::FilmSink, Tap, {}, [](N, N b) { return b.tinting == 11; }},
+            {"Puxa outra vez.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.sink > a.sink; }},
+            {"Ouve o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"narrar", "Gravar voz no vídeo", "Falar por cima do filme, sem ruído", Tool::Studio, Sign::Music, false, Paper::Edit, {
+            {"Em Áudio está o microfone. Autoriza-o.", P::FilmMic, Tap, {}, [](N, N b) { return b.voicing; }},
+            {"Toca na bola vermelha e fala: o filme anda enquanto gravas.", P::VoiceGo, Tap, {}, [](N, N b) { return b.recording; }},
+            {"Toca outra vez para acabar.", P::VoiceGo, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
+            {"A tua voz já entra limpa. Se quiseres outra, escolhe-a aqui.", P::DeskReady, Tap, {}, [](N a, N b) { return b.treated != a.treated; }},
+            {"Fecha.", P::DeskOk, Tap, {}, [](N, N b) { return !b.desk; }},
+        }},
+        {"voz-video", "Editor de voz", "Tirar o ruído, mudar a voz e cortar as pausas", Tool::Studio, Sign::Music, false, Paper::Voiced, {
+            {"Toca na voz, na fita.", P::FilmVoice, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Dentro de Som está o editor de voz.", P::FilmVocal, Tap, {}, [](N, N b) { return b.desk == 1; }},
+            {"Escolhe uma voz pronta. Ouve-la logo a seguir.", P::DeskReady, Tap, {}, [](N a, N b) { return b.treated != a.treated; }},
+            {"Aqui limpa-se a gravação.", P::DeskClean, Tap, {}, did},
+            {"Roda o botão com o dedo: menos ou mais ruído tirado.", P::DeskNoise, Show::Pull, {}, [](N a, N b) { return !b.touching && b.treated != a.treated; }},
+            {"E isto tira os silêncios e encosta as falas.", P::DeskPauses, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
+            {"Fecha.", P::DeskOk, Tap, {}, [](N, N b) { return !b.desk; }},
+        }},
+        {"sons", "Efeitos sonoros", "Vuuu, soco, chuva, moeda e mais", Tool::Studio, Sign::Speaker, false, Paper::Edit, {
+            {"Em Áudio estão os efeitos sonoros.", P::FilmFoley, Tap, {}, [](N, N b) { return b.desk == 2; }},
+            {"Toca num para o ouvires.", P::DeskPad, Tap, {}, did},
+            {"Fica no sítio da agulha.", P::DeskJoin, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
+            {"Ouve o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"batida", "Cortar na batida", "Os cortes agarram-se à música", Tool::Studio, Sign::Music, false, Paper::Edit, {
+            {"Toca na animação, na fita. Ela tem música.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Aqui a app ouve a música e marca as batidas.", P::FilmBeats, Tap, {}, [](N, N b) { return b.beats; }},
+            {"Os pontos amarelos são as batidas. O que levares ou cortares na fita agarra-se a elas. Vê o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"congelar", "Congelar e camada de ajuste", "Parar a imagem e pôr cor em tudo de uma vez", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"O floco para a imagem neste instante.", P::FilmFreeze, Tap, {}, [](N, N b) { return b.frozen; }},
+            {"Toca na régua, para largar o pedaço.", P::FilmRuler, Tap, {}, [](N, N b) { return b.picked == 0; }},
+            {"A camada de ajuste fica por cima de tudo.", P::FilmCoat, Tap, {}, [](N, N b) { return b.coats > 0; }},
+            {"Dá-lhe um filtro: muda tudo o que está por baixo.", P::FilmFilter, Tap, {}, [](N, N b) { return b.tinting == 1; }},
+            {"Escolhe um.", P::FilmLook, Tap, {}, [](N, N b) { return b.look > 0; }},
+        }},
         {"camara", "Câmara com profundidade", "Gravar uma viagem com o dedo", Tool::Camera, Sign::Check, false, Paper::Ball, {
             {"A câmara do filme mora no Studio. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},
             {"Toca no +.", Spot::FilmAdd, Show::Press, {}, [](N, N b) { return b.menu || b.moving; }},
-            {"Escolhe \"Câmara\".", Spot::FilmCamera, Show::Press, {}, [](N, N b) { return b.moving; }},
+            {"Escolhe \"Câmara do filme\".", Spot::FilmCamera, Show::Press, {}, [](N, N b) { return b.moving; }},
             {"Toca no botão vermelho. O filme só anda enquanto o dedo mexe.", Spot::FilmRecord, Show::Press, {}, [](N, N b) { return b.armed; }},
             {"Arrasta devagar: o que fazes com o dedo fica gravado.", Spot::None, Show::Draw, {0.35f, 0.5f, 0.5f, 0.42f, 0.65f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
             {"Está gravado. Toca em Pronto.", Spot::FilmDone, Show::Press, {}, [](N, N b) { return !b.moving; }},
@@ -576,8 +718,18 @@ inline const std::vector<Lesson>& lessons() {
             {"Puxa para Longe: assim ele anda menos do que a câmara.", Spot::FilmSlider, Show::Pull, {}, [](N, N b) { return !b.touching && b.depth > 0; }},
             {"Vê a viagem.", Spot::FilmPlay, Show::Press, {}, [](N, N b) { return b.playing; }},
         }},
+        {"andar", "Andar num cenário 3D", "Passear lá dentro e gravar o passeio", Tool::Studio, Sign::Check, false, Paper::Room, {
+            {"Arrasta o filme para olhares à volta.", P::None, Show::Draw, {0.4f, 0.3f, 0.55f, 0.32f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Afasta dois dedos para andares em frente.", P::None, Show::Spread, {0.5f, 0.35f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Agora o passeio. Escolhe o movimento.", P::FilmMove, Tap, {}, [](N, N b) { return b.moving; }},
+            {"O losango guarda este sítio: é onde o passeio começa.", P::FilmKeep, Tap, {}, [](N, N b) { return b.keys > 0; }},
+            {"Agora o botão vermelho: grava enquanto andas ou olhas.", P::FilmRecord, Tap, {}, [](N, N b) { return b.armed; }},
+            {"Olha à volta ou anda. O filme corre enquanto os dedos estão pousados.", P::None, Show::Draw, {0.35f, 0.4f, 0.5f, 0.36f, 0.65f, 0.4f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Está gravado. Toca em Pronto.", P::FilmDone, Tap, {}, [](N, N b) { return !b.moving; }},
+            {"Vê o passeio.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
         {"cenario3d", "Cenário 3D", "Andar à volta e pôr o desenho lá dentro", Tool::Studio, Sign::Check, false, Paper::Room, {
-            {"Este é um cenário 3D. Arrasta para andares à volta dele.", P::None, Show::Draw, {0.3f, 0.3f, 0.42f, 0.26f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Este é um cenário 3D. Arrasta o filme para olhares à volta.", P::None, Show::Draw, {0.3f, 0.3f, 0.42f, 0.26f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
             {"Com 2 dedos aproximas.", P::None, Show::Spread, {0.5f, 0.35f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
             {"Agora toca no desenho, na fita.", P::FilmPiece, Tap, {}, did},
             {"Abre a distância.", P::FilmDepth, Tap, {}, [](N, N b) { return b.deep; }},
@@ -621,43 +773,149 @@ inline const std::vector<Lesson>& lessons() {
             {"Com isto saem sem fundo.", P::ExportClear, Tap, {}, did},
             {"Aqui escolhes vídeo, GIF, PNG ou o projeto, e o tamanho. Toca fora para fechar.", Spot::None, Show::None, {}, [](N, N b) { return !b.exporting; }},
         }},
+        {"foto-retocar", "Retocar uma foto", "Tirar manchas e avivar", Tool::Reference, Sign::Check, false, Paper::Photo, {
+            {"Há uma mancha no céu. Toca em \"Retocar\".", P::PhotoRetouch, Tap, {}, [](N, N b) { return b.darkroom == 1 && b.developed; }},
+            {"Pinta por cima da mancha e levanta o dedo.", P::None, Show::Draw, {0.225f, 0.25f, 0.275f, 0.25f}, [](N, N b) { return !b.touching && b.dabbed; }},
+            {"Com esta as cores ficam mais vivas.", P::PhotoVivid, Tap, {}, [](N, N b) { return b.retouch == retouch::Vivid; }},
+            {"Passa o dedo pelo monte.", P::None, Show::Draw, {0.35f, 0.8f, 0.65f, 0.8f}, [](N, N b) { return !b.touching && b.dabbed; }},
+            {"Enquanto seguras aqui vês como era.", P::PhotoBefore, Tap, {}, did},
+            {"Pronto. A foto original fica sempre guardada.", P::PhotoOk, Tap, {}, [](N, N b) { return !b.darkroom; }},
+        }},
+        {"foto-cortar", "Cortar e endireitar", "Escolher o que fica na foto", Tool::Reference, Sign::Check, false, Paper::Photo, {
+            {"Toca em \"Cortar\".", P::PhotoSlice, Tap, {}, [](N, N b) { return b.darkroom == 2; }},
+            {"Escolhe o quadrado. Os cantos também se puxam com o dedo.", P::PhotoSquare, Tap, {}, did},
+            {"A foto está torta? Puxa até ficar direita.", P::PhotoLean, Show::Pull, {}, did},
+            {"Este botão roda-a um quarto de volta.", P::PhotoTurn, Tap, {}, did},
+            {"Confirma. O que ficou de fora não se perde: podes cortar outra vez.", P::PhotoOk, Tap, {}, [](N, N b) { return b.sliced; }},
+        }},
+        {"foto-cor", "Dar cor a uma foto", "Filtros e ajustes", Tool::Reference, Sign::Check, false, Paper::Photo, {
+            {"Abre os filtros.", P::FilmFilter, Tap, {}, [](N, N b) { return b.tinting == 1; }},
+            {"Escolhe um.", P::FilmLook, Tap, {}, [](N, N b) { return b.look > 0; }},
+            {"Puxa para a esquerda: fica mais leve.", P::FilmSlider, Show::Back, {}, [](N a, N b) { return !b.touching && b.strength < a.strength; }},
+            {"Aqui passas para os ajustes à mão.", P::FilmSwap, Tap, {}, [](N, N b) { return b.tinting == 2; }},
+            {"Dá-lhe mais ou menos brilho.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.light != a.light; }},
+            {"Fecha.", P::FilmDone, Tap, {}, [](N, N b) { return !b.tinting; }},
+        }},
+        {"foto-camadas", "Camadas numa foto", "Pôr formas, textos e outras fotos por cima", Tool::Reference, Sign::Check, false, Paper::Photo, {
+            {"O + junta outra foto, um texto ou uma forma. Toca nele.", P::FilmAdd, Tap, {}, [](N, N b) { return b.menu; }},
+            {"Junta uma forma.", P::FilmFigure, Tap, {}, [](N, N b) { return b.figure >= 0; }},
+            {"Fecha.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+            {"Arrasta-a para onde quiseres. Com 2 dedos cresce e roda.", P::None, Show::Draw, {0.5f, 0.5f, 0.65f, 0.35f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Esconde-a.", P::PhotoEye, Tap, {}, [](N a, N b) { return b.hidden > a.hidden; }},
+            {"E volta a mostrá-la.", P::PhotoEye, Tap, {}, [](N a, N b) { return b.hidden < a.hidden; }},
+            {"Manda-a para trás da foto. Na fila de baixo também se arrastam as camadas.", P::PhotoDown, Tap, {}, [](N a, N b) { return b.order < a.order; }},
+            {"Desfaz.", P::FilmUndo, Tap, {}, [](N a, N b) { return b.order > a.order; }},
+        }},
+        {"foto-exportar", "Guardar a foto", "JPG, PNG e fundo transparente", Tool::Reference, Sign::Out, true, Paper::Photo, {
+            {"Toca aqui.", P::PhotoOut, Tap, {}, [](N, N b) { return b.exporting; }},
+            {"O JPG serve para quase tudo. O PNG pode ficar sem fundo: toca nele.", P::ExportGif, Tap, {}, did},
+            {"Aqui escolhes o tamanho e, em baixo, exportas para a galeria. Toca fora para fechar.", P::None, Show::None, {}, [](N, N b) { return !b.exporting; }},
+        }},
         {"modelar", "Modelar em 3D", "Pôr formas e andar à volta delas", Tool::Fit, Sign::Cube, true, Paper::Solid, {
             {"Aqui fazes cenários 3D. Toca em Adicionar.", P::SolidAdd, Tap, {}, [](N, N b) { return b.solid.panel == 1; }},
             {"E escolhe o cubo.", P::SolidShape, Tap, {}, [](N a, N b) { return b.solid.things > a.solid.things; }},
-            {"Puxa a seta vermelha: ele anda só para esse lado.", P::SolidArrow, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Puxa a seta verde: ele anda só para esse lado.", P::SolidArrow, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"Arrasta um dedo no vazio para andares à volta.", P::None, Show::Draw, {0.24f, 0.72f, 0.4f, 0.72f}, [](N a, N b) { return !b.touching && std::fabs(b.solid.turn - a.solid.turn) > 0.1f; }},
             {"Com 2 dedos aproximas, afastas e levas a vista.", P::None, Show::Spread, {0.3f, 0.6f}, [](N a, N b) { return !b.touching && std::fabs(b.solid.far - a.solid.far) > a.solid.far * 0.08f; }},
             {"Perdeste-o de vista? Este botão volta a mostrá-lo.", P::SolidFit, Tap, {}, did},
             {"Aqui passas a rodar em vez de mover. Por baixo está o de mudar o tamanho.", P::SolidTurn, Tap, {}, did},
-            {"Puxa o aro verde para rodares o cubo.", P::SolidRound, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Puxa o aro azul para rodares o cubo.", P::SolidRound, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"Enganaste-te? Toca com 2 dedos ao mesmo tempo para desfazer.", P::None, Show::Two, {0.3f, 0.6f}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
         }},
         {"faces", "Mudar uma forma", "Esticar faces, pintar e suavizar", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
-            {"Para mudares a forma, passa a escolher faces.", P::SolidFaces, Tap, {}, [](N, N b) { return b.solid.mode == 3; }},
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Editar: passas a mexer nas faces.", P::SolidFaces, Tap, {}, [](N, N b) { return b.solid.mode == 3; }},
             {"Toca na face de cima.", P::SolidTop, Tap, {}, [](N, N b) { return b.solid.picked > 0; }},
             {"Extrudar faz a face crescer. Toca.", P::SolidExtrude, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
             {"Arrasta para lhe dares a altura.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
             {"Aqui muda-se a cor do que está escolhido.", P::SolidColor, Tap, {}, [](N, N b) { return b.solid.panel == 2; }},
             {"Escolhe uma. Ao lado está o metal, o brilho e a transparência.", P::SolidInk, Tap, {}, did},
-            {"Volta ao objeto inteiro.", P::SolidWhole, Tap, {}, [](N, N b) { return b.solid.mode == 0; }},
+            {"Toca outra vez no botão do modo.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"E volta ao objeto inteiro.", P::SolidWhole, Tap, {}, [](N, N b) { return b.solid.mode == 0; }},
             {"Suavizar arredonda-o todo.", P::SolidSoft, Tap, {}, [](N, N b) { return b.solid.panel == 4; }},
             {"Escolhe quanto. Dá para voltares atrás quando quiseres.", P::SolidLevel, Tap, {}, did},
             {"A cena guarda-se sozinha. Para a usares numa animação: Studio, +, Cenário 3D.", P::None, Show::None, {}, [](N, N) { return false; }},
         }},
+        {"cantos", "Cantos redondos", "Chanfrar as arestas de uma forma", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Editar.", P::SolidFaces, Tap, {}, [](N, N b) { return b.solid.mode == 3; }},
+            {"Ao lado escolhes pontos, arestas ou faces. Toca nas arestas.", P::SolidEdges, Tap, {}, [](N, N b) { return b.solid.mode == 2; }},
+            {"Escolhe-as todas.", P::SolidAll, Tap, {}, [](N, N b) { return b.solid.picked > 1; }},
+            {"Chanfrar corta os cantos. Toca.", P::SolidBevel, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
+            {"Toca no +: a cada toque fica mais redondo.", P::SolidMore, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"Arrasta para escolheres o tamanho.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
+        }},
+        {"moldar", "Moldar em 3D", "Torcer, dobrar e repetir uma peça inteira", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"Moldar tem as ferramentas que mudam a peça toda. Toca.", P::SolidForge, Tap, {}, [](N, N b) { return b.solid.panel == 18; }},
+            {"Escolhe Torcer.", P::SolidTwist, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
+            {"Arrasta para escolheres quanto torce.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
+            {"Abre outra vez Moldar.", P::SolidForge, Tap, {}, [](N, N b) { return b.solid.panel == 18; }},
+            {"Em fila repete a peça: serve para cercas, janelas e colunas.", P::SolidChain, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
+            {"Toca no + para pores mais uma.", P::SolidMore, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"Arrasta para as afastares ou juntares.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
+        }},
+        {"exportar3d", "Exportar em 3D", "Levar a cena para outra app: GLB, GLTF, OBJ ou STL", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"Abre os três pontos.", P::SolidGear, Tap, {}, [](N, N b) { return b.solid.panel == 15; }},
+            {"Toca em Exportar.", P::SolidSend, Tap, {}, [](N, N b) { return b.solid.panel == 22; }},
+            {"Escolhe o formato. O GLB serve quase sempre: leva as cores, as texturas e a animação. O ficheiro fica nas Transferências.", P::None, Show::None, {}, [](N, N) { return false; }},
+        }},
+        {"materiais", "Materiais e luz", "Dar textura às peças e mudar a luz da cena", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"A cor e o material do cubo estão aqui.", P::SolidColor, Tap, {}, [](N, N b) { return b.solid.panel == 2; }},
+            {"Passa para Material.", P::SolidTab, Tap, {}, [](N, N b) { return b.solid.panel == 16; }},
+            {"Escolhe a pedra. A cor muda-se depois, à vontade.", P::SolidFabric, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"Neste menu está a luz da cena.", P::SolidGear, Tap, {}, [](N, N b) { return b.solid.panel == 15; }},
+            {"Toca em Luz.", P::SolidLight, Tap, {}, [](N, N b) { return b.solid.panel == 17; }},
+            {"Experimenta o pôr do sol.", P::SolidMood, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"E liga o céu.", P::SolidSky, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"O Cinema junta brilho, sombra onde as peças se tocam e arrasto no que se mexe depressa. O arrasto só se vê no filme exportado.", P::None, Show::None, {}, [](N, N) { return false; }},
+        }},
+        {"imagem3d", "Uma imagem numa peça", "Pôr uma fotografia ou um desenho teu num objeto 3D", Tool::Fit, Sign::Cube, true, Paper::SolidArt, {
+            {"A cor, o material e a imagem do cubo estão aqui.", P::SolidColor, Tap, {}, [](N, N b) { return b.solid.panel == 2; }},
+            {"Passa para Imagem.", P::SolidPicture, Tap, {}, [](N, N b) { return b.solid.panel == 20; }},
+            {"Adicionar abre a tua galeria. Para experimentar, usa esta que já cá está.", P::SolidArt, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"A imagem pode vir à volta, de frente, enrolada ou em esfera. Escolhe De frente.", P::SolidCast, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"Arrasta para a pôr maior ou mais pequena.", P::SolidKnob, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Relevo faz o claro da imagem subir. Uma vez mostra-a sem repetir, como um autocolante.", P::None, Show::None, {}, [](N, N) { return false; }},
+        }},
+        {"animar3d", "Animar em 3D", "Pôr os objetos e a câmara a mexer", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Animar: em baixo abre-se a linha do tempo.", P::SolidFilm, Tap, {}, [](N, N b) { return b.solid.mode == 5; }},
+            {"Puxa a agulha para a frente: é o momento a que o cubo vai chegar.", P::SolidNeedle, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.frame > a.solid.frame + 5; }},
+            {"Agora puxa a seta. O sítio dele fica marcado sozinho.", P::SolidArrow, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.keys > a.solid.keys; }},
+            {"Toca aqui para veres.", P::SolidPlay, Tap, {}, [](N, N b) { return b.solid.playing; }},
+            {"E outra vez, para parar.", P::SolidPlay, Tap, {}, [](N, N b) { return !b.solid.playing; }},
+            {"A câmara também se anima. Toca, e passas a ver por ela.", P::SolidLens, Tap, {}, [](N, N b) { return b.solid.through; }},
+            {"Anda à volta com um dedo: essa vista fica marcada.", P::None, Show::Draw, {0.24f, 0.5f, 0.4f, 0.5f}, [](N a, N b) { return !b.touching && b.solid.sights > a.solid.sights; }},
+            {"Vê o filme pela câmara.", P::SolidPlay, Tap, {}, [](N, N b) { return b.solid.playing; }},
+        }},
         {"esculpir", "Esculpir", "Dar forma com pincéis, como em barro", Tool::Fit, Sign::Cube, true, Paper::SolidBall, {
-            {"Toca em Esculpir: a esfera passa a ser de barro.", P::SolidSculpt, Tap, {}, [](N, N b) { return b.solid.mode == 4 && b.solid.ready; }},
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Esculpir: a esfera passa a ser de barro.", P::SolidSculpt, Tap, {}, [](N, N b) { return b.solid.mode == 4 && b.solid.ready; }},
             {"Arrasta por cima dela para pores mais barro.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"Este botão faz ao contrário: o pincel passa a tirar.", P::SolidInvert, Tap, {}, did},
             {"Toca outra vez, para voltar a pôr.", P::SolidInvert, Tap, {}, did},
             {"Para fazeres os dois lados ao mesmo tempo, abre a simetria.", P::SolidEven, Tap, {}, [](N, N b) { return b.solid.panel == 8; }},
-            {"E liga o X.", P::SolidSideX, Tap, {}, [](N, N b) { return (b.solid.even & 1) != 0; }},
+            {"E liga o Y.", P::SolidSide, Tap, {}, [](N, N b) { return (b.solid.even & 1) != 0; }},
             {"Escolhe Agarrar, que puxa a peça inteira.", P::SolidMould, Tap, {}, [](N, N b) { return b.solid.brush == 7; }},
             {"Puxa: o outro lado faz o mesmo.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"Se ficar áspero, usa Alisar.", P::SolidSmooth, Tap, {}, [](N, N b) { return b.solid.brush == 6; }},
             {"Ao lado estão o tamanho e a força. Fora da peça, um dedo anda à volta dela.", P::None, Show::Draw, {0.24f, 0.72f, 0.4f, 0.72f}, [](N a, N b) { return !b.touching && std::fabs(b.solid.turn - a.solid.turn) > 0.1f; }},
             {"Esticaste muito e faltam pontos? Abre o detalhe.", P::SolidDetail, Tap, {}, [](N, N b) { return b.solid.panel == 7; }},
             {"Nova malha espalha-os outra vez por igual, com o detalhe do cursor.", P::SolidRemake, Tap, {}, [](N a, N b) { return b.solid.ready && b.solid.revision != a.solid.revision; }},
+        }},
+        {"pinceis3d", "Pincéis de 3D", "Rocha, escamas, cordas e costuras com o dedo", Tool::Fit, Sign::Cube, true, Paper::SolidBall, {
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Esculpir: a esfera passa a ser de barro.", P::SolidSculpt, Tap, {}, [](N, N b) { return b.solid.mode == 4 && b.solid.ready; }},
+            {"Os pincéis estão em famílias. Toca aqui para as veres.", P::SolidShelf, Tap, {}, [](N, N b) { return b.solid.panel == 19; }},
+            {"Superfície enche a peça de rocha, escamas, casca e mais.", P::SolidSkin, Tap, {}, [](N, N b) { return b.solid.brush >= 19 && b.solid.brush < 31; }},
+            {"Arrasta por cima da bola.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Abre outra vez as famílias.", P::SolidShelf, Tap, {}, [](N, N b) { return b.solid.panel == 19; }},
+            {"Detalhes segue o dedo: cordas, correntes, fechos, costuras.", P::SolidTrim, Tap, {}, [](N, N b) { return b.solid.brush >= 31; }},
+            {"Faz um risco na bola.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
         }},
     };
     return all;

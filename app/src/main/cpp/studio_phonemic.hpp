@@ -34,7 +34,7 @@ private:
         AAudioStreamBuilder_setSampleRate(b, static_cast<int32_t>(kRate));
         AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
         AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_NONE);
-        AAudioStreamBuilder_setInputPreset(b, AAUDIO_INPUT_PRESET_GENERIC);
+        AAudioStreamBuilder_setInputPreset(b, AAUDIO_INPUT_PRESET_VOICE_RECOGNITION);
         AAudioStream* s = nullptr;
         const bool ok = AAudioStreamBuilder_openStream(b, &s) == AAUDIO_OK;
         AAudioStreamBuilder_delete(b);

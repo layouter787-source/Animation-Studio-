@@ -20,7 +20,7 @@ using world::Vec;
 inline scenery::Shot sightOf(const film::Part& p, float w, float h) {
     scenery::Shot s;
     s.time = static_cast<float>(static_cast<double>(p.us) * 1e-6);
-    s.turn = p.turn; s.tilt = p.tilt; s.place = p.place; s.frame = p.frame; s.fw = w; s.fh = h;
+    s.turn = p.turn; s.tilt = p.tilt; s.walk = p.walk; s.place = p.place; s.frame = p.frame; s.fw = w; s.fh = h;
     return s;
 }
 
@@ -34,7 +34,7 @@ struct Plane {
 inline Plane planeOf(const scenery::Ready& r, const film::Seat& s, int32_t depth, const scenery::Shot& now) {
     scenery::Shot then = now;
     then.time = static_cast<float>(static_cast<double>(s.us) * 1e-6);
-    then.turn = s.turn; then.tilt = s.tilt; then.place = s.at; then.frame = {};
+    then.turn = s.turn; then.tilt = s.tilt; then.walk = s.walk; then.place = s.at; then.frame = {};
     const scenery::View was = scenery::view(r, then), is = scenery::view(r, now);
     // de uma ponta à outra do cenário, com o meio dele no meio
     const float d = std::max(-1.f, std::min(1.f, static_cast<float>(depth) / 100.f)), room = d < 0.f ? std::min(r.reach, was.plane * 0.9f) : r.reach, far = was.plane + room * d;
@@ -55,6 +55,35 @@ inline Plane planeOf(const scenery::Ready& r, const film::Seat& s, int32_t depth
     p.seen = now.frame.plain().after(b);
     p.deep = -(o + u * cx + v * cy).z / std::max(1e-9f, was.plane);
     return p;
+}
+
+/**
+ * A que [depth] há de ficar uma folha posta agora em [s], para o ponto (x, y) do filme pousar no que lá se vê do cenário: com os pés no chão,
+ * ou encostada ao que estiver por trás. Falso se por trás só há céu.
+ */
+inline bool standing(const scenery::Ready& r, const film::Seat& s, float x, float y, float w, float h, int32_t* depth) {
+    scenery::Shot then;
+    then.time = static_cast<float>(static_cast<double>(s.us) * 1e-6);
+    then.turn = s.turn; then.tilt = s.tilt; then.walk = s.walk; then.place = s.at; then.fw = w; then.fh = h;
+    const scenery::View v = scenery::view(r, then);
+    const float k = h * 0.5f / std::tan(v.yfov * 0.5f);
+    const Mat out = world::inverse(v.back);
+    const Vec eye = out.point({0, 0, 0}), way = out.point({(x - w * 0.5f) / k, (h * 0.5f - y) / k, -1.f}) - eye;
+    float best = 1e30f;
+    for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)]->parts) {
+        const std::vector<Vec> at = r.world.points(o, p, v.pose);
+        for (size_t i = 0; i + 2 < p.index.size(); i += 3) {
+            const Vec a = at[p.index[i]], e = at[p.index[i + 1]] - a, f = at[p.index[i + 2]] - a, n = cross(way, f), q = eye - a, m = cross(q, e);
+            const float det = dot(e, n);
+            if (std::fabs(det) < 1e-12f) continue;
+            const float b = dot(q, n) / det, c = dot(way, m) / det, t = dot(f, m) / det;
+            if (b >= 0.f && c >= 0.f && b + c <= 1.f && t > v.plane * 0.02f && t < best) best = t;
+        }
+    }
+    if (best > 1e29f) return false;
+    const float room = best < v.plane ? std::min(r.reach, v.plane * 0.9f) : r.reach;
+    *depth = static_cast<int32_t>(std::max(-100.f, std::min(100.f, std::floor((best - v.plane) / std::max(1e-9f, room) * 100.f))));  // para o lado de cá: os pés não se enterram
+    return true;
 }
 
 /** Como o pedaço [p] do filme, plantado, se vê em [t]: do filme (sem câmara nenhuma) para o filme como ele se mostra. Falso se não está em cenário nenhum. */

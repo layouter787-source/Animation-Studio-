@@ -23,6 +23,7 @@
 
 #include "studio_app.hpp"
 #include "studio_desk.hpp"
+#include "studio_glpassage.hpp"
 #include "studio_gallery.hpp"
 #include "studio_speaker.hpp"
 #include "studio_phonemic.hpp"
@@ -64,6 +65,7 @@ struct State {
     outbox::Outbox outbox;        // guardar o que se exporta
     std::unique_ptr<gpu::Renderer> film;  // pinta o que se exporta, à parte do ecrã
     bool awake = false;           // o ecrã não se apaga (a importar ou a exportar)
+    bool turns = false;  // o ecrã pode virar (só no editor de vídeo)
     keyboard::Keyboard keyboard;  // o do telemóvel
     float keysHeight = 0;
     bool redraw = true;
@@ -75,6 +77,13 @@ struct State {
     gpu::Egl egl;
     std::unique_ptr<gpu::Renderer> gpu;
     std::vector<uint8_t> overlay;  // a interface, para a GPU juntar por cima
+    // a passagem de um ecrã para outro
+    gl::Passages passages;
+    gl::Passages::Look passing;
+    passage::Passage passage;
+    passage::Place left;     // de onde se saiu
+    std::string leftId;      // e que projeto era
+    bool parted = false;     // há uma fotografia à espera de se saber para onde se vai
     uint64_t uiRevision = 0;
     bool uiStale = true;
     int gpuFrames = 0;
@@ -182,6 +191,10 @@ bool gpuFailedBefore(android_app* a) {
 }
 
 void useCpu(android_app* a, State& s) {
+    s.passage.end();
+    s.parted = false;
+    s.passages.release();
+    if (s.desk) s.desk->home().parting = nullptr;  // sem GPU os setores deslizam na própria lista
     if (s.gpu) {
         s.gpu->release();
         s.gpu.reset();
@@ -231,18 +244,88 @@ void gpuBroke(android_app* a, State& s) {
     s.ui.announce("A GPU falhou: a usar a CPU", nowMs(), 6000);
 }
 
+// ---------- a passagem entre ecrãs ----------
+passage::Place whereNow(State& s) {
+    if (s.desk->making()) return {passage::Place::Bench, 0, 0};
+    if (s.desk->atHome()) return {passage::Place::Home, static_cast<int>(s.desk->home().sector()), s.desk->home().shown()};
+    return {s.ui.studio().on() ? passage::Place::Film : passage::Place::Sheet, 0, 0};
+}
+void paintHome(State& s, int w, int h, GLuint out, bool flip) {
+    s.overlay.resize(static_cast<size_t>(w) * h * 4);
+    s.desk->home().draw(s.overlay.data(), w * 4);
+    s.gpu->setUi(s.overlay.data(), w, h);
+    s.uiStale = true;
+    s.gpu->drawUi(w, h, out, flip);
+}
+void paintBench(State& s, int w, int h, GLuint out, bool flip) {
+    ui::workshop::Workshop& shop = s.desk->workshop();
+    s.overlay.assign(static_cast<size_t>(w) * h * 4, 0);
+    shop.draw(s.overlay.data(), w * 4);
+    s.gpu->setUi(s.overlay.data(), w, h);
+    s.uiStale = true;
+    s.gpu->drawBench(shop.sight(), w, h, ui::theme::kBack, out, flip);
+}
+void paintSheet(State& s, GLuint out, bool flip) {
+    if (const ui::suite::Suite& studio = s.ui.studio(); studio.on()) s.gpu->draw(s.session, studio.scene(s.session), studio.soon(s.session), out, flip);
+    else s.gpu->draw(s.session, out, flip);
+}
+/** Está-se a sair deste ecrã: fica uma fotografia dele. */
+void depart(android_app* a, State& s) {
+    if (s.parted || !s.gpu || !a->window || !s.egl.attached() || s.width < 1) return;
+    const int w = s.width, h = s.height;
+    const GLuint out = s.passages.page(0, w, h);
+    if (!out) return;
+    s.passage.end();
+    s.left = whereNow(s);
+    s.leftId = s.desk->current();
+    if (s.left.where == passage::Place::Home) paintHome(s, w, h, out, false);
+    else if (s.left.where == passage::Place::Bench) paintBench(s, w, h, out, false);
+    else {
+        s.overlay.assign(static_cast<size_t>(w) * h * 4, 0);
+        s.ui.draw(s.overlay.data(), w * 4, s.session);
+        s.gpu->setUi(s.overlay.data(), w, h);
+        s.uiStale = true;
+        paintSheet(s, out, false);
+    }
+    s.parted = true;
+}
+/** Já se sabe para onde se foi: começa a passagem certa, ou nenhuma se afinal se ficou no mesmo sítio. */
+void arrive(State& s, int w, int h) {
+    s.parted = false;
+    const passage::Place now = whereNow(s);
+    const passage::Kind kind = passage::between(s.left, now);
+    if (kind == passage::Kind::None) return;
+    home::Home& home = s.desk->home();
+    const float dp = s.ui.density;
+    gl::Passages::Look k;
+    const auto rect = [](const ui::Box& b) { return passage::Rect{b.x, b.y, b.w, b.h}; };
+    ui::Box seat = kind == passage::Kind::Grow ? home.touched() : kind == passage::Kind::Shrink ? home.seat(s.leftId) : ui::Box{};
+    if (seat.w < 1) seat = {static_cast<float>(w) * 0.3f, static_cast<float>(h) * 0.3f, static_cast<float>(w) * 0.4f, static_cast<float>(h) * 0.4f};
+    k.seat = rect(seat);
+    k.plain = kind == passage::Kind::Grow && !home.onCard();
+    k.dp = dp; k.corner = ui::theme::kPanel * dp; k.rail = home.railWide();
+    k.from = rect(home.tab(s.left.sector)); k.to = rect(home.tab(now.sector));
+    k.way = now.sector >= s.left.sector ? 1.f : -1.f;
+    k.tint = ui::theme::kBlue;
+    k.paper = ui::theme::kPaper; k.ink = ui::theme::kInk;
+    s.passing = k;
+    s.passage.begin(kind);
+    s.redraw = true;
+}
+/** Onde se pinta: na janela, ou à parte enquanto dura a passagem. */
+GLuint stage(State& s, int w, int h) { return s.passage.on() ? s.passages.page(1, w, h) : 0; }
+void show(State& s, int w, int h) { if (s.passage.on()) s.passages.draw(s.passage, s.passing, w, h, 0, true); }
+
 /** O ecrã dos projetos: uma imagem só, feita quando muda alguma coisa. */
 void presentHome(android_app* a, State& s, int w, int h) {
-    if (!s.redraw) return;
+    if (!s.redraw && !s.passage.on()) return;
     home::Home& home = s.desk->home();
     home.layout(w, h);
     if (s.gpu) {
         if (!s.egl.attached()) return;
-        s.overlay.resize(static_cast<size_t>(w) * h * 4);
-        home.draw(s.overlay.data(), w * 4);
-        s.gpu->setUi(s.overlay.data(), w, h);
-        s.uiStale = true;
-        s.gpu->drawUi(w, h, 0, true);
+        const GLuint out = stage(s, w, h);
+        if (s.redraw) paintHome(s, w, h, out, !out);
+        show(s, w, h);
         if (gpu::Renderer::failed() || !s.egl.swap()) { gpuBroke(a, s); return; }
         if (++s.gpuFrames == 3) writeGpuFlag(a, "ok");
         s.redraw = false;
@@ -259,16 +342,14 @@ void presentHome(android_app* a, State& s, int w, int h) {
 
 /** O ecrã de modelar em 3D. */
 void presentWorkshop(android_app* a, State& s, int w, int h) {
-    if (!s.redraw) return;
+    if (!s.redraw && !s.passage.on()) return;
     ui::workshop::Workshop& shop = s.desk->workshop();
     shop.layout(w, h);
     if (s.gpu) {
         if (!s.egl.attached()) return;
-        s.overlay.assign(static_cast<size_t>(w) * h * 4, 0);
-        shop.draw(s.overlay.data(), w * 4);
-        s.gpu->setUi(s.overlay.data(), w, h);
-        s.uiStale = true;
-        s.gpu->drawBench(shop.sight(), w, h, ui::theme::kBack, 0, true);
+        const GLuint out = stage(s, w, h);
+        if (s.redraw) paintBench(s, w, h, out, !out);
+        show(s, w, h);
         if (gpu::Renderer::failed() || !s.egl.swap()) { gpuBroke(a, s); return; }
         s.redraw = false;
         return;
@@ -288,7 +369,8 @@ void presentGpu(android_app* a, State& s, int w, int h) {
     if (!s.egl.attached()) return;
     const canvas::Rect changed = s.session.render();
     const bool state = s.session.frame() != s.shownFrame || s.session.playing() != s.shownPlaying;
-    if (!s.redraw && !state && changed.empty() && !s.gpu->wants()) return;
+    const bool fresh = s.redraw || state || !changed.empty() || s.gpu->wants();
+    if (!fresh && !s.passage.on()) return;
     const double started = preciseMs();
     const size_t bytes = static_cast<size_t>(w) * h * 4;
     const bool edited = !s.session.strokeActive() && s.session.revision() != s.uiRevision;
@@ -299,8 +381,9 @@ void presentGpu(android_app* a, State& s, int w, int h) {
         s.uiRevision = s.session.revision();
         s.uiStale = false;
     }
-    if (const ui::suite::Suite& studio = s.ui.studio(); studio.on()) s.gpu->draw(s.session, studio.scene(s.session), studio.soon(s.session), 0, true);
-    else s.gpu->draw(s.session, 0, true);
+    const GLuint out = stage(s, w, h);
+    if (fresh) paintSheet(s, out, !out);
+    show(s, w, h);
     // para o medidor: de vez em quando, durante o zoom, espera-se pela GPU para saber quanto ela demora
     const bool zooming = s.session.navigating();
     const double drawn = preciseMs();
@@ -320,6 +403,17 @@ void presentGpu(android_app* a, State& s, int w, int h) {
     s.shownPlaying = s.session.playing();
 }
 
+/** O editor de vídeo vira com o telemóvel, deitado ou ao alto, como quem o usa quiser; o resto da app é sempre deitado. */
+void turnScreen(android_app* a, State& s) {
+    const bool free = s.desk && s.session.isOpen() && !s.desk->making() && s.ui.studio().on() && s.ui.studio().edits();
+    if (free == s.turns) return;
+    s.turns = free;
+    java::Java j{java::here()};
+    if (!j.e) return;
+    constexpr jint kSensor = 4, kSensorLandscape = 6;  // ActivityInfo.SCREEN_ORIENTATION_*
+    j.run(a->activity->clazz, "setRequestedOrientation", "(I)V", free ? kSensor : kSensorLandscape);
+}
+
 void present(android_app* a, State& s) {
     if (!a->window || !s.desk) return;
     const int w = ANativeWindow_getWidth(a->window), h = ANativeWindow_getHeight(a->window);
@@ -330,8 +424,12 @@ void present(android_app* a, State& s) {
         s.session.setViewport(w, h);
         s.ui.layout(w, h);
         if (s.session.isOpen()) s.ui.fit(s.session);
+        s.passage.end();  // o telemóvel virou: a fotografia já não serve
+        s.parted = false;
         s.redraw = true;
     }
+    if (s.parted) { if (s.desk->atHome()) s.desk->home().layout(w, h); arrive(s, w, h); }
+    if (s.passage.on()) { s.passage.step(nowMs()); if (!s.passage.on()) s.redraw = true; }
     if (s.desk->making()) {
         presentWorkshop(a, s, w, h);
         return;
@@ -597,6 +695,7 @@ void android_main(android_app* a) {
     s.gallery.start(a->activity);
     s.ui.photos = &s.gallery;
     s.desk->home().photos = &s.gallery;
+    s.desk->workshop().photos = &s.gallery;
     gallery::Receiver::tidy(a->activity->internalDataPath, {});
     s.outbox.start(a->activity, &s.gallery);
     s.desk->device = &s.outbox;
@@ -610,16 +709,17 @@ void android_main(android_app* a) {
     s.desk->paintFilm = [&s, camera](app::Session& S, const film::Scene& now, int w, int h, bool clear, std::vector<uint8_t>* rgba) { return camera() && s.film->film(S, now, w, h, rgba, clear); };
     s.desk->painted = [&s] { if (s.film) { s.film->release(); s.film.reset(); } };
     const std::string mode = startGpu(a, s);
+    if (s.gpu) s.desk->home().parting = s.desk->parting = s.ui.parting = [a, &s] { depart(a, s); };
     __android_log_print(ANDROID_LOG_INFO, "animstudio", "%s", mode.c_str());
     s.ui.announce("Versão C++ " STUDIO_BUILD " · " + mode, nowMs(), 15000);
     s.desk->home().say("Versão C++ " STUDIO_BUILD " · " + mode, nowMs(), 6000);
 
     while (!a->destroyRequested) {
         // acordado só quando há algo a acontecer (poupa bateria)
-        const bool busy = s.fingers > 0 || s.session.playing() || s.ui.studio().moving();
+        const bool busy = s.fingers > 0 || s.session.playing() || s.ui.studio().moving() || s.desk->workshop().playing();
         const bool drawing = s.session.isOpen();
         const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working() || clip::booth().working());
-        int timeout = s.redraw ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
+        int timeout = s.redraw || s.passage.on() ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && (s.ui.waiting() || s.session.pouring()) ? 8 :
                       s.desk->typing() || s.desk->workshop().lively() || (a->window && s.desk->atHome() && s.desk->home().lively()) ? 30 : s.desk->waiting() || (drawing && s.ui.busy()) ? 60 : 500;
         int events = 0;
         android_poll_source* source = nullptr;
@@ -643,6 +743,7 @@ void android_main(android_app* a) {
         s.front.tick(nowMs());
 #endif
         type(s);
+        turnScreen(a, s);
         reportZoom(s);
         if (a->window) present(a, s);
         else s.redraw = false;
@@ -652,6 +753,7 @@ void android_main(android_app* a) {
     s.desk->stopExport();
     s.ui.photos = nullptr;
     s.desk->home().photos = nullptr;
+    s.desk->workshop().photos = nullptr;
     s.gallery.stop();
     s.front.stop();
     s.keyboard.stop();
@@ -659,6 +761,7 @@ void android_main(android_app* a) {
     s.session.close();
     s.session.sound().silence();
     s.desk.reset();
+    s.passages.release();
     if (s.gpu) {
         s.gpu->release();
         s.gpu.reset();

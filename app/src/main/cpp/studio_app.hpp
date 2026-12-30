@@ -155,7 +155,7 @@ public:
 
     void close() {
         endBetween();
-        if (P_ && !strokeActive_) save();
+        const bool kept = P_ && !strokeActive_ && save();
         rend_.reset();
         vrend_.reset();
         ed_.reset();
@@ -164,6 +164,8 @@ public:
         film_.clear();
         stage_.close();
         soundFrom_.reset();
+        pour_.clear(); pouring_ = false;
+        if (kept) P_->lighten();
         P_.reset();
         strokeActive_ = opened_ = false;
         copy_ = {-1, -1};
@@ -176,6 +178,8 @@ public:
     }
 
     bool isOpen() const { return P_ != nullptr; }
+    /** O balde ainda está a ler a folha, um bocadinho em cada imagem. */
+    bool pouring() const { return pouring_; }
     const std::string& error() const { return err_; }
     int sheetW() const { return W_; }
     int sheetH() const { return H_; }
@@ -259,13 +263,154 @@ public:
         refused_ = refusing_ = false;
         rend_ = std::make_unique<dpaint::DocRenderer>(P_.get(), W_, H_);
         makeViewRenderer();
-        stage_.changed(*P_);
+        listen();
         screenInvalid_ = true;
         touched();
         return true;
     }
     /** Uma animação nova, em branco, à espera de se abrir. */
     int64_t newAnimation() { return idle() ? park({}) : -1; }
+    /** O mesmo, só com uma camada livre e já com [frames] frames de duração: para se desenhar por cima de um vídeo. */
+    int64_t newOverlay(int frames) {
+        if (!idle()) return -1;
+        const int64_t n = park({});
+        for (pdoc::Animation& a : P_->doc.parked) if (a.number == n) {
+            for (const int64_t id : a.layers.front().drawingIds) P_->doc.drawings.erase(id);
+            a.layers.erase(a.layers.begin());
+            a.sceneLength = std::max(1, frames);
+        }
+        return n;
+    }
+    /** A fotografia de uma animação parada: em que desenho está, e como assenta na folha. */
+    struct Shot {
+        int64_t drawing = -1, blob = -1, first = -1;  // [first]: a imagem de antes de se retocar; -1 = é a que se vê
+        size_t stroke = 0;
+        float w = 0.f, h = 0.f, m[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+        Xform place;
+        void to(float x, float y, float* a, float* b) const { place.apply(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], a, b); }
+        bool from(float x, float y, float* a, float* b) const {
+            float u, v;
+            place.invert(x, y, &u, &v);
+            const float d = m[0] * m[3] - m[1] * m[2];
+            if (std::fabs(d) < 1e-9f) return false;
+            u -= m[4]; v -= m[5];
+            *a = (m[3] * u - m[2] * v) / d; *b = (m[0] * v - m[1] * u) / d;
+            return true;
+        }
+    };
+    /** O desenho com a imagem de antes de se retocar, que vai escondido por baixo de tudo; -1 = nunca se retocou. */
+    int64_t firstShot(int64_t animation) const {
+        const pdoc::Animation* a = P_ ? P_->doc.animation(animation) : nullptr;
+        if (!a || a->layers.empty() || a->layers.front().visible) return -1;
+        const int64_t d = a->layers.front().drawingAt(0);
+        const auto it = P_->doc.drawings.find(d);
+        return it != P_->doc.drawings.end() && it->second.strokes.size() == 1 && it->second.strokes[0].imageBlob >= 0 ? d : -1;
+    }
+    /** A imagem de cima das que se veem. false = não tem nenhuma. */
+    bool shotOf(int64_t animation, Shot* out) {
+        const pdoc::Animation* a = P_ ? P_->doc.animation(animation) : nullptr;
+        if (!a) return false;
+        for (size_t l = a->layers.size(); l-- > 0;) {
+            if (!a->layers[l].visible) continue;
+            const int64_t d = a->layers[l].drawingAt(0);
+            const auto it = P_->doc.drawings.find(d);
+            if (it == P_->doc.drawings.end()) continue;
+            for (size_t i = it->second.strokes.size(); i-- > 0;) {
+                pstore::StrokeOut s;
+                if (it->second.strokes[i].imageBlob < 0 || !P_->strokeAt(d, i, &s) || !s.hasImage) continue;
+                out->drawing = d; out->stroke = i; out->blob = s.s.imageBlob; out->place = s.s.place;
+                out->w = static_cast<float>(s.image.w); out->h = static_cast<float>(s.image.h);
+                for (int k = 0; k < 6; ++k) out->m[k] = s.image.m[k];
+                if (const int64_t f = firstShot(animation); f >= 0) out->first = P_->doc.drawings.at(f).strokes[0].imageBlob;
+                return true;
+            }
+        }
+        return false;
+    }
+    /** O ficheiro de uma imagem do projeto. */
+    std::vector<uint8_t> fileOf(int64_t blob) {
+        std::vector<uint8_t> v;
+        pimport::ImageBlob im;
+        if (!P_ || !P_->openFile(blob, &v) || !pimport::decodeImage(v, &im)) return {};
+        return std::move(im.png);
+    }
+    /** A mesma animação com a imagem [was] trocada por outra ([file], de [w] x [h]). A de antes de se retocar fica guardada, escondida por baixo. -1 = não deu. */
+    int64_t reshoot(int64_t animation, const Shot& was, const std::vector<uint8_t>& file, int w, int h, png::Image* opened) {
+        const pdoc::Animation* from = P_ && idle() ? P_->doc.animation(animation) : nullptr;
+        if (!from || file.empty() || w < 1 || h < 1) return -1;
+        pdoc::Doc& doc = P_->doc;
+        pdoc::Animation a = *from;
+        a.number = doc.nextId++;
+        const float u = was.w / static_cast<float>(w), v = was.h / static_cast<float>(h);
+        const float img[8] = {static_cast<float>(w), static_cast<float>(h), was.m[0] * u, was.m[1] * u, was.m[2] * v, was.m[3] * v, was.m[4], was.m[5]};
+        pstore::StrokeIn in;
+        in.png = file.data(); in.pngLen = file.size(); in.img = img;
+        pdoc::Stroke fresh;
+        P_->makeStroke(in, &fresh);
+        fresh.place = was.place;
+        if (gpu_ && opened && !opened->rgba.empty()) photo::opener().put({projectSerial_, fresh.imageBlob}, std::move(*opened));
+        const auto keep = [&](std::vector<pdoc::Stroke> strokes) {
+            pdoc::Drawing d;
+            d.id = doc.nextId++;
+            d.strokes = std::move(strokes);
+            for (pdoc::Stroke& s : d.strokes) s.uid = 0;
+            P_->touchDrawing(d.id);
+            const int64_t id = d.id;
+            doc.drawings[id] = std::move(d);
+            return id;
+        };
+        const auto old = doc.drawings.find(was.drawing);
+        if (old == doc.drawings.end() || was.stroke >= old->second.strokes.size()) return -1;
+        const pdoc::Stroke before = old->second.strokes[was.stroke];
+        for (pdoc::Layer& l : a.layers) {
+            std::map<int64_t, int64_t> now;
+            for (int64_t& id : l.drawingIds) {
+                std::vector<pdoc::Stroke> s = doc.drawings.count(id) ? doc.drawings.at(id).strokes : std::vector<pdoc::Stroke>{};
+                if (id == was.drawing) s[was.stroke] = fresh;
+                const int64_t n = keep(std::move(s));
+                now[id] = n;
+                id = n;
+            }
+            for (int64_t& id : l.frames) if (now.count(id)) id = now[id];
+        }
+        if (firstShot(animation) < 0) {
+            pdoc::Layer l;
+            l.id = doc.nextId++;
+            l.name = tr("Original");
+            l.tail = pdoc::TailHold;
+            l.visible = false;
+            l.frames = l.drawingIds = {keep({before})};
+            a.layers.insert(a.layers.begin(), std::move(l));
+        }
+        doc.parked.push_back(std::move(a));
+        touched();
+        return doc.parked.back().number;
+    }
+    /** Deita fora as animações guardadas que não estão em [used]. */
+    void sweep(const std::set<int64_t>& used) {
+        if (!P_ || !idle()) return;
+        pdoc::Doc& doc = P_->doc;
+        const size_t had = doc.parked.size();
+        doc.parked.erase(std::remove_if(doc.parked.begin(), doc.parked.end(), [&](const pdoc::Animation& a) {
+            if (used.count(a.number)) return false;
+            for (const pdoc::Layer& l : a.layers) for (const int64_t id : l.drawingIds) doc.drawings.erase(id);
+            return true;
+        }), doc.parked.end());
+        if (doc.parked.size() != had) touched();
+    }
+    /** A imagem em que se está a mexer com o dedo: a placa gráfica mostra-a em vez da que está guardada, e só recebe o bocado que mudou. */
+    struct Live {
+        int64_t blob = -1;
+        const png::Image* image = nullptr;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // o que mudou e ainda não se mostrou
+        void add(int a0, int b0, int a1, int b1) {
+            if (a1 <= a0 || b1 <= b0) return;
+            if (x1 <= x0) { x0 = a0; y0 = b0; x1 = a1; y1 = b1; return; }
+            x0 = std::min(x0, a0); y0 = std::min(y0, b0); x1 = std::max(x1, a1); y1 = std::max(y1, b1);
+        }
+    } live;
+    /** Refaz o que se ouve: o som da animação e, por cima de um vídeo, o dele. */
+    void listen() { if (P_) stage_.changed(*P_, backdrop.songs(P_->doc, fps_)); }
     /** As imagens que se importaram ([addImage]) passam a ser uma animação cada uma, com uma camada livre por cima para se desenhar. */
     std::vector<int64_t> endPictures() {
         std::vector<dedit::Editor::Film> film = std::move(film_);
@@ -611,7 +756,7 @@ public:
         if (blocked()) { refused_ = true; return false; }
         return inOne([&] {
             const int64_t d = currentDrawing();
-            return d >= 0 && dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color, {}, alphaLocked(), within(true));
+            return d >= 0 && dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color, {}, alphaLocked(), within(true), &pour_);
         }) && (touched(), true);
     }
     /** Muda sempre que o desenho [id] muda (para refazer só as miniaturas que mudaram). */
@@ -765,7 +910,7 @@ public:
     const sound::Stage& sound() const { return stage_; }
     const sound::Tracks& tracks() const { static const sound::Tracks none; return P_ ? P_->doc.tracks : none; }
     /** Ouve-se o frame atual. */
-    void hear() { if (P_ && !playing_ && !tracks().empty()) stage_.snip(sound::atFrame(frame_, fps_), std::max<int64_t>(sound::kRate / fps_, sound::kRate / 12)); }
+    void hear() { if (P_ && !playing_) stage_.snip(sound::atFrame(frame_, fps_), std::max<int64_t>(sound::kRate / fps_, sound::kRate / 12)); }
     /** Um som acabado de abrir fica numa faixa nova, a começar em [start]. Devolve o pedaço; -1 = não dá. */
     int64_t addSound(sound::Heard& h, int64_t start) {
         if (!idle() || h.file.empty() || h.pcm->ready() < sound::kShortest) return -1;
@@ -792,7 +937,7 @@ public:
         if (!soundFrom_) { soundFrom_ = std::make_unique<sound::Tracks>(tracks()); sceneFrom_ = P_->doc.sceneLength; grows_ = followsSound(); }
         P_->doc.tracks = std::move(now);
         if (grows_) P_->doc.sceneLength = std::max(sceneFrom_, soundLength());  // a timeline cresce com o som; só encolhe quando se larga
-        stage_.changed(*P_);
+        listen();
     }
     /** Como estavam quando se pegou nelas. */
     const sound::Tracks& tracksBefore() const { return soundFrom_ ? *soundFrom_ : tracks(); }
@@ -804,7 +949,7 @@ public:
         P_->doc.sceneLength = sceneFrom_;
         soundFrom_.reset();
         if (keep) setTracks(std::move(now));
-        else { stage_.changed(*P_); touched(); }
+        else { listen(); touched(); }
     }
     /** Muda as faixas com [how], num passo de desfazer. */
     bool editTracks(const std::function<bool(sound::Tracks&)>& how) {
@@ -849,6 +994,7 @@ public:
         const gesture::Result r = rec_.tick(tMs);
         if (r.action == gesture::Undo) undo();
         else if (r.action == gesture::Redo) redo();
+        pouring_ = tool == Tool::Bucket && idle() && ptrs_.empty() && currentDrawing() >= 0 && !pour_.follow(*P_, currentDrawing(), W_, H_, 5);  // o balde adianta a leitura da folha
         holdStill(tMs);
         holdPivot(tMs);
         kneadOn(tMs);
@@ -2700,7 +2846,7 @@ private:
         playing_ = false;
         strokeActive_ = false;
         dirty_ = false;
-        stage_.changed(*P_);
+        listen();
         makeViewRenderer();
         screenInvalid_ = true;
         if (vw_ > 0) fitView();
@@ -2846,7 +2992,7 @@ private:
             if (at < 0) at = indexOfLayer(origin_.count(active) ? origin_[active] : -1);
             layer_ = std::max(0, std::min(at >= 0 ? at : layer_, layerCount() - 1));
             recall();
-            stage_.changed(*P_);
+            listen();
             touched();
         }
         return ok;
@@ -2859,7 +3005,7 @@ private:
         if (followed && P_->doc.sceneLength != soundLength()) ed_->setSceneLength(soundLength());  // continua a durar o que dura o som
         ed_->endGroup();
         frame_ = std::min(frame_, length() - 1);
-        stage_.changed(*P_);
+        listen();
         touched();
     }
 
@@ -2885,8 +3031,7 @@ private:
             ed_->beginGroup();
             const auto last = l.frames.empty() || l.tail != pdoc::TailHold ? P_->doc.drawings.end() : P_->doc.drawings.find(l.frames.back());
             if (last != P_->doc.drawings.end() && !last->second.strokes.empty()) ed_->stretchLayer(static_cast<size_t>(layer_), static_cast<size_t>(here));  // o que durava até aqui continua a ver-se
-            while (static_cast<int64_t>(P_->doc.layers[static_cast<size_t>(layer_)].frames.size()) <= here)
-                ed_->insertFrame(static_cast<size_t>(layer_), P_->doc.layers[static_cast<size_t>(layer_)].frames.size());
+            ed_->padLayer(static_cast<size_t>(layer_), static_cast<size_t>(here));
             ed_->endGroup();
             touched();
         }
@@ -3228,7 +3373,7 @@ private:
                 float cx, cy;
                 toLayer(x, y, &cx, &cy);
                 const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
-                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color, {}, alphaLocked(), within(true))) done = true;
+                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color, {}, alphaLocked(), within(true), &pour_)) done = true;
             }
         } else if (used_ == Tool::EraseStroke) {
             done = !path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f) * view_.scale / lens().scale) > 0;
@@ -3458,6 +3603,8 @@ private:
     int64_t clipFrom_ = -1;
     pick::Grab grab_ = pick::None;
     bool dragging_ = false, roamed_ = false, missed_ = false;
+    dfill::Memory pour_;                // a folha como o balde a leu
+    bool pouring_ = false;
     wand::Sheet wandSheet_;             // o desenho como a varinha o vê, e de que estado é
     int64_t wandOf_ = -1;
     uint32_t wandVersion_ = 0;

@@ -7,13 +7,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "studio_effects.hpp"
+#include "studio_grade.hpp"
 #include "studio_motion.hpp"
+#include "studio_passages.hpp"
+#include "studio_style.hpp"
 #include "studio_pdoc.hpp"
 #include "studio_text.hpp"
 
@@ -25,11 +30,9 @@ constexpr int64_t kLongest = kRate * 60 * 60 * 6;
 constexpr int64_t kStep = kRate / 60;         // os keyframes de um pedaço contam-se em sexagésimos de segundo da fonte
 constexpr int32_t kSlowest = 100, kFastest = 10000;  // a velocidade, em milésimos
 
-enum Kind : int32_t { Animation = 0, Video, Picture, Sound, Text, World, kKinds };
+enum Kind : int32_t { Animation = 0, Video, Picture, Sound, Text, World, Coat, kKinds };  // [Coat]: uma camada de ajuste, que não tem imagem: a cor e os efeitos dela são para tudo o que está por baixo
 
 /** Como se passa de um pedaço para o que está colado a seguir. Guarda-se no segundo. */
-enum Joint : int32_t { Straight = 0, Melt, Dark, Flash, Push, Rise, Near, kJoints };
-constexpr const char* kJointNames[kJoints] = {"Corte", "Dissolver", "Escurecer", "Clarão", "Empurrar", "Subir", "Aproximar"};
 constexpr int64_t kShortJoint = kRate / 10, kUsualJoint = kRate * 6 / 10, kLongJoint = kRate * 3;
 
 /** O que um vídeo tem a mais: o tamanho, a velocidade dele e o som, que é um ficheiro à parte ([voice], -1 = nenhum ou já separado). */
@@ -43,9 +46,80 @@ struct Seat {
     bool on = false;
     int64_t world = 0, us = 0;                // o pedaço do cenário, e o instante dele
     float turn = 0.f, tilt = 0.f;
+    motion::Walk walk;
     Xform at;                                 // onde estava no filme, sem a câmara
-    bool operator==(const Seat& o) const { return on == o.on && world == o.world && us == o.us && turn == o.turn && tilt == o.tilt && at == o.at; }
+    bool operator==(const Seat& o) const { return on == o.on && world == o.world && us == o.us && turn == o.turn && tilt == o.tilt && walk == o.walk && at == o.at; }
 };
+
+/** O que se cortou de cada beira da imagem, em partes dela. */
+struct Crop {
+    float l = 0.f, t = 0.f, r = 0.f, b = 0.f;
+    bool none() const { return l <= 0.f && t <= 0.f && r <= 0.f && b <= 0.f; }
+    bool operator==(const Crop& o) const { return l == o.l && t == o.t && r == o.r && b == o.b; }
+    bool operator!=(const Crop& o) const { return !(*this == o); }
+};
+constexpr float kLeastCrop = 0.05f;           // o que fica tem sempre pelo menos isto
+/** A forma por onde se vê o pedaço. O lugar e o tamanho medem-se no lado menor da imagem dele, a contar do meio, e andam com ela. */
+struct Mask {
+    int32_t shape = 0, soft = 0;              // [soft]: quanto se esbate a beira, de 0 a 100
+    bool out = false;                         // vê-se o que está fora dela
+    float x = 0.f, y = 0.f, w = 0.3f, h = 0.3f, angle = 0.f;  // [w], [h]: metade dos lados
+    bool operator==(const Mask& o) const { return shape == o.shape && soft == o.soft && out == o.out && x == o.x && y == o.y && w == o.w && h == o.h && angle == o.angle; }
+    bool operator!=(const Mask& o) const { return !(*this == o); }
+};
+constexpr const char* kMaskNames[] = {"Nenhuma", "Retângulo", "Cantos redondos", "Círculo", "Metade", "Faixa", "Coração", "Estrela", "Triângulo", "Hexágono", "Losango"};
+constexpr int kMasks = static_cast<int>(sizeof kMaskNames / sizeof kMaskNames[0]);
+inline Mask tidy(Mask m) {
+    if (m.shape < 0 || m.shape >= kMasks || !std::isfinite(m.x + m.y + m.w + m.h + m.angle)) return {};
+    m.soft = std::max(0, std::min(100, m.soft));
+    m.x = std::max(-5.f, std::min(5.f, m.x)); m.y = std::max(-5.f, std::min(5.f, m.y));
+    m.w = std::max(0.02f, std::min(5.f, m.w)); m.h = std::max(0.02f, std::min(5.f, m.h));
+    m.angle = std::remainder(m.angle, 6.2831853f);
+    return m;
+}
+inline Crop tidy(Crop c) {
+    if (!std::isfinite(c.l + c.t + c.r + c.b)) return {};
+    const auto pair = [](float& a, float& b) { a = std::max(0.f, std::min(1.f - kLeastCrop, a)); b = std::max(0.f, std::min(1.f - kLeastCrop - a, b)); };
+    pair(c.l, c.r); pair(c.t, c.b);
+    return c;
+}
+
+/** Como a velocidade muda ao longo de um pedaço: o desenho dela (kRamps) e que parte dele lhe toca, que ao cortar cada metade fica com a sua. */
+struct Ramp {
+    int32_t kind = 0;                         // 0 = sempre igual
+    float a = 0.f, b = 1.f;
+    bool operator==(const Ramp& o) const { return kind == o.kind && a == o.a && b == o.b; }
+    bool operator!=(const Ramp& o) const { return !(*this == o); }
+};
+struct RampShape { const char* name; float v[7]; };  // a velocidade em sete pontos, a direito de uns para os outros
+constexpr RampShape kRamps[] = {
+    {"Igual", {1, 1, 1, 1, 1, 1, 1}},
+    {"Golpe", {2.4f, 2.2f, 0.5f, 0.3f, 0.5f, 2.2f, 2.4f}},
+    {"Bala", {3.2f, 3.2f, 3.2f, 0.22f, 0.22f, 3.2f, 3.2f}},
+    {"Salto", {0.6f, 0.6f, 1.6f, 3.4f, 1.6f, 0.6f, 0.6f}},
+    {"Acelerar", {0.3f, 0.4f, 0.6f, 0.9f, 1.4f, 2.1f, 3.f}},
+    {"Travar", {3.f, 2.1f, 1.4f, 0.9f, 0.6f, 0.4f, 0.3f}},
+    {"Batida", {2.8f, 0.4f, 2.8f, 0.4f, 2.8f, 0.4f, 2.8f}},
+    {"Chegar", {3.4f, 3.f, 1.4f, 0.5f, 0.5f, 0.5f, 0.5f}},
+    {"Partir", {0.5f, 0.5f, 0.5f, 0.5f, 1.4f, 3.f, 3.4f}},
+};
+constexpr int kRampCount = static_cast<int>(sizeof kRamps / sizeof kRamps[0]);
+/** A velocidade do desenho [kind] em [u] (0 a 1), e quanto já passou até aí (sem ser a dividir pelo todo). */
+inline double rampSpeed(int kind, double u) {
+    const float* v = kRamps[kind].v;
+    const double x = std::max(0., std::min(1., u)) * 6.;
+    const int i = std::min(5, static_cast<int>(x));
+    return v[i] + (v[i + 1] - v[i]) * (x - i);
+}
+inline double rampDone(int kind, double u) {
+    const float* v = kRamps[kind].v;
+    const double x = std::max(0., std::min(1., u)) * 6.;
+    const int i = std::min(5, static_cast<int>(x));
+    double sum = 0.;
+    for (int k = 0; k < i; ++k) sum += (v[k] + v[k + 1]) * 0.5;
+    const double e = x - i;
+    return (sum + v[i] * e + (v[i + 1] - v[i]) * e * e * 0.5) / 6.;
+}
 
 struct Piece {
     int64_t id = 0;
@@ -65,10 +139,22 @@ struct Piece {
     int32_t joint = Straight;                 // como entra, se tiver outro colado antes
     int64_t blend = 0;                        // e quanto isso dura, metade para cada lado do corte
     text::Look look;                          // o aspeto, se for um texto
+    grade::Grade grade;                       // o filtro e os ajustes de cor
+    fx::List effects;                         // os efeitos, por ordem (depois da cor)
+    Lively lively;                            // como entra, como sai e o que faz enquanto lá está
     int32_t depth = 0;                        // a que distância está da câmara do filme: -100 perto, 0 no plano dela, 100 tão longe que não mexe
     float turn = 0.f, tilt = 0.f;             // num cenário 3D, quanto se andou à volta dele (o resto do lugar é a câmara que faz)
+    motion::Walk walk;                        // e quanto se andou por dentro dele
     std::map<int64_t, int32_t> depths;        // e as camadas dele que estão noutra, a contar da dele (pelo id da camada)
     Seat seat;                                // dentro de um cenário 3D: aí [depth] vai da frente (-100) ao fundo dele (100)
+    Crop crop;                                // o que se cortou das beiras, e a forma por onde se vê
+    Mask mask;
+    warp::Warp warp;                          // e como a imagem dele se dobra
+    int32_t mode = 0;                         // como se mistura com o que está por baixo (style::Mode)
+    Ramp ramp;                                // a velocidade que muda pelo caminho: [speed] é a média
+    bool beats = false;                       // com as batidas da música marcadas na fita
+    vocal::Recipe voice;                      // o tratamento do som dele (studio_vocal.hpp)
+    int64_t still = -1;                       // congelado: mostra sempre este instante da fonte; -1 = não está
     int64_t end() const { return start + length; }
 };
 struct Lane {
@@ -80,9 +166,28 @@ constexpr int64_t kCamera = -1;               // o número da câmara, para se l
 constexpr int32_t kLens = 100;                // e a espécie dela: não está em faixa nenhuma
 /** A câmara do filme: dura o filme todo e os keyframes dela contam-se no tempo dele. */
 inline Piece lens() { Piece p; p.id = kCamera; p.kind = kLens; p.length = 1; return p; }
+/**
+ * O corte de uma fotografia inteira: um retângulo sobre o filme, com o meio em ([x], [y]) e rodado [angle]. Só diz o que se mostra e o que se
+ * exporta; os pedaços ficam onde estavam, e por isso alarga-se outra vez quando se quiser.
+ */
+struct Trimmed {
+    bool on = false;
+    float x = 0.f, y = 0.f, w = 0.f, h = 0.f, angle = 0.f;
+    bool operator==(const Trimmed& o) const { return on == o.on && x == o.x && y == o.y && w == o.w && h == o.h && angle == o.angle; }
+    /** Do filme para o que se mostra, com o canto em (0, 0). */
+    Xform out() const {
+        Xform v;
+        if (!on) return v;
+        v.angle = -angle;
+        const float c = std::cos(v.angle), s = std::sin(v.angle);
+        v.ox = w * 0.5f - (c * x - s * y); v.oy = h * 0.5f - (s * x + c * y);
+        return v;
+    }
+};
 struct Film {
     int32_t w = 0, h = 0, fps = 30;           // o formato do filme, em píxeis (0 = o da folha)
     int32_t back = -1;                        // a cor do fundo, 0xRRGGBB; -1 = a folha branca
+    Trimmed cut;                              // só nas fotografias
     Piece camera = lens();
     std::vector<Lane> lanes;                  // [0]: a principal; depois as de cima, de baixo para cima; as de som no fim
     bool empty() const { return std::all_of(lanes.begin(), lanes.end(), [](const Lane& l) { return l.pieces.empty(); }); }
@@ -93,11 +198,26 @@ struct Where { size_t lane = 0, at = 0; };
 /** Quanto da fonte passa em [t] do filme, e o contrário. */
 inline int64_t toSource(int64_t t, int32_t speed) { return t * speed / 1000; }
 inline int64_t toFilm(int64_t t, int32_t speed) { return t * 1000 / speed; }
+/** O mesmo dentro de um pedaço, que pode mudar de velocidade pelo caminho: [t] conta-se do princípio dele, e o que devolve também. */
+inline int64_t passed(const Piece& p, int64_t t) {
+    if (!p.ramp.kind || t <= 0 || t >= p.length) return toSource(t, p.speed);
+    const double a = p.ramp.a, b = p.ramp.b, lo = rampDone(p.ramp.kind, a), all = rampDone(p.ramp.kind, b) - lo;
+    return static_cast<int64_t>((rampDone(p.ramp.kind, a + (b - a) * static_cast<double>(t) / static_cast<double>(p.length)) - lo) / all * static_cast<double>(toSource(p.length, p.speed)));
+}
+inline int64_t reached(const Piece& p, int64_t s) {
+    const int64_t shown = toSource(p.length, p.speed);
+    if (!p.ramp.kind || s <= 0 || s >= shown) return toFilm(s, p.speed);
+    int64_t lo = 0, hi = p.length;  // o primeiro instante em que já lá se chegou
+    while (lo < hi) { const int64_t m = lo + (hi - lo) / 2; if (passed(p, m) >= s) hi = m; else lo = m + 1; }
+    return lo;
+}
 /** O ponto da fonte que se vê no instante [t] do filme. */
 inline int64_t sourceAt(const Piece& p, int64_t t) {
-    const int64_t s = p.from + toSource(t - p.start, p.speed);
+    const int64_t s = p.from + passed(p, t - p.start);
     return p.total > 0 ? std::max<int64_t>(0, std::min(p.total - 1, s)) : std::max<int64_t>(0, s);
 }
+/** O que ele mostra: num pedaço congelado, sempre o mesmo. */
+inline int64_t shownAt(const Piece& p, int64_t t) { return p.still >= 0 ? p.still : sourceAt(p, t); }
 inline motion::Pose poseAt(const Piece& p, int64_t t) { return motion::at(p.move, static_cast<float>(static_cast<double>(sourceAt(p, t)) / static_cast<double>(kStep))); }
 /** Onde fica o pedaço no instante [t], num filme em que ele nasce com o meio em ([cx], [cy]). */
 inline Xform placeAt(const Piece& p, int64_t t, float cx, float cy) {
@@ -110,10 +230,10 @@ inline Xform placeAt(const Piece& p, int64_t t, float cx, float cy) {
 /** O keyframe que se marca no instante [t]: o primeiro que não fica para trás dele, dentro do pedaço. */
 inline int32_t tickAt(const Piece& p, int64_t t) {
     const int64_t s = sourceAt(p, t), k = (s + kStep - 1) / kStep;
-    return static_cast<int32_t>(std::max<int64_t>(0, std::min<int64_t>(motion::kLastFrame, k > 0 && p.start + toFilm(k * kStep - p.from, p.speed) >= p.end() ? k - 1 : k)));
+    return static_cast<int32_t>(std::max<int64_t>(0, std::min<int64_t>(motion::kLastFrame, k > 0 && p.start + reached(p, k * kStep - p.from) >= p.end() ? k - 1 : k)));
 }
 /** O instante do filme em que passa o keyframe [at]. */
-inline int64_t timeOf(const Piece& p, int32_t at) { return p.start + toFilm(static_cast<int64_t>(at) * kStep - p.from, p.speed); }
+inline int64_t timeOf(const Piece& p, int32_t at) { return p.start + reached(p, static_cast<int64_t>(at) * kStep - p.from); }
 inline bool holds(const Piece& p, int64_t t) { return t >= p.start && t < p.end(); }
 /** O índice do keyframe que está em [t], com [near] de folga; -1 = nenhum. */
 inline int keyNear(const Piece& p, int64_t t, int64_t near) {
@@ -172,7 +292,7 @@ inline int64_t halfOf(const Lane& l, size_t i);
 inline bool moves(const Film& f) {
     if (f.camera.move.keys.size() > 1) return true;
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.move.keys.size() > 1) return true;
-    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if ((p.kind == Text && p.look.typed) || p.kind == World) return true;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if ((p.kind == Text && p.look.typed) || p.kind == World || !p.lively.still() || std::any_of(p.effects.begin(), p.effects.end(), [](const fx::Effect& e) { return fx::moves(e); }) || p.warp.knots.size() > 1) return true;
     for (const Lane& l : f.lanes) for (size_t i = 1; i < l.pieces.size(); ++i) if (halfOf(l, i) > 0) return true;
     return false;
 }
@@ -253,7 +373,7 @@ inline int64_t freeSpot(const Lane& l, int64_t length, int64_t want) {
 }
 /** Põe [p] na faixa [lane], perto de [p.start]. Na principal entra entre dois pedaços e os outros chegam-se para o lado. */
 inline bool insert(Film& f, size_t lane, Piece p) {
-    if (lane >= f.lanes.size() || !fits(f.lanes[lane], p.kind) || p.length < 1) return false;
+    if (lane >= f.lanes.size() || !fits(f.lanes[lane], p.kind) || (p.kind == Coat && lane == 0) || p.length < 1) return false;
     std::vector<Piece>& v = f.lanes[lane].pieces;
     if (lane == 0) {
         size_t i = 0;
@@ -277,7 +397,7 @@ inline bool remove(Film& f, int64_t id) {
 /** Leva o pedaço para [start], na faixa [lane]. */
 inline bool move(Film& f, int64_t id, size_t lane, int64_t start) {
     Where w;
-    if (!find(f, id, &w) || lane >= f.lanes.size() || !fits(f.lanes[lane], f.lanes[w.lane].pieces[w.at].kind)) return false;
+    if (!find(f, id, &w) || lane >= f.lanes.size() || !fits(f.lanes[lane], f.lanes[w.lane].pieces[w.at].kind) || (lane == 0 && f.lanes[w.lane].pieces[w.at].kind == Coat)) return false;
     Piece p = f.lanes[w.lane].pieces[w.at];
     remove(f, id);
     p.start = start;
@@ -320,12 +440,58 @@ inline bool split(Film& f, int64_t id, int64_t at, int64_t fresh) {
     b.id = fresh;
     b.start = at;
     b.length = a.end() - at;
-    b.from = a.from + toSource(at - a.start, a.speed);
+    b.from = a.from + passed(a, at - a.start);
+    if (a.ramp.kind) {  // cada metade leva a sua parte do desenho, e a média dela
+        const int64_t shown = toSource(a.length, a.speed), first = b.from - a.from;
+        const float cut = a.ramp.a + (a.ramp.b - a.ramp.a) * static_cast<float>(static_cast<double>(at - a.start) / static_cast<double>(a.length));
+        a.ramp.b = b.ramp.a = cut;
+        const auto mean = [](int64_t s, int64_t t) { return std::max(kSlowest, std::min(kFastest, static_cast<int32_t>(s * 1000 / std::max<int64_t>(1, t)))); };
+        a.speed = mean(first, at - a.start); b.speed = mean(shown - first, b.length);
+    }
     a.length = at - a.start;
     a.fadeOut = 0; b.fadeIn = 0;
     b.joint = Straight; b.blend = 0;
+    a.lively.go = NoCome; b.lively.come = NoCome;
     a.fadeIn = std::min(a.fadeIn, a.length); b.fadeOut = std::min(b.fadeOut, b.length);
     v.insert(v.begin() + static_cast<std::ptrdiff_t>(w.at) + 1, std::move(b));
+    return true;
+}
+/**
+ * Congela o que se vê do pedaço em [at], durante [length]: a imagem parada entra ali, no sítio e com o aspeto que ele tinha, e o resto dele fica para
+ * depois. [fresh] e [rest]: os números da imagem parada e do resto. ([cx], [cy]): o meio do filme.
+ */
+inline bool freeze(Film& f, int64_t id, int64_t at, int64_t length, int64_t fresh, int64_t rest, float cx, float cy) {
+    Where w;
+    if (!find(f, id, &w)) return false;
+    const Piece a = f.lanes[w.lane].pieces[w.at];
+    if ((a.kind != Video && a.kind != Animation) || a.still >= 0 || !holds(a, at) || length < kLeast) return false;
+    Piece b = a;
+    b.id = fresh;
+    b.still = sourceAt(a, at);
+    b.from = b.total = 0; b.speed = 1000; b.ramp = {}; b.beats = false;
+    b.length = length;
+    b.video.voice = -1;
+    b.fadeIn = b.fadeOut = 0;
+    b.joint = Straight; b.blend = 0; b.lively = {};
+    const motion::Pose was = poseAt(a, at);
+    b.move = {};
+    if (!a.move.empty()) carry(b, motion::xform(was, a.move.px, a.move.py), was.angle, cx, cy);
+    b.opacity = static_cast<int32_t>(std::lround(static_cast<float>(a.opacity) * std::max(0.f, std::min(1.f, was.alpha))));
+    for (fx::Effect& e : b.effects) {  // os keyframes dos efeitos contam-se no tempo da fonte, que aqui já não anda
+        const float when = static_cast<float>(static_cast<double>(b.still) / static_cast<double>(kStep));
+        const int32_t force = static_cast<int32_t>(std::lround(fx::valueAt(e, 0, when))), size = static_cast<int32_t>(std::lround(fx::valueAt(e, 1, when)));
+        if (!e.knots.empty()) { e.force = force; e.size = size; e.knots.clear(); }
+    }
+    if (!b.warp.knots.empty()) { b.warp.net = warp::netAt(b.warp, static_cast<float>(static_cast<double>(b.still) / static_cast<double>(kStep))); b.warp.knots.clear(); }
+    size_t put = w.at + 1;
+    if (at - a.start < kLeast) put = w.at;                 // ao princípio: entra antes
+    else if (a.end() - at >= kLeast) split(f, id, at, rest);
+    std::vector<Piece>& v = f.lanes[w.lane].pieces;
+    b.start = put == w.at ? a.start : v[w.at].end();
+    int64_t t = b.end();
+    v.insert(v.begin() + static_cast<std::ptrdiff_t>(put), std::move(b));
+    if (w.lane != 0) for (size_t i = put + 1; i < v.size() && v[i].start < t; ++i) { v[i].start = t; t = v[i].end(); }  // os seguintes chegam-se só o preciso
+    settle(f, w.lane);
     return true;
 }
 /** Uma cópia logo a seguir. */
@@ -396,7 +562,7 @@ inline void refit(Film& f, int32_t kind, int64_t source, int64_t total) {
     for (size_t l = 0; l < f.lanes.size(); ++l) {
         std::vector<Piece>& v = f.lanes[l].pieces;
         for (Piece& p : v) {
-            if (p.kind != kind || p.source != source || p.total == total) continue;
+            if (p.kind != kind || p.source != source || p.total == total || p.still >= 0) continue;
             if (p.from + toSource(p.length, p.speed) >= p.total && p.from == 0 && total > p.total && l == 0) p.length = std::min(kLongest, toFilm(total, p.speed));  // mostrava-a toda: continua a mostrá-la toda
             p.total = total;
             p.from = std::min(p.from, total - 1);
@@ -416,7 +582,7 @@ inline void follow(Film& f, int64_t source, int64_t total) {
         std::vector<Piece>& v = f.lanes[l].pieces;
         for (size_t i = 0; i < v.size(); ++i) {
             Piece& p = v[i];
-            if ((p.kind != Animation && p.kind != Picture) || p.source != source || p.total == total) continue;
+            if ((p.kind != Animation && p.kind != Picture) || p.source != source || p.total == total || p.still >= 0) continue;
             if (total <= 0) { p.kind = Picture; p.total = p.from = 0; continue; }
             const bool whole = p.total <= 0 || (p.from == 0 && toSource(p.length + 1, p.speed) >= p.total);
             p.kind = Animation;
@@ -431,6 +597,48 @@ inline void follow(Film& f, int64_t source, int64_t total) {
     }
 }
 /** A faixa onde cabe um pedaço de [length] em [start], sem empurrar ninguém: a primeira de cima (ou de som) que lá tenha lugar; se não houver, uma nova. */
+inline size_t laneFor(Film& f, int32_t kind, int64_t start, int64_t length);
+/**
+ * Tira as pausas de uma voz: do pedaço [id] só ficam os bocados [talk] (na fonte dele), encostados uns aos outros. Num vídeo a imagem salta com eles e o que vem
+ * depois na faixa chega-se à frente; um som não puxa os outros. [fresh] dá números novos. Diz quanto saiu.
+ */
+inline int64_t dense(Film& f, int64_t id, const std::vector<std::pair<int64_t, int64_t>>& talk, const std::function<int64_t()>& fresh) {
+    Where w;
+    if (talk.empty() || !find(f, id, &w)) return 0;
+    std::vector<Piece>& v = f.lanes[w.lane].pieces;
+    const Piece whole = v[w.at];
+    std::vector<std::pair<int64_t, int64_t>> keep;  // agora no filme, a contar do princípio dele
+    for (const auto& [a, b] : talk) {
+        const int64_t s = std::max<int64_t>(0, reached(whole, std::max<int64_t>(0, a - whole.from))), e = std::min(whole.length, reached(whole, std::max<int64_t>(0, b - whole.from)));
+        if (e - s < kLeast) continue;
+        if (!keep.empty() && s - keep.back().second < kLeast) keep.back().second = e; else keep.push_back({s, e});
+    }
+    if (keep.empty()) return 0;
+    if (keep.front().first < kLeast) keep.front().first = 0;
+    if (whole.length - keep.back().second < kLeast) keep.back().second = whole.length;
+    int64_t left = 0;
+    for (const auto& k : keep) left += k.second - k.first;
+    if (left >= whole.length) return 0;
+    std::vector<Piece> parts;
+    int64_t to = whole.start;
+    for (const auto& k : keep) {
+        Film one;
+        one.lanes.resize(1);
+        one.lanes[0].pieces.push_back(whole);
+        std::vector<Piece>& p = one.lanes[0].pieces;
+        if (k.second < whole.length) { split(one, whole.id, whole.start + k.second, -7); p.pop_back(); }
+        if (k.first > 0) { split(one, whole.id, whole.start + k.first, -8); p.erase(p.begin()); }
+        p[0].id = parts.empty() ? whole.id : fresh();
+        p[0].start = to;
+        to += p[0].length;
+        parts.push_back(p[0]);
+    }
+    const int64_t out = whole.end() - to;
+    if (whole.kind == Video) for (size_t i = w.at + 1; i < v.size(); ++i) v[i].start -= out;
+    v.erase(v.begin() + static_cast<std::ptrdiff_t>(w.at));
+    v.insert(v.begin() + static_cast<std::ptrdiff_t>(w.at), parts.begin(), parts.end());
+    return out;
+}
 inline size_t laneFor(Film& f, int32_t kind, int64_t start, int64_t length) {
     size_t at = 1;
     for (; at < f.lanes.size(); ++at) {
@@ -543,10 +751,11 @@ template <class Fresh> inline bool twiceAll(Film& f, const std::set<int64_t>& id
 }
 
 /** O ponto a que [t] se agarra (pontas dos pedaços, o zero e [needle]), se estiver a menos de [near]; [but]: os pedaços que se levam. */
-inline int64_t snap(const Film& f, int64_t t, int64_t near, int64_t needle, const std::set<int64_t>& but = {}) {
+inline int64_t snap(const Film& f, int64_t t, int64_t near, int64_t needle, const std::set<int64_t>& but = {}, const std::vector<int64_t>& more = {}) {
     int64_t best = t, gap = near + 1;
     const auto offer = [&](int64_t v) { if (const int64_t d = std::llabs(v - t); d < gap) { gap = d; best = v; } };
     offer(0); offer(needle);
+    for (const int64_t m : more) offer(m);
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (!but.count(p.id)) { offer(p.start); offer(p.end()); }
     return best;
 }
@@ -563,6 +772,7 @@ inline void tidy(Film& f) {
         if (l > 0) settle(f, l);
         for (Piece& p : lane.pieces) {
             p.speed = std::max(kSlowest, std::min(kFastest, p.speed));
+            if (p.ramp.kind < 0 || p.ramp.kind >= kRampCount || p.total <= 0 || !(p.ramp.a >= 0.f && p.ramp.b <= 1.f && p.ramp.b - p.ramp.a > 1e-4f)) p.ramp = {};
             p.total = std::max<int64_t>(0, std::min(kLongest * 10, p.total));
             p.from = p.total > 0 ? std::max<int64_t>(0, std::min(p.total - 1, p.from)) : std::max(-kLongest * 10, std::min(kLongest * 10, p.from));
             p.length = std::max<int64_t>(1, std::min(p.length, std::min(kLongest, room(p))));
@@ -578,8 +788,19 @@ inline void tidy(Film& f) {
             p.depth = std::max(-100, std::min(100, p.depth));
             for (auto it = p.depths.begin(); it != p.depths.end();) { it->second = std::max(-200, std::min(200, it->second)); it = it->second ? std::next(it) : p.depths.erase(it); }
             if (p.kind != World || !std::isfinite(p.turn) || !std::isfinite(p.tilt)) p.turn = p.tilt = 0.f;
+            p.walk = p.kind == World ? motion::sane(p.walk) : motion::Walk{}; p.seat.walk = motion::sane(p.seat.walk);
             if (p.kind == World || p.kind == Sound || !std::isfinite(p.seat.turn + p.seat.tilt + p.seat.at.ox + p.seat.at.oy + p.seat.at.angle) || !(p.seat.at.scale > 1e-4f && p.seat.at.scale < 1e4f)) p.seat = {};
             p.look.face = std::max(0, std::min(text::Faces::kCount - 1, p.look.face));
+            p.look = p.kind == Text ? text::tidy(p.look) : text::Look{};
+            p.grade = p.kind == Sound ? grade::Grade{} : grade::tidy(p.grade);
+            p.effects = p.kind == Sound ? fx::List{} : fx::tidy(std::move(p.effects));
+            p.lively = p.kind == Sound ? Lively{} : tidy(p.lively);
+            p.crop = p.kind == Sound || p.kind == Text ? Crop{} : tidy(p.crop);
+            p.mask = p.kind == Sound ? Mask{} : tidy(p.mask);
+            p.warp = p.kind == Animation || p.kind == Picture || p.kind == Video ? warp::tidy(std::move(p.warp)) : warp::Warp{};
+            if (p.mode < 0 || p.mode >= style::kModes || p.kind == Sound || p.kind == Coat) p.mode = 0;
+            if (p.kind != Video && p.kind != Animation) p.still = -1;
+            p.still = std::max<int64_t>(-1, std::min(kLongest * 10, p.still));
             p.fadeIn = std::max<int64_t>(0, std::min(p.fadeIn, p.length));
             p.fadeOut = std::max<int64_t>(0, std::min(p.fadeOut, p.length - p.fadeIn));
         }
@@ -600,13 +821,23 @@ inline std::vector<uint8_t> encode(const Film& f) {
         for (const motion::Key& k : p.move.keys) round = round || k.pose.turn != 0.f || k.pose.tilt != 0.f;
     }
     round = round || inside;
-    inside = inside || f.back >= 0;
+    bool tinted = false, fancy = false;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) fancy = fancy || !p.effects.empty() || !p.lively.still();
+    bool shaped = false;
+    const auto more = [](const Piece& p) { return (p.crop.none() ? 0 : 1) | (p.mask.shape ? 2 : 0) | (p.grade.curved() ? 4 : 0) | (p.mode ? 8 : 0) | (p.still >= 0 ? 16 : 0) | (p.look.dressed() ? 32 : 0) | (p.warp.none() ? 0 : 64) | (p.ramp.kind ? 512 : 0) | (p.beats ? 1024 : 0) | (p.voice.any() ? 2048 : 0) | (!p.walk.still() || std::any_of(p.move.keys.begin(), p.move.keys.end(), [](const motion::Key& k) { return !k.pose.walk.still(); }) ? 128 : 0) | (p.seat.on && !p.seat.walk.still() ? 256 : 0); };
+    const auto strode = [&](const motion::Walk& w) { for (const float v : {w.x, w.y, w.z, w.yaw, w.pitch}) o.f32(v); };
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) shaped = shaped || more(p) || p.kind == Coat;
+    shaped = shaped || f.cut.on;
+    fancy = fancy || shaped;
+    tinted = fancy;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) tinted = tinted || !p.grade.still();
+    inside = inside || f.back >= 0 || tinted;
     round = round || inside;
     solid = solid || round;
     deep = deep || solid;
     joined = joined || deep;
     const bool filmed = joined || quickest(f) > 0;
-    o.u32(f.back >= 0 ? 8 : inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
+    o.u32(f.cut.on ? 12 : shaped ? 11 : fancy ? 10 : tinted ? 9 : f.back >= 0 ? 8 : inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
     o.i32(f.w); o.i32(f.h); o.i32(f.fps);
     o.u32(static_cast<uint32_t>(f.lanes.size()));
     for (const Lane& l : f.lanes) {
@@ -626,16 +857,47 @@ inline std::vector<uint8_t> encode(const Film& f) {
             if (solid) { o.f32(p.turn); o.f32(p.tilt); }
             if (round) for (const motion::Key& k : p.move.keys) { o.f32(k.pose.turn); o.f32(k.pose.tilt); }
             if (inside) { const Seat& s = p.seat; o.i32((s.on ? 1 : 0) | (s.at.flip ? 2 : 0)); if (s.on) { o.i64(s.world); o.i64(s.us); for (const float v : {s.turn, s.tilt, s.at.scale, s.at.angle, s.at.ox, s.at.oy}) o.f32(v); } }
+            if (tinted) { const bool any = !p.grade.still(); o.i32(any ? 1 : 0); if (any) { o.i32(p.grade.look); o.i32(p.grade.strength); o.u32(static_cast<uint32_t>(p.grade.v.size())); for (const int32_t v : p.grade.v) o.i32(v); } }
+            if (fancy) {
+                o.i32(p.lively.still() ? 0 : 1);
+                if (!p.lively.still()) { for (const int32_t v : {p.lively.come, p.lively.go, p.lively.loop, p.lively.pace, p.lively.reach}) o.i32(v); o.i64(p.lively.comeFor); o.i64(p.lively.goFor); }
+                o.u32(static_cast<uint32_t>(p.effects.size()));
+                for (const fx::Effect& e : p.effects) {
+                    for (const int32_t v : {e.kind, e.force, e.size, e.speed}) o.i32(v);
+                    o.u32(static_cast<uint32_t>(e.knots.size()));
+                    for (const fx::Knot& k : e.knots) for (const int32_t v : {k.at, k.force, k.size}) o.i32(v);
+                }
+            }
+            if (shaped) {
+                const int32_t has = more(p);
+                o.i32(has);
+                if (has & 1) for (const float v : {p.crop.l, p.crop.t, p.crop.r, p.crop.b}) o.f32(v);
+                if (has & 2) { for (const int32_t v : {p.mask.shape, p.mask.soft, p.mask.out ? 1 : 0}) o.i32(v); for (const float v : {p.mask.x, p.mask.y, p.mask.w, p.mask.h, p.mask.angle}) o.f32(v); }
+                if (has & 4) for (const grade::Bend& b : p.grade.curves) { o.u32(static_cast<uint32_t>(b.size())); for (const grade::Dot& d : b) { o.i32(d.x); o.i32(d.y); } }
+                if (has & 8) o.i32(p.mode);
+                if (has & 16) o.i64(p.still);
+                if (has & 32) for (const auto m : text::Look::kMore) o.i32(p.look.*m);
+                if (has & 64) {
+                    for (const float v : p.warp.net) o.f32(v);
+                    o.u32(static_cast<uint32_t>(p.warp.knots.size()));
+                    for (const warp::Knot& k : p.warp.knots) { o.i32(k.at); for (const float v : k.net) o.f32(v); }
+                }
+                if (has & 128) { strode(p.walk); for (const motion::Key& k : p.move.keys) strode(k.pose.walk); }
+                if (has & 256) strode(p.seat.walk);
+                if (has & 512) { o.i32(p.ramp.kind); o.f32(p.ramp.a); o.f32(p.ramp.b); }
+                if (has & 2048) { o.u32(static_cast<uint32_t>(p.voice.v.size())); for (const int16_t v : p.voice.v) o.i32(v); }
+            }
         }
     }
     if (deep) pdoc::writeMotion(o, f.camera.move);
-    if (f.back >= 0) o.i32(f.back);
+    if (f.back >= 0 || tinted) o.i32(f.back);
+    if (f.cut.on) for (const float v : {f.cut.x, f.cut.y, f.cut.w, f.cut.h, f.cut.angle}) o.f32(v);
     return o.b;
 }
 inline bool decode(const std::vector<uint8_t>& v, Film* f) {
     pdoc::In in(v.data(), v.size());
     const uint32_t version = in.u32();
-    if (version < 1 || version > 8) return false;
+    if (version < 1 || version > 12) return false;
     Film r;
     r.w = in.i32(); r.h = in.i32(); r.fps = in.i32();
     const uint32_t lanes = in.count(16);
@@ -659,12 +921,47 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
             if (version > 4) { p.turn = in.f32(); p.tilt = in.f32(); }
             if (version > 5) for (motion::Key& k : p.move.keys) { k.pose.turn = in.f32(); k.pose.tilt = in.f32(); k.pose = motion::sane(k.pose); }
             if (version > 6) { Seat& s = p.seat; const int32_t how = in.i32(); s.on = how & 1; if (s.on) { s.at.flip = how & 2; s.world = in.i64(); s.us = in.i64(); for (float* q : {&s.turn, &s.tilt, &s.at.scale, &s.at.angle, &s.at.ox, &s.at.oy}) *q = in.f32(); } }
+            if (version > 8 && in.i32()) {  // os ajustes que esta versão não conhece ficam de fora
+                p.grade.look = in.i32(); p.grade.strength = in.i32();
+                const uint32_t n = in.count(4);
+                for (uint32_t q = 0; q < n && in.ok(); ++q) { const int32_t v = in.i32(); if (q < p.grade.v.size()) p.grade.v[q] = v; }
+            }
+            if (version > 9 && in.i32()) { for (int32_t* q : {&p.lively.come, &p.lively.go, &p.lively.loop, &p.lively.pace, &p.lively.reach}) *q = in.i32(); p.lively.comeFor = in.i64(); p.lively.goFor = in.i64(); }
+            if (version > 9) for (uint32_t n = in.count(20); n > 0 && in.ok(); --n) {
+                fx::Effect e;
+                for (int32_t* q : {&e.kind, &e.force, &e.size, &e.speed}) *q = in.i32();
+                for (uint32_t k = in.count(12); k > 0 && in.ok(); --k) { fx::Knot at; for (int32_t* q : {&at.at, &at.force, &at.size}) *q = in.i32(); e.knots.push_back(at); }
+                p.effects.push_back(std::move(e));
+            }
+            if (const int32_t has = version > 10 ? in.i32() : 0) {
+                if (has & 1) for (float* q : {&p.crop.l, &p.crop.t, &p.crop.r, &p.crop.b}) *q = in.f32();
+                if (has & 2) { p.mask.shape = in.i32(); p.mask.soft = in.i32(); p.mask.out = in.i32() != 0; for (float* q : {&p.mask.x, &p.mask.y, &p.mask.w, &p.mask.h, &p.mask.angle}) *q = in.f32(); }
+                if (has & 4) for (grade::Bend& b : p.grade.curves) for (uint32_t n = in.count(8); n > 0 && in.ok(); --n) { grade::Dot d; d.x = in.i32(); d.y = in.i32(); b.push_back(d); }
+                if (has & 8) p.mode = in.i32();
+                if (has & 16) p.still = in.i64();
+                if (has & 32) for (const auto m : text::Look::kMore) p.look.*m = in.i32();
+                if (has & 64) {
+                    for (float& v : p.warp.net) v = in.f32();
+                    for (uint32_t n = in.count(4 + 4 * warp::kDots * 2); n > 0 && in.ok(); --n) { warp::Knot k; k.at = in.i32(); for (float& v : k.net) v = in.f32(); p.warp.knots.push_back(k); }
+                }
+                const auto strode = [&](motion::Walk* w) { for (float* v : {&w->x, &w->y, &w->z, &w->yaw, &w->pitch}) *v = in.f32(); *w = motion::sane(*w); };
+                if (has & 128) { strode(&p.walk); for (motion::Key& k : p.move.keys) strode(&k.pose.walk); }
+                if (has & 256) strode(&p.seat.walk);
+                if (has & 512) { p.ramp.kind = in.i32(); p.ramp.a = in.f32(); p.ramp.b = in.f32(); }
+                p.beats = has & 1024;
+                if (has & 2048) { const uint32_t n = in.count(4); for (uint32_t q = 0; q < n && in.ok(); ++q) { const int32_t v = in.i32(); if (q < p.voice.v.size()) p.voice.v[q] = static_cast<int16_t>(std::max(-1000, std::min(1000, v))); } p.voice.tame(); }
+            }
             l.pieces.push_back(std::move(p));
         }
         r.lanes.push_back(std::move(l));
     }
     if (version > 3) r.camera.move = pdoc::readMotion(in);
-    if (version > 7) r.back = in.i32() & 0xFFFFFF;
+    if (version > 7) { r.back = in.i32(); if (version < 9 || r.back >= 0) r.back &= 0xFFFFFF; else r.back = -1; }
+    if (version > 11) {
+        for (float* q : {&r.cut.x, &r.cut.y, &r.cut.w, &r.cut.h, &r.cut.angle}) *q = in.f32();
+        r.cut.on = std::isfinite(r.cut.x) && std::isfinite(r.cut.y) && std::isfinite(r.cut.angle) && r.cut.w >= 1.f && r.cut.h >= 1.f && r.cut.w < 16384.f && r.cut.h < 16384.f;
+        if (!r.cut.on) r.cut = {};
+    }
     if (!in.ok()) return false;
     tidy(r);
     *f = std::move(r);

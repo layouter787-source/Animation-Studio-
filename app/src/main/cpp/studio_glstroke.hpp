@@ -10,6 +10,7 @@
 #include <string>
 
 #include "studio_canvas.hpp"
+#include "studio_glgrow.hpp"
 #include "studio_glmesh.hpp"
 #include "studio_xform.hpp"
 
@@ -55,32 +56,49 @@ inline GLuint link(const char* vs, const char* fs) {
 
 /** Uma malha na memória da GPU. */
 struct Buffers {
-    GLuint vao = 0, vbo = 0, ibo = 0, tbo = 0;
-    void upload(const Mesh& m) {
-        if (!vao) { glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); glGenBuffers(1, &ibo); }
+    GLuint vao = 0;
+    Growing verts, tones, idx;
+    /** Quantos vértices e quantos índices já lá estão. */
+    size_t points() const { return verts.used / (2 * sizeof(float)); }
+    size_t marks() const { return idx.used / sizeof(uint32_t); }
+    size_t bytes() const { return verts.room + tones.room + idx.room; }
+    /** Junta [m] ao fim do que já lá está; [m] conta os seus vértices do zero, e fica vazia. */
+    void add(Mesh& m) {
+        if (m.idx.empty()) return;
+        const uint32_t base = static_cast<uint32_t>(points());
+        if (base) for (uint32_t& i : m.idx) i += base;
+        const GLuint had[3] = {verts.id, tones.id, idx.id};
+        verts.add(m.verts.data(), m.verts.size() * sizeof(float));
+        tones.add(m.tones.data(), m.tones.size() * sizeof(float));
+        idx.add(m.idx.data(), m.idx.size() * sizeof(uint32_t));
+        if (!vao || had[0] != verts.id || had[1] != tones.id || had[2] != idx.id) hook();
+        m = {};
+    }
+    void copy(const Buffers& o) {
+        verts.copy(o.verts); tones.copy(o.tones); idx.copy(o.idx);
+        if (verts.used) hook();
+    }
+    void restart() { verts.restart(); tones.restart(); idx.restart(); }
+    void release() {
+        if (vao) glDeleteVertexArrays(1, &vao);
+        vao = 0;
+        verts.release(); tones.release(); idx.release();
+    }
+
+private:
+    void hook() {
+        if (!vao) glGenVertexArrays(1, &vao);
         glBindVertexArray(vao);
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m.verts.size() * sizeof(float)), m.verts.data(), GL_STATIC_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(m.idx.size() * sizeof(uint32_t)), m.idx.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, verts.id);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
         glEnableVertexAttribArray(0);
-        if (!m.tones.empty()) {
-            if (!tbo) glGenBuffers(1, &tbo);
-            glBindBuffer(GL_ARRAY_BUFFER, tbo);
-            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m.tones.size() * sizeof(float)), m.tones.data(), GL_STATIC_DRAW);
+        if (tones.used) {
+            glBindBuffer(GL_ARRAY_BUFFER, tones.id);
             glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
             glEnableVertexAttribArray(1);
         }
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, idx.id);
         glBindVertexArray(0);
-    }
-    void release() {
-        if (!vao) return;
-        glDeleteVertexArrays(1, &vao);
-        glDeleteBuffers(1, &vbo);
-        glDeleteBuffers(1, &ibo);
-        if (tbo) glDeleteBuffers(1, &tbo);
-        vao = vbo = ibo = tbo = 0;
     }
 };
 

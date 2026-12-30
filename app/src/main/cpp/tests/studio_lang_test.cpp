@@ -71,6 +71,9 @@ int main(int argc, char** argv) {
     for (const char* n : style::kNames) need(n, "mistura");
     for (const char* n : motion::kEaseNames) need(n, "ritmos");
     for (const char* n : field::kNames) need(n, "folhas");
+    for (const char* n : foley::kNames) need(n, "efeitos sonoros");
+    for (const auto& k : vocal::kRange) need(k.name, "botões da voz");
+    for (const auto& r : vocal::ready()) need(r.name, "vozes prontas");
     for (const char* n : tune::kTabNames) need(n, "afinar");
     for (const auto& k : tune::kFields) need(k.name, "afinar");
     for (const auto& k : home::kFormats) need(k.name, "formatos");

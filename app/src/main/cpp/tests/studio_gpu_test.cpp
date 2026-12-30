@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <cstdlib>
 #include <string>
 #include <unistd.h>
@@ -1231,7 +1232,7 @@ int main(int argc, char** argv) {
             const int64_t cut = P[1].start, last = P[1].id;
             for (int j = 1; j < film::kJoints; ++j) {
                 two.edit(s, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, last); p->joint = j; p->blend = film::kRate; return true; });
-                same(two.scene(s, cut - film::kRate / 5, view), film::kJointNames[j]);
+                same(two.scene(s, cut - film::kRate / 5, view), film::kJointList[j].name);
             }
             {   // a câmara andada, e cada camada à sua distância
                 two.edit(s, [&](film::Film& f) {
@@ -1272,6 +1273,40 @@ int main(int argc, char** argv) {
             same(v, "letra a letra");
             v.parts.back().words = "";
             same(v, "vazio");
+            {   // a cor: cada filtro, cada ajuste, e dois com cor a dissolverem-se
+                film::Scene c = now;
+                CHECK(!c.parts.empty());
+                for (int l = 1; l < grade::kLookCount; ++l) { for (film::Part& p : c.parts) { p.grade = {}; p.grade.look = l; p.grade.strength = 60 + 40 * (l % 2); p.seed = static_cast<uint32_t>(l); } same(c, grade::kLooks[l].name); }
+                for (int k = 0; k < grade::kKnobs; ++k) for (const int by : {-80, 80}) if (by > 0 || !grade::oneWay(k)) { for (film::Part& p : c.parts) { p.grade = {}; p.grade.v[static_cast<size_t>(k)] = by; } same(c, grade::kKnobNames[k]); }
+                film::Scene d = two.scene(s, cut, view);
+                CHECK(d.parts.size() == 2 && d.parts[1].mixed);
+                d.parts[0].grade.look = 5; d.parts[1].grade.v[grade::Warm] = 70;
+                same(d, "cor a dissolver");
+                for (film::Part& p : d.parts) p.effects = fx::liveOf({fx::fresh(0), fx::fresh(13), fx::fresh(20)}, 0.7, 0.f);  // a cor e três efeitos em fila
+                same(d, "efeitos a dissolver");
+                for (film::Part& p : c.parts) { p.grade = {}; p.effects = fx::liveOf({fx::fresh(30)}, 0.7, 0.f); }
+                same(c, "um efeito");
+            }
+            {   // recortar, máscaras, curvas, modos de mistura e uma camada de ajuste
+                const int64_t top = two.film().lanes[0].pieces[0].id;
+                two.edit(s, [&](film::Film& f) { film::Piece p = *film::pieceOf(f, top); p.id = 9001; p.start = 0; p.base = {30, 20, 0.7f, 0.2f, 1}; f.lanes.insert(f.lanes.begin() + 1, film::Lane{}); return film::insert(f, 1, p); });
+                const auto with = [&](const char* what, const std::function<void(film::Piece&)>& how) { two.edit(s, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, 9001); p->crop = {}; p->mask = {}; p->grade = {}; p->effects.clear(); p->mode = 0; how(*p); return true; }); same(two.scene(s, film::kRate / 10, view), what); };
+                with("recortar", [](film::Piece& p) { p.crop = {0.2f, 0.1f, 0.3f, 0.25f}; });
+                for (int m = 1; m < film::kMasks; ++m) with(film::kMaskNames[m], [m](film::Piece& p) { p.mask.shape = m; p.mask.soft = m % 2 ? 0 : 50; p.mask.out = m % 3 == 0; p.mask.w = 0.4f; p.mask.angle = 0.3f; });
+                for (int m = 1; m < style::kModes; ++m) with(style::kNames[m], [m](film::Piece& p) { p.mode = m; p.opacity = 80; });
+                with("curvas", [](film::Piece& p) { p.grade.curves[0] = {{0, 20}, {90, 60}, {180, 220}, {255, 240}}; p.grade.curves[3] = {{0, 80}, {255, 160}}; });
+                with("tudo junto", [](film::Piece& p) { p.mode = style::Screen; p.crop.l = 0.2f; p.mask.shape = 3; p.effects = {fx::fresh(30)}; p.grade.look = 5; });
+                two.edit(s, [&](film::Film& f) {
+                    film::Piece p; p.id = 9002; p.kind = film::Coat; p.length = film::kRate; p.opacity = 70; p.grade.look = 8; p.effects = {fx::fresh(20), fx::fresh(3)}; p.mask.shape = 3; p.mask.soft = 30;
+                    f.lanes.insert(f.lanes.begin() + 2, film::Lane{});
+                    CHECK(!film::insert(f, 0, p));
+                    return film::insert(f, 2, p);
+                });
+                { const film::Scene all = two.scene(s, film::kRate / 10, view); CHECK(std::count_if(all.parts.begin(), all.parts.end(), [](const film::Part& p) { return p.coat; }) == 1); }
+                same(two.scene(s, film::kRate / 10, view), "camada de ajuste");
+                two.undo(s);
+                two.edit(s, [&](film::Film& f) { return film::remove(f, 9001); });
+            }
             {   // um cenário 3D: por trás dos desenhos, visto de lado, com a câmara e com transparência
                 std::vector<uint8_t> glb;
                 gltf::base64(world_case::kGlb, std::strlen(world_case::kGlb), &glb);
@@ -1375,7 +1410,7 @@ int main(int argc, char** argv) {
                 const auto image = [&](bool plain, const std::function<std::array<int, 3>(int, int)>& at) {
                     png::Image m; m.w = m.h = 64;
                     for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) { const auto c = at(x, y); for (const int v : c) m.rgba.push_back(static_cast<uint8_t>(v)); m.rgba.push_back(255); }
-                    r->images.push_back(std::move(m));
+                    r->images.push_back(std::make_shared<const png::Image>(std::move(m)));
                     world::Picture p; p.plain = plain;
                     r->world.pictures.push_back(p);
                     return static_cast<int>(r->images.size()) - 1;
@@ -1428,6 +1463,113 @@ int main(int argc, char** argv) {
             f << "P6 " << W << " " << H << " 255\n";
             for (size_t i = 0; i < px.size(); i += 4) f.write(reinterpret_cast<const char*>(&px[i]), 3);
         }
+    }
+
+    {   // desenhar por cima de um vídeo: ele está por trás da folha, não se repinta a cada traço, e não vai na animação exportada sozinha
+        clip::opener() = [](const std::string&) { return std::make_shared<FakeClip>(60, 320, 180); };
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        for (int i = 0; i < 9; ++i) CHECK(s.addFrame());
+        s.setFrame(0);
+        film::Reel reel;
+        reel.open(s);
+        const int64_t mine = s.document().number;
+        CHECK(reel.edit(s, [&](film::Film& f) {
+            film::Piece v;
+            v.id = 900; v.kind = film::Video; v.source = 1; v.start = 0; v.length = 2 * film::kRate;
+            v.video.w = 320; v.video.h = 180;
+            film::Lane low, high;
+            low.pieces.push_back(v);
+            for (film::Lane& l : f.lanes) for (film::Piece& q : l.pieces) if (q.source == mine && q.kind == film::Animation) { film::Piece one = q; one.start = 0; high.pieces.assign(1, one); }
+            CHECK(high.pieces.size() == 1);
+            f.lanes = {low, high};
+            return true;
+        }));
+        CHECK(s.backdrop.filmed(s.document()));
+        Image bare, with, later, inked, alone;
+        const auto look = [&](Image* px) { for (int i = 0; i < 400; ++i) { CHECK(R.screen(s, px)); if (!R.wants()) return; std::this_thread::sleep_for(std::chrono::milliseconds(2)); } CHECK(!"o vídeo não chegou"); };
+        const auto far = [](const Image& a, const Image& b) { double n = 0; for (size_t i = 0; i < a.size(); ++i) n += std::abs(a[i] - b[i]); return n / static_cast<double>(std::max<size_t>(1, a.size())); };
+        s.backdrop.shown = false;
+        look(&bare);
+        s.backdrop.shown = true;
+        look(&with);
+        CHECK(far(bare, with) > 5.);
+        s.setFrame(9);  // outra imagem do vídeo
+        look(&later);
+        CHECK(far(with, later) > 1.);
+        s.setFrame(0);
+        look(&with);
+        s.brush = "caneta-b"; s.width = 30; s.color = 0xFF2040C0u;
+        s.pointer(app::Down, 1, 60, 160, 1.f, t += 400);
+        for (int i = 1; i < 30; ++i) {
+            s.pointer(app::Move, 1, 60.f + 12.f * static_cast<float>(i), 160, 1.f, t += 8);
+            CHECK(R.screen(s, &inked));
+        }
+        s.pointer(app::Up, 1, 408, 160, 1.f, t += 8);
+        look(&inked);
+        const size_t on = (160 * static_cast<size_t>(s.viewportW()) + 240) * 4, off = (60 * static_cast<size_t>(s.viewportW()) + 240) * 4;
+        CHECK(inked[on + 2] > inked[on] + 60 && std::abs(inked[off] - with[off]) <= 1);  // o traço por cima; à volta o vídeo na mesma
+        CHECK(R.film(s, s.frame(), s.seen(), s.viewportW(), s.viewportH(), &alone));
+        s.backdrop.shown = false;
+        look(&bare);
+        CHECK(far(alone, bare) < 0.01);
+        clip::booth().clear();
+    }
+    {   // o balde numa folha com muita tinta: só se pinta a cor, e fica igual a pintar tudo do princípio
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        s.color = 0xFF206030u;
+        for (int k = 0; k < 12; ++k) { s.brush = k % 3 ? "caneta-b" : "natureza.pinho"; s.width = 3.f + static_cast<float>(k); swipe(s, 20, 20.f + 24.f * static_cast<float>(k), 460, 60.f + 20.f * static_cast<float>(k), t); }
+        Image kept, anew;
+        const auto look = [&](const char* what, bool exact = true) {  // um traço junto depois alisa a borda à parte: aí mudam uns píxeis soltos
+            s.render();
+            CHECK(R.screen(s, &kept));
+            gpu::Renderer clean;
+            CHECK(clean.init(gpu::Msaa{}) && clean.screen(s, &anew));
+            clean.release();
+            const Diff d = compare(kept, anew);
+            std::printf("balde guardado, %s: média %.3f, pior %d, longe %.5f\n", what, d.mean, d.worst, d.far);
+            CHECK(exact ? d.worst <= 2 : d.mean < 0.1 && d.far < 0.001);
+        };
+        s.tool = app::Tool::Bucket;
+        const auto pour = [&](float x, float y, uint32_t c) { s.color = c; s.pointer(app::Down, 1, x, y, 1.f, t += 400); s.pointer(app::Up, 1, x, y, 1.f, t += 30); };
+        pour(240, 8, 0xFFE0A040u); look("primeiro");
+        const int before = R.inkPaints;
+        pour(300, 315, 0xFF4060E0u); look("segundo");
+        pour(240, 8, 0xFF40C060u); look("outra cor");
+        s.undo(); look("desfazer");
+        CHECK(R.inkPaints == before);
+        s.tool = app::Tool::Pen; s.brush = "caneta-b"; s.width = 9; s.color = 0xFF901030u;
+        swipe(s, 40, 300, 440, 30, t); look("mais um traço", false);
+        s.tool = app::Tool::Bucket;
+        pour(300, 315, 0xFFF0F040u); look("por cima do traço novo", false);
+        CHECK(R.inkPaints == before);
+        s.undo(); s.undo(); look("sem o traço");
+        s.tool = app::Tool::Eraser; s.width = 30;
+        swipe(s, 40, 100, 440, 200, t); look("borracha", false);
+        s.tool = app::Tool::Bucket;
+        pour(240, 8, 0xFF8040C0u); look("depois da borracha", false);
+        s.tool = app::Tool::Pen;
+    }
+    {   // pintar muito em muitos frames: a memória dos traços tem limite, e um desenho a que se volta fica igual ao que era
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        s.brush = "natureza.pinho"; s.width = 3.f; s.color = 0xFF206030u;
+        Image first, again;
+        for (int f = 0; f < 60; ++f) {
+            if (f) CHECK(s.addFrame());
+            for (int k = 0; k < 2; ++k) { s.width = 2.f + static_cast<float>(k); swipe(s, 20, 40.f + 100.f * static_cast<float>(k), 460, 90.f + 100.f * static_cast<float>(k), t); }
+            s.render();
+            CHECK(R.screen(s, f ? &again : &first));
+        }
+        std::printf("60 frames muito pintados: %.0f MB de traços na GPU\n", static_cast<double>(R.inkBytes()) / 1048576.);
+        CHECK(R.inkBytes() > 0 && R.inkBytes() <= (size_t{170} << 20));
+        s.setFrame(0);
+        s.render();
+        CHECK(R.screen(s, &again) && compare(first, again).worst == 0);
     }
 
     CHECK(!gpu::Renderer::failed());

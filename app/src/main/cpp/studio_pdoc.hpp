@@ -25,6 +25,7 @@
 #include "studio_bones.hpp"
 #include "studio_motion.hpp"
 #include "studio_pfile.hpp"
+#include "studio_recipe.hpp"
 #include "studio_tune.hpp"
 #include "studio_style.hpp"
 #include "studio_xform.hpp"
@@ -166,6 +167,18 @@ struct Clip {
     int64_t fadeIn = 0, fadeOut = 0;
     int32_t volume = 100;
     int32_t speed = 1000;                  // em milésimos; só no filme do Studio (não se grava aqui)
+    /** Também só no filme: tudo o que se ouve num pedaço, junto, a entrar de um instante ao outro e a sair de um ao outro (iguais = não). */
+    struct Swell {
+        int64_t enter = 0, entered = 0, leave = 0, left = 0;
+        bool any() const { return entered > enter || left > leave; }
+        float at(int64_t t) const {
+            float g = 1.f;
+            if (entered > enter && t < entered) g = t <= enter ? 0.f : static_cast<float>(t - enter) / static_cast<float>(entered - enter);
+            if (left > leave && t > leave) g *= t >= left ? 0.f : static_cast<float>(left - t) / static_cast<float>(left - leave);
+            return g;
+        }
+    } swell;
+    vocal::Recipe treat;                   // e só no filme: o tratamento da voz (studio_vocal.hpp)
 };
 struct Track {
     int64_t id = 0;

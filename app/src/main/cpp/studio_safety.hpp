@@ -12,6 +12,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -93,6 +94,18 @@ inline bool copyFile(const std::string& from, const std::string& to, uint64_t en
     return ok;
 }
 
+/** Há versões anteriores do ficheiro [path] ao lado dele? */
+inline bool littered(const std::string& path) { return ::access((path + ".bak").c_str(), F_OK) == 0 || ::access((path + ".compact").c_str(), F_OK) == 0; }
+/** Larga as versões anteriores do ficheiro [path], se ele e a cópia estiverem inteiros e a par. */
+inline void sweep(const std::string& path) {
+    const std::string old[] = {path + ".bak", path + ".compact"};
+    const detail::Fd a(path, O_RDONLY), b(copyOf(path), O_RDONLY);
+    if (!a.ok() || !b.ok() || a.size() != b.size() || !detail::sameBytes(a.fd, b.fd, a.size())) return;
+    pfile::Journal j;
+    if (!j.open(path, false) || j.index().corrupt || j.index().badHeader) return;
+    for (const std::string& o : old) ::unlink(o.c_str());
+}
+
 /** Deita fora uma pasta com tudo o que tiver. */
 inline void clear(const std::string& folder) {
     if (DIR* d = ::opendir(folder.c_str())) {
@@ -130,12 +143,33 @@ public:
         }
         wake_.notify_one();
     }
+    /** O projeto [path] fechou-se: tira-lhe os ficheiros guardados [unused], que já ninguém usa, e reescreve-o sem o que ficou para trás. */
+    void slim(const std::string& path, std::vector<uint64_t> unused) {
+        {
+            std::lock_guard<std::mutex> g(m_);
+            slims_[path] = std::move(unused);
+            if (!worker_.joinable()) worker_ = std::thread([this]() { loop(); });
+        }
+        wake_.notify_one();
+    }
+    /** Ao abrir a app, com o projeto fechado: larga o que uma gravação deixou a meio, e as versões antigas. */
+    void tidy(const std::string& path) {
+        ::unlink((copyOf(path) + ".tmp").c_str());
+        if (!littered(path)) return;
+        {
+            std::lock_guard<std::mutex> g(m_);
+            sweeps_.insert(path);
+            if (!worker_.joinable()) worker_ = std::thread([this]() { loop(); });
+        }
+        wake_.notify_one();
+    }
     /** Deita fora a pasta [folder] no fio das cópias, a seguir ao que ele estiver a fazer: nenhuma cópia reaparece depois, e ninguém espera. */
     void discard(const std::string& folder) {
         {
             std::lock_guard<std::mutex> g(m_);
             const std::string in = folder + "/";
             for (auto it = jobs_.begin(); it != jobs_.end();) if (it->first.compare(0, in.size(), in) == 0) it = jobs_.erase(it); else ++it;
+            for (auto it = slims_.begin(); it != slims_.end();) if (it->first.compare(0, in.size(), in) == 0) it = slims_.erase(it); else ++it;
             drops_.push_back(folder);
             if (!worker_.joinable()) worker_ = std::thread([this]() { loop(); });
         }
@@ -144,6 +178,8 @@ public:
     /** Espera que não haja nada a fazer com [path] (antes de o abrir, mudar de sítio ou recuperar). */
     void settle(const std::string& path) {
         std::unique_lock<std::mutex> g(m_);
+        slims_.erase(path);  // o que não faz falta e ainda não começou não se espera: fica para quando se voltar a fechar
+        sweeps_.erase(path);
         idle_.wait(g, [&]() { return !jobs_.count(path) && now_ != path && std::find(drops_.begin(), drops_.end(), path) == drops_.end(); });
         known_.erase(path);
     }
@@ -159,7 +195,7 @@ private:
     void loop() {
         std::unique_lock<std::mutex> g(m_);
         for (;;) {
-            wake_.wait(g, [this]() { return quit_ || !jobs_.empty() || !drops_.empty(); });
+            wake_.wait(g, [this]() { return quit_ || !jobs_.empty() || !slims_.empty() || !sweeps_.empty() || !drops_.empty(); });
             if (!drops_.empty()) {
                 const std::string folder = drops_.front(), in = folder + "/";
                 for (auto it = known_.begin(); it != known_.end();) if (it->first.compare(0, in.size(), in) == 0) it = known_.erase(it); else ++it;
@@ -168,6 +204,32 @@ private:
                 clear(folder);
                 g.lock();
                 drops_.erase(drops_.begin());
+                idle_.notify_all();
+                continue;
+            }
+            if (jobs_.empty() && !slims_.empty()) {
+                const auto first = slims_.begin();
+                now_ = first->first;
+                const std::string path = first->first;
+                const std::vector<uint64_t> unused = std::move(first->second);
+                slims_.erase(first);
+                g.unlock();
+                Job job;
+                const bool changed = lighten(path, unused, &job);
+                g.lock();
+                if (changed && !jobs_.count(path)) jobs_[path] = job;  // a cópia a seguir, e só então se larga a anterior
+                now_.clear();
+                idle_.notify_all();
+                continue;
+            }
+            if (jobs_.empty() && !sweeps_.empty()) {
+                now_ = *sweeps_.begin();
+                const std::string path = now_;
+                sweeps_.erase(sweeps_.begin());
+                g.unlock();
+                sweep(path);
+                g.lock();
+                now_.clear();
                 idle_.notify_all();
                 continue;
             }
@@ -186,6 +248,21 @@ private:
             else { known_.erase(path); failed_[path] = true; }
             idle_.notify_all();
         }
+    }
+
+    /** Sem [unused] e sem versões antigas. Escreve-se ao lado e troca-se no fim: se falhar, fica tudo como estava. */
+    static bool lighten(const std::string& path, const std::vector<uint64_t>& unused, Job* job) {
+        pfile::Journal j;
+        if (!j.open(path, false) || !j.writable()) return false;
+        for (const uint64_t k : unused) j.remove(pfile::Blob, k);
+        if (j.hasStaged() && !j.commit()) return false;
+        const std::string tmp = path + ".compact";
+        const bool made = j.compactTo(tmp);
+        j.close();
+        if (!made || !pfile::Journal::replaceFile(tmp, path, "")) ::unlink(tmp.c_str());
+        if (!j.open(path, false)) return false;
+        *job = Job{j.index().committedEnd, j.index().lineage};
+        return true;
     }
 
     /** [had]: o que já se sabe que a cópia tem (nesta sessão); vazio = é preciso conferir. */
@@ -212,6 +289,8 @@ private:
     std::condition_variable wake_, idle_;
     std::map<std::string, Job> jobs_, known_;
     std::map<std::string, bool> failed_;
+    std::map<std::string, std::vector<uint64_t>> slims_;  // projetos fechados a pôr mais leves
+    std::set<std::string> sweeps_;  // projetos com versões antigas ao lado
     std::vector<std::string> drops_;  // pastas a deitar fora
     std::string now_;
     bool quit_ = false;

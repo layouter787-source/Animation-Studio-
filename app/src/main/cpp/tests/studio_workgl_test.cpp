@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
     w.layout(W, H);
     int64_t t = 1000;
     const auto tap = [&](float x, float y) { w.touch(app::Down, 0, x, y, t += 400); w.touch(app::Up, 0, x, y, t += 30); };
-    const auto key = [&](Act a, int i = 0) { for (const auto& z : w.zones()) if (z.act == a && z.i == i) { tap(z.box.x + z.box.w * 0.5f, z.box.y + z.box.h * 0.5f); return true; } return false; };
+    const auto key = [&](Act a, int i = 0) { for (int n = 0; n < 4; ++n) { const auto z = w.wayTo(a, i); if (z.box.w <= 0) return false; tap(z.box.x + z.box.w * 0.5f, z.box.y + z.box.h * 0.5f); if (z.act == a && z.i == i) return true; } return false; };
     std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4), ui(px.size());
     const auto paint = [&](const char* name) {
         std::fill(ui.begin(), ui.end(), 0);
@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
     OK(orange(at({-0.5f, 0.25f, 0.5f})));    // a aresta da frente vê-se
     OK(!orange(at({0.5f, 0.35f, -0.5f})));  // a de trás está tapada pelo cubo
     const uint8_t* arrow = at(Vec{0, 0.5f, 0} + Vec{w.lens().unit({0, 0.5f, 0}) * 100.f, 0, 0});
-    OK(arrow[0] > 180 && arrow[1] < 120);    // e a pega vê-se sempre
+    OK(arrow[1] > arrow[0] + 50 && arrow[1] > arrow[2] + 40);  // e a pega vê-se sempre: este lado é o Y, que é verde
     OK(key(Act::Mode, 1) && paint("g-pontos") && key(Act::Mode, 3));
     { float x, y; w.lens().project({0, 1, 0}, &x, &y); tap(x, y); }
     OK(w.picked().sides.size() == 1 && paint("g-face"));
@@ -96,9 +96,40 @@ int main(int argc, char** argv) {
         w.open({}, {});
         OK(key(Act::Add) && key(Act::Shape, 1));
     }
+    {   // a animar: a cena sobe para dar lugar à linha do tempo, e a peça e as linhas dela continuam juntas; a reproduzir só mudam os lugares
+        w.open({}, {});
+        OK(key(Act::Add) && key(Act::Shape, 0) && key(Act::Mode, 5) && paint("g-animar") && orange(at({-0.5f, 0.25f, 0.5f})) && !orange(at({0.5f, 0.35f, -0.5f})));
+        const auto drag = [&](float x, float y, float to) { w.touch(app::Down, 0, x, y, t += 400); for (int i = 1; i <= 8; ++i) w.touch(app::Move, 0, x + (to - x) * static_cast<float>(i) / 8.f, y, t += 16); w.touch(app::Up, 0, to, y, t += 16); };
+        const ui::Box r = w.sheet().ruler();
+        drag(w.sheet().x(w.bench().scene(), 0), r.y + 10, w.sheet().x(w.bench().scene(), 24));
+        OK(w.sheet().now == 24 && key(Act::Look, 2));
+        float x, y;
+        w.lens().project({w.lens().unit({0, 0.5f, 0}) * 148.f, 0.5f, 0}, &x, &y);
+        drag(x, y, x + 260);
+        const float gone = w.bench().scene().things[0].place.at.x;
+        OK(gone > 0.5f && w.bench().scene().things[0].keys.size() == 2);
+        const auto is = w.sight().is;
+        OK(key(Act::Play));
+        w.tick(t += 500);  // 12 frames depois... do princípio, que já estava no fim
+        OK(w.playing() && w.sheet().now == 12 && w.sight().is == is && paint("g-reproduzir"));
+        const uint8_t* on = at({gone * 0.5f + 0.4f, 0.8f, 0.5f});
+        OK(on[0] > 90 && std::abs(on[0] - on[2]) < 60);
+        const uint8_t* off = at({gone * 0.5f + 0.75f, 0.8f, 0.5f});
+        OK(off[0] < 90);
+        OK(key(Act::Play) && key(Act::Film) && paint("g-camara") && w.back());
+        w.open({}, {});
+        OK(key(Act::Add) && key(Act::Shape, 1));
+    }
     const uint64_t was = w.sight().serial;
-    OK(key(Act::List) && paint("g-lista") && w.sight().serial == was);  // abrir um painel não pinta a cena
+    OK(key(Act::List) && paint("g-lista") && key(Act::Desk) && paint("g-modos") && key(Act::Gear) && paint("g-menu") && w.panel() == Open::Gear && w.sight().serial == was);  // abrir um painel não pinta a cena
+    OK(key(Act::Kin) && w.panel() == Open::Kin && paint("g-familia") && key(Act::Grid) && !w.sight().ground && key(Act::Grid) && w.sight().ground);
     OK(key(Act::Flat) && key(Act::Fit) && paint("g-direito"));
+    // o material e a luz: o que se escolhe vê-se, e desfaz-se
+    OK(key(Act::Flat) && key(Act::Color) && key(Act::Tab, 1) && w.panel() == Open::Stuff && key(Act::Fabric, fabric::Stone) && paint("g-material"));
+    { const float k = 4.f * density; for (const auto& z : w.zones()) if (z.act == Act::Grain) tap(z.box.x + k, z.box.y + z.box.h * 0.5f); }
+    OK(paint("g-material2") && key(Act::Light) && w.panel() == Open::Light && paint("g-luz"));
+    for (int i = 1; i < light::kMoods; ++i) { OK(key(Act::Mood, i)); if (i == 1) OK(key(Act::Sky) && key(Act::Cinema)); OK(paint(("g-luz" + std::to_string(i)).c_str())); }
+    OK(key(Act::Undo) && key(Act::Fabric, fabric::Scratched) && paint("g-metal") && w.back());
     // o tempo de andar à volta
     const auto t0 = std::chrono::steady_clock::now();
     w.touch(app::Down, 0, 1300, 600, t += 400);
