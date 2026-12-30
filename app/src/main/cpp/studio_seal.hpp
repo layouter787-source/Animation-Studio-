@@ -140,44 +140,30 @@ inline std::string base64url(const uint8_t* p, size_t n) {
 namespace ed {
 
 using u64 = uint64_t;
-using u128 = unsigned __int128;
-constexpr u64 kMask = (u64(1) << 51) - 1;
 
-/** Um número módulo p = 2^255 - 19. */
-struct Fe { u64 v[5] = {0, 0, 0, 0, 0}; };
+/** Um número módulo p = 2^255 - 19, em 16 pedaços de 16 bits (com sinal, para somar e tirar sem cuidados). Só com inteiros de 64 bits:
+ *  serve em todos os telemóveis, também nos de 32 bits (que não têm inteiros de 128). */
+struct Fe { int64_t v[16] = {0}; };
 
-inline Fe small(u64 a) { Fe r; r.v[0] = a; return r; }
-inline void carry(Fe& a) {
-    for (int k = 0; k < 2; ++k) {
-        u64 c = 0;
-        for (int i = 0; i < 5; ++i) { a.v[i] += c; c = a.v[i] >> 51; a.v[i] &= kMask; }
-        a.v[0] += 19 * c;
+inline Fe small(int64_t a) { Fe r; r.v[0] = a; return r; }
+inline void carry(Fe& o) {
+    for (int i = 0; i < 16; ++i) {
+        o.v[i] += 65536;
+        const int64_t c = o.v[i] >> 16;
+        if (i < 15) o.v[i + 1] += c - 1; else o.v[0] += 38 * (c - 1);  // 2^256 = 38 (mod p)
+        o.v[i] -= c * 65536;
     }
 }
-inline Fe add(const Fe& a, const Fe& b) { Fe r; for (int i = 0; i < 5; ++i) r.v[i] = a.v[i] + b.v[i]; carry(r); return r; }
-inline Fe sub(const Fe& a, const Fe& b) {
-    // soma-se 4p para nunca ficar negativo
-    static constexpr u64 four[5] = {0x1FFFFFFFFFFFB4, 0x1FFFFFFFFFFFFC, 0x1FFFFFFFFFFFFC, 0x1FFFFFFFFFFFFC, 0x1FFFFFFFFFFFFC};
-    Fe r;
-    for (int i = 0; i < 5; ++i) r.v[i] = a.v[i] + four[i] - b.v[i];
-    carry(r);
-    return r;
-}
+inline Fe add(const Fe& a, const Fe& b) { Fe r; for (int i = 0; i < 16; ++i) r.v[i] = a.v[i] + b.v[i]; return r; }
+inline Fe sub(const Fe& a, const Fe& b) { Fe r; for (int i = 0; i < 16; ++i) r.v[i] = a.v[i] - b.v[i]; return r; }
 inline Fe neg(const Fe& a) { return sub(Fe{}, a); }
 inline Fe mul(const Fe& a, const Fe& b) {
-    const u64 a0 = a.v[0], a1 = a.v[1], a2 = a.v[2], a3 = a.v[3], a4 = a.v[4];
-    const u64 b0 = b.v[0], b1 = b.v[1], b2 = b.v[2], b3 = b.v[3], b4 = b.v[4];
-    const u64 c1 = 19 * b1, c2 = 19 * b2, c3 = 19 * b3, c4 = 19 * b4;
-    u128 r0 = (u128)a0 * b0 + (u128)a1 * c4 + (u128)a2 * c3 + (u128)a3 * c2 + (u128)a4 * c1;
-    u128 r1 = (u128)a0 * b1 + (u128)a1 * b0 + (u128)a2 * c4 + (u128)a3 * c3 + (u128)a4 * c2;
-    u128 r2 = (u128)a0 * b2 + (u128)a1 * b1 + (u128)a2 * b0 + (u128)a3 * c4 + (u128)a4 * c3;
-    u128 r3 = (u128)a0 * b3 + (u128)a1 * b2 + (u128)a2 * b1 + (u128)a3 * b0 + (u128)a4 * c4;
-    u128 r4 = (u128)a0 * b4 + (u128)a1 * b3 + (u128)a2 * b2 + (u128)a3 * b1 + (u128)a4 * b0;
-    r1 += static_cast<u64>(r0 >> 51); r2 += static_cast<u64>(r1 >> 51); r3 += static_cast<u64>(r2 >> 51); r4 += static_cast<u64>(r3 >> 51);
+    int64_t t[31] = {0};
+    for (int i = 0; i < 16; ++i) for (int j = 0; j < 16; ++j) t[i + j] += a.v[i] * b.v[j];
+    for (int i = 0; i < 15; ++i) t[i] += 38 * t[i + 16];
     Fe r;
-    r.v[0] = static_cast<u64>(r0) & kMask; r.v[1] = static_cast<u64>(r1) & kMask; r.v[2] = static_cast<u64>(r2) & kMask; r.v[3] = static_cast<u64>(r3) & kMask;
-    r.v[4] = static_cast<u64>(r4) & kMask;
-    r.v[0] += 19 * static_cast<u64>(r4 >> 51);
+    for (int i = 0; i < 16; ++i) r.v[i] = t[i];
+    carry(r);
     carry(r);
     return r;
 }
@@ -192,18 +178,22 @@ inline Fe power(const Fe& a, const uint8_t (&e)[32]) {
     return r;
 }
 inline void bytes(Fe a, uint8_t out[32]) {
-    carry(a);
-    u64 q = (a.v[0] + 19) >> 51;  // é maior do que p? então tira-se p
-    q = (a.v[1] + q) >> 51; q = (a.v[2] + q) >> 51; q = (a.v[3] + q) >> 51; q = (a.v[4] + q) >> 51;
-    a.v[0] += 19 * q;
-    for (int i = 0; i < 4; ++i) { a.v[i + 1] += a.v[i] >> 51; a.v[i] &= kMask; }
-    a.v[4] &= kMask;
-    std::memset(out, 0, 32);
-    for (int bit = 0; bit < 255; ++bit) if (a.v[bit / 51] >> (bit % 51) & 1) out[bit / 8] |= static_cast<uint8_t>(1u << (bit % 8));
+    carry(a); carry(a); carry(a);
+    for (int k = 0; k < 2; ++k) {  // tira p se ficou maior
+        Fe m;
+        m.v[0] = a.v[0] - 0xffed;
+        for (int i = 1; i < 15; ++i) { m.v[i] = a.v[i] - 0xffff - ((m.v[i - 1] >> 16) & 1); m.v[i - 1] &= 0xffff; }
+        m.v[15] = a.v[15] - 0x7fff - ((m.v[14] >> 16) & 1);
+        const bool below = (m.v[15] >> 16) & 1;
+        m.v[14] &= 0xffff;
+        if (!below) a = m;
+    }
+    for (int i = 0; i < 16; ++i) { out[2 * i] = static_cast<uint8_t>(a.v[i] & 0xff); out[2 * i + 1] = static_cast<uint8_t>((a.v[i] >> 8) & 0xff); }
 }
 inline Fe fromBytes(const uint8_t in[32]) {
     Fe r;
-    for (int bit = 0; bit < 255; ++bit) if (in[bit / 8] >> (bit % 8) & 1) r.v[bit / 51] |= u64(1) << (bit % 51);
+    for (int i = 0; i < 16; ++i) r.v[i] = in[2 * i] + (static_cast<int64_t>(in[2 * i + 1]) << 8);
+    r.v[15] &= 0x7fff;
     return r;
 }
 inline bool same(const Fe& a, const Fe& b) { uint8_t x[32], y[32]; bytes(a, x); bytes(b, y); return std::memcmp(x, y, 32) == 0; }
