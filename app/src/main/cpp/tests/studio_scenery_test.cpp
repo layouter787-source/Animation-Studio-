@@ -217,7 +217,7 @@ int main() {
         size_t moved = 0, again = 0;
         for (size_t i = 0; i < p.size(); ++i) { moved += std::abs(p[i] - q[i]) > 30; again += std::abs(p[i] - z[i]) > 30; }
         CHECK(moved > 500 && again < 50);
-        CHECK(scene->face.size() == 128 * 72 * 4 && scene->face[3] == 255);
+        CHECK(scene->face.size() == size_t{scenery::Ready::kFaceW} * scenery::Ready::kFaceH * 4 && scene->face[3] == 255);
     }
     {   // o que não dá diz porquê
         CHECK(scenery::open(of("isto é um texto qualquer, sem nada de 3D")).trouble != world::Trouble::None);

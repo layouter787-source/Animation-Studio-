@@ -212,7 +212,12 @@ int main(int argc, char** argv) {
     // saltar logo o primeiro passo não conta; "próxima lição" abre a seguinte; o que se aprendeu fica guardado
     {
         run(100);
-        for (int i = 0; i < 12; ++i) { drag(W * 0.5f, H * 0.2f, W * 0.5f, H * 0.9f); run(1500); }
+        if (d.home().sector() != home::Sector::Motion) {  // a última lição pode ser de outro setor
+            d.home().back(); run(1000);
+            tapBox(d.home().boxOf(home::Btn::Sector, static_cast<int>(home::Sector::Motion))); run(1000);
+            tapBox(d.home().boxOf(home::Btn::Learn)); run(1000);
+        }
+        for (int i = 0; i < 60 && (i < 3 || d.home().boxOf(home::Btn::Lesson, 0).w <= 0); ++i) { drag(W * 0.5f, H * 0.2f, W * 0.5f, H * 0.9f); run(1500); paint(); }  // até ao cimo da lista, seja do tamanho que for
         tapBox(d.home().boxOf(home::Btn::Lesson, 0));
         run(200);
         paint();

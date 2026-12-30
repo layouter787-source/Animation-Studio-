@@ -12,7 +12,9 @@ Atualizado a 30/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
   - **Boneco peça por peça** ("o mesmo sistema que os outros aplicativos fazem, que é separar peça por peça em camadas diferentes"): cada parte na sua camada, importar PNG transparentes (um por peça), eixo de cada peça, presas ao osso, desenhos que se trocam (mãos, bocas). Pesquisar antes de fazer.
   - **Setor Desenho** (ilustração): mais definições de camadas e mais ferramentas de desenho.
   - **Réguas, todos os tipos** ("esquecemos de uma coisa muito importante"): reta, paralelas, círculo e elipse, curva, simetria e perspetiva com 1, 2 e 3 pontos; servem também ao flipbook.
-  - Só no fim: Firebase e Polar.
+- **Contas e planos** (30/12; "começa já"; "não queremos usar códigos que qualquer um pode pegar"; "tudo feito no servidor"): decidido **Supabase**, sem chaves nem códigos: o Pro é da conta (entra-se com um código que chega ao email).
+  O servidor pergunta à loja, e a app só acredita numa autorização assinada, com prazo e presa ao telemóvel. Faz-se no ramo `pro-testes` (`servidor/conta`). **Nunca falar de "aparelho" nem de "trocar" nos ecrãs** (o dono: "ficam muito medíocres").
+  O Polar não tem Pix (visto na página deles): só com um segundo serviço de pagamentos.
 
 - **Editor de vídeo refeito** (29/12; o dono: "Isso não é editor de animação, é editor de vídeo"): galeria primeiro, ferramentas com nome, Formato, Fundo, Velocidade e Sobrepor lá dentro, resolução e FPS ao exportar.
   Também feitos: filtros de cor e ajustes, ferramentas por famílias numa fila só, e o ecrã a virar com o telemóvel (só no editor).
