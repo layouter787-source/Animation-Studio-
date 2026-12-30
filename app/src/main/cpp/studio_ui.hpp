@@ -211,9 +211,7 @@ public:
             case P::FilmCoat: return film(suite::Act::Coat);
             case P::FilmRise: return film(suite::Act::Rise);
             case P::FilmSink: return film(suite::Act::Sink);
-            case P::FilmPad: return suite_.on() ? suite_.walkPad(0) : Box{};
-            case P::FilmKeep: return suite_.on() ? suite_.walkPad(3) : Box{};
-            case P::FilmTake: return suite_.on() ? suite_.walkPad(4) : Box{};
+            case P::FilmKeep: return film(suite::Act::Mark);
             case P::FilmFold: return film(suite::Act::Fold);
             case P::FilmDot: return suite_.on() ? suite_.foldDot(S, 5) : Box{};
             case P::FilmMark: return suite_.on() ? suite_.boxOf(S, suite::Act::Stamp) : Box{};

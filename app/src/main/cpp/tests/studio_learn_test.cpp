@@ -166,7 +166,7 @@ int main(int argc, char** argv) {
                             const float u = static_cast<float>(k) / 4.f;
                             at(step.way[was] + (step.way[i] - step.way[was]) * u, step.way[was + 1] + (step.way[i + 1] - step.way[was + 1]) * u, &x, &y);
                             feed(i == 0 && k == 1 ? app::Down : app::Move, 1, x, y);
-                            if (id == "camara" || (id == "camara2d" && s == 7)) run(80); else t += 8;  // a gravar, o tempo conta
+                            if (id == "camara" || id == "andar" || (id == "camara2d" && s == 7)) run(80); else t += 8;  // a gravar, o tempo conta
                         }
                     }
                     feed(app::Up, 1, x, y);

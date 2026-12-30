@@ -660,40 +660,39 @@ int main(int argc, char** argv) {
         R.edit(S, [&](film::Film& f) { f.camera = film::Film{}.camera; return true; });
         look("z3_cenario");
         R.seek(K / 2);
-        {   // andar por dentro: o comando anda, o filme olha, os dois ao mesmo tempo; marca-se, grava-se, e desfaz-se
-            const auto hold = [&](const ui::Box& b, float ox, float oy, int n) { t += 500; touch(app::Down, 7, b.x + b.w * 0.5f, b.y + b.h * 0.5f); t += 16; touch(app::Move, 7, b.x + b.w * (0.5f + ox), b.y + b.h * (0.5f + oy)); for (int i = 0; i < n; ++i) { t += 16; U.tick(S, t); S.tick(t); } touch(app::Up, 7, b.x + b.w * (0.5f + ox), b.y + b.h * (0.5f + oy)); };
-            const ui::Box pad = Z.walkPad(0);
-            CHECK(pad.w > 60);
+        {   // andar por dentro: um dedo olha, dois andam; marca-se, grava-se, e desfaz-se
+            const auto two = [&](float s0, float s1, float dx, float dy, int n) {
+                t += 500; touch(app::Down, 1, 720 - s0, 200); touch(app::Down, 7, 720 + s0, 200);
+                for (int i = 1; i <= n; ++i) { const float u = static_cast<float>(i) / static_cast<float>(n), s = s0 + (s1 - s0) * u; t += 16; touch(app::Move, 1, 720 - s + dx * u, 200 + dy * u); touch(app::Move, 7, 720 + s + dx * u, 200 + dy * u); U.tick(S, t); S.tick(t); }
+                touch(app::Up, 1, 720 - s1 + dx, 200 + dy); touch(app::Up, 7, 720 + s1 + dx, 200 + dy);
+            };
             const std::vector<uint8_t> still = film::encode(R.film());
-            hold(pad, 0.f, -0.4f, 60);
+            two(60, 140, 0, 0, 20);
             const motion::Walk one = me().walk;
             std::printf("andar: %.3f %.3f %.3f\n", one.x, one.y, one.z);
-            CHECK(std::hypot(one.x, one.z) > 0.2f && std::hypot(one.x, one.z) < 0.7f && one.y == 0.f && me().turn == 0.f);
-            hold(Z.walkPad(1), 0.f, 0.f, 30);
-            CHECK(me().walk.y > 0.05f);
+            CHECK(std::hypot(one.x, one.z) > 0.1f && std::hypot(one.x, one.z) < 1.2f && std::fabs(one.y) < 1e-4f && one.yaw == 0.f && me().turn == 0.f);
+            two(140, 60, 0, 0, 20);  // e volta atrás
+            CHECK(std::hypot(me().walk.x, me().walk.z) < std::hypot(one.x, one.z) * 0.6f);
+            two(100, 100, 0, 90, 20);
+            CHECK(me().walk.y > 0.02f);
+            const motion::Walk high = me().walk;
             drag(720, 200, 820, 180);
-            CHECK(me().walk.yaw < -0.05f && me().walk.pitch > 0.01f && std::fabs(me().walk.x - one.x) < 1e-5f);
+            CHECK(me().walk.yaw < -0.05f && me().walk.pitch > 0.01f && std::fabs(me().walk.x - high.x) < 1e-5f);
             look("z3_andar");
             { film::Film g; CHECK(film::decode(film::encode(R.film()), &g) && film::pieceOf(g, id)->walk == me().walk); }
-            t += 500; touch(app::Down, 7, pad.x + pad.w * 0.5f, pad.y + 6); touch(app::Down, 1, 720, 200);  // um anda e o outro olha
-            const motion::Walk was2 = me().walk;
-            for (int i = 1; i <= 20; ++i) { t += 16; touch(app::Move, 1, 720.f + 8 * i, 200); U.tick(S, t); S.tick(t); }
-            touch(app::Up, 1, 880, 200); touch(app::Up, 7, pad.x + pad.w * 0.5f, pad.y + 6);
-            CHECK(me().walk.yaw < was2.yaw - 0.1f && std::hypot(me().walk.x - was2.x, me().walk.z - was2.z) > 0.03f);
             for (int i = 0; i < 12 && !me().walk.still(); ++i) R.undo(S);
             CHECK(me().walk.still() && film::encode(R.film()) == still);
             R.seek(0);
-            const auto poke = [&](int i) { const ui::Box b = Z.walkPad(i); tapAt(b.x + b.w * 0.5f, b.y + b.h * 0.5f); };
-            poke(3);
+            press(Act::Move); press(Act::Mark);
             CHECK(me().move.keys.size() == 1 && Z.marking());
             R.seek(K);
-            hold(Z.walkPad(0), 0.4f, 0.f, 30);
+            two(60, 130, 0, 0, 20);
             CHECK(me().move.keys.size() == 2 && me().walk.still() && !me().move.keys[1].pose.walk.still() && me().move.keys[0].pose.walk.still());
             look("z3_andar_marcado");
             R.seek(K / 4);
-            poke(4);
+            press(Act::Record);
             CHECK(Z.armed());
-            hold(Z.walkPad(0), 0.f, -0.4f, 50);
+            two(60, 160, 0, 0, 50);
             std::printf("passeio: %zu keyframes\n", me().move.keys.size());
             CHECK(me().move.keys.size() >= 3 && me().move.keys.size() < 25);
             { film::Film g; CHECK(film::decode(film::encode(R.film()), &g) && film::pieceOf(g, id)->move == me().move); }
@@ -702,7 +701,6 @@ int main(int argc, char** argv) {
             CHECK(me().move.empty() && film::encode(R.film()) == still);
             R.seek(K / 2);
             press(Act::Walk);
-            CHECK(Z.walkPad(0).w == 0);
         }
         drag(820, 250, 920, 210);
         CHECK(me().turn < -0.1f && me().tilt > 0.05f && me().base.still());

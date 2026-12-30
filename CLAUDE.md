@@ -546,6 +546,10 @@ os desenhos são de todas (`Doc::drawings`). `Doc::every` percorre-as: contas so
   para a vista em que lá foi posta; o que está à frente tapa-a, vê-se em perspetiva ao andar à volta e faz sombra. Aí `depth` vai da frente ao fundo do cenário e, vista de onde foi
   posta, não muda de sítio nem de tamanho. Cada um pinta-se à parte já do tamanho com que se vê (`seat::settle`) e é o cenário que o põe (`scenery::Pin`), na GPU e na CPU por
   igual. Camadas com distâncias diferentes são cartões diferentes. No Desenho vê-se de frente, como foi posto. Só com eles o filme é a versão 7.
+- **Andar** (`Act::Walk`, `motion::Walk`, `Piece::walk` e `Pose::walk`): passear por dentro do cenário, em vez de à volta dele. Liga-se sozinho ao importar. Só dedos: um olha à
+  volta; dois andam (afastar vai em frente, juntar volta, arrastar leva para os lados, cima e baixo). O dono não quer comandos por cima do filme ("parece app de criança"). O passo
+  mede-se ao pousar os dedos pelo que está perto (`scenery::pace`), e fica até os levantar. Marca-se e grava-se em Movimento, como tudo o resto. Bandeiras 128 e 256 do ficheiro.
+- As câmaras não se juntam (pedido do dono): "Câmara do desenho" (ícone por cima do Studio), "Câmara do filme" (+ do Studio), Andar, e a câmara da cena 3D.
 - **Câmara com profundidade**: `Film::camera` é um pedaço que dura o filme todo (`film::kCamera`), com os mesmos keyframes e a mesma gravação; entra-se por +, Câmara, ou pela
   linha dela na fita. `Piece::depth` e `Piece::depths` (por camada): -100 perto, 0 o plano da câmara, 100 o horizonte, que não se mexe. As contas são só `film::seenFrom`/`lensAt`; com a
   câmara parada a distância não muda nada, e a ordem de quem tapa continua a ser a das camadas. O dedo mexe no que se vê: `Suite::within` passa o gesto para trás da câmara.

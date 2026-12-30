@@ -19,7 +19,7 @@ using ui::Tool;
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
     None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Between, BetweenMore, BetweenMake, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
-    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, FilmCrop, FilmCorner, FilmMask, FilmRound, FilmShape, FilmCurves, FilmGraph, FilmChannel, FilmBlend, FilmFreeze, FilmCoat, FilmFigure, FilmHeart, FilmNeon, FilmStyles, FilmShadow, FilmRise, FilmSink, FilmFold, FilmDot, FilmMark, FilmPad, FilmKeep, FilmTake, MoveNext, MoveKey, MovePlay, MoveDone,
+    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, FilmCrop, FilmCorner, FilmMask, FilmRound, FilmShape, FilmCurves, FilmGraph, FilmChannel, FilmBlend, FilmFreeze, FilmCoat, FilmFigure, FilmHeart, FilmNeon, FilmStyles, FilmShadow, FilmRise, FilmSink, FilmFold, FilmDot, FilmMark, FilmKeep, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
     // pincéis e cores
@@ -674,11 +674,12 @@ inline const std::vector<Lesson>& lessons() {
             {"Vê a viagem.", Spot::FilmPlay, Show::Press, {}, [](N, N b) { return b.playing; }},
         }},
         {"andar", "Andar num cenário 3D", "Passear lá dentro e gravar o passeio", Tool::Studio, Sign::Check, false, Paper::Room, {
-            {"Leva o comando para onde queres ir. Andas enquanto o seguras.", P::FilmPad, Show::Carry, {}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
             {"Arrasta o filme para olhares à volta.", P::None, Show::Draw, {0.4f, 0.3f, 0.55f, 0.32f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Afasta dois dedos para andares em frente.", P::None, Show::Spread, {0.5f, 0.35f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Agora o passeio. Escolhe o movimento.", P::FilmMove, Tap, {}, [](N, N b) { return b.moving; }},
             {"O losango guarda este sítio: é onde o passeio começa.", P::FilmKeep, Tap, {}, [](N, N b) { return b.keys > 0; }},
-            {"Agora o botão vermelho: grava enquanto andas ou olhas.", P::FilmTake, Tap, {}, [](N, N b) { return b.armed; }},
-            {"Anda. O filme corre enquanto o seguras e para quando o largas.", P::FilmPad, Show::Carry, {}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Agora o botão vermelho: grava enquanto andas ou olhas.", P::FilmRecord, Tap, {}, [](N, N b) { return b.armed; }},
+            {"Olha à volta ou anda. O filme corre enquanto os dedos estão pousados.", P::None, Show::Draw, {0.35f, 0.4f, 0.5f, 0.36f, 0.65f, 0.4f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
             {"Está gravado. Toca em Pronto.", P::FilmDone, Tap, {}, [](N, N b) { return !b.moving; }},
             {"Vê o passeio.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
         }},
