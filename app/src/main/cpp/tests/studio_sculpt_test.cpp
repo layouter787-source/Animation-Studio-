@@ -203,6 +203,40 @@ int main() {
         std::printf("%zu pontos: refazer %.0f ms, preparar %.0f ms, cada toque %.2f ms\n", c.points(), made, ready, each);
         OK(made < 1500 && ready < 1500 && each < 12);
     }
+    // ---------- os pincéis com relevo ----------
+    {
+        const Mesh ball = solid::remeshed(solid::ball(64, 32), solid::cellFor(solid::ball(64, 32), 24000));
+        double worst = 0;
+        for (int b = 0; b < kBrushes; ++b) {
+            const Brush who = static_cast<Brush>(b);
+            OK(b >= kFamilyAt[familyOf(who)] && b < kFamilyAt[familyOf(who) + 1] && (!fine(who) || embosses(who)));
+            if (!embosses(who)) continue;
+            const auto pic = relief::swatch(who, 80, 50);
+            int lo = 255, hi = 0; for (size_t i = 0; i < pic.size(); i += 4) { lo = std::min<int>(lo, pic[i]); hi = std::max<int>(hi, pic[i]); }
+            OK(hi - lo > 40);  // a amostra mostra alguma coisa
+            Tip t; t.brush = who; t.radius = 0.2f;
+            Clay c(ball, {1, 1, 1});
+            const double t0 = now(); stroke(c, t, {-0.25f, 0, 2}, {0.25f, 0.05f, 2}); worst = std::max(worst, now() - t0);
+            const std::vector<Vec> once = c.out();
+            size_t moved = 0;
+            for (size_t i = 0; i < once.size(); ++i) { const float d = solid::length(once[i] - ball.at[i]); OK(std::isfinite(d) && d < 0.35f); moved += d > 0.001f; if (ball.at[i].z < -0.1f) OK(d == 0); }
+            OK(c.changed() && moved > 60);
+            // com simetria, os dois lados ficam iguais
+            if (who == Brush::Rock || who == Brush::Rope) {
+                t.mirror = 1; Clay m(ball, {1, 1, 1}); stroke(m, t, {0.2f, -0.2f, 2}, {0.3f, 0.2f, 2});
+                float left = 0, right = 0; const auto o = m.out();
+                for (size_t i = 0; i < o.size(); ++i) (ball.at[i].x < 0 ? left : right) += solid::length(o[i] - ball.at[i]);
+                OK(right > 0.1f && std::fabs(left - right) < right * 0.12f);
+            }
+        }
+        // parar o dedo no mesmo sítio não empilha
+        Tip t; t.brush = Brush::Rock; t.radius = 0.2f;
+        Clay c(ball, {1, 1, 1}); Hit h; OK(c.ray({0, 0, 2}, {0, 0, -1}, &h)); c.begin(t, h); c.dab(h); const auto a = c.out(); for (int i = 0; i < 20; ++i) c.dab(h);
+        const auto z = c.out(); for (size_t i = 0; i < a.size(); ++i) OK(solid::length(a[i] - z[i]) < 0.004f);
+        // a máscara protege
+        c.mask(1.f); t.brush = Brush::Rope; const auto was = c.out(); stroke(c, t, {-0.2f, 0, 2}, {0.2f, 0, 2}); const auto is = c.out(); for (size_t i = 0; i < was.size(); ++i) OK(solid::length(was[i] - is[i]) < 1e-6f);
+        std::printf("o traço com relevo mais caro: %.1f ms\n", worst);
+    }
     std::printf("studio_sculpt_test OK\n");
     return 0;
 }

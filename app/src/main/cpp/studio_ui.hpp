@@ -2994,6 +2994,8 @@ private:
 public:
     /** Um vídeo do setor de edição: vive no Studio, e sair do Studio é sair dele. */
     static bool cutting(const app::Session& S) { const auto& m = S.document().meta; const auto it = m.find("sector"); return it != m.end() && it->second == "video"; }
+    /** Vai-se trocar entre o Desenho e o Studio: quem anima a passagem fotografa o ecrã como está. */
+    std::function<void()> parting;
     bool takeQuit() { return std::exchange(quit_, false); }
     /** Um vídeo novo: entra tudo o que se escolheu na galeria, e a agulha volta ao princípio. */
     void gather(app::Session& S, std::vector<media::Entry> films, std::vector<media::Loader::Want> images) {
@@ -3002,6 +3004,7 @@ public:
     }
     /** [editing]: com as ferramentas do editor de vídeo, mesmo num projeto de desenho (as folhas de treino). */
     void openStudio(app::Session& S, int64_t t, bool editing = false) {
+        if (parting && !suite_.on()) parting();
         if (S.playing()) S.play(false, t);
         S.unpick();
         popup_ = Popup::None;
@@ -3013,6 +3016,7 @@ private:
     /** Volta ao Desenho, na animação que está aberta. */
     void closeStudio(app::Session& S) {
         if (!suite_.on()) return;
+        if (parting) parting();
         suite_.leave(S);
         seenFrame_ = seenLength_ = seenLayer_ = seenLayers_ = -1;
         fit(S);
@@ -3025,6 +3029,7 @@ private:
                 const film::Piece* const p = suite_.reel().picked();
                 const pdoc::Animation* const a = p ? S.document().animation(p->source) : nullptr;
                 if (!a) break;
+                if (parting) parting();
                 const int64_t n = a->number, frame = film::frameOf(*p, *a, S.fps(), std::max(p->start, std::min(p->end() - 1, suite_.reel().needle())));
                 suite_.leave(S);
                 S.openAnimation(n);

@@ -52,6 +52,8 @@ public:
     out::Paint paint;
     out::PaintFilm paintFilm;
     std::function<void()> painted;
+    /** Vai-se abrir ou fechar alguma coisa: é a altura de fotografar o ecrã como está, para a passagem. */
+    std::function<void()> parting;
     bool exporting() const { return exporter_.active(); }
     /** Deixa de exportar (a app vai fechar). */
     void stopExport() { if (exporter_.active()) { exporter_.stop(); if (painted) painted(); } }
@@ -101,7 +103,7 @@ public:
             if (reel && reel->space() && atHome()) { toHome_ = false; home_.busy(""); home_.say(tr("Abre primeiro o projeto e volta a mandar o cenário"), t, 5000); return true; }
             if (!atHome() && toHome_) { toHome_ = false; ui_.reading(session_); }  // entretanto abriu-se um projeto: pergunta-se
             if (!atHome()) { if (!ui_.seeking()) ui_.offer(session_, std::move(reel), t); }  // já se quer outro: este não conta
-            else if (toHome_) { home_.busy(""); const home::Haul haul = std::exchange(haul_, {}); if (reel && !haul.empty()) film(*reel, haul, t); else if (reel) make(std::move(reel), t); else home_.say(tr("Não se conseguiu ler este ficheiro"), t, 5000); }
+            else if (toHome_) { home_.busy(""); if (parting) parting(); const home::Haul haul = std::exchange(haul_, {}); if (reel && !haul.empty()) film(*reel, haul, t); else if (reel) make(std::move(reel), t); else home_.say(tr("Não se conseguiu ler este ficheiro"), t, 5000); }
         }
         if (atHome()) {
             if (covers_.finished()) { home_.recover(); redraw = true; }
@@ -153,6 +155,7 @@ public:
     /** Guarda e volta à lista. Se não houver espaço para guardar, fica-se onde se está: nada se perde. */
     bool leave(int64_t t) {
         if (atHome()) return true;
+        if (parting) parting();
         if (making()) {
             if (lesson_ >= 0) { endLesson(); return true; }
             workshop_.rest();
@@ -252,6 +255,7 @@ private:
         const home::Want w = job_;
         job_ = home::Want{};
         home_.busy("");
+        if (parting) parting();
         if (w.kind == home::Want::Learn) teach(w.lesson, t); else if (w.kind == home::Want::Open) open(w, t); else create(w, t);
         return true;
     }

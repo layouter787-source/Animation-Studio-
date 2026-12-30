@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -91,7 +92,8 @@ struct Drive {
     float least = 0.f, most = 1.f, start = 0.f;  // a medida: até onde vai, e com quanto se começa
     bool ok() const { return !points.empty(); }
     void hold(const Mesh& m, int i, Vec w) { points.push_back(i); base.push_back(m.p(i)); way.push_back(w); }
-    void put(Mesh& m, float amount) const { for (size_t i = 0; i < points.size(); ++i) m.p(points[i]) = base[i] + way[i] * amount; }
+    std::function<Vec(Vec, float)> bend;  // quando não andam a direito (torcer, dobrar): o sítio de cada um com esta medida
+    void put(Mesh& m, float amount) const { for (size_t i = 0; i < points.size(); ++i) m.p(points[i]) = bend ? bend(base[i], amount) : base[i] + way[i] * amount; }
 };
 
 /** Para que lado olha uma face, mesmo que não seja bem plana; [area]: a área dela. */

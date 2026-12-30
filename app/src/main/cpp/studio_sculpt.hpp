@@ -10,17 +10,14 @@
 #include <utility>
 #include <vector>
 
+#include "studio_relief.hpp"
 #include "studio_scenery.hpp"
 #include "studio_solid.hpp"
 
 namespace studio::sculpt {
 
 using solid::Mesh;
-using world::Vec;
 
-/** A ordem é a dos botões. */
-enum class Brush : int { Clay, Draw, Inflate, Crease, Pinch, Flatten, Smooth, Grab, Pull, Mask };
-constexpr int kBrushes = 10;
 /** Os que levam o que agarram, em vez de irem deixando toques. */
 inline bool hauls(Brush b) { return b == Brush::Grab || b == Brush::Pull; }
 struct Tip {
@@ -146,6 +143,7 @@ public:
     void begin(const Tip& tip, const Hit& h) {
         tip_ = tip; hub_ = h.at; dragged_ = {};
         changed_ = false;
+        ++stroke_; way_ = 0; dabs_ = 0; ink_.clear();
         held_.clear();
         if (tip_.brush == Brush::Grab) for (const int s : sides()) {
             Held g;
@@ -158,6 +156,7 @@ public:
     }
     /** Um toque em [h] (os pincéis que não agarram). */
     void dab(const Hit& h) {
+        if (embosses(tip_.brush)) { emboss(h); settle(moved_); moved_.clear(); return; }
         for (const int s : sides()) press(turned(h.at, s), turned(h.normal, s), tip_.force * share(h.at, s));
         settle(moved_);
         moved_.clear();
@@ -213,6 +212,7 @@ private:
     struct Kept { uint32_t i; float k; Vec was; };
     struct Held { int side = 0; std::vector<Kept> dots; };
     struct Push { uint32_t i; Vec by; };
+    struct Ink { Vec from, up, skin; float high = 0, cover = 0, near = 9.f; };  // um ponto apanhado por este traço: de onde saiu, e que relevo tem
     static constexpr size_t kBlock = 256;
 
     static float part(float v) { return std::fabs(v) < 1e-4f ? (v < 0 ? -1e-4f : 1e-4f) : v; }
@@ -251,6 +251,74 @@ private:
             for (uint32_t i = b.v0; i < b.v1; ++i) { const Vec d = at_[i] - c; const float q = dot(d, d); if (q < most) close_.push_back({i, std::sqrt(q) / r}); }
         }
     }
+    /**
+     * Um toque dos que têm relevo próprio. Cada ponto guarda de onde saiu e quanto do pincel já o cobriu, e fica sempre a "de onde saiu + relevo":
+     * passar mais vezes no mesmo traço não empilha nem borra. Nos que seguem o traço, manda o toque que lhe passou mais perto.
+     */
+    void emboss(Hit h) {
+        const float r = tip_.radius;
+        h = under(h);
+        const relief::Shape shape = relief::shapeOf(tip_.brush);
+        const float cell = std::max(r * shape.cell, edge_ * 3.5f), high = r * shape.high * std::min(1.6f, 0.2f + tip_.force * 1.6f) * (tip_.invert ? -1.f : 1.f);
+        const bool runs = follows(tip_.brush);
+        Vec by = h.at - hub_;
+        const float gone = dabs_ ? solid::length(by) : 0.f;
+        if (runs) {
+            if (dabs_ && gone < r * 0.03f) return;
+            by = by - h.normal * dot(by, h.normal);
+            Vec t = solid::way(by);
+            if (!dabs_ || dot(t, t) < 0.5f) { t = std::fabs(h.normal.y) < 0.9f ? cross(Vec{0, 1, 0}, h.normal) : Vec{1, 0, 0}; t = solid::way(t); } else if (dabs_ > 1) t = solid::way(ahead_ * 0.55f + t * 0.45f);  // sem tremer com o dedo
+            if (dabs_ == 1) for (Ink& k : ink_) k.near = 9.f;  // o primeiro toque ainda não sabia para onde se ia
+            ahead_ = t;
+        }
+        way_ += gone / r;
+        hub_ = h.at;
+        ++dabs_;
+        if (inked_.size() != at_.size()) { inked_.assign(at_.size(), 0); slot_.assign(at_.size(), 0); }
+        for (const int s : sides()) {
+            const Vec c = turned(h.at, s), n = turned(h.normal, s), t = turned(ahead_, s), side = turned(cross(h.normal, ahead_), s);
+            gather(c, r * 1.35f);  // o que já subiu está um pouco mais longe
+            for (const Near& q : close_) {
+                if (dot(normal_[q.i], n) < -0.2f && inked_[q.i] != stroke_) continue;
+                if (inked_[q.i] != stroke_) {
+                    inked_[q.i] = stroke_; slot_[q.i] = static_cast<uint32_t>(ink_.size());
+                    Ink k; k.from = at_[q.i]; k.skin = normal_[q.i]; k.up = solid::way(k.skin + n * 0.5f);
+                    if (!runs) { const Vec p = turned(k.from, s); k.high = relief::field(tip_.brush, p * (1.f / cell)); }
+                    ink_.push_back(k);
+                }
+                Ink& k = ink_[slot_[q.i]];
+                const Vec d = k.from - c;
+                const float up = dot(d, n), far = std::sqrt(std::max(0.f, dot(d, d) - up * up)) / r;
+                if (far >= 1.f || std::fabs(up) > r) continue;
+                const float cover = relief::ease((1.f - far) * (runs ? 5.f : 2.2f));
+                if (runs) {
+                    if (far >= k.near) continue;
+                    k.near = far; k.cover = std::max(k.cover, cover);
+                    k.high = relief::track(tip_.brush, way_ + dot(d, t) / r, dot(d, side) / r);
+                } else { if (cover <= k.cover) continue; k.cover = cover; }
+                at_[q.i] = k.from + k.up * (k.high * k.cover * high * (1.f - mask_[q.i]));
+                moved_.push_back(q.i);
+            }
+        }
+        changed_ = changed_ || !moved_.empty();
+    }
+    /** Onde o dedo tocaria se este traço ainda não tivesse levantado nada: senão o pincel guiava-se pelo relevo que ele próprio faz, e tremia. */
+    Hit under(Hit h) {
+        gather(h.at, tip_.radius);
+        Vec n, mid;
+        float all = 0;
+        for (const Near& q : close_) {
+            const bool mine = inked_.size() == at_.size() && inked_[q.i] == stroke_;
+            const Vec up = mine ? ink_[slot_[q.i]].skin : normal_[q.i];
+            if (dot(up, dabs_ ? facing_ : h.normal) <= 0) continue;
+            const float k = soft(q.far);
+            n = n + up * k; mid = mid + (mine ? ink_[slot_[q.i]].from : at_[q.i]) * k; all += k;
+        }
+        n = solid::way(n);
+        if (all > 0 && dot(n, n) > 0.5f) { h.normal = n; h.at = h.at + n * dot(mid * (1.f / all) - h.at, n); }
+        facing_ = h.normal;
+        return h;
+    }
     void press(Vec c, Vec face, float s) {
         gather(c, tip_.radius);
         if (close_.empty()) return;
@@ -286,6 +354,9 @@ private:
                 case Brush::Crease: by = n * (-sign * r * s * 0.075f * f * f * f) + flat * (0.16f * s * f * f); break;
                 case Brush::Pinch: by = flat * (sign * 0.18f * s * f); break;
                 case Brush::Flatten: by = n * (-sign * up * f * std::min(1.f, 0.1f + s * 0.6f)); break;
+                case Brush::Scrape: if (up * sign > 0) by = n * (-up * f * std::min(1.f, 0.2f + s)); break;  // só tira o que está acima
+                case Brush::Fill: if (up * sign < 0) by = n * (-up * f * std::min(1.f, 0.2f + s)); break;   // só enche o que está abaixo
+                case Brush::Twirl: { const float a = sign * 0.22f * s * f; by = cross(n, d) * std::sin(a) + (d - n * up) * (std::cos(a) - 1.f); break; }
                 default: break;
             }
             p = p + by * w;
@@ -374,6 +445,12 @@ private:
     Vec hub_, dragged_;
     bool changed_ = false;
     std::vector<Held> held_;
+    std::vector<Ink> ink_;
+    std::vector<uint32_t> inked_, slot_;
+    uint32_t stroke_ = 0;
+    Vec ahead_, facing_;
+    float way_ = 0;  // o caminho andado, em raios
+    int dabs_ = 0;
     std::vector<Near> close_;
     std::vector<Push> push_;
     std::vector<uint32_t> moved_, dirty_;

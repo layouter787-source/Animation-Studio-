@@ -144,6 +144,7 @@ public:
     void go(Sector to, bool smooth = true) {
         if (to == sector_ && page_ == Page::Projects) return;
         const int way = to >= sector_ ? 1 : -1;
+        if (smooth && w_ > 0 && parting) { parting(); smooth = false; }  // a GPU trata da passagem
         if (smooth && w_ > 0) { was_.resize(static_cast<size_t>(w_) * h_ * 4); paint(was_.data(), w_ * 4); }
         from_ = sector_;
         sector_ = to;
@@ -153,6 +154,19 @@ public:
         slideAt_ = last_; slideU_ = 0;
         if (std::FILE* f = sectorFile.empty() ? nullptr : std::fopen(sectorFile.c_str(), "wb")) { std::fprintf(f, "%d\n", static_cast<int>(to)); std::fclose(f); }
     }
+    /** Vai-se mudar de página ou de setor: quem anima a passagem fotografa o ecrã como está. Sem isto, os setores deslizam aqui. */
+    std::function<void()> parting;
+    int shown() const { return static_cast<int>(page_); }
+    /** O cartão de [id], se estiver à vista; e onde se tocou da última vez. */
+    Box seat(const std::string& id) const {
+        for (size_t i = 0; !id.empty() && page_ == Page::Projects && i < list_.size(); ++i) if (list_[i].id == id) { Box b = cardBox(static_cast<int>(i)); b.h = coverH(); if (b.y + b.h > topBar().h && b.y < static_cast<float>(h_)) return b; }
+        return {};
+    }
+    Box touched() const { return touched_; }
+    bool onCard() const { return onCard_; }
+    Box tab(int sector) const { return sectorBox(sector); }
+    float railWide() const { return rail(); }
+    static uint32_t hue(int sector) { return tint(static_cast<Sector>(sector)); }
     /** Onde se guarda o último setor aberto. */
     std::string sectorFile;
     void readSector(const std::string& path) {
@@ -608,7 +622,7 @@ private:
         turn(Page::Projects);
         if (folder_.empty()) { scroll_ = outside_; clampScroll(); }
     }
-    void turn(Page p) { page_ = p; sheet_ = Sheet::None; scroll_ = speed_ = 0; cards_.clear(); refresh(); }
+    void turn(Page p) { if (parting && p != page_) parting(); page_ = p; sheet_ = Sheet::None; scroll_ = speed_ = 0; cards_.clear(); refresh(); }
     void openMenu(int i, bool onFolder = false) {
         if (i < 0 || i >= static_cast<int>(onFolder ? folders_.size() : list_.size())) return;
         chosen_ = i;
@@ -693,6 +707,9 @@ private:
     }
 
     void tap(const Hit& h, int64_t t) {
+        touched_ = boxOf(h.b, h.i);
+        onCard_ = h.b == Btn::Card;
+        if (onCard_) touched_.h = coverH();
         switch (h.b) {
             case Btn::Card:
                 if (page_ == Page::Bin) openMenu(h.i);
@@ -949,7 +966,7 @@ private:
             dthumb::downscale(pic.rgba.data(), pic.w, pic.h, small.data(), sw, sh);
             g.image(small, sw, sh, sheet, dp(theme::kCel));
         } else {
-            g.rrect(sheet, dp(theme::kCel), theme::kWhite);
+            g.rrect(sheet, dp(theme::kCel), c.solid || c.cut ? theme::kCell : theme::kWhite);  // a capa ainda se está a fazer
         }
     }
 
@@ -1249,6 +1266,8 @@ private:
     int w_ = 0, h_ = 0;
     std::set<std::string> known_;  // as lições já feitas
     Sector sector_ = Sector::Motion, from_ = Sector::Motion;
+    Box touched_;
+    bool onCard_ = false;
     int slide_ = 0;        // a mudar de setor: 1 para baixo na coluna, -1 para cima
     float slideU_ = 0;
     int64_t slideAt_ = 0;

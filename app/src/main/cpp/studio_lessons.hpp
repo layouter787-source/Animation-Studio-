@@ -41,7 +41,7 @@ enum class Spot : int {
     // o setor 3D
     SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
     SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSide, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
-    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk, SolidTab, SolidFabric, SolidGear, SolidLight, SolidMood, SolidSky
+    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk, SolidTab, SolidFabric, SolidGear, SolidLight, SolidMood, SolidSky, SolidForge, SolidTwist, SolidChain, SolidShelf, SolidSkin, SolidTrim
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
@@ -764,6 +764,17 @@ inline const std::vector<Lesson>& lessons() {
             {"Arrasta para escolheres o tamanho.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
         }},
+        {"moldar", "Moldar em 3D", "Torcer, dobrar e repetir uma peça inteira", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"Moldar tem as ferramentas que mudam a peça toda. Toca.", P::SolidForge, Tap, {}, [](N, N b) { return b.solid.panel == 18; }},
+            {"Escolhe Torcer.", P::SolidTwist, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
+            {"Arrasta para escolheres quanto torce.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
+            {"Abre outra vez Moldar.", P::SolidForge, Tap, {}, [](N, N b) { return b.solid.panel == 18; }},
+            {"Em fila repete a peça: serve para cercas, janelas e colunas.", P::SolidChain, Tap, {}, [](N, N b) { return b.solid.panel == 6; }},
+            {"Toca no + para pores mais uma.", P::SolidMore, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"Arrasta para as afastares ou juntares.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
+        }},
         {"materiais", "Materiais e luz", "Dar textura às peças e mudar a luz da cena", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
             {"A cor e o material do cubo estão aqui.", P::SolidColor, Tap, {}, [](N, N b) { return b.solid.panel == 2; }},
             {"Passa para Material.", P::SolidTab, Tap, {}, [](N, N b) { return b.solid.panel == 16; }},
@@ -799,6 +810,16 @@ inline const std::vector<Lesson>& lessons() {
             {"Ao lado estão o tamanho e a força. Fora da peça, um dedo anda à volta dela.", P::None, Show::Draw, {0.24f, 0.72f, 0.4f, 0.72f}, [](N a, N b) { return !b.touching && std::fabs(b.solid.turn - a.solid.turn) > 0.1f; }},
             {"Esticaste muito e faltam pontos? Abre o detalhe.", P::SolidDetail, Tap, {}, [](N, N b) { return b.solid.panel == 7; }},
             {"Nova malha espalha-os outra vez por igual, com o detalhe do cursor.", P::SolidRemake, Tap, {}, [](N a, N b) { return b.solid.ready && b.solid.revision != a.solid.revision; }},
+        }},
+        {"pinceis3d", "Pincéis de 3D", "Rocha, escamas, cordas e costuras com o dedo", Tool::Fit, Sign::Cube, true, Paper::SolidBall, {
+            {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},
+            {"Escolhe Esculpir: a esfera passa a ser de barro.", P::SolidSculpt, Tap, {}, [](N, N b) { return b.solid.mode == 4 && b.solid.ready; }},
+            {"Os pincéis estão em famílias. Toca aqui para as veres.", P::SolidShelf, Tap, {}, [](N, N b) { return b.solid.panel == 19; }},
+            {"Superfície enche a peça de rocha, escamas, casca e mais.", P::SolidSkin, Tap, {}, [](N, N b) { return b.solid.brush >= 19 && b.solid.brush < 31; }},
+            {"Arrasta por cima da bola.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Abre outra vez as famílias.", P::SolidShelf, Tap, {}, [](N, N b) { return b.solid.panel == 19; }},
+            {"Detalhes segue o dedo: cordas, correntes, fechos, costuras.", P::SolidTrim, Tap, {}, [](N, N b) { return b.solid.brush >= 31; }},
+            {"Faz um risco na bola.", P::SolidClay, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
         }},
     };
     return all;

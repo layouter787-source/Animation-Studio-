@@ -245,6 +245,34 @@ int main(int argc, char** argv) {
         OK(w.bench().scene().things[0].place.at.y > c.y + 0.1f && h.key(Act::Ground) && near(w.bench().scene().things[0].place.at.y, c.y, 0.001f));
         OK(!h.key(Act::Bake) && h.key(Act::Mirror) && h.key(Act::Axis, 0) && h.key(Act::Bake) && w.bench().scene().things[0].mirror == 0 && !h.key(Act::Bake));
     }
+    {   // moldar: as ferramentas da peça inteira
+        w.open({}, {});
+        OK(h.key(Act::Add));
+        for (int i = 0; i < kShapeCount; ++i) OK(w.wayTo(Act::Shape, i).box.w > 80);
+        w.back();
+        for (int i = 0; i < kShapeCount; ++i) OK(h.key(Act::Add) && h.key(Act::Shape, i) && w.bench().scene().things.size() == static_cast<size_t>(i) + 1 && solid::sound(*w.bench().scene().things.back().mesh));
+        h.key(Act::Fit); shot(w, dir, "todas");
+        w.open({}, {});
+        OK(!h.key(Act::Chain) && h.key(Act::Add) && h.key(Act::Shape, 0) && h.key(Act::Forge) && w.panel() == Open::Forge);
+        shot(w, dir, "moldar");
+        OK(h.key(Act::Chain) && w.panel() == Open::Work && mesh(w).faces.size() == 18 && h.key(Act::More) && mesh(w).faces.size() == 24);
+        const auto wide = [&](int axis) { return forge::room(mesh(w)).wide(axis); };
+        OK(wide(0) > 3 && near(wide(1), 1) && h.key(Act::Way) && near(wide(0), 1));  // o eixo muda e a fila vai atrás
+        shot(w, dir, "fila");
+        OK(w.back() && mesh(w).faces.size() == 6);  // desistir deixa o cubo
+        OK(h.key(Act::Around) && mesh(w).faces.size() == 48 && h.key(Act::Less) && mesh(w).faces.size() == 42);
+        shot(w, dir, "roda");
+        OK(h.key(Act::Done) && w.panel() == Open::None && mesh(w).faces.size() == 42);
+        h.taps(2);
+        OK(mesh(w).faces.size() == 6);  // é um passo só
+        for (const Act a : {Act::Twist, Act::Curl, Act::Taper, Act::Shell, Act::Puff}) {
+            OK(h.key(a) && w.panel() == Open::Work && solid::sound(mesh(w)) && solid::closed(mesh(w)));
+            shot(w, dir, (std::string("molda") + std::to_string(static_cast<int>(a))).c_str());
+            OK(h.key(Act::Amount, 0, 0.7f) && h.key(Act::Done) && w.panel() == Open::None && solid::closed(mesh(w)));
+            h.taps(2);
+            OK(mesh(w).faces.size() == 6);
+        }
+    }
     {   // animar: mexer marca, a agulha mostra, e a câmara do filme faz o mesmo
         w.open({}, {});
         OK(h.key(Act::Add) && h.key(Act::Shape, 0) && h.key(Act::Add) && h.key(Act::Shape, 1));

@@ -16,6 +16,7 @@
 #include "studio_app.hpp"
 #include "studio_colors.hpp"
 #include "studio_dope.hpp"
+#include "studio_forge.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_lang.hpp"
 #include "studio_learn.hpp"
@@ -43,29 +44,42 @@ enum class Tool : int { Move, Turn, Size };
 /** Os botões. De [Add] a [All] são os da tira de baixo. */
 enum class Act : int {
     None, Card, Stage, Back, Undo, Redo, Mode, Tool, Many, Magnet, List, Color, Fit, Flat, Look,
-    Add, Twin, Soft, Mirror, Extrude, Inset, Bevel, Cut, Loop, Divide, Join, Fill, Flip, Bridge, Melt, Apart, Unite, Ground, Bake, Pivot, Hook, Free, Trash, All,
+    Add, Twin, Soft, Mirror, Extrude, Inset, Bevel, Cut, Loop, Divide, Join, Fill, Flip, Bridge, Melt, Apart, Unite, Ground, Bake, Pivot, Hook, Free, Forge, Chain, Around, Twist, Curl, Taper, Shell, Puff, Trash, All,
     Shape, Row, Eye, Swatch, Square, Hue, Slider, Level, Glow, Axis, Amount, Done,
-    Brush, Wide, Force, Invert, Even, Side, Detail, Many2, Remake, Split, Unmask, Remask, Less, More,
+    Brush, Shelf, Herd, Wide, Force, Invert, Even, Side, Detail, Many2, Remake, Split, Unmask, Remask, Less, More, Way,
     Play, Prev, Mark, Next, Ease, Copy, Paste, Film, Time, Rhythm, Rate, Shorter, Longer, Ruler, Track, Label,  // a linha do tempo
     Stand,  // onde fica o ponto de apoio
     Tab, Fabric, Grain, Light, Mood, Sky, Cinema,  // o material de uma peça; a luz da cena
     Desk, Kin, Gear, Grid  // o botão do modo; a família de ferramentas; o menu do que se vê; a grelha
 };
-enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask, Ease, Time, Pivot, Modes, Kin, Gear, Stuff, Light };
+enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask, Ease, Time, Pivot, Modes, Kin, Gear, Stuff, Light, Forge, Shelf };
 
-struct Shape { const char* name; Mesh (*make)(); float up; };  // [up]: quanto sobe para pousar no chão
+struct Shape { const char* name; Mesh (*make)(); float up; bool round = false; };  // [up]: quanto sobe para pousar no chão; [round]: as faces curvas veem-se lisas
 inline const Shape kShapes[] = {
     {"Cubo", [] { return solid::cube(); }, 0.5f},
-    {"Esfera", [] { return solid::ball(24, 12); }, 0.5f},
-    {"Cilindro", [] { return solid::cylinder(24); }, 0.5f},
-    {"Cone", [] { return solid::cone(24); }, 0.5f},
-    {"Argola", [] { return solid::torus(32, 12); }, 0.14f},
+    {"Esfera", [] { return solid::ball(24, 12); }, 0.5f, true},
+    {"Cilindro", [] { return solid::cylinder(24); }, 0.5f, true},
+    {"Cone", [] { return solid::cone(24); }, 0.5f, true},
+    {"Argola", [] { return solid::torus(32, 12); }, 0.14f, true},
+    {"Cápsula", [] { return forge::capsule(); }, 0.5f, true},
+    {"Tubo", [] { return forge::tube(); }, 0.5f, true},
+    {"Pirâmide", [] { return forge::pyramid(); }, 0.5f},
     {"Plano", [] { return solid::plane(2.f); }, 0.f},
     {"Disco", [] { return solid::disc(24); }, 0.f},
+    {"Hexágono", [] { return forge::hexagon(); }, 0.5f},
+    {"Rampa", [] { return forge::ramp(); }, 0.5f},
+    {"Escada", [] { return forge::stairs(); }, 0.5f},
+    {"Portal", [] { return forge::arch(); }, 0.5f, true},
+    {"Estrela", [] { return forge::star(); }, 0.44f},
+    {"Coração", [] { return forge::heart(); }, 0.46f, true},
 };
-constexpr int kShapeCount = 7;
+constexpr int kShapeCount = 16, kShapeRow = 8;  // em duas filas
 /** Os pincéis de esculpir, pela ordem dos botões. */
-inline const char* const kBrushNames[sculpt::kBrushes] = {"Barro", "Relevo", "Inchar", "Vinco", "Beliscar", "Achatar", "Alisar", "Agarrar", "Esticar", "Máscara"};
+inline const char* const kBrushNames[sculpt::kBrushes] = {"Barro", "Relevo", "Inchar", "Vinco", "Beliscar", "Achatar", "Alisar", "Agarrar", "Esticar", "Máscara",
+    "Raspar", "Encher", "Girar", "Camada", "Corte", "Sulco", "Cordão", "Veias", "Espinhos",
+    "Rocha", "Escamas", "Pele", "Casca", "Fendas", "Crateras", "Bolhas", "Areia", "Esponja", "Cristal", "Musgo", "Lava",
+    "Corda", "Trança", "Costura", "Corrente", "Fecho", "Rebites", "Pneu", "Tijolos", "Dragão", "Penas", "Pelo", "Músculo", "Dobras"};
+inline const char* const kFamilyNames[sculpt::kFamilies] = {"Forma", "Talhar", "Superfície", "Detalhes"};
 
 inline world::Turn times(world::Turn a, world::Turn b) {
     return world::unit(world::Turn{a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z});
@@ -146,6 +160,12 @@ public:
             case P::SolidLight: return key(Act::Light);
             case P::SolidMood: return key(Act::Mood, 2);
             case P::SolidSky: return key(Act::Sky);
+            case P::SolidShelf: return key(Act::Shelf);
+            case P::SolidSkin: return key(Act::Herd, 2);
+            case P::SolidTrim: return key(Act::Herd, 3);
+            case P::SolidForge: return key(Act::Forge);
+            case P::SolidTwist: return key(Act::Twist);
+            case P::SolidChain: return key(Act::Chain);
             case P::SolidFaces: return key(Act::Mode, 3);
             case P::SolidTop: return spot({0, 1, 0}, dp(15));
             case P::SolidExtrude: return key(Act::Extrude);
@@ -449,7 +469,13 @@ public:
             return z;
         }
         const Box d = dockBox();
-        if (mode_ == Mode::Sculpt) { const float each = d.w / static_cast<float>(sculpt::kBrushes); for (int i = 0; i < sculpt::kBrushes; ++i) add({d.x + static_cast<float>(i) * each, d.y, each, d.h}, Act::Brush, i); return z; }
+        if (mode_ == Mode::Sculpt) {
+            const int first = sculpt::kFamilyAt[shelf_], n = sculpt::kFamilyAt[shelf_ + 1] - first;
+            const float each = d.w / static_cast<float>(n + 1);
+            add({d.x, d.y, each, d.h}, Act::Shelf);
+            for (int i = 0; i < n; ++i) add({d.x + static_cast<float>(i + 1) * each, d.y, each, d.h}, Act::Brush, first + i);
+            return z;
+        }
         const std::vector<Act> keys = strip();
         for (size_t i = 0; i < keys.size(); ++i) add({d.x + static_cast<float>(i) * d.w / static_cast<float>(keys.size()), d.y, d.w / static_cast<float>(keys.size()), d.h}, keys[i]);
         return z;
@@ -459,12 +485,13 @@ public:
         const std::vector<Zone> all = zones();
         const auto seen = [&](Act b, int j) { for (const Zone& z : all) if (z.act == b && z.i == j) return z; return Zone{}; };
         if (const Zone z = seen(a, i); z.box.w > 0) return z;
+        if (a == Act::Herd || a == Act::Brush) return mode_ != Mode::Sculpt ? Zone{} : a == Act::Brush && open_ == Open::Shelf ? seen(Act::Herd, sculpt::familyOf(static_cast<sculpt::Brush>(i))) : seen(Act::Shelf, 0);
         if (a == Act::Mode) return i > 0 && i < kModes - 2 && open_ == Open::Modes ? seen(Act::Mode, static_cast<int>(edit_)) : seen(Act::Desk, 0);
         if (a == Act::Magnet || a == Act::Flat || a == Act::Grid || a == Act::Light) return seen(Act::Gear, 0);
         if (a == Act::Mood || a == Act::Sky || a == Act::Cinema) return seen(open_ == Open::Gear ? Act::Light : Act::Gear, 0);
         if (a == Act::Fabric || a == Act::Grain || a == Act::Tab) return open_ == Open::Color ? seen(Act::Tab, 1) : seen(Act::Color, 0);
-        const std::vector<Act> k = kin();
-        return std::find(k.begin(), k.end(), a) != k.end() ? seen(Act::Kin, 0) : Zone{};
+        const auto in = [a](const std::vector<Act>& k) { return std::find(k.begin(), k.end(), a) != k.end(); };
+        return in(kin()) ? seen(Act::Kin, 0) : in(mold()) ? seen(Act::Forge, 0) : Zone{};
     }
 
 private:
@@ -1067,6 +1094,15 @@ private:
         }
         ++look_;
     }
+    /** Pega num pincel de esculpir. */
+    void wield(sculpt::Brush b, int64_t t) {
+        kneader_.tip.brush = b;
+        shelf_ = sculpt::familyOf(b);
+        last_[static_cast<size_t>(shelf_)] = b;
+        open_ = b == sculpt::Brush::Mask ? Open::Mask : Open::None;
+        if (sculpt::fine(b) && one() && one()->mesh->faces.size() < 50000 && !std::exchange(hinted_, true)) say(tr("Para a textura sair mais fina, sobe o Detalhe"), t, 2600);
+        ++look_;
+    }
     /** Só um toque, sem arrastar. */
     void prod() { if (sculpt::hauls(kneader_.tip.brush)) return; kneader_.begin(hit_); for (int i = 0; i < 3; ++i) { if (i && !aim(cutX_, cutY_, &hit_)) break; kneader_.dab(hit_); } }
     void endStroke(bool keep) {
@@ -1111,6 +1147,13 @@ private:
     void brushSign(Painter& g, sculpt::Brush b, const Box& p, uint32_t c, uint32_t hot) const {
         const float cx = p.x + p.w * 0.5f, cy = p.y + p.h * 0.5f + dp(4), w = dp(1.75f);
         using B = sculpt::Brush;
+        if (static_cast<int>(b) >= sculpt::kFamilyAt[1] && b != B::Scrape && b != B::Fill && b != B::Twirl) {  // os que têm relevo mostram-no
+            const int sw = static_cast<int>(std::min(p.w - dp(7), dp(43))), sh = static_cast<int>(dp(25));
+            std::vector<uint8_t>& pic = swatches_[{static_cast<int>(b), sw}];
+            if (pic.empty()) pic = sculpt::relief::swatch(b, sw, sh);
+            g.image(pic, sw, sh, {std::round(cx - static_cast<float>(sw) * 0.5f), std::round(p.y + dp(1)), static_cast<float>(sw), static_cast<float>(sh)}, dp(5));
+            return;
+        }
         std::vector<std::array<float, 2>> v;
         const auto trail = [&](uint32_t base, float from, float to) {
             for (size_t i = 0; i + 1 < v.size(); ++i) g.capsule(cx + dp(v[i][0]), cy - dp(v[i][1]), cx + dp(v[i + 1][0]), cy - dp(v[i + 1][1]), w, v[i][0] >= from && v[i + 1][0] <= to ? hot : base);
@@ -1134,6 +1177,10 @@ private:
             case B::Smooth: curve([](float x) { return x < 0 ? 3.f + 4.f * std::sin(x * 1.35f) : 3.f; }); trail(c, 0, 14); break;
             case B::Grab: curve([](float x) { const float d = std::min(1.f, std::fabs(x - 2.f) / 10.f), q = 1 - d * d; return 8.f * q; }); trail(c, -8, 12); g.capsule(cx + dp(2), cy - dp(10), cx + dp(2), cy - dp(16), w, hot); g.capsule(cx + dp(2), cy - dp(16), cx - dp(1.5f), cy - dp(12.5f), w, hot); g.capsule(cx + dp(2), cy - dp(16), cx + dp(5.5f), cy - dp(12.5f), w, hot); break;
             case B::Pull: v = {{-14, 0}, {-7, 0}, {-4, 1}, {-2, 4}, {-1, 8}, {2, 12}, {7, 14}, {10, 13}, {6, 11}, {4, 8}, {4, 4}, {6, 1}, {9, 0}, {14, 0}}; for (size_t i = 0; i + 1 < v.size(); ++i) g.capsule(cx + dp(v[i][0]), cy - dp(v[i][1]), cx + dp(v[i + 1][0]), cy - dp(v[i + 1][1]), w, i > 1 && i < 11 ? hot : c); break;
+            case B::Scrape: curve([](float x) { return x > -4 && x < 6 ? 3.f : 3.f + 5.f * std::fabs(std::sin(x * 0.75f)); }); trail(c, -4, 6); break;
+            case B::Fill: curve([](float x) { return x > -7 && x < 7 ? 7.f : 7.f - 6.f * std::fabs(std::sin(x * 0.5f)); }); trail(c, -7, 7); break;
+            case B::Twirl: for (int i = 0; i <= 40; ++i) { const float a = 0.34f * static_cast<float>(i), q = 10.f * static_cast<float>(i) / 40.f; v.push_back({q * std::cos(a), 4.f + q * std::sin(a) * 0.95f}); } trail(hot, -20, 20); break;
+            default: break;
             case B::Mask: {
                 const float y = cy - dp(4), r = dp(9);
                 std::vector<float> half{26};
@@ -1154,7 +1201,9 @@ private:
         if (mode_ == Mode::Whole) {
             std::vector<Act> k{Act::Add};
             if (chosen_.empty()) return k;
-            k.insert(k.end(), {Act::Twin, Act::Soft, Act::Mirror, Act::Kin});
+            k.insert(k.end(), {Act::Twin, Act::Soft, Act::Mirror});
+            if (chosen_.size() == 1) k.push_back(Act::Forge);
+            k.push_back(Act::Kin);
             if (any([](const Thing& o) { return o.soft || o.mirror; })) k.push_back(Act::Bake);
             if (chosen_.size() > 1) k.push_back(Act::Unite);
             k.push_back(Act::Trash);
@@ -1183,6 +1232,14 @@ private:
         if (pick_.sides.size() > 1) k.insert(k.begin(), {Act::Bridge, Act::Melt});
         return k;
     }
+    /** Moldar: o que muda a peça inteira de uma vez. */
+    std::vector<Act> mold() const {
+        if (film_ || mode_ != Mode::Whole || !one()) return {};
+        return {Act::Chain, Act::Around, Act::Twist, Act::Curl, Act::Taper, Act::Shell, Act::Puff};
+    }
+    /** O botão da doca que guarda a família aberta, e o que ela tem. */
+    Act keeper() const { return open_ == Open::Forge ? Act::Forge : Act::Kin; }
+    std::vector<Act> family() const { return open_ == Open::Forge ? mold() : kin(); }
     static const char* nameOf(Act a) {
         switch (a) {
             case Act::Add: return tr("Adicionar");
@@ -1207,6 +1264,14 @@ private:
             case Act::Pivot: return tr("Pivô");
             case Act::Hook: return tr("Prender");
             case Act::Free: return tr("Soltar");
+            case Act::Forge: return tr("Moldar");
+            case Act::Chain: return tr("Em fila");
+            case Act::Around: return tr("Em roda");
+            case Act::Twist: return tr("Torcer");
+            case Act::Curl: return tr("Dobrar");
+            case Act::Taper: return tr("Afunilar");
+            case Act::Shell: return tr("Espessura");
+            case Act::Puff: return tr("Inflar");
             case Act::Trash: return tr("Apagar");
             case Act::Magnet: return tr("Encaixar");
             case Act::Flat: return tr("Sem perspetiva");
@@ -1222,7 +1287,8 @@ private:
     template <class F> void work(Act a, int64_t t, const char* why, F&& f) {
         solid::Drive d;
         Pick next;
-        steps_ = a == Act::Bevel ? soften_ : 1;
+        steps_ = a == Act::Bevel ? soften_ : a == Act::Chain ? 3 : a == Act::Around ? 8 : a == Act::Twist || a == Act::Curl ? 12 : a == Act::Puff ? 6 : 1;
+        way_ = a == Act::Chain ? 0 : 1;  // em fila é para o lado; o resto começa ao alto
         raw_ = one()->mesh; again_ = f;
         shape([&](Mesh& m, const Mat&) { d = f(m, &next); if (!d.ok()) return false; d.put(m, d.start); return true; });
         if (!d.ok()) { bench_.end(false); say(why, t); return; }
@@ -1237,19 +1303,25 @@ private:
         static constexpr int round[] = {1, 2, 4, 6, 8, 12};
         int to = steps_;
         if (work_ == Act::Cut) to = std::max(1, std::min(32, steps_ + way));
+        else if (work_ == Act::Chain || work_ == Act::Around) to = std::max(2, std::min(forge::fit(*raw_, 60), steps_ + way));
+        else if (work_ != Act::Bevel) to = std::max(2, std::min(48, steps_ + 2 * way));
         else { int i = 0; while (i < 5 && round[i] < steps_) ++i; to = round[std::max(0, std::min(5, i + way))]; }
-        if (to == steps_ || !raw_ || !again_) return;
-        const int old = std::exchange(steps_, to);
+        if (to != steps_) retry(to, way_);
+    }
+    /** Outra vez a mesma ferramenta, com outros degraus ou noutro eixo. */
+    void retry(int steps, int axis) {
+        if (!raw_ || !again_) return;
+        const int old = std::exchange(steps_, steps), side = std::exchange(way_, axis);
         Mesh m = *raw_;
         Pick next;
         const Pick now = std::exchange(pick_, was_);  // as contas são com o que estava escolhido antes
         const solid::Drive d = again_(m, &next);
         pick_ = now;
-        if (!d.ok()) { steps_ = old; return; }
+        if (!d.ok()) { steps_ = old; way_ = side; return; }
         const float part = (amount_ - drive_.least) / std::max(1e-9f, drive_.most - drive_.least);
         drive_ = d; pick_ = after_ = next;
         made_ = std::make_shared<const Mesh>(std::move(m));
-        amount(work_ == Act::Cut ? d.least + (d.most - d.least) * part : std::min(amount_, d.most));
+        amount(work_ == Act::Cut ? d.least + (d.most - d.least) * part : std::max(d.least, std::min(amount_, d.most)));
         if (work_ == Act::Bevel) soften_ = steps_;
         changed();
     }
@@ -1270,7 +1342,7 @@ private:
         changed();
     }
     void press(Act a, int i, int64_t t) {
-        if (open_ != Open::None && open_ != Open::Work && a < Act::Shape && a != Act::Color && a != Act::List && a != Act::Add && a != Act::Soft && a != Act::Mirror && a != Act::Undo && a != Act::Redo && a != Act::Even && a != Act::Detail && a != Act::Invert && a != Act::Brush && a != Act::Pivot) open_ = Open::None;
+        if (open_ != Open::None && open_ != Open::Work && a < Act::Shape && a != Act::Color && a != Act::List && a != Act::Add && a != Act::Soft && a != Act::Mirror && a != Act::Undo && a != Act::Redo && a != Act::Even && a != Act::Detail && a != Act::Invert && a != Act::Brush && a != Act::Pivot && a != Act::Forge) open_ = Open::None;
         if (hooking_ && a != Act::Label && a != Act::Row && a != Act::Look && a != Act::Fit && a != Act::Flat && a != Act::List) { hooking_ = false; toast_.clear(); if (a == Act::Hook) return; }
         const auto toggle = [&](Open o) { open_ = open_ == o ? Open::None : o; };
         switch (a) {
@@ -1292,6 +1364,7 @@ private:
                 break;
             case Act::Desk: toggle(Open::Modes); break;
             case Act::Kin: open_ = open_ == Open::Kin || open_ == Open::Pivot ? Open::None : Open::Kin; ++look_; break;
+            case Act::Forge: toggle(Open::Forge); ++look_; break;
             case Act::Gear: toggle(Open::Gear); break;
             case Act::Grid: grid_ = !grid_; open_ = Open::None; ++look_; break;
             case Act::Light: open_ = Open::Light; ++look_; break;
@@ -1312,10 +1385,10 @@ private:
                 break;
             }
             case Act::Brush:
-                kneader_.tip.brush = static_cast<sculpt::Brush>(i);
-                open_ = kneader_.tip.brush == sculpt::Brush::Mask ? Open::Mask : Open::None;
-                ++look_;
+                wield(static_cast<sculpt::Brush>(i), t);
                 break;
+            case Act::Shelf: toggle(Open::Shelf); ++look_; break;
+            case Act::Herd: wield(last_[static_cast<size_t>(i)], t); break;  // cada família lembra-se do pincel com que se ficou
             case Act::Invert: kneader_.tip.invert = !kneader_.tip.invert; say(kneader_.tip.invert ? tr("O pincel faz ao contrário") : tr("O pincel faz o normal"), t, 1400); break;
             case Act::Even: toggle(Open::Even); break;
             case Act::Side: kneader_.tip.mirror ^= 1 << i; ++look_; break;
@@ -1451,6 +1524,23 @@ private:
                 break;
             }
             case Act::Less: case Act::More: step(a == Act::More ? 1 : -1); break;
+            case Act::Way: { int k = kAxisRow[way_]; for (int n = 0; n < 3; ++n) if (kAxisRow[n] == (k + 1) % 3) { retry(steps_, n); break; } break; }
+            case Act::Chain: case Act::Around: case Act::Twist: case Act::Curl: case Act::Taper: case Act::Shell: case Act::Puff:
+                open_ = Open::None;
+                work(a, t, a == Act::Shell || a == Act::Chain || a == Act::Around ? tr("Esta peça já tem detalhe de mais para isto") : tr("Esta peça é plana nesse eixo"), [this, a](Mesh& m, Pick*) {
+                    return forge::sized(m, one()->place.size, [&](Mesh& o) {
+                        switch (a) {
+                            case Act::Chain: return forge::chain(o, way_, steps_);
+                            case Act::Around: return forge::around(o, way_, steps_);
+                            case Act::Twist: return forge::twist(o, way_, steps_);
+                            case Act::Curl: return forge::curl(o, way_, steps_);
+                            case Act::Taper: return forge::taper(o, way_);
+                            case Act::Shell: return forge::shell(o);
+                            default: return forge::puff(o, steps_);
+                        }
+                    });
+                });
+                break;
             case Act::Bridge: case Act::Melt: {
                 std::set<int> made;
                 const bool ok = shape([&](Mesh& m, const Mat&) {
@@ -1568,7 +1658,7 @@ private:
         Mesh m = k.make();
         const int p = s.paint({});
         for (solid::Face& f : m.faces) f.paint = p;
-        n.round = shape > 0 && shape < 5;
+        n.round = k.round;
         n.mesh = std::make_shared<const Mesh>(std::move(m));
         const int64_t id = n.id;
         s.things.push_back(std::move(n));
@@ -1761,7 +1851,7 @@ private:
     /** A barra da mão, à esquerda: mover, rodar, tamanho; e por baixo escolher vários. */
     Box toolBox(int i) const { return {dp(kEdge), dp(54) + static_cast<float>(i) * dp(kKey), dp(kKey), dp(kKey)}; }
     Box dockBox() const {
-        const float n = mode_ == Mode::Sculpt ? static_cast<float>(sculpt::kBrushes) : static_cast<float>(strip().size()), W = static_cast<float>(w_), w = std::min(W - dp(16), n * dp(mode_ == Mode::Sculpt ? 52 : kCell));
+        const float n = mode_ == Mode::Sculpt ? static_cast<float>(sculpt::kFamilyAt[shelf_ + 1] - sculpt::kFamilyAt[shelf_] + 1) : static_cast<float>(strip().size()), W = static_cast<float>(w_), w = std::min(W - dp(16), n * dp(mode_ == Mode::Sculpt ? 52 : kCell));
         return {std::round((W - w) * 0.5f), static_cast<float>(h_) - dp(52), w, dp(46)};
     }
     /** As bolas que dizem para que lado se está a olhar; tocar numa olha de lá. 0 a 2: Y, Z, X (kAxisName); 3 a 5: os contrários. */
@@ -1775,7 +1865,7 @@ private:
         const float W = static_cast<float>(w_), bottom = film_ ? stage() - dp(6) : static_cast<float>(h_) - dp(58);
         float w = dp(300), h = dp(60);
         switch (open_) {
-            case Open::Add: w = dp(66 * kShapeCount + 8); h = dp(74); break;
+            case Open::Add: w = dp(66 * kShapeRow + 8); h = dp(6 + 68 * (kShapeCount / kShapeRow)); break;
             case Open::Color: case Open::Stuff: w = dp(452); h = dp(158); break;
             case Open::Light: w = dp(84 * light::kMoods + 118); h = dp(76); break;
             case Open::List: w = dp(250); h = dp(12) + dp(34) * static_cast<float>(std::max<size_t>(1, std::min<size_t>(6, bench_.scene().things.size()))); break;
@@ -1789,14 +1879,15 @@ private:
             case Open::Time: w = dp(452); h = dp(50); break;
             case Open::Modes: { const Box b = deskBox(); return {b.x, b.y + b.h + dp(6), dp(70 * 4 + 8), dp(58)}; }
             case Open::Gear: { const float wide = dp(188); return {std::max(dp(8), W - dp(kEdge) - wide), dp(kEdge + kKey + 6), wide, dp(4 * 36 + 8)}; }
-            case Open::Kin: {
-                const float wide = dp(kCell) * static_cast<float>(kin().size()) + dp(8);
+            case Open::Shelf: { const Box d = dockBox(); return {d.x, bottom - dp(54), dp(76 * sculpt::kFamilies + 8), dp(54)}; }
+            case Open::Kin: case Open::Forge: {
+                const float wide = dp(kCell) * static_cast<float>(family().size()) + dp(8);
                 const Box d = dockBox();
                 const std::vector<Act> k = strip();
-                const float each = d.w / static_cast<float>(std::max<size_t>(1, k.size())), mid = d.x + (static_cast<float>(std::find(k.begin(), k.end(), Act::Kin) - k.begin()) + 0.5f) * each;
+                const float each = d.w / static_cast<float>(std::max<size_t>(1, k.size())), mid = d.x + (static_cast<float>(std::find(k.begin(), k.end(), keeper()) - k.begin()) + 0.5f) * each;
                 return {std::round(std::max(dp(8), std::min(W - dp(8) - wide, mid - wide * 0.5f))), bottom - dp(54), wide, dp(54)};
             }
-            case Open::Work: w = dp(stepped() ? 540 : 430); h = dp(50); return {std::round((W - w) * 0.5f), static_cast<float>(h_) - dp(58), w, h};
+            case Open::Work: w = dp((stepped() ? 540 : 430) + (turned() ? 42 : 0)); h = dp(50); return {std::round((W - w) * 0.5f), static_cast<float>(h_) - dp(58), w, h};
             default: break;
         }
         w = std::min(w, W - dp(16));
@@ -1813,16 +1904,19 @@ private:
     Box wideBox() const { return {dp(kEdge), dp(54), dp(34), (static_cast<float>(h_) - dp(54 + 58 + 6)) * 0.5f}; }
     Box forceBox() const { const Box b = wideBox(); return {b.x, b.y + b.h + dp(6), b.w, b.h}; }
     Box detailBox() const { const Box p = panelBox(); return {p.x + dp(82), p.y + dp(5), p.w - dp(82 + 278), p.h - dp(10)}; }
-    Box trackBox() const { const Box p = panelBox(); return {p.x + dp(108), p.y + dp(5), p.w - dp(108 + 122 + (stepped() ? 110 : 0)), p.h - dp(10)}; }
-    bool stepped() const { return work_ == Act::Bevel || work_ == Act::Cut; }
+    Box trackBox() const { const Box p = panelBox(); const float side = turned() ? 42.f : 0.f; return {p.x + dp(108 + side), p.y + dp(5), p.w - dp(108 + side + 122 + (stepped() ? 110 : 0)), p.h - dp(10)}; }
+    bool stepped() const { return work_ == Act::Bevel || work_ == Act::Cut || work_ == Act::Chain || work_ == Act::Around || work_ == Act::Twist || work_ == Act::Curl || work_ == Act::Puff; }
+    /** Esta ferramenta escolhe o eixo? */
+    bool turned() const { return work_ >= Act::Chain && work_ <= Act::Taper; }
     void inside(std::vector<Zone>& z) const {
         const Box p = panelBox();
         const auto add = [&](const Box& b, Act a, int i = 0) { z.push_back({b, a, i}); };
         const auto cell = [&](float from, float w, int i) { return Box{p.x + dp(from) + static_cast<float>(i) * dp(w), p.y + dp(6), dp(w - 4), p.h - dp(12)}; };
         if (open_ == Open::Modes) { const int own[] = {0, static_cast<int>(edit_), kModes - 2, kModes - 1}; for (int i = 0; i < 4; ++i) add({p.x + dp(4) + static_cast<float>(i) * dp(70), p.y + dp(4), dp(70), p.h - dp(8)}, Act::Mode, own[i]); }
         if (open_ == Open::Gear) { const Act own[] = {Act::Magnet, Act::Flat, Act::Grid, Act::Light}; for (int i = 0; i < 4; ++i) if (own[i] != Act::Flat || !through_) add({p.x + dp(4), p.y + dp(4) + static_cast<float>(i) * dp(36), p.w - dp(8), dp(36)}, own[i]); }
-        if (open_ == Open::Kin) { const std::vector<Act> k = kin(); for (size_t i = 0; i < k.size(); ++i) add({p.x + dp(4) + static_cast<float>(i) * dp(kCell), p.y + dp(4), dp(kCell), p.h - dp(8)}, k[i]); }
-        if (open_ == Open::Add) for (int i = 0; i < kShapeCount; ++i) add(cell(6, 66, i), Act::Shape, i);
+        if (open_ == Open::Kin || open_ == Open::Forge) { const std::vector<Act> k = family(); for (size_t i = 0; i < k.size(); ++i) add({p.x + dp(4) + static_cast<float>(i) * dp(kCell), p.y + dp(4), dp(kCell), p.h - dp(8)}, k[i]); }
+        if (open_ == Open::Shelf) for (int i = 0; i < sculpt::kFamilies; ++i) add({p.x + dp(4) + static_cast<float>(i) * dp(76), p.y + dp(4), dp(76), p.h - dp(8)}, Act::Herd, i);
+        if (open_ == Open::Add) for (int i = 0; i < kShapeCount; ++i) add({p.x + dp(6) + static_cast<float>(i % kShapeRow) * dp(66), p.y + dp(6) + static_cast<float>(i / kShapeRow) * dp(68), dp(62), dp(62)}, Act::Shape, i);
         if (open_ == Open::Soft) { for (int i = 0; i <= maker::kSoftest; ++i) add(cell(6, 48, i), Act::Level, i); add({p.x + dp(204), p.y + dp(6), p.w - dp(210), p.h - dp(12)}, Act::Glow); }
         if (open_ == Open::Mirror) for (int i = 0; i < 3; ++i) add(cell(6, 67, kAxisRow[i]), Act::Axis, i);
         if (open_ == Open::Detail) { add(detailBox().inset(-dp(8)), Act::Many2); add({p.x + p.w - dp(208), p.y + dp(6), dp(98), p.h - dp(12)}, Act::Remake); add({p.x + p.w - dp(104), p.y + dp(6), dp(98), p.h - dp(12)}, Act::Split); }
@@ -1857,6 +1951,7 @@ private:
                 add(r, Act::Row, static_cast<int>(rowAt(i)));
             }
         }
+        if (open_ == Open::Work && turned()) add({p.x + dp(92), p.y + dp(6), dp(34), p.h - dp(12)}, Act::Way);
         if (open_ == Open::Work) { if (stepped()) { add({p.x + p.w - dp(158), p.y + dp(6), dp(34), p.h - dp(12)}, Act::Less); add({p.x + p.w - dp(86), p.y + dp(6), dp(34), p.h - dp(12)}, Act::More); } add(trackBox().inset(-dp(8)), Act::Amount); add({p.x + p.w - dp(48), p.y + dp(6), dp(42), p.h - dp(12)}, Act::Done); }
     }
     /** Que objeto está nesta linha: os mais novos em cima. */
@@ -1908,6 +2003,14 @@ private:
             case Act::Bevel: go(solid::bevel(m, {{6, 7}, {2, 3}, {2, 6}, {3, 7}}, &hot), 0.24f); break;
             case Act::Cut: go(solid::loopCut(m, {5, 7}), 0.f); hot = {0, 2, 3, 1}; break;
             case Act::Divide: solid::divide(m, {4}, &hot); { std::set<int> two; int n = 0; for (const int f : hot) if (n++ % 2 == 0) two.insert(f); hot = two; } break;
+            case Act::Forge: { m = {}; solid::add(m, solid::cube(), {}); for (Vec& v : m.at) v.y *= 1.5f; go(forge::twist(m, 1, 3), 50); for (int i = 0; i < static_cast<int>(m.faces.size()); i += 3) hot.insert(i); break; }
+            case Act::Chain: go(forge::chain(m, 0, 3), 1.4f); for (int i = 6; i < 18; ++i) hot.insert(i); break;
+            case Act::Around: go(forge::around(m, 1, 6), 1.7f); for (int i = 6; i < 36; ++i) hot.insert(i); break;
+            case Act::Twist: for (Vec& v : m.at) v.y *= 1.8f; go(forge::twist(m, 1, 5), 90); break;
+            case Act::Curl: for (Vec& v : m.at) v.y *= 3.2f; go(forge::curl(m, 1, 6), -130); break;
+            case Act::Taper: go(forge::taper(m, 1), 60); break;
+            case Act::Shell: { solid::Pick top; top.sides = {4}; solid::erase(m, top); go(forge::shell(m), 0.16f); for (int i = 5; i < static_cast<int>(m.faces.size()); ++i) hot.insert(i); break; }
+            case Act::Puff: go(forge::puff(m, 4), 100); break;
             case Act::Fill: hot = {4}; break;
             case Act::Flip: hot = {4, 0}; break;
             case Act::Soft: m = solid::ball(12, 8); break;
@@ -1986,7 +2089,7 @@ private:
             g.rrect({t.x, y - dp(2), t.w, dp(4)}, dp(2), theme::kTintOn);
             g.rrect({std::min(zero, at), y - dp(2), std::fabs(at - zero), dp(4)}, dp(2), theme::kBlue);
             g.circle(at, y, dp(9), theme::kStrong);
-            const std::string n = work_ == Act::Cut ? number((amount_ + 1.f) * 50.f, 0) + "%" : number(amount_);
+            const std::string n = work_ == Act::Cut ? number((amount_ + 1.f) * 50.f, 0) + "%" : work_ == Act::Taper || work_ == Act::Puff ? number(amount_, 0) + "%" : work_ == Act::Twist || work_ == Act::Curl ? number(amount_, 0) + "°" : number(amount_);
             g.text(font_, n, p.x + p.w - dp(stepped() ? 168 : 58) - font_.width(n, ts), y + ts * 0.36f, ts, theme::kInk);
             if (stepped()) { const std::string s = std::to_string(steps_); g.text(font_, s, p.x + p.w - dp(105) - font_.width(s, ts) * 0.5f, y + ts * 0.36f, ts, theme::kStrong); }
         }
@@ -2145,8 +2248,10 @@ private:
             }
             case Act::Shape: {
                 if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
-                static const Mesh small[kShapeCount] = {solid::cube(), solid::ball(14, 8), solid::cylinder(16), solid::cone(16), solid::torus(18, 8), solid::plane(), solid::disc(18)};
-                model(g, small[z.i], {b.x, b.y + dp(2), b.w, dp(38)}, dp(z.i < 4 ? 28 : 36), theme::kInk);
+                static const Mesh small[kShapeCount] = {solid::cube(), solid::ball(14, 8), solid::cylinder(16), solid::cone(16), solid::torus(18, 8), forge::capsule(14, 3), forge::tube(16), forge::pyramid(),
+                                                        solid::plane(), solid::disc(18), forge::hexagon(), forge::ramp(), forge::stairs(4), forge::arch(8), forge::star(), forge::heart(20)};
+                const bool low = z.i == 4 || z.i == 8 || z.i == 9;
+                model(g, small[z.i], {b.x, b.y + dp(2), b.w, dp(38)}, dp(low ? 36 : 28), theme::kInk);
                 middle(g, tr(kShapes[z.i].name), b, b.y + b.h - dp(7), dp(11), theme::kStrong);
                 break;
             }
@@ -2160,6 +2265,12 @@ private:
                 middle(g, z.act == Act::Level ? (z.i ? "× " + std::to_string(z.i) : std::string(tr("Nada"))) : z.act == Act::Axis ? std::string(s) : std::string(tr("Liso")), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
                 break;
             }
+            case Act::Way: {
+                g.rrect(b, dp(theme::kKey), down ? theme::kPress : kAxis[way_]);
+                const char n[2] = {kAxisName[way_], 0};
+                middle(g, n, b, cy + ts * 0.36f, ts, theme::kWhite);
+                break;
+            }
             case Act::Less: case Act::More: case Act::Shorter: case Act::Longer:
                 g.rrect(b, dp(theme::kKey), down ? theme::kPress : theme::kTint);
                 g.capsule(cx - dp(5), cy, cx + dp(5), cy, dp(2), theme::kInk);
@@ -2170,6 +2281,15 @@ private:
                 if (on || down) g.rrect(b.inset(dp(2)), dp(theme::kKey), on ? theme::kAccent : theme::kPress);
                 brushSign(g, static_cast<sculpt::Brush>(z.i), {b.x, b.y + dp(3), b.w, dp(27)}, on ? theme::kDark : theme::kInk, on ? theme::kDark : theme::kBlue);
                 middle(g, tr(kBrushNames[z.i]), b, b.y + b.h - dp(6.5f), dp(10.5f), on ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Shelf: case Act::Herd: {
+                const int f = z.act == Act::Shelf ? shelf_ : z.i;
+                const bool on = z.act == Act::Shelf ? open_ == Open::Shelf : f == shelf_;
+                if (on || down) g.rrect(b.inset(dp(2)), dp(theme::kKey), on ? theme::kAccent : theme::kPress);
+                brushSign(g, last_[static_cast<size_t>(f)], {b.x, b.y + dp(3), b.w, dp(27)}, on ? theme::kDark : theme::kInk, on ? theme::kDark : theme::kBlue);
+                if (z.act == Act::Shelf) { const float x = b.x + b.w - dp(7), y = b.y + dp(9), q = dp(2.6f); g.capsule(x - q, y + q * 0.5f, x, y - q * 0.5f, dp(1.5f), on ? theme::kDark : theme::kStrong); g.capsule(x, y - q * 0.5f, x + q, y + q * 0.5f, dp(1.5f), on ? theme::kDark : theme::kStrong); }
+                middle(g, tr(kFamilyNames[f]), b, b.y + b.h - dp(6.5f), dp(10.5f), on ? theme::kDark : theme::kStrong);
                 break;
             }
             case Act::Wide: case Act::Force: {
@@ -2282,7 +2402,7 @@ private:
             case Act::Ruler: case Act::Track: case Act::Label: break;  // já se pintaram com a folha
             case Act::Eye: case Act::Square: case Act::Hue: case Act::Slider: case Act::Grain: case Act::Amount: case Act::Many2: break;  // já se pintaram com o painel
             default: {
-                const bool on = (z.act == Act::Add && open_ == Open::Add) || (z.act == Act::Soft && open_ == Open::Soft) || (z.act == Act::Mirror && open_ == Open::Mirror) || (z.act == Act::Pivot && open_ == Open::Pivot) || (z.act == Act::Hook && hooking_) || (z.act == Act::Kin && (open_ == Open::Kin || open_ == Open::Pivot));
+                const bool on = (z.act == Act::Add && open_ == Open::Add) || (z.act == Act::Soft && open_ == Open::Soft) || (z.act == Act::Mirror && open_ == Open::Mirror) || (z.act == Act::Pivot && open_ == Open::Pivot) || (z.act == Act::Forge && open_ == Open::Forge) || (z.act == Act::Hook && hooking_) || (z.act == Act::Kin && (open_ == Open::Kin || open_ == Open::Pivot));
                 if (on || down) g.rrect(b.inset(dp(2)), dp(theme::kKey), on ? theme::kAccent : theme::kPress);
                 const Box pic{b.x, b.y + dp(3), b.w, dp(27)};
                 const uint32_t c = on ? theme::kDark : theme::kInk;
@@ -2369,6 +2489,7 @@ private:
     maker::Bench bench_;
     maker::Builder build_;
     mutable fabric::Samples samples_;
+    mutable std::map<std::pair<int, int>, std::vector<uint8_t>> swatches_;  // a amostra de cada pincel com relevo
     maker::Eye eye_, eye0_;
     bool on_ = false, leaving_ = false;
     int w_ = 1, h_ = 1;
@@ -2411,6 +2532,10 @@ private:
     solid::Drive drive_;
     float amount_ = 0;
     Act work_ = Act::None;
+    int shelf_ = 0;  // a família de pincéis à vista
+    std::array<sculpt::Brush, sculpt::kFamilies> last_{sculpt::Brush::Clay, sculpt::Brush::Scrape, sculpt::Brush::Rock, sculpt::Brush::Rope};
+    bool hinted_ = false;
+    int way_ = 1;  // o eixo da ferramenta de moldar
     int steps_ = 1, soften_ = 1;  // os degraus de agora; os do último chanfro
     std::shared_ptr<const Mesh> raw_;  // a peça antes da ferramenta, para a refazer com outros degraus
     std::function<solid::Drive(Mesh&, Pick*)> again_;
