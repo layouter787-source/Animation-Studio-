@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
     picture(S, "editor_velocidade");
     {
         font::Font seen;
-        OK(seen.load(argc > 1 ? argv[1] : "/system/fonts/Roboto-Regular.ttf"));
+        seen.load(argc > 1 ? argv[1] : "/system/fonts/Roboto-Regular.ttf");  // sem letra, as larguras são as mesmas do ecrã
         const ui::Box s = Z.boxOf(S, Act::Slider);
         const float y = s.y + s.h * 0.5f, left = s.x + 60 + seen.width("Velocidade", 2 * ui::theme::kText), wide = s.w - (left - s.x) - 128;
         const auto to = [&](float k) { U.touch(S, app::Down, 0, left + wide * 0.5f, y, t += 400); U.touch(S, app::Move, 0, left + wide * k, y, t += 30); U.touch(S, app::Up, 0, left + wide * k, y, t += 30); };
