@@ -148,6 +148,7 @@ public:
     Box spotBox(const app::Session& S, learn::Spot s) const {
         using P = learn::Spot;
         const auto when = [&](Popup p, Btn b, int layer, int frame) { return popup_ == p ? boxOf(S, b, layer, frame) : Box{}; };
+        const auto desk = [&](console::Ctl c, int i) { return suite_.on() ? suite_.desk().boxOf(c, i) : Box{}; };
         const auto film = [&](suite::Act a) { return suite_.on() ? suite_.wayTo(S, a) : Box{}; };
         const auto move = [&](moves::Act a) { return S.moving() != app::Session::Moving::Off ? moves_.boxOf(a) : Box{}; };
         switch (s) {
@@ -339,6 +340,17 @@ public:
             case P::FilmPicture: return film(suite::Act::Picture);
             case P::FilmSound: return film(suite::Act::Sound);
             case P::FilmWorld: return film(suite::Act::World);
+            case P::FilmMic: return film(suite::Act::Mic);
+            case P::FilmFoley: return film(suite::Act::Foley);
+            case P::FilmVocal: return film(suite::Act::Vocal);
+            case P::FilmVoice: if (suite_.on()) for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) if (p.kind == film::Sound) return suite_.boxOf(S, suite::Act::Piece, p.id); return {};
+            case P::DeskReady: return desk(console::Ctl::Pad, 3);
+            case P::DeskClean: return desk(console::Ctl::Tab, 1);
+            case P::DeskNoise: return desk(console::Ctl::Knob, vocal::Clean);
+            case P::DeskPauses: return desk(console::Ctl::Pauses, 0);
+            case P::DeskPad: return desk(console::Ctl::Pad, 0);
+            case P::DeskJoin: return desk(console::Ctl::Join, 0);
+            case P::DeskOk: return desk(console::Ctl::Ok, 0);
             case P::FilmSeat: return film(suite::Act::Seat);
             case P::MoveNext: return move(moves::Act::Next);
             case P::MoveKey: return move(moves::Act::Ruler);
@@ -914,6 +926,8 @@ private:
             n.moving = suite_.marking(); n.armed = suite_.armed(); n.deep = suite_.deep(); n.picked = p ? 1 : 0;
             n.depth = p ? p->depth : 0;
             n.tinting = suite_.tinting(); n.channel = suite_.channel();
+            n.desk = static_cast<int>(suite_.desk().work());
+            if (p && p->voice.any()) for (const int16_t v : p->voice.v) n.treated = n.treated * 31 + v + 7;
             const dark::Darkroom& room = suite_.dark();
             n.darkroom = room.work() == dark::Darkroom::Work::Retouch ? 1 : room.work() == dark::Darkroom::Work::Slice ? 2 : 0;
             n.retouch = room.tool(); n.dabbed = room.fresh(); n.developed = room.ready(); n.sliced = suite_.reel().film().cut.on;
@@ -1012,8 +1026,10 @@ private:
         }
         S.color = color; S.width = width; S.brush = brush; S.stabilizer = steady; S.opacity = opacity; S.penTune = tune;
         if (what < learn::Paper::Film) return;
-        openStudio(S, tickT_, what == learn::Paper::Edit);
-        if (what == learn::Paper::Edit) suite_.paint(S, 0x2F4B8F);  // a folha é branca: é na cor de trás que se vê o que saiu
+        const bool cuts = what == learn::Paper::Edit || what == learn::Paper::Voiced;
+        openStudio(S, tickT_, cuts);
+        if (cuts) suite_.paint(S, 0x2F4B8F);  // a folha é branca: é na cor de trás que se vê o que saiu
+        if (what == learn::Paper::Voiced) if (sound::Heard h; said(S, &h, true)) { suite_.sound(S, h); suite_.reel().chosen = 0; suite_.reel().seek(0); }
         if (what != learn::Paper::Room) return;
         const std::vector<uint8_t> file = room3d();
         suite_.space(S, tr("Cenário 3D"), file, scenery::open(file).ready);
@@ -1062,13 +1078,15 @@ private:
         S.addSound(h, 0);
     }
     /** A voz da folha de treino da boca, feita aqui mesmo: um zumbido como o da garganta, com os ecos que a boca faz em cada vogal. */
-    static void talk(app::Session& S) {
+    static void talk(app::Session& S) { if (sound::Heard h; said(S, &h)) S.addSound(h, 0); }
+    /** [slow]: com pausas compridas entre as falas, para haver o que cortar. */
+    static bool said(app::Session& S, sound::Heard* to, bool slow = false) {
         struct Say { float ms, f1, f2, f3, loud; };
         static constexpr Say kSay[] = {{200, 300, 1000, 2200, 0.f}, {110, 280, 1000, 2200, .12f}, {230, 750, 1250, 2500, 1.f}, {90, 280, 1000, 2200, .12f}, {230, 780, 1300, 2500, 1.f}, {260, 300, 1000, 2200, 0.f},
                                        {240, 480, 850, 2400, 1.f}, {90, 280, 900, 2200, .12f}, {240, 330, 2250, 2950, .8f}, {110, 280, 1000, 2200, .12f}, {260, 330, 760, 2300, .9f}, {240, 300, 1000, 2200, 0.f}};
         std::vector<int16_t> wave;
         float a1[3] = {}, a2[3] = {}, now[4] = {300, 1000, 2200, 0.f}, turn = 0.f, flow = 0.f;
-        for (const Say& s : kSay) for (int i = 0; i < static_cast<int>(s.ms * sound::kRate / 1000.f); ++i) {
+        for (const Say& s : kSay) for (int i = 0; i < static_cast<int>(s.ms * (slow && s.loud == 0.f ? 4.f : 1.f) * sound::kRate / 1000.f); ++i) {
             const float to[4] = {s.f1, s.f2, s.f3, s.loud};
             for (int k = 0; k < 4; ++k) now[k] += (to[k] - now[k]) * 0.0012f;  // a boca não salta de uma vogal para a outra
             turn += (125.f + 12.f * std::sin(static_cast<float>(wave.size()) * 0.00006f)) / sound::kRate;
@@ -1084,9 +1102,8 @@ private:
             wave.push_back(static_cast<int16_t>(std::lround(std::max(-1.f, std::min(1.f, x * now[3] * 9.f)) * 32000.f)));
         }
         sound::lift(wave);
-        sound::Heard h;
-        h.name = tr("Voz");
-        if (h.open(S.sound().folder(), [&](std::vector<uint8_t>* f) { *f = sound::wav(wave); return true; })) S.addSound(h, 0);
+        to->name = tr("Voz");
+        return to->open(S.sound().folder(), [&](std::vector<uint8_t>* f) { *f = sound::wav(wave); return true; });
     }
     /** O cenário 3D das folhas de treino: um chão, uma casa e duas árvores aos blocos, em OBJ com cores. */
     static std::vector<uint8_t> room3d() {
@@ -1206,6 +1223,8 @@ private:
     bool filling_ = false;                // os do meio ainda se estão a pintar
     bool mouthing_ = false;               // com a tira das bocas à vista
     sound::Recorder voice_;               // a voz que se está a gravar
+    int64_t voiceAt_ = -1;                // e no filme, onde começou
+    bool spoken_ = false;                 // o som que se está a abrir é uma voz gravada para o filme
     int64_t voiceFrom_ = -1;              // a que horas a animação começou a andar; -1 = o microfone ainda se está a ligar
     tracks::Rows rows_{density, font_};
     solids::Row solids_{density, font_};
@@ -1804,7 +1823,7 @@ private:
         }
         if (popup_ == Popup::Voice) {  // uma tira do lado contrário à timeline: a gravar, vê-se a animação
             w = std::min(w_ - dp(16), dp(250)); h = dp(44);
-            return Box{std::round((w_ - w) * 0.5f), timelineBottom ? insetTop_ + dp(6) : h_ - insetBottom_ - h - dp(6), w, h};
+            return Box{std::round((w_ - w) * 0.5f), timelineBottom || suite_.on() ? insetTop_ + dp(6) : h_ - insetBottom_ - h - dp(6), w, h};
         }
         if (popup_ == Popup::LayerProps) { w = dp(kProps + kTime); h = dp(kPropsTall); }
         if (popup_ == Popup::LayerStyle) { w = dp(kLook + (styleOf(S).glow ? kShine : 0.f)); h = dp(12 + 5 * kLookRow + 18); }
@@ -2771,7 +2790,16 @@ private:
         voiceFrom_ = -1;
         voice_.start();
     }
-    void quitVoice(app::Session& S) { voice_.drop(); S.dub(false, tickT_); voiceFrom_ = -1; popup_ = Popup::None; }
+    /** A gravar, a imagem anda calada: a animação ou, no editor de vídeo, o filme, que no fim volta a onde se começou. */
+    void rollVoice(app::Session& S, bool on, int64_t t) {
+        if (!suite_.on()) { S.dub(on, t); return; }
+        film::Reel& r = suite_.reel();
+        if (on) { voiceAt_ = r.needle(); if (r.needle() < r.length()) r.play(S, true, t, true); return; }
+        if (r.playing()) r.play(S, false, t);
+        if (voiceAt_ >= 0) r.seek(voiceAt_);
+        voiceAt_ = -1;
+    }
+    void quitVoice(app::Session& S) { voice_.drop(); rollVoice(S, false, tickT_); voiceFrom_ = -1; popup_ = Popup::None; }
     void endVoice(app::Session& S, int64_t t) {
         const bool rolling = voiceFrom_ >= 0;
         std::vector<int16_t> heard = rolling ? voice_.take(voiceFrom_) : std::vector<int16_t>{};
@@ -2781,12 +2809,14 @@ private:
         const std::string word = tr("Voz");
         int n = 1;
         for (const pdoc::Track& k : S.tracks()) n += k.name.compare(0, word.size() + 1, word + " ") == 0;
+        spoken_ = suite_.on();
+        if (spoken_) for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& p : l.pieces) n += p.kind == film::Sound && p.name.compare(0, word.size() + 1, word + " ") == 0;
         const int64_t ms = static_cast<int64_t>(heard.size()) * 1000 / sound::kRate;
         hearSong(S, word + " " + std::to_string(n), ms, [s = std::move(heard)](std::vector<uint8_t>* f) { *f = sound::wav(s); return true; });
         (void)t;
     }
     bool tickVoice(app::Session& S, int64_t t) {
-        if (popup_ != Popup::Voice) { if (voice_.on()) { voice_.drop(); S.dub(false, t); } return false; }
+        if (popup_ != Popup::Voice) { if (voice_.on()) { voice_.drop(); rollVoice(S, false, t); } return false; }
         if (!voice_.on()) return false;
         if (voice_.lost()) {
             const bool some = voiceFrom_ >= 0;
@@ -2794,7 +2824,7 @@ private:
             announce(some ? tr("O microfone desligou-se: ficou o que se gravou") : tr("Não se conseguiu ligar o microfone"), t, 4000);
             return true;
         }
-        if (voiceFrom_ < 0 && voice_.count() > 0) { voiceFrom_ = t; S.dub(true, t); }  // já se está a ouvir: a animação começa
+        if (voiceFrom_ < 0 && voice_.count() > 0) { voiceFrom_ = t; rollVoice(S, true, t); }  // já se está a ouvir: a animação começa
         if (voice_.full()) endVoice(S, t);
         return true;
     }
@@ -2852,7 +2882,7 @@ private:
             return true;
         }
         if (suite_.on()) {
-            const bool ok = listener_.good() && suite_.sound(S, *listener_.heard());
+            const bool said = std::exchange(spoken_, false), ok = listener_.good() && (said ? suite_.spoke(S, *listener_.heard()) : suite_.sound(S, *listener_.heard()));
             listener_.drop();
             popup_ = Popup::None;
             if (!ok) announce(tr("Não se conseguiu ler este som"), t, 4000);
@@ -2873,7 +2903,7 @@ private:
     void middleText(Painter& g, const std::string& text, const Box& b, float size) const {
         g.text(font_, text, b.x + (b.w - font_.width(text, size)) * 0.5f, b.y + b.h * 0.5f + size * 0.36f, size, theme::kInk);
     }
-    void quitHearing() { listener_.drop(); came_.reset(); films_.clear(); popup_ = Popup::None; }
+    void quitHearing() { spoken_ = false; listener_.drop(); came_.reset(); films_.clear(); popup_ = Popup::None; }
     void drawHearing(Painter& g, const Box& M) const {
         const sound::Heard* const h = listener_.heard();
         const Box bar{M.x + dp(14), M.y + dp(38), M.w - dp(28), dp(6)};
@@ -3142,6 +3172,7 @@ private:
             case suite::Ask::Picture: openPhotos(S, t, false); break;
             case suite::Ask::World: forWorld_ = true; own_ = scenes && scene ? scenes() : decltype(own_){}; ownFrom_ = 0; popup_ = Popup::Zip; break;
             case suite::Ask::Sound: openSongs(S, t); break;
+            case suite::Ask::Voice: openVoice(S, t); break;
             case suite::Ask::Export: askExport(S); break;
             default: break;
         }

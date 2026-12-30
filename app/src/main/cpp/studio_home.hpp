@@ -425,7 +425,7 @@ private:
         const auto& all = learn::lessons();
         for (int i = 0; i < static_cast<int>(all.size()); ++i) {
             const learn::Paper p = all[static_cast<size_t>(i)].paper;
-            const bool solid = learn::solid(p), film = p == learn::Paper::Film || p == learn::Paper::Edit || p == learn::Paper::Room;
+            const bool solid = learn::solid(p), film = p == learn::Paper::Film || p == learn::Paper::Edit || p == learn::Paper::Voiced || p == learn::Paper::Room;
             const bool photo = p == learn::Paper::Photo;
             if (sector_ == Sector::Solid ? solid : sector_ == Sector::Cut ? film : sector_ == Sector::Photo ? photo : !solid && !photo) v.push_back(i);
         }

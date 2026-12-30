@@ -171,7 +171,7 @@ public:
         return true;
     }
     /** Um som, a começar na agulha. */
-    bool add(app::Session& S, sound::Heard& h) {
+    bool add(app::Session& S, sound::Heard& h, const vocal::Recipe& voice = {}) {
         if (h.file.empty() || h.pcm->ready() < sound::kShortest) return false;
         Piece p;
         p.id = S.freshId();
@@ -179,6 +179,7 @@ public:
         p.name = h.name;
         p.start = needle_;
         p.length = p.total = h.pcm->ready();
+        p.voice = voice;
         p.source = S.project()->keepFile(std::move(h.file));
         S.sound().put(p.source, h.pcm);
         if (!edit(S, [&](Film& f) { return film::insert(f, laneFor(f, Sound, p.start, p.length), p); })) return false;
@@ -234,8 +235,8 @@ public:
             Piece q;
             q.id = fresh; q.kind = Sound; q.name = p->name; q.source = p->video.voice; q.total = p->video.spoken; q.speed = p->speed;
             q.start = p->start + skip; q.from = std::max<int64_t>(0, from); q.length = std::min(p->length - skip, toFilm(q.total - q.from, q.speed));
-            q.volume = p->volume; q.fadeIn = p->fadeIn; q.fadeOut = p->fadeOut;
-            p->video.voice = -1;
+            q.volume = p->volume; q.voice = p->voice; q.fadeIn = p->fadeIn; q.fadeOut = p->fadeOut;
+            p->video.voice = -1; p->voice = {};
             return q.length > 0 && film::insert(f, laneFor(f, Sound, q.start, q.length), q);
         });
     }
@@ -375,18 +376,25 @@ public:
     }
 
     // ---------- reproduzir ----------
-    void play(app::Session& S, bool on, int64_t tMs) {
+    /** [silent]: anda pelo relógio, sem som (a gravar uma voz, o altifalante entrava no microfone). */
+    void play(app::Session& S, bool on, int64_t tMs, bool silent = false) {
         if (on == playing_) return;
         if (on) {
             end(S, true);
             if (length() < 1) return;
             if (needle_ >= length()) needle_ = 0;
             from_ = needle_; since_ = tMs;
-            ear_ = S.sound().play(needle_, length() + kRate, tMs);  // com um segundo de silêncio: pára-se antes de dar a volta
+            ear_ = !silent && S.sound().play(needle_, length() + kRate, tMs);  // com um segundo de silêncio: pára-se antes de dar a volta
         } else {
             S.sound().stop();
         }
         playing_ = on;
+    }
+    /** Ouve-se o filme com o som [blob] tal como veio; -1: como está no filme. Nada muda no projeto. */
+    void hear(app::Session& S, int64_t blob) {
+        Film f = film_;
+        if (blob >= 0) for (Lane& l : f.lanes) for (Piece& p : l.pieces) if ((p.kind == Sound ? p.source : p.video.voice) == blob) p.voice = {};
+        S.sound().changed(*S.project(), tracksOf(f, S.project()->doc), true);
     }
     /** true = vê-se outro frame. */
     bool tick(app::Session& S, int64_t tMs) {

@@ -39,6 +39,7 @@ enum class Spot : int {
     // Studio
     FilmRuler, FilmOther, FilmMove, FilmCut, FilmTwice, FilmLift, FilmMany, FilmGroup, FilmTrash, FilmUndo, FilmPrev, FilmEase, FilmRhythm, FilmFade,
     FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat,
+    FilmVoice, FilmVocal, FilmMic, FilmFoley, DeskReady, DeskClean, DeskNoise, DeskPauses, DeskPad, DeskJoin, DeskOk,
     // as fotografias
     PhotoRetouch, PhotoVivid, PhotoOk, PhotoBefore, PhotoSlice, PhotoSquare, PhotoTurn, PhotoLean, PhotoEye, PhotoDown, PhotoOut,
     // o setor 3D
@@ -56,7 +57,7 @@ enum class Paper : int {
     Face,              // uma cara
     Puppet, Parts,     // um boneco com ossos, pronto a mexer; e um com cada parte na sua camada, no modo Boneco
     Photo,             // uma fotografia, no setor delas
-    Film, Edit, Room,  // no Studio, com essa animação; no editor de vídeo; e com um cenário 3D
+    Film, Edit, Voiced, Room,  // no Studio, com essa animação; no editor de vídeo; aí com uma voz na fita; e com um cenário 3D
     Solid, SolidCube, SolidBall, SolidArt   // uma cena 3D vazia; e com um cubo, ou uma esfera, já escolhidos; e com um cubo ao pé de um quadro com uma imagem
 };
 
@@ -85,6 +86,7 @@ struct Now {
     int darkroom = 0, retouch = -1, hidden = 0, order = 0; bool dabbed = false, sliced = false, developed = false;  // nas fotografias: 1 a retocar, 2 a cortar; a ferramenta; as camadas escondidas, e em que lugar está a escolhida
     int figure = -1, stretch = 0, inked = 0, halo = -1, shade = -1;  // o aspeto do texto ou da forma
     bool beats = false;
+    int desk = 0, treated = 0;  // a mesa de som: 1 a voz, 2 os efeitos sonoros; e a receita da voz do pedaço, num número só
     int ramp = 0, speed = 0;                                // a curva de velocidade, e a média dela
     int folds = 0; float fold = 0.f;                        // a dobra: os keyframes, e a forma num número
     int64_t rise = 0, sink = 0;                             // quanto o som leva a entrar e a sair
@@ -666,6 +668,28 @@ inline const std::vector<Lesson>& lessons() {
             {"Puxa: vês quanto tempo ele leva.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.rise > a.rise; }},
             {"E aqui sai a pouco e pouco.", P::FilmSink, Tap, {}, [](N, N b) { return b.tinting == 11; }},
             {"Puxa outra vez.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.sink > a.sink; }},
+            {"Ouve o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"narrar", "Gravar voz no vídeo", "Falar por cima do filme, sem ruído", Tool::Studio, Sign::Music, false, Paper::Edit, {
+            {"Em Áudio está o microfone. Autoriza-o.", P::FilmMic, Tap, {}, [](N, N b) { return b.voicing; }},
+            {"Toca na bola vermelha e fala: o filme anda enquanto gravas.", P::VoiceGo, Tap, {}, [](N, N b) { return b.recording; }},
+            {"Toca outra vez para acabar.", P::VoiceGo, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
+            {"A tua voz já entra limpa. Se quiseres outra, escolhe-a aqui.", P::DeskReady, Tap, {}, [](N a, N b) { return b.treated != a.treated; }},
+            {"Fecha.", P::DeskOk, Tap, {}, [](N, N b) { return !b.desk; }},
+        }},
+        {"voz-video", "Editor de voz", "Tirar o ruído, mudar a voz e cortar as pausas", Tool::Studio, Sign::Music, false, Paper::Voiced, {
+            {"Toca na voz, na fita.", P::FilmVoice, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Dentro de Som está o editor de voz.", P::FilmVocal, Tap, {}, [](N, N b) { return b.desk == 1; }},
+            {"Escolhe uma voz pronta. Ouve-la logo a seguir.", P::DeskReady, Tap, {}, [](N a, N b) { return b.treated != a.treated; }},
+            {"Aqui limpa-se a gravação.", P::DeskClean, Tap, {}, did},
+            {"Roda o botão com o dedo: menos ou mais ruído tirado.", P::DeskNoise, Show::Pull, {}, [](N a, N b) { return !b.touching && b.treated != a.treated; }},
+            {"E isto tira os silêncios e encosta as falas.", P::DeskPauses, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
+            {"Fecha.", P::DeskOk, Tap, {}, [](N, N b) { return !b.desk; }},
+        }},
+        {"sons", "Efeitos sonoros", "Vuuu, soco, chuva, moeda e mais", Tool::Studio, Sign::Speaker, false, Paper::Edit, {
+            {"Em Áudio estão os efeitos sonoros.", P::FilmFoley, Tap, {}, [](N, N b) { return b.desk == 2; }},
+            {"Toca num para o ouvires.", P::DeskPad, Tap, {}, did},
+            {"Fica no sítio da agulha.", P::DeskJoin, Tap, {}, [](N a, N b) { return b.pieces > a.pieces; }},
             {"Ouve o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
         }},
         {"batida", "Cortar na batida", "Os cortes agarram-se à música", Tool::Studio, Sign::Music, false, Paper::Edit, {

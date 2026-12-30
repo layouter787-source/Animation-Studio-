@@ -23,6 +23,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -455,25 +456,27 @@ class Mix {
 public:
     static constexpr int64_t kSoft = kRate / 400;  // 2,5 ms: um corte a meio de um som não dá um estalo
     struct Piece {
-        std::shared_ptr<const Pcm> pcm;
+        std::shared_ptr<const Pcm> pcm, spare;   // [spare]: o que se ouve enquanto [pcm] não está pronto (uma voz a ser tratada)
         int64_t start, from, length, in, out;
         float gain;
         int32_t speed = 1000;
         Clip::Swell swell{};
     };
     Mix() = default;
-    Mix(const Tracks& tracks, const std::function<std::shared_ptr<const Pcm>(int64_t)>& open) {
+    /** [treated]: o som de um pedaço já tratado; nulo = não há tratamentos. */
+    Mix(const Tracks& tracks, const std::function<std::shared_ptr<const Pcm>(int64_t)>& open, const std::function<std::pair<std::shared_ptr<const Pcm>, std::shared_ptr<const Pcm>>(const Clip&)>& treated = nullptr) {
         for (const Track& t : tracks) {
             if (t.muted) continue;
             for (size_t k = 0; k < t.clips.size(); ++k) {
                 const Clip& c = t.clips[k];
-                const auto pcm = open(c.blob);
+                std::shared_ptr<const Pcm> pcm, spare;
+                if (treated && c.treat.any()) std::tie(pcm, spare) = treated(c); else pcm = open(c.blob);
                 const float gain = static_cast<float>(c.volume) * static_cast<float>(t.volume) / 10000.f;
                 if (!pcm || gain <= 0.f) continue;
-                const auto goesOn = [](const Clip& a, const Clip& b) { return a.blob == b.blob && a.start + a.length == b.start && std::llabs(a.from + a.length * a.speed / 1000 - b.from) < 2 && a.volume == b.volume; };
+                const auto goesOn = [](const Clip& a, const Clip& b) { return a.blob == b.blob && a.treat == b.treat && a.start + a.length == b.start && std::llabs(a.from + a.length * a.speed / 1000 - b.from) < 2 && a.volume == b.volume; };
                 const bool from = k && goesOn(t.clips[k - 1], c), to = k + 1 < t.clips.size() && goesOn(c, t.clips[k + 1]);  // partido mas seguido: ouve-se inteiro
                 const int64_t soft = std::min(kSoft, c.length / 2);
-                pieces_.push_back(Piece{pcm, c.start, c.from, c.length, std::max(c.fadeIn, from || c.from == 0 ? int64_t{0} : soft), std::max(c.fadeOut, to ? int64_t{0} : soft), gain, c.speed, c.swell});
+                pieces_.push_back(Piece{pcm, spare, c.start, c.from, c.length, std::max(c.fadeIn, from || c.from == 0 ? int64_t{0} : soft), std::max(c.fadeOut, to ? int64_t{0} : soft), gain, c.speed, c.swell});
             }
         }
     }
@@ -483,11 +486,12 @@ public:
     /** Soma em [out] (dois canais, de -1 a 1) as [n] amostras a partir de [at]. */
     void add(int64_t at, int n, float* out) const {
         for (const Piece& p : pieces_) {
-            if (p.speed != 1000) { stretched(p, at, n, out); continue; }
-            const int64_t a = std::max(at, p.start), b = std::min({at + n, p.start + p.length, p.start - p.from + p.pcm->ready()});
+            const Pcm& pcm = heard(p);
+            if (p.speed != 1000) { stretched(p, pcm, at, n, out); continue; }
+            const int64_t a = std::max(at, p.start), b = std::min({at + n, p.start + p.length, p.start - p.from + pcm.ready()});
             for (int64_t i = a; i < b;) {
                 const int64_t src = i - p.start + p.from, run = std::min(b - i, Pcm::kChunk - src % Pcm::kChunk);
-                const int16_t* s = p.pcm->at(src);
+                const int16_t* s = pcm.at(src);
                 const bool swells = p.swell.any();
                 float* d = out + (i - at) * 2;
                 for (int64_t k = 0; k < run; ++k) {
@@ -511,9 +515,10 @@ public:
     }
 
 private:
+    static const Pcm& heard(const Piece& p) { return p.spare && p.pcm->state() != Pcm::Open ? *p.spare : *p.pcm; }
     /** Mais depressa ou mais devagar: entre duas amostras vai-se a direito; a saltar muitas, conta a média delas, para não assobiar. */
-    static void stretched(const Piece& p, int64_t at, int n, float* out) {
-        const int64_t a = std::max(at, p.start), b = std::min(at + n, p.start + p.length), ready = p.pcm->ready();
+    static void stretched(const Piece& p, const Pcm& pcm, int64_t at, int n, float* out) {
+        const int64_t a = std::max(at, p.start), b = std::min(at + n, p.start + p.length), ready = pcm.ready();
         const int many = std::max(1, p.speed / 1000);
         for (int64_t i = a; i < b; ++i) {
             const int64_t in = i - p.start, left = p.length - in, mille = in * p.speed, src = p.from + mille / 1000;
@@ -522,12 +527,12 @@ private:
             float l = 0.f, r = 0.f;
             if (many == 1) {
                 const float u = static_cast<float>(mille % 1000) / 1000.f;
-                const int16_t *s = p.pcm->at(src), *q = src + 1 < ready ? p.pcm->at(src + 1) : s;
+                const int16_t *s = pcm.at(src), *q = src + 1 < ready ? pcm.at(src + 1) : s;
                 l = static_cast<float>(s[0]) * (1.f - u) + static_cast<float>(q[0]) * u;
                 r = static_cast<float>(s[1]) * (1.f - u) + static_cast<float>(q[1]) * u;
             } else {
                 int got = 0;
-                for (; got < many && src + got < ready; ++got) { const int16_t* s = p.pcm->at(src + got); l += s[0]; r += s[1]; }
+                for (; got < many && src + got < ready; ++got) { const int16_t* s = pcm.at(src + got); l += s[0]; r += s[1]; }
                 l /= static_cast<float>(got); r /= static_cast<float>(got);
             }
             float g = p.gain / 32768.f;

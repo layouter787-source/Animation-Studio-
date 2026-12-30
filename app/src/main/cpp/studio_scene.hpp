@@ -266,7 +266,7 @@ inline sound::Tracks tracksOf(const Film& f, const pdoc::Doc& doc) {
             if (p.kind == Sound) {
                 pdoc::Clip c;
                 c.id = p.id; c.blob = p.source; c.start = p.start; c.length = p.length; c.from = p.from; c.total = p.total;
-                c.volume = p.volume; c.fadeIn = p.fadeIn; c.fadeOut = p.fadeOut; c.speed = p.speed;
+                c.volume = p.volume; c.fadeIn = p.fadeIn; c.fadeOut = p.fadeOut; c.treat = p.voice; c.speed = p.speed;
                 pour(p, c, p.from, &t.clips);
                 continue;
             }
@@ -276,7 +276,7 @@ inline sound::Tracks tracksOf(const Film& f, const pdoc::Doc& doc) {
                 const int64_t from = p.from - p.video.late, skip = toFilm(std::max<int64_t>(0, -from), p.speed);
                 c.id = p.id; c.blob = p.video.voice; c.total = p.video.spoken; c.start = p.start + skip; c.from = std::max<int64_t>(0, from); c.speed = p.speed;
                 c.length = std::min(p.length - skip, toFilm(c.total - c.from, p.speed));
-                c.volume = p.volume; c.fadeIn = p.fadeIn; c.fadeOut = p.fadeOut;
+                c.volume = p.volume; c.fadeIn = p.fadeIn; c.fadeOut = p.fadeOut; c.treat = p.voice;
                 if (c.length > 0) pour(p, c, p.from + std::max<int64_t>(0, -from), &t.clips);
                 continue;
             }

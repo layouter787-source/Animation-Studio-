@@ -25,6 +25,7 @@
 #include "studio_bones.hpp"
 #include "studio_motion.hpp"
 #include "studio_pfile.hpp"
+#include "studio_recipe.hpp"
 #include "studio_tune.hpp"
 #include "studio_style.hpp"
 #include "studio_xform.hpp"
@@ -177,6 +178,7 @@ struct Clip {
             return g;
         }
     } swell;
+    vocal::Recipe treat;                   // e só no filme: o tratamento da voz (studio_vocal.hpp)
 };
 struct Track {
     int64_t id = 0;

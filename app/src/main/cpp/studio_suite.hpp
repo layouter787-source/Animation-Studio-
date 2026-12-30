@@ -19,6 +19,7 @@
 #include "studio_app.hpp"
 #include "studio_beat.hpp"
 #include "studio_cover.hpp"
+#include "studio_console.hpp"
 #include "studio_darkroom.hpp"
 #include "studio_gesture.hpp"
 #include "studio_glyphs.hpp"
@@ -35,9 +36,9 @@ namespace studio::ui::suite {
 
 enum class Act : int {
     None = -1, Back, Undo, Redo, Export, Play, Add,
-    Draw, Write, Style, Move, Cut, Twice, Lift, Many, Group, Prev, Mark, Next, Record, Carry, Grow, Turn, Ease, Fade, Filter, Adjust, Effects, Enliven, Crop, Mask, Flip, Curves, Blend, Freeze, Fold, Walk, Rise, Sink, Depth, Volume, Speed, Voice, Beats, Reset, Clear, Trash, Done, kKeys,
+    Draw, Write, Style, Move, Cut, Twice, Lift, Many, Group, Prev, Mark, Next, Record, Carry, Grow, Turn, Ease, Fade, Filter, Adjust, Effects, Enliven, Crop, Mask, Flip, Curves, Blend, Freeze, Fold, Walk, Rise, Sink, Depth, Volume, Speed, Voice, Beats, Vocal, Reset, Clear, Trash, Done, kKeys,
     New, List, Words, Picture, World, Sound, Camera, Over, Format, Ground, Row, Sheet, Ratio, Shade, Seat, Slider, Rhythm, Pick, Swap, All, Tab, Dial, Stamp, Run, Joint, Face, Ink, Field, Key, Card, Stage, Tape, Piece, Left, Right, Graph, Channel, Coat, Shape,
-    Sounds, Tints, Motions, Others, Canvas, Kinds, Shut,  // no editor: as famílias de ferramentas, e a seta que volta à fila principal
+    Sounds, Tints, Motions, Others, Canvas, Kinds, Audio, Mic, Foley, Shut,  // no editor: as famílias de ferramentas, e a seta que volta à fila principal
     Retouch, Slice, Eye, Up, Down, Loose, Outline, Stack  // nas fotografias: retocar, cortar, e as camadas
 };
 constexpr uint32_t kWritten = 0xFF7A5CC8u;  // os pedaços de texto na fita
@@ -45,11 +46,11 @@ constexpr uint32_t kCoat = 0xFF1F9E8Fu;     // as camadas de ajuste
 constexpr uint32_t kRecord = 0xFFE5483Du;  // o vermelho de gravar, igual em todos os temas
 constexpr int kFirstAction = static_cast<int>(Act::Draw), kKeys = static_cast<int>(Act::kKeys);
 /** O que o ecrã pede a quem o tem: abrir uma animação para desenhar, voltar ao Desenho, ir buscar uma imagem ou um som. */
-enum class Ask : int { None, Draw, Leave, Picture, World, Sound, Export };
+enum class Ask : int { None, Draw, Leave, Picture, World, Sound, Voice, Export };
 
 class Suite {
 public:
-    Suite(const float& density, const font::Font& letters) : d_(density), font_(letters), dark_(density, letters) {}
+    Suite(const float& density, const font::Font& letters) : d_(density), font_(letters), dark_(density, letters), desk_(density, letters) {}
     using Face = std::function<const thumbs::Thumb&(app::Session&, int64_t)>;
     /** Os desenhos vistos de perto, para as amostras dos filtros, efeitos e passagens: as da fita são pequenas demais e ficavam desfocadas. */
     mutable thumbs::Thumbs close;
@@ -57,21 +58,22 @@ public:
 
     bool on() const { return on_; }
     /** Está a ouvir uma música, à procura das batidas. */
-    bool listening() const { return on_ && (asked_ || !hearing_.empty() || dark_.waiting()); }
+    bool listening() const { return on_ && (asked_ || !hearing_.empty() || dark_.waiting() || desk_.waiting()); }
     film::Reel& reel() { return reel_; }
     const film::Reel& reel() const { return reel_; }
     /** [edits]: é o editor de vídeo, com as ferramentas à vista e os nomes por baixo; senão, o Studio de uma animação. [photo]: é uma fotografia, e em vez da fita há camadas. */
-    void enter(app::Session& S, bool edits = false, bool photo = false) { photo_ = reel_.still = photo; loose_ = false; pile_ = 0.f; dark_.drop(nullptr); faces_.clear(); S.live = {}; on_ = true; edits_ = edits; over_ = false; live_ = false; if (onCamera()) reel_.chosen = 0; choosing_ = false; until_ = 0; release(); open_ = Open::None; reel_.open(S); if (photo_) { reel_.seek(0); if (!reel_.picked()) reel_.chosen = ground(); } }
-    void leave(app::Session& S) { if (!on_) return; dark_.settle(S, reel_); endWriting(S); finish(S, 0, true); live_ = false; release(); reel_.close(S); on_ = false; }
-    void drop() { dark_.drop(nullptr); on_ = live_ = false; release(); open_ = Open::None; reel_.drop(); }
+    void enter(app::Session& S, bool edits = false, bool photo = false) { photo_ = reel_.still = photo; loose_ = false; pile_ = 0.f; dark_.drop(nullptr); desk_.drop(); faces_.clear(); S.live = {}; on_ = true; edits_ = edits; over_ = false; live_ = false; if (onCamera()) reel_.chosen = 0; choosing_ = false; until_ = 0; release(); open_ = Open::None; reel_.open(S); if (photo_) { reel_.seek(0); if (!reel_.picked()) reel_.chosen = ground(); } }
+    void leave(app::Session& S) { if (!on_) return; dark_.settle(S, reel_); desk_.close(S, reel_); endWriting(S); finish(S, 0, true); live_ = false; release(); reel_.close(S); on_ = false; }
+    void drop() { dark_.drop(nullptr); desk_.drop(); on_ = live_ = false; release(); open_ = Open::None; reel_.drop(); }
     /** O projeto vai fechar-se. */
     void part(app::Session& S) { reel_.leave(S); }
     /** A app vai para trás. */
-    void rest(app::Session& S, int64_t t) { if (!on_) return; dark_.settle(S, reel_); endWriting(S); finish(S, t, true); reel_.end(S, true); release(); reel_.play(S, false, t); clip::booth().clear(); }
+    void rest(app::Session& S, int64_t t) { if (!on_) return; dark_.settle(S, reel_); desk_.close(S, reel_); endWriting(S); finish(S, t, true); reel_.end(S, true); release(); reel_.play(S, false, t); clip::booth().clear(); }
     Ask take() { const Ask a = ask_; ask_ = Ask::None; return a; }
     /** O botão de voltar. */
     void back(app::Session& S) {
         if (dark_.on()) { dark_.back(S, reel_); return; }
+        if (desk_.on()) { desk_.back(S, reel_); return; }
         if (mode_ == Mode::Take) { finish(S, 0, false); release(); return; }
         if (open_ == Open::Words) { endWriting(S); return; }
         if (open_ != Open::None) { open_ = Open::None; return; }
@@ -108,6 +110,15 @@ public:
     /** O quadro do filme, na folha. */
     field::Field screen(const app::Session& S) const { return reel_.screen(S); }
     bool sound(app::Session& S, sound::Heard& h) { const bool ok = reel_.add(S, h); reveal(); return ok; }
+    /** Uma voz acabada de gravar: entra já limpa, e abre-se a mesa para quem a quiser mudar. */
+    bool spoke(app::Session& S, sound::Heard& h) {
+        const bool ok = reel_.add(S, h, vocal::recipeOf(1));
+        reveal();
+        if (ok) { open_ = Open::None; desk_.voice(reel_, reel_.chosen); }
+        return ok;
+    }
+    /** A mesa de som, para quem está a aprender e para os testes. */
+    const console::Console& desk() const { return desk_; }
 
     /** Um cenário 3D, já aberto. */
     bool space(app::Session& S, const std::string& name, std::vector<uint8_t> file, std::shared_ptr<const scenery::Ready> ready) { const bool ok = reel_.add(S, name, std::move(file), std::move(ready)); reveal(); if (ok) { walks_ = true; note_ = tr("Um dedo olha à volta. Afasta dois dedos para andares em frente"); } return ok; }
@@ -138,8 +149,8 @@ public:
     /** Quanto do ecrã o teclado tapa, em píxeis. */
     void covered(float px) { keyboard_ = px; }
 
-    void layout(float w, float h, float top, float bottom) { w_ = w; h_ = h; top_ = top; bottom_ = bottom; dark_.layout(w, h, top, bottom); }
-    bool holding() const { return !fingers_.empty() || dark_.holding(); }
+    void layout(float w, float h, float top, float bottom) { w_ = w; h_ = h; top_ = top; bottom_ = bottom; dark_.layout(w, h, top, bottom); desk_.layout(w, h, top, bottom); }
+    bool holding() const { return !fingers_.empty() || dark_.holding() || desk_.holding(); }
     /** Está-se a marcar o movimento de um pedaço. */
     bool marking() const { return live_; }
     bool armed() const { return live_ && armed_; }
@@ -206,7 +217,7 @@ public:
         return home != Act::None || (edits_ && opened() != Act::None) ? boxOf(S, Act::Shut) : Box{};
     }
     /** Onde está a fita. */
-    Box band() const { return dark_.on() ? dark_.panel() : panel(); }
+    Box band() const { return panel(); }
     /** A régua do tempo, onde se desliza sem apanhar nenhum pedaço (o meio dela). */
     Box ruler() const { const Box p = panel(); return Box{std::round(w_ * 0.5f - dp(110)), p.y, dp(220), dp(kRuler)}; }
     float xOf(int64_t t) const { return std::round(w_ * 0.5f + static_cast<float>(static_cast<double>(t - reel_.needle()) * perSample())); }
@@ -214,6 +225,8 @@ public:
 
     // ---------- toques ----------
     void touch(app::Session& S, int action, int id, float x, float y, int64_t t) {
+        if (desk_.holding() || (desk_.on() && fingers_.empty() && (action != app::Down || desk_.panel().has(x, y)))) { desk_.touch(S, reel_, action, id, x, y, t); return; }
+        if (desk_.on() && action == app::Down && fingers_.empty() && std::none_of(std::begin(kBeside), std::end(kBeside), [&](Act a) { return keyBox(S, a).has(x, y); })) return;
         if (dark_.holding() || (dark_.on() && fingers_.empty() && (action != app::Down || !(keyBox(S, Act::Back).has(x, y) || keyBox(S, Act::Undo).has(x, y) || keyBox(S, Act::Redo).has(x, y))))) { dark_.touch(S, reel_, action, id, x, y, t); return; }
         if (action == app::Cancel) { finish(S, t, false); reel_.end(S, false); reel_.seek(reel_.needle()); rec_ = gesture::Recognizer(config()); release(); return; }
         if (action == app::Down) {
@@ -266,6 +279,7 @@ public:
     bool tick(app::Session& S, int64_t t, float dt, std::string* say) {
         bool redraw = reel_.tick(S, t);
         if (dark_.on()) redraw = dark_.tick(S, reel_, t, say) || redraw;
+        if (desk_.on()) redraw = desk_.tick(S, reel_, t, say) || redraw;
         for (auto h = hearing_.begin(); h != hearing_.end();) if (h->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready) { heard_[h->first] = h->second.get(); h = hearing_.erase(h); redraw = true; } else ++h;
         if (asked_) {
             const film::Piece* p = reel_.piece(asked_);
@@ -329,6 +343,11 @@ public:
             for (const Act a : {Act::Back, Act::Undo, Act::Redo}) key(g, S, a);
             return;
         }
+        if (desk_.on()) {
+            desk_.draw(g, S, reel_, card);
+            for (const Act a : kBeside) key(g, S, a);
+            return;
+        }
         frame(g, S);
         card(g, p, dp(theme::kPanel));
         if (photo_ && !below()) { g.clip(p.inset(dp(3))); pile(g, S, face); g.unclip(); }
@@ -386,17 +405,20 @@ private:
     }
     /** As ferramentas do editor quando não há nada escolhido. */
     struct Gadget { Act act; const char* name; };
-    static constexpr Gadget kTools[] = {{Act::Words, "Texto"}, {Act::Sound, "Áudio"}, {Act::Over, "Sobrepor"}, {Act::Format, "Formato"}, {Act::Ground, "Fundo"}, {Act::Coat, "Camada de ajuste"}, {Act::Shape, "Formas"}, {Act::New, "Desenho"}, {Act::World, "Cenário 3D"}, {Act::Camera, "Câmara"}, {Act::List, "Desenhos"}};
+    /** O que fica à vista ao lado da mesa de som. */
+    static constexpr Act kBeside[] = {Act::Back, Act::Undo, Act::Redo, Act::Play};
+    static constexpr Gadget kTools[] = {{Act::Words, "Texto"}, {Act::Sound, "Música"}, {Act::Mic, "Gravar voz"}, {Act::Foley, "Sons"}, {Act::Over, "Sobrepor"}, {Act::Format, "Formato"}, {Act::Ground, "Fundo"}, {Act::Coat, "Camada de ajuste"}, {Act::Shape, "Formas"}, {Act::New, "Desenho"}, {Act::World, "Cenário 3D"}, {Act::Camera, "Câmara"}, {Act::List, "Desenhos"}};
     /** As ferramentas que têm a ver umas com as outras: um botão só, que abre a fila delas. */
     struct Family { Act act; const char* name; std::vector<Act> has; };
     static const std::vector<Family>& families() {
         static const std::vector<Family> all = {
-            {Act::Sounds, "Som", {Act::Volume, Act::Rise, Act::Sink, Act::Beats, Act::Voice}},
+            {Act::Sounds, "Som", {Act::Vocal, Act::Volume, Act::Rise, Act::Sink, Act::Beats, Act::Voice}},
             {Act::Tints, "Cor", {Act::Filter, Act::Adjust, Act::Curves, Act::Blend, Act::Fade}},
             {Act::Motions, "Movimento", {Act::Walk, Act::Enliven, Act::Move, Act::Depth, Act::Flip, Act::Fold, Act::Reset}},
             {Act::Others, "Mais", {Act::Crop, Act::Mask, Act::Freeze, Act::Twice, Act::Lift, Act::Many, Act::Group}},
             {Act::Canvas, "Tela", {Act::Shape, Act::Format, Act::Ground, Act::Coat}},
             {Act::Kinds, "Animação", {Act::New, Act::World, Act::Camera, Act::List}},
+            {Act::Audio, "Áudio", {Act::Sound, Act::Mic, Act::Foley}},
             {Act::Outline, "Forma", {Act::Crop, Act::Mask, Act::Flip, Act::Fold, Act::Loose, Act::Reset}},
             {Act::Stack, "Camada", {Act::Eye, Act::Up, Act::Down, Act::Twice, Act::Trash}}};
         return all;
@@ -446,7 +468,7 @@ private:
         std::vector<Act> v;
         if (const std::vector<Act> in = within(S, opened()); in.size() > 1) { v = {Act::Shut}; v.insert(v.end(), in.begin(), in.end()); return v; }
         if (tooling() && photo_) v = {Act::Slice, Act::Words, Act::Shape, Act::Coat, Act::Format, Act::Ground};
-        else if (tooling()) v = {Act::Words, Act::Sound, Act::Over, Act::Canvas, Act::Kinds};
+        else if (tooling()) v = {Act::Words, Act::Audio, Act::Over, Act::Canvas, Act::Kinds};
         else if (live_ || choosing() || reel_.several()) {
             for (const Act q : {Act::Walk, Act::Prev, Act::Mark, Act::Next, Act::Record, Act::Carry, Act::Grow, Act::Turn, Act::Fade, Act::Ease, Act::Clear, Act::Many, Act::Group, Act::Twice, Act::Trash, Act::Done}) if (shows(S, q)) v.push_back(q);
         } else {
@@ -458,6 +480,7 @@ private:
     bool tooling() const { return edits_ && !reel_.chosen && open_ != Open::Words && !(reel_.playing() && mode_ != Mode::Take); }
     Box panel() const {
         if (dark_.on()) return dark_.panel();
+        if (desk_.on()) return desk_.panel();
         const float tall = std::max(open_ == Open::Effects || open_ == Open::Curves ? dp(kFxTall) : showing() || open_ == Open::Dress ? dp(kShowTall) : 0.f, photo_ ? dp(kPile + 8) : dp(kRuler + 4) + static_cast<float>(rowsShown()) * dp(kRow) + dp(2)) , low = !edits_ ? 0.f : dyeing() ? dp(132) : open_ == Open::Format || open_ == Open::Ground ? dp(92) : 0.f;
         return Box{dp(4), h_ - bottom_ - dp(4) - foot() - std::max(tall, low), w_ - dp(8), std::max(tall, low)};
     }
@@ -540,6 +563,7 @@ private:
             case Act::Many: return many();
             case Act::Voice: return p->kind == film::Video && p->video.voice >= 0;
             case Act::Beats: return edits_ && shows(S, Act::Volume);
+            case Act::Vocal: return edits_ && console::Console::blobOf(*p) >= 0;
             case Act::Move: case Act::Lift: return seen;
             case Act::Fade: return seen || coat;
             case Act::Crop: return seen && !words && edits_;
@@ -583,6 +607,7 @@ private:
         const float k = dp(kKey), step = k + dp(kGap), base = panel().y - dp(8) - k;
         const int i = static_cast<int>(a);
         if ((dark_.on() && a != Act::Back && a != Act::Undo && a != Act::Redo) || (photo_ && a == Act::Play)) return {};
+        if (desk_.on() && std::find(std::begin(kBeside), std::end(kBeside), a) == std::end(kBeside)) return {};
         if (wide()) {
             if (a <= Act::Export) return Box{dp(8) + static_cast<float>(i) * step, top_ + dp(8), k, k};
             if (a == Act::Play) return Box{dp(8), base, k, k};
@@ -607,7 +632,7 @@ private:
     bool many() const { size_t n = 0; for (const film::Lane& l : reel_.film().lanes) n += l.pieces.size(); return n > 1; }
     bool choosing() const { return choosing_ && reel_.chosen; }
     static const char* nameOf(Act a) {
-        static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Escrever", "Aspeto do texto", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Escolher vários", "Agrupar", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Gravar o lugar", "Gravar o tamanho", "Gravar a rotação", "Ritmo", "Transparência", "Filtros e ajustes", "Ajustes de cor", "Efeitos", "Animações", "Recortar", "Máscara", "Espelhar", "Curvas de cor", "Misturar com o que está por baixo", "Congelar a imagem", "Dobrar a imagem", "Andar no cenário", "O som entra a pouco e pouco", "O som sai a pouco e pouco", "Distância à câmara", "Volume", "Velocidade", "Separar o som", "Marcar as batidas", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
+        static constexpr const char* kNames[kKeys] = {"Voltar ao Desenho", "Desfazer", "Refazer", "Exportar", "Reproduzir", "Juntar ao filme", "Desenhar", "Escrever", "Aspeto do texto", "Movimento", "Cortar na agulha", "Duplicar", "Mudar entre a faixa principal e a de cima", "Escolher vários", "Agrupar", "Keyframe anterior", "Marcar ou tirar o keyframe", "Keyframe seguinte", "Gravar o gesto", "Gravar o lugar", "Gravar o tamanho", "Gravar a rotação", "Ritmo", "Transparência", "Filtros e ajustes", "Ajustes de cor", "Efeitos", "Animações", "Recortar", "Máscara", "Espelhar", "Curvas de cor", "Misturar com o que está por baixo", "Congelar a imagem", "Dobrar a imagem", "Andar no cenário", "O som entra a pouco e pouco", "O som sai a pouco e pouco", "Distância à câmara", "Volume", "Velocidade", "Separar o som", "Marcar as batidas", "Tratar a voz", "Repor o lugar", "Tirar os keyframes todos", "Apagar", "Pronto"};
         static_assert(kNames[kKeys - 1] != nullptr, "falta um nome");
         return tr(kNames[static_cast<int>(a)]);
     }
@@ -626,6 +651,7 @@ private:
             case Act::Lift: return tr("Faixa");
             case Act::Voice: return tr("Separar som");
             case Act::Beats: return tr("Batidas");
+            case Act::Vocal: return tr("Editar voz");
             case Act::Filter: return tr("Filtros");
             case Act::Adjust: return tr("Ajustes");
             case Act::Effects: return tr("Efeitos");
@@ -1776,7 +1802,7 @@ private:
                 if (!ink && k > text::Faces::kCount) if (const film::Piece* p = reel_.picked(); p && p->look.typed) { back_ = reel_.needle(); reel_.seek(p->start); reel_.play(S, true, t); until_ = std::min(p->end(), p->start + (text::lettersIn(p->name) + 8) * film::kRate / text::kPerSecond); }
                 break;
             }
-            case Act::Sounds: case Act::Tints: case Act::Motions: case Act::Others: case Act::Canvas: case Act::Kinds: case Act::Outline: case Act::Stack: family_ = act_; familyOf_ = reel_.chosen; break;
+            case Act::Sounds: case Act::Tints: case Act::Motions: case Act::Others: case Act::Canvas: case Act::Kinds: case Act::Audio: case Act::Outline: case Act::Stack: family_ = act_; familyOf_ = reel_.chosen; break;
             case Act::Shut: family_ = Act::None; break;
             case Act::Retouch: open_ = Open::None; if (!dark_.retouch(S, reel_, reel_.chosen)) note_ = tr("Esta camada não tem uma fotografia para retocar"); break;
             case Act::Slice: open_ = Open::None; if (!dark_.slice(S, reel_)) note_ = tr("Junta primeiro uma foto"); break;
@@ -1933,6 +1959,9 @@ private:
             case Act::Picture: open_ = Open::None; ask_ = Ask::Picture; break;
             case Act::World: open_ = Open::None; ask_ = Ask::World; break;
             case Act::Sound: open_ = Open::None; ask_ = Ask::Sound; break;
+            case Act::Mic: open_ = Open::None; reel_.play(S, false, t); ask_ = Ask::Voice; break;
+            case Act::Foley: open_ = Open::None; reel_.play(S, false, t); desk_.sounds(); break;
+            case Act::Vocal: open_ = Open::None; desk_.voice(reel_, reel_.chosen); break;
             case Act::Row: { const auto v = all(S); open_ = Open::None; if (static_cast<size_t>(id) < v.size()) { reel_.add(S, v[static_cast<size_t>(id)]->number); reveal(); } break; }
             case Act::Piece:
                 if (id == film::kCamera) { if (!choosing() && !(live_ && onCamera())) film(); }
@@ -2372,7 +2401,7 @@ private:
         const double per = perSample();
         if (p.kind == film::Sound) {
             g.rect(Box{x0, b.y, x1 - x0, b.h}, (theme::kBlue & 0xFFFFFFu) | 0x80000000u);
-            if (const auto pcm = S.sound().pcm(p.source); pcm && pcm->ready() > 0) {
+            if (const auto pcm = S.sound().pcm(p.source, p.voice); pcm && pcm->ready() > 0) {
                 const float step = dp(2), mid = b.y + b.h * 0.5f, tall = b.h * 0.5f - dp(2.5f);
                 const double each = static_cast<double>(step) / per;
                 for (int64_t k = std::max<int64_t>(0, static_cast<int64_t>((x0 - b.x) / step)); ; ++k) {
@@ -2597,6 +2626,7 @@ private:
                 for (int k = 0; k < 5; ++k) { const float tall = dp(k % 2 ? 5.f : 12.f), x = cx + dp(4.f) * static_cast<float>(k - 2); g.rrect(Box{x - dp(1.f), cy + dp(3) - tall * 0.5f, dp(2), tall}, dp(1), c); if (k % 2 == 0) g.circle(x, cy - dp(8), dp(1.9f), on); }
                 break;
             }
+            case Act::Vocal: mic(g, cx - dp(3), cy, c); for (const float k : {0.f, 1.f}) { const float h = dp(k > 0.f ? 7.f : 12.f), x = cx + dp(6.5f + 3.6f * k); g.rrect(Box{x - dp(1), cy - h * 0.5f, dp(2), h}, dp(1), c); } break;
             case Act::Voice:  // a nota a sair para baixo
                 sign(g, Sign::Music, Box{b.x, b.y - dp(3), b.w, b.h}, dp(15), c);
                 g.line(cx - dp(8), cy + dp(9), cx + dp(8), cy + dp(9), w, c);
@@ -2605,6 +2635,11 @@ private:
             case Act::Trash: sign(g, Sign::Trash, b, s, c); break;
             default: break;
         }
+    }
+    void mic(Painter& g, float x, float y, uint32_t c) const {
+        g.rrect(Box{x - dp(3), y - dp(9), dp(6), dp(11)}, dp(3), c);
+        for (int k = 0; k < 8; ++k) { const float a = 0.3927f * static_cast<float>(k), b = a + 0.3927f; g.line(x + dp(5.6f) * std::cos(a), y - dp(1) + dp(5.6f) * std::sin(a), x + dp(5.6f) * std::cos(b), y - dp(1) + dp(5.6f) * std::sin(b), dp(1.5f), c); }
+        g.line(x, y + dp(4.6f), x, y + dp(8.5f), dp(1.5f), c); g.line(x - dp(3.5f), y + dp(8.5f), x + dp(3.5f), y + dp(8.5f), dp(1.5f), c);
     }
     /** O nome por baixo de um botão, sempre inteiro. */
     void label(Painter& g, const char* name, const Box& b, uint32_t c) const {
@@ -2631,7 +2666,9 @@ private:
             const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f, s = dp(18);
             switch (t.act) {
                 case Act::Words: g.text(font_, "T", cx - font_.width("T", dp(19)) * 0.5f, cy + dp(7), dp(19), c); break;
-                case Act::Sound: sign(g, Sign::Music, b, s, c); break;
+                case Act::Sound: case Act::Audio: sign(g, Sign::Music, b, s, c); break;
+                case Act::Mic: mic(g, cx, cy, c); break;
+                case Act::Foley: for (int k = 0; k < 6; ++k) g.rrect(Box{cx + dp(6.2f) * static_cast<float>(k % 3 - 1) - dp(2.5f), cy + dp(k < 3 ? -6.f : 0.8f), dp(5), dp(5)}, dp(1.3f), c); break;  // as teclas
                 case Act::Over:  // uma imagem por cima de outra
                     g.border(Box{cx - dp(9), cy - dp(8), dp(14), dp(11)}, dp(2), dp(1.5f), c);
                     g.rrect(Box{cx - dp(2), cy - dp(1), dp(11), dp(9)}, dp(2), c);
@@ -3696,6 +3733,7 @@ private:
     bool photo_ = false, loose_ = false;  // é uma fotografia; os dedos levam a do fundo, em vez de aproximarem a vista
     float pile_ = 0.f;                 // quanto se andou na pilha das camadas
     mutable dark::Darkroom dark_;      // retocar e cortar
+    console::Console desk_;            // a mesa de som
     bool choosing_ = false;            // cada toque junta ou tira um pedaço
     typing::Field words_;              // o que se escreve num texto
     film::Piece writing_;

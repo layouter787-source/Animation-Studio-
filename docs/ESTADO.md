@@ -5,9 +5,10 @@ Atualizado a 30/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 ## Agora
 
 - **Editor de fotos** (30/12): setor à parte, feito: retocar, cortar e endireitar, camadas, filtros, efeitos, textos, formas, PNG/JPG e cinco lições. Vai no próximo APK, com o editor de voz. **Falta o telemóvel.**
+- **Gravador e editor de voz no editor de vídeo** (30/12; "para os áudios não saírem muito distorcidos, muito podres"): a voz gravada entra já limpa; mesa de som com 20 vozes, limpeza, equalizar, tom, efeitos e cortar pausas; 28 efeitos sonoros; três lições. **Falta o telemóvel**, sobretudo o ruído do microfone verdadeiro.
 - **Passagem entre setores refeita** (30/12; "não gostei daquelas transições", "cada setor não precisa ter cor própria"): obturador ao contrário, do meio do ecrã, e um só azul.
 - **Amostras dos efeitos e passagens** (30/12; "pouco nítidas", nas fotos e no vídeo): feitas a partir de uma imagem de perto.
-- **A seguir, por ordem do dono**: gravador e editor de voz profissional dentro do editor de vídeo ("para os áudios não saírem muito distorcidos, muito podres": primeiro tirar o ruído); depois os três pedidos de 30/12:
+- **A seguir, por ordem do dono**, os três pedidos de 30/12:
   - **Boneco peça por peça** ("o mesmo sistema que os outros aplicativos fazem, que é separar peça por peça em camadas diferentes"): cada parte na sua camada, importar PNG transparentes (um por peça), eixo de cada peça, presas ao osso, desenhos que se trocam (mãos, bocas). Pesquisar antes de fazer.
   - **Setor Desenho** (ilustração): mais definições de camadas e mais ferramentas de desenho.
   - **Réguas, todos os tipos** ("esquecemos de uma coisa muito importante"): reta, paralelas, círculo e elipse, curva, simetria e perspetiva com 1, 2 e 3 pontos; servem também ao flipbook.
@@ -30,7 +31,7 @@ Atualizado a 30/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
 
 ## Pedido e ainda por fazer, por ordem
 
-1. Vídeos: o `caixa` ("6 truques pra animar no celular") está feito e marcado, público, por ordem do dono: deitado a 29/12 às 16h e Short a 30/12 às 16h (Luanda), sem capa (ele não a quer no envio). **Publica-se pelo conector Metricool** (canal do YouTube ligado, fuso de Luanda): só com o sim dele para cada vídeo. O Metricool só aceita vídeos por um endereço público: usa-se o ramo à parte `videos-youtube` (só tem os vídeos; o Metricool faz a cópia dele). **O dos pincéis (gravações `b`) está parado por ordem do dono**: não o fazer até ele dizer.
+1. Vídeos: o `caixa` ("6 truques pra animar no celular") está feito e marcado, público, por ordem do dono: saíram os dois (29 e 30/12), sem capa (ele não a quer no envio). **Publica-se pelo conector Metricool** (canal do YouTube ligado, fuso de Luanda): só com o sim dele para cada vídeo. O Metricool só aceita vídeos por um endereço público: usa-se o ramo à parte `videos-youtube` (só tem os vídeos; o Metricool faz a cópia dele). **O dos pincéis (gravações `b`) está parado por ordem do dono**: não o fazer até ele dizer.
 2. Balde refeito (28/12): não invade a zona do lado nem ao repintar. Falta ver no telemóvel. Câmara com profundidade e gravar por passagens no Studio: feitas, falta ver no telemóvel. Importar um cenário 3D no Studio: feito, e o dono já importou um GLB no telemóvel (28/12). Andar à volta dele com keyframes e a gravar o gesto: feito, falta ele ver. O 3D também se vê no Desenho (flipbook), por trás da folha: feito, falta ele ver. Materiais PBR e sombras do sol (`studio_light.hpp`): feitos, falta ele ver. Desenhos dentro do cenário (`studio_seat.hpp`: tapados pelo que está à frente, com sombra): feito, falta ele ver. A seguir o céu e a luz do próprio cenário. O Prisma (animações, ossos, câmaras) fica para depois, por ordem do dono (`docs/superpowers/specs/2026-12-28-visao-3d.md`).
 3. Por ordem (decidido a 29/12; o dono: "façam o melhor", "eu não me meto em nada"): movimentos prontos (andar, correr) para bonecos com ossos.
 4. Céu. Máscaras e filtros. Deformar ao gravar o gesto.

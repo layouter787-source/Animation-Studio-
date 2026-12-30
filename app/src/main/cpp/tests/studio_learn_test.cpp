@@ -181,8 +181,9 @@ int main(int argc, char** argv) {
                 case Show::None: fill(); break;
             }
             for (int k = 0; k < 400 && U.studio().dark().waiting(); ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); run(40); }  // abrir a fotografia e tirar manchas é noutro fio
+            for (int k = 0; k < 900 && U.studio().desk().waiting(); ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); run(40); }  // tratar a voz também
             run(900);
-            for (int k = 0; k < 100 && ((id == "voz" && s == 3) || (id == "boca" && s == 2)) && U.coach().step() == s; ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); run(40); }  // a voz abre-se noutro fio
+            for (int k = 0; k < 100 && ((id == "voz" && s == 3) || (id == "narrar" && s == 2) || (id == "boca" && s == 2)) && U.coach().step() == s; ++k) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); run(40); }  // a voz abre-se noutro fio
             if (U.coach().step() == s) { std::printf("%s, passo %d: não se cumpriu\n", id.c_str(), s); break; }
         }
         CHECK(U.coach().finished());
