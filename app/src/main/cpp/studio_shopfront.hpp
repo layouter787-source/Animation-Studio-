@@ -238,12 +238,7 @@ private:
             j.run(page_, "setPadding", "(IIII)V", jint(0), jint(0), jint(0), jint(keys));
             if (keys) script(j, "setTimeout(function(){var a=document.activeElement;if(a)a.scrollIntoView({block:'center'})},120)");
         }
-        view_.text.clear();
-        if (!pro::ours(pro::hostOf(view_.url))) return;  // nas páginas do banco e do cartão não se lê nada
-        view_.text = pro::keyIn(words(j, j.get(web_, "getTitle", "()Ljava/lang/String;")));
-        if (view_.load == 100 && ++beat_ % 5 == 0)
-            script(j, "(function(){var t=document.body?document.body.innerText:'';document.querySelectorAll('input').forEach(function(i){if(/^ASPRO-/i.test(i.value))t+=' '+i.value});"
-                      "var m=t.match(/ASPRO-[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/i);if(m&&document.title!==m[0])document.title=m[0]})()");
+        view_.text.clear();  // da página não se lê nada: o Pro chega pela conta
     }
     void script(java::Java& j, const char* what) {
         j.run(web_, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V", j.e->NewStringUTF(what), static_cast<jobject>(nullptr));
@@ -268,7 +263,7 @@ private:
     uint32_t ground_ = 0;
     View view_;
     bool upright_ = false, turned_ = false, shut_ = false, back_ = false, again_ = false;
-    int x_ = 0, y_ = 0, tries_ = 0, keys_ = 0, alpha_ = -1, beat_ = 0;
+    int x_ = 0, y_ = 0, tries_ = 0, keys_ = 0, alpha_ = -1;
     int64_t asked_ = 0;
 #endif
     ANativeActivity* activity_ = nullptr;
