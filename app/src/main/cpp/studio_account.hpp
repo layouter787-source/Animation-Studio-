@@ -64,19 +64,23 @@ inline std::string cleanEmail(const std::string& s) {
     return e;
 }
 
-enum class News : int { None, On, Off, In, Sent, Wrong, BadEmail, NoNet, Later, Slow, Shared, Out, Gone, Google, Nothing };
+enum class News : int { None, On, Off, In, Sent, Wrong, BadEmail, NoNet, Later, Slow, Shared, Out, Ended, Gone, Google, Nothing };
 
 class Account {
 public:
+    /** O que uma conta nova traz: a chave do servidor e esta instalação (os testes põem as deles). */
+    struct Defaults { const uint8_t* key = kSigner; std::string device; };
+    static Defaults& defaults() { static Defaults d; return d; }
+
     static constexpr int64_t kRenew = 86400;     // renova-se uma vez por dia
     static constexpr int64_t kAgain = 15 * 60;   // depois de uma falha
     static constexpr int64_t kSlack = 86400;     // quanto o relógio pode andar para trás sem desconfiar
 
     Send send;
     std::function<int64_t()> clock = [] { return static_cast<int64_t>(std::time(nullptr)); };
-    std::string device;  // sha256 desta instalação, em hexadecimal (studio_android.cpp)
+    std::string device;  // sha256 desta instalação, em hexadecimal (studio_android.cpp); vazio = o de defaults()
     std::string name;    // o modelo do telemóvel, só para a pessoa se orientar
-    const uint8_t* key = kSigner;
+    const uint8_t* key = nullptr;  // nulo = a de defaults()
     std::string base = STUDIO_ACCOUNTS, apikey = STUDIO_ACCOUNTS_KEY;
 
     struct Checkout { std::string url, secret; bool already = false; };
@@ -286,7 +290,7 @@ private:
         int renew(Out* o) {
             const Reply r = call(base + "/auth/v1/token?grant_type=refresh_token", "{\"refresh_token\":\"" + me.refresh + "\"}", {});
             if (r.code == 200 && session(r, &me, now)) { o->fresh = true; return 1; }
-            if (r.code == 400 || r.code == 401 || r.code == 403) { o->gone = true; o->news = News::Out; return -1; }
+            if (r.code == 400 || r.code == 401 || r.code == 403) { o->gone = true; o->news = News::Ended; return -1; }
             o->news = r.code == 0 ? News::NoNet : News::Later;
             return 0;
         }
@@ -297,13 +301,15 @@ private:
             if (r.code == 401) {
                 if (renew(o) <= 0) return {};
                 r = call(base + "/functions/v1/conta", body, me.access);
-                if (r.code == 401) { o->gone = true; o->news = News::Out; return {}; }
+                if (r.code == 401) { o->gone = true; o->news = News::Ended; return {}; }
             }
             return r;
         }
     };
 
     static const std::string& none() { static const std::string s; return s; }
+    const uint8_t* signer() const { return key ? key : defaults().key; }
+    const std::string& here() const { return device.empty() ? defaults().device : device; }
     /** Só letras que não partem o ficheiro (uma linha "nome valor"). */
     static bool plain(const std::string& s) {
         if (s.size() > 4096) return false;
@@ -362,7 +368,7 @@ private:
     template <class F> bool start(Kind k, F work) {
         if (working() || !send) { if (!working()) news_ = News::NoNet; return false; }
         asked_ = true;
-        Ctx c{send, base, apikey, device, nameSafe(), me_, clock()};
+        Ctx c{send, base, apikey, here(), nameSafe(), me_, clock()};
         job_ = later([c, k, work, e = epoch_]() mutable { Out o = work(c); o.kind = k; o.me = c.me; o.epoch = e; return o; });
         return true;
     }
@@ -383,7 +389,7 @@ private:
     void settle(Out o) {
         if (o.kind == Kind::Logout || o.epoch != epoch_) return;  // saiu-se entretanto: o que vinha já não conta
         const bool asked = std::exchange(asked_, false);
-        if (o.gone || o.news == News::Gone) { const News n = o.news == News::Gone ? News::Gone : News::Out; forget(); news_ = n; return; }
+        if (o.gone || o.news == News::Gone) { const News n = o.news == News::Gone ? News::Gone : News::Ended; forget(); news_ = n; return; }
         if (o.fresh) { const int64_t seen = me_.seen; me_.user = o.me.user; me_.email = o.me.email; me_.access = o.me.access; me_.refresh = o.me.refresh; me_.until = o.me.until; me_.seen = seen; me_.asked.clear(); }
         if (o.kind == Kind::Code && o.news == News::Sent) me_.asked = o.text;
         if (o.kind == Kind::Receipts && !o.text.empty()) link_ = o.text;
@@ -395,7 +401,7 @@ private:
             next_ = 0;
             Pass p;
             if (!o.pro) { me_.pass.clear(); me_.ends = 0; n = was ? News::Off : News::In; }
-            else if (readPass(o.pass, key, &p) && p.device == device && p.user == me_.user) {
+            else if (readPass(o.pass, signer(), &p) && p.device == here() && p.user == me_.user) {
                 me_.pass = o.pass;
                 me_.ends = o.ends;
                 me_.seen = p.t;  // a hora do servidor: endireita um relógio que andou para a frente por engano
@@ -407,18 +413,18 @@ private:
         save();
         reread();
         judge();
-        if (asked || n == News::Off || n == News::Out || n == News::Shared) news_ = n;  // uma renovação que correu bem, ou sem rede, não se anuncia
+        if (asked || n == News::Off || n == News::Ended || n == News::Shared) news_ = n;  // uma renovação que correu bem, ou sem rede, não se anuncia
         else if (o.planned && n == News::Later && on()) news_ = News::None;
     }
     /** Lê outra vez a autorização guardada (a assinatura confere-se uma vez, não em cada imagem). */
     void reread() {
         pass_ = {};
         Pass p;
-        if (!me_.pass.empty() && readPass(me_.pass, key, &p)) pass_ = p;
+        if (!me_.pass.empty() && readPass(me_.pass, signer(), &p)) pass_ = p;
     }
     void judge() {
         const int64_t now = clock();
-        flag() = !pass_.user.empty() && signedIn() && pass_.user == me_.user && !device.empty() && pass_.device == device && now < pass_.e &&
+        flag() = !pass_.user.empty() && signedIn() && pass_.user == me_.user && !here().empty() && pass_.device == here() && now < pass_.e &&
                  pass_.t <= now + kSlack && now + kSlack >= me_.seen;
     }
     void save() const {

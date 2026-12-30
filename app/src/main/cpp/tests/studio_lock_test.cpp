@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
     OK(open(ui::Popup::LayerProps));
     OK(press(ui::Btn::Item, 7) && shown(pro::Bones));
     proOn(root);
-    D->licence().open(root + "/pro.txt");
+    D->account().open(root + "/conta.txt");
     OK(pro::on() && returns() == 0);
     OK(open(ui::Popup::LayerProps));
     shot("lock_aberto");
@@ -169,8 +169,8 @@ int main(int argc, char** argv) {
     OK(tap(Btn::New));
     run();
     OK(D->making() && D->leave(t));
-    std::remove((root + "/pro.txt").c_str());
-    D->licence().open(root + "/pro.txt");
+    std::remove((root + "/conta.txt").c_str());
+    D->account().open(root + "/conta.txt");
     OK(!pro::on() && tap(Btn::Card, 0));
     run();
     OK(D->making() && D->leave(t) && tap(Btn::Sector, 0));

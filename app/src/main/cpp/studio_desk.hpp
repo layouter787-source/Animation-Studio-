@@ -11,6 +11,7 @@
 #include "studio_app.hpp"
 #include "studio_cover.hpp"
 #include "studio_export.hpp"
+#include "studio_account.hpp"
 #include "studio_home.hpp"
 #include "studio_safety.hpp"
 #include "studio_shelf.hpp"
@@ -36,8 +37,8 @@ public:
         u.scene = [this](const std::string& id, const std::string& name) -> media::Finder::Open { return [path = shelf_.scene(id), name] { return bringScene(path, name); }; };
         home_.readLearned(root + "/licoes.txt");
         home_.readSector(root + "/setor.txt");
-        licence_.open(root + "/pro.txt");
-        home_.pro().licence = &licence_;
+        account_.open(root + "/conta.txt");
+        home_.pro().account = &account_;
         welcomed_ = root + "/bemvindo.txt";
         practices_ = root + "/treinos";
         ::mkdir(practices_.c_str(), 0700);
@@ -74,7 +75,7 @@ public:
         return s;
     }
     home::Home& home() { return home_; }
-    pro::Keeper& licence() { return licence_; }
+    pro::Account& account() { return account_; }
     shelf::Shelf& shelf() { return shelf_; }
     const std::string& current() const { return id_; }
 
@@ -91,8 +92,8 @@ public:
 
     /** Uma vez por volta. true = é preciso voltar a desenhar. */
     bool tick(int64_t t) {
-        bool redraw = licence_.tick() && atHome();
-        if (atHome()) if (const pro::News n = licence_.take(); n != pro::News::None) home_.told(n, t);
+        bool redraw = account_.tick() && atHome();
+        if (atHome()) if (const pro::News n = account_.take(); n != pro::News::None) { home_.told(n, t); redraw = true; }
         if (covering_.valid() && covering_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) { covering_.get(); home_.recover(); redraw = true; }
         if (sending_.valid() && sending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             home_.busy("");
@@ -150,7 +151,7 @@ public:
     }
     /** Falta fazer algo já na próxima volta? */
     bool pressing() const { return exporting() || (atHome() && (job_.kind != home::Want::None || home_.moving())); }
-    bool waiting() const { return licence_.working() || finder_.busy() || covers_.working() || covering_.valid() || sending_.valid() || (making() && (workshop_.waiting() || saving_.valid() || stale())) || (atHome() && home_.waiting()); }
+    bool waiting() const { return account_.working() || finder_.busy() || covers_.working() || covering_.valid() || sending_.valid() || (making() && (workshop_.waiting() || saving_.valid() || stale())) || (atHome() && home_.waiting()); }
 
     // ---------- escrever ----------
     /** O campo onde se está a escrever, ou nulo. */
@@ -535,7 +536,7 @@ private:
     out::Exporter exporter_;
     ui::Ui::Out sent_ = ui::Ui::Out::None;  // o que se está a exportar
     int64_t told_ = 0;    // quando se disse à interface quanto falta
-    pro::Keeper licence_;
+    pro::Account account_;
     home::Haul haul_;      // o que se escolheu para um vídeo novo
     bool toHome_ = false;  // o que se está a ler é para um projeto novo, pedido na lista
     shelf::Shelf shelf_;

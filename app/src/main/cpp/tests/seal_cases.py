@@ -50,6 +50,8 @@ passes = {
     'kPassOld': make(test, {'v': 1, 'u': U, 'd': D, 'k': 'mensal', 't': T0 - 30 * 86400, 'e': T0 - 16 * 86400}),
     'kPassVersion': make(test, {'v': 2, 'u': U, 'd': D, 'k': 'mensal', 't': T0, 'e': T0 + 14 * 86400}),
     'kPassFuture': make(test, {'v': 1, 'u': U, 'd': D, 'k': 'mensal', 't': T0 + 5 * 86400, 'e': T0 + 19 * 86400}),
+    # para os testes das ferramentas: dada em 2023, vale até 2100 (com o relógio verdadeiro)
+    'kPassTests': make(test, {'v': 1, 'u': U, 'd': D, 'k': 'vitalicio', 't': 1700000000, 'e': 4102444800}),
 }
 out.append('const char* const kUser = "%s";' % U)
 out.append('const char* const kPhone = "%s";' % D)

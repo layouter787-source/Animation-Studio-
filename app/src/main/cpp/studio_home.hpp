@@ -98,10 +98,10 @@ public:
         pro_.open(f);
         turn(Page::Pro);
     }
-    /** O que se passou com a licença. */
+    /** O que se passou com a conta. */
     void told(pro::News n, int64_t t) {
         if (page_ == Page::Pro) pro_.told(n);
-        else if (n != pro::News::None) say(counter::Counter::words(n), t, 5000);
+        else if (n != pro::News::None && n != pro::News::In && n != pro::News::Sent) say(counter::Counter::words(n), t, 5000);
     }
     static constexpr int64_t kLongPressMs = 420, kToastMs = 2200, kSlideMs = 360;
     static constexpr uint64_t kHeavy = 50000000;
@@ -429,7 +429,7 @@ private:
     Box learnButton() const { return Box{dp(18), static_cast<float>(h_) - dp(100), dp(48), dp(44)}; }
     Box proButton() const { return Box{dp(18), static_cast<float>(h_) - dp(146), dp(48), dp(44)}; }
     /** Os setores da app, em cima na coluna. */
-    Box sectorBox(int i) const { const float t = std::min(dp(68), (static_cast<float>(h_) - dp(pro_.licence ? 162 : 116)) / kSectors); return Box{dp(8), dp(8) + static_cast<float>(i) * t, dp(68), t - dp(4)}; }
+    Box sectorBox(int i) const { const float t = std::min(dp(68), (static_cast<float>(h_) - dp(pro_.account ? 162 : 116)) / kSectors); return Box{dp(8), dp(8) + static_cast<float>(i) * t, dp(68), t - dp(4)}; }
     // à direita, do canto para dentro: criar, importar, uma pasta nova e os apagados
     Box newButton() const { return Box{w_ - dp(16 + 138), dp(10), dp(138), dp(34)}; }
     Box importButton() const { return Box{newButton().x - dp(10 + 108), dp(10), dp(108), dp(34)}; }
@@ -602,7 +602,7 @@ private:
             for (int i = 0; i < kSectors; ++i) add(sectorBox(i), Btn::Sector, i);
             add(settingsButton(), Btn::Settings);
             add(learnButton(), Btn::Learn);
-            if (pro_.licence) add(proButton(), Btn::Pro);
+            if (pro_.account) add(proButton(), Btn::Pro);
         }
         if (sheet_ != Sheet::None) {
             add(all, Btn::No);  // tocar fora fecha
@@ -1141,7 +1141,7 @@ private:
             g.icon(icon, b, dp(22), theme::kInk);
         };
         low(learnButton(), kLearnIcon, Btn::Learn);
-        if (pro_.licence) {
+        if (pro_.account) {
             const Box b = proButton(), z{b.x + dp(5), b.y + dp(10), b.w - dp(10), dp(24)};
             if (pressed(Btn::Pro)) g.rrect(b, dp(theme::kPanel), theme::kPress);
             if (pro::on()) g.rrect(z, dp(12), theme::kBlue); else g.border(z, dp(12), dp(1.5f), theme::kInk);

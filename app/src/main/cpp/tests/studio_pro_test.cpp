@@ -257,7 +257,7 @@ int main() {
         // a renovação também já não vale: tem de se entrar outra vez
         server.access = "outra";
         server.refreshFails = true;
-        OK(b.check(true) && wait(b) == News::Out && !pro::on() && !b.signedIn());
+        OK(b.check(true) && wait(b) == News::Ended && !pro::on() && !b.signedIn());
         server.refreshFails = false;
     }
 

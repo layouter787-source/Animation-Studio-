@@ -1,20 +1,22 @@
-// Uma compra: pede à loja a página do pagamento, segue-a por trás (já se pagou?) e, no fim, vai buscar a chave. Quem mostra a página é o navegador
-// (studio_shopfront.hpp); aqui não há nada do Android. Só se usam endereços públicos e o passe que a própria loja dá a quem acabou de pagar.
+// Uma compra: a conta pede ao servidor a página do pagamento (studio_account.hpp), o navegador mostra-a (studio_shopfront.hpp) e aqui segue-se
+// por trás se já se pagou; quando a loja diz que sim, pergunta-se outra vez à conta, que traz o Pro assinado. Não há chaves: o Pro é da conta.
 #pragma once
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <future>
 #include <string>
 #include <utility>
 
+#include "studio_account.hpp"
 #include "studio_json.hpp"
 #include "studio_pro.hpp"
 
 namespace studio::pro {
 
-/** Pede [url], com um passe ou sem ele, sem seguir para outra página: o endereço dela vem em Reply::to. */
-using Get = std::function<Reply(const std::string& url, const std::string& pass)>;
+/** Pede [url], sem nada que identifique a pessoa (só a página pública do pagamento). */
+using Get = std::function<Reply(const std::string& url)>;
 
 /** O sítio de um endereço seguro; vazio se não for https. */
 inline std::string hostOf(const std::string& url) {
@@ -30,11 +32,10 @@ inline bool ours(const std::string& host) { return host == "polar.sh" || (host.s
 
 class Till {
 public:
-    /** O pedido ainda vai a caminho? (Os testes esperam por ele em vez de contarem o tempo.) */
-    bool pending() const { return job_.valid() && job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready; }
     enum class Stage : int { Idle, Asking, Open, NoNet, Later };
     static constexpr int64_t kLook = 3000, kFetch = 1500;
 
+    Account* account = nullptr;
     Get get;
 
     Stage stage() const { return stage_; }
@@ -43,109 +44,82 @@ public:
     /** O cartão já foi aceite e a loja está a acabar; e já está mesmo pago. */
     bool sure() const { return sure_ || paid_; }
     bool paid() const { return paid_; }
-    /** A chave comprada; lê-se uma vez. */
-    std::string takeKey() { return std::exchange(key_, {}); }
     /** O pagamento não passou; lê-se uma vez. */
     bool takeFailed() { return std::exchange(failed_, false); }
+    /** O pedido à loja ainda vai a caminho? (Os testes esperam por ele.) */
+    bool pending() const { return job_.valid() && job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready; }
 
-    void start(const std::string& link) {
+    /** [plan]: "mensal" ou "vitalicio"; [lang]: a língua da página. */
+    void start(const std::string& plan, const std::string& lang, bool dark) {
         stop();
-        link_ = link;
-        ask();
+        plan_ = plan; lang_ = lang; dark_ = dark;
+        stage_ = Stage::Asking;
     }
-    void retry() { if (stage_ == Stage::NoNet || stage_ == Stage::Later) ask(); }
+    void retry() { if (stage_ == Stage::NoNet || stage_ == Stage::Later) { asked_ = false; stage_ = Stage::Asking; } }
     /** Desiste-se desta compra. O que já estava a caminho deixa de contar. */
     void stop() {
         job_ = {};
-        kind_ = 0;
         stage_ = Stage::Idle;
-        url_.clear(); secret_.clear(); pass_.clear(); key_.clear();
-        sure_ = paid_ = failed_ = done_ = false;
+        url_.clear(); secret_.clear();
+        sure_ = paid_ = failed_ = asked_ = false;
         next_ = 0;
     }
-    /** Onde está o navegador, e o texto que traz: no fim da compra o endereço dá um passe para se ver a chave. */
-    void seen(const std::string& url, const std::string& text) {
-        if (stage_ != Stage::Open || done_ || !ours(hostOf(url))) return;
-        if (const std::string k = keyIn(text); !k.empty()) { found(k); return; }
-        if (!pass_.empty()) return;
-        static const std::string kName = "customer_session_token=";
-        const size_t at = url.find(kName);
-        if (at == std::string::npos) return;
-        const size_t a = at + kName.size();
-        const std::string p = url.substr(a, url.find_first_of("&#", a) - a);
-        for (const char c : p) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return;
-        pass_ = p;
-        sure_ = true;
-        next_ = 0;
+    /** O que a conta disse enquanto se pedia a página. */
+    void told(News n) {
+        if (stage_ != Stage::Asking || !asked_) return;
+        if (n == News::NoNet) stage_ = Stage::NoNet;
+        else if (n == News::Later || n == News::Slow || n == News::Shared || n == News::Ended) stage_ = Stage::Later;
     }
     /** Uma vez por volta. true = mudou alguma coisa. */
     bool tick(int64_t tMs) {
+        if (stage_ == Stage::Asking) {
+            if (!account) { stage_ = Stage::NoNet; return true; }
+            if (!asked_) { if (!account->working()) { asked_ = account->buy(plan_, lang_, dark_); if (!asked_) { stage_ = Stage::NoNet; return true; } } return false; }
+            const Account::Checkout k = account->takeCheckout();
+            if (k.already) { paid_ = true; next_ = 0; stage_ = Stage::Open; return true; }  // já era seu: basta trazer o Pro
+            if (k.url.empty() || !ours(hostOf(k.url))) return false;
+            url_ = k.url; secret_ = k.secret;
+            stage_ = Stage::Open;
+            return true;
+        }
+        if (stage_ != Stage::Open) return false;
         if (job_.valid()) {
             if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
             const Reply r = job_.get();
-            next_ = tMs + (pass_.empty() ? kLook : kFetch);
+            next_ = tMs + kLook;
             return settle(r);
         }
-        if (stage_ != Stage::Open || done_ || tMs < next_ || !get) return false;
-        if (!pass_.empty()) { kind_ = 3; job_ = later([g = get, p = pass_] { return g(STUDIO_PRO_API "/v1/customer-portal/license-keys/?limit=100", p); }); }
-        else if (!secret_.empty() && !paid_) { kind_ = 2; job_ = later([g = get, s = secret_] { return g(STUDIO_PRO_API "/v1/checkouts/client/" + s, {}); }); }
+        if (tMs < next_) return false;
+        if (paid_) {  // pago: a conta pergunta ao servidor, que pergunta à loja e assina
+            if (account && !account->working() && !on()) { account->check(true); next_ = tMs + kFetch; }
+            return false;
+        }
+        if (!secret_.empty() && get && clean(secret_)) job_ = later([g = get, s = secret_] { return g(STUDIO_PRO_API "/v1/checkouts/client/" + s); });
         return false;
     }
 
 private:
-    void ask() {
-        if (!get) { stage_ = Stage::NoNet; return; }
-        stage_ = Stage::Asking;
-        kind_ = 1;
-        job_ = later([g = get, l = link_] { return g(l, {}); });
-    }
-    void found(const std::string& k) { key_ = k; done_ = paid_ = true; }
-    bool settle(const Reply& r) {
-        const int kind = std::exchange(kind_, 0);
-        if (kind == 1) {
-            static const std::string kPath = "/checkout/";
-            const size_t at = r.to.find(kPath);
-            if (r.code == 0) stage_ = Stage::NoNet;
-            else if (r.code < 300 || r.code >= 400 || !ours(hostOf(r.to)) || at == std::string::npos) stage_ = Stage::Later;
-            else {
-                url_ = r.to;
-                const size_t a = at + kPath.size();
-                secret_ = url_.substr(a, url_.find_first_of("/?#", a) - a);
-                stage_ = Stage::Open;
-            }
-            return true;
-        }
-        json::Value v;
-        if (r.code != 200 || !json::Parser(r.body.data(), r.body.size()).parse(&v)) {
-            if (kind == 3 && r.code == 401) pass_.clear();  // o passe acabou: a chave também vai por email
-            return false;
-        }
-        if (kind == 2) {
-            const std::string s = v["status"].str();
-            const bool was = sure_, had = paid_;
-            if (s == "failed" && !failedOnce_) { failed_ = failedOnce_ = true; sure_ = false; return true; }
-            if (s != "failed") failedOnce_ = false;
-            sure_ = s == "confirmed" || s == "succeeded" || !pass_.empty();
-            paid_ = s == "succeeded";
-            return was != sure_ || had != paid_;
-        }
-        const json::Value& all = v["items"];
-        std::string best, when;
-        for (size_t i = 0; i < all.size(); ++i) {  // quem já tinha comprado antes tem mais do que uma: vale a última
-            const json::Value& k = all.at(i);
-            const std::string key = keyIn(k["key"].str());
-            if (key.empty() || k["status"].str() != "granted" || k["created_at"].str() < when) continue;
-            best = key; when = k["created_at"].str();
-        }
-        if (best.empty()) return false;
-        found(best);
+    static bool clean(const std::string& s) {
+        if (s.empty() || s.size() > 120) return false;
+        for (const char c : s) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return false;
         return true;
     }
+    bool settle(const Reply& r) {
+        json::Value v;
+        if (r.code != 200 || !json::Parser(r.body.data(), r.body.size()).parse(&v)) return false;
+        const std::string s = v["status"].str();
+        const bool was = sure_, had = paid_;
+        if (s == "failed" && !failedOnce_) { failed_ = failedOnce_ = true; sure_ = false; return true; }
+        if (s != "failed") failedOnce_ = false;
+        sure_ = s == "confirmed" || s == "succeeded";
+        paid_ = s == "succeeded";
+        if (paid_ && !had) next_ = 0;
+        return was != sure_ || had != paid_;
+    }
 
-    std::string link_, url_, secret_, pass_, key_;
+    std::string plan_, lang_, url_, secret_;
+    bool dark_ = false, asked_ = false, sure_ = false, paid_ = false, failed_ = false, failedOnce_ = false;
     Stage stage_ = Stage::Idle;
-    bool sure_ = false, paid_ = false, failed_ = false, failedOnce_ = false, done_ = false;
-    int kind_ = 0;
     int64_t next_ = 0;
     std::future<Reply> job_;
 };
