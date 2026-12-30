@@ -19,7 +19,7 @@ using ui::Tool;
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
     None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Between, BetweenMore, BetweenMake, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
-    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, FilmCrop, FilmCorner, FilmMask, FilmRound, FilmShape, FilmCurves, FilmGraph, FilmChannel, FilmBlend, FilmFreeze, FilmCoat, MoveNext, MoveKey, MovePlay, MoveDone,
+    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, FilmCrop, FilmCorner, FilmMask, FilmRound, FilmShape, FilmCurves, FilmGraph, FilmChannel, FilmBlend, FilmFreeze, FilmCoat, FilmFigure, FilmHeart, FilmNeon, FilmStyles, FilmShadow, FilmRise, FilmSink, FilmFold, FilmDot, FilmMark, FilmPad, FilmKeep, FilmTake, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
     // pincéis e cores
@@ -78,6 +78,9 @@ struct Now {
     bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
     bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
     int tinting = 0, look = 0, strength = 100, light = 0;  // a dar cor (1 filtros, 2 ajustes, 3 efeitos), e a do pedaço escolhido
+    int figure = -1, stretch = 0, inked = 0, halo = -1, shade = -1;  // o aspeto do texto ou da forma
+    int folds = 0; float fold = 0.f;                        // a dobra: os keyframes, e a forma num número
+    int64_t rise = 0, sink = 0;                             // quanto o som leva a entrar e a sair
     int come = 0, go = 0;                                   // como ele entra e sai
     int worn = 0, force = 0, stamps = 0;                    // quantos efeitos ele tem, a força do primeiro e os keyframes dele
     bool cropped = false, frozen = false; int mask = 0, blend = 0, channel = 0, coats = 0; float maskAt = 0.f, bends = 0.f;  // o recorte, a máscara, a mistura e as curvas dele
@@ -616,6 +619,40 @@ inline const std::vector<Lesson>& lessons() {
             {"Experimenta um modo.", P::FilmRound, Tap, {}, [](N, N b) { return b.blend > 0; }},
             {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
         }},
+        {"letreiro", "Textos com estilo", "Néon, contorno, sombra e arco", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca em \"Texto\".", P::FilmWords, Tap, {}, [](N, N b) { return b.writing; }},
+            {"Escreve um título e toca fora do teclado.", P::None, Show::None, {}, [](N, N b) { return !b.writing && b.written; }},
+            {"Aqui vestes o texto.", P::FilmStyle, Tap, {}, [](N, N b) { return b.tinting == 9; }},
+            {"Escolhe um estilo pronto.", P::FilmNeon, Tap, {}, [](N, N b) { return b.halo >= 0; }},
+            {"Cada nome é uma parte do texto. Toca na sombra.", P::FilmShadow, Tap, {}, did},
+            {"Escolhe a cor dela.", P::FilmRound, Tap, {}, [](N, N b) { return b.shade >= 0; }},
+            {"Puxa: a sombra cai mais longe.", P::FilmSlider, Show::Pull, {}, did},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"formas", "Formas", "Setas, balões, estrelas e corações", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca nas formas.", P::FilmFigure, Tap, {}, [](N, N b) { return b.figure >= 0; }},
+            {"Escolhe o coração.", P::FilmHeart, Tap, {}, [](N, N b) { return b.figure == 10; }},
+            {"Puxa: fica mais largo.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.stretch != a.stretch; }},
+            {"Os estilos dos textos também são para as formas.", P::FilmStyles, Tap, {}, did},
+            {"Escolhe um.", P::FilmNeon, Tap, {}, [](N, N b) { return b.halo >= 0; }},
+            {"Fecha e vê o filme.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"dobrar", "Dobrar uma imagem", "Pôr uma imagem ou um vídeo a ondular", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Dobrar está dentro de \"Mais\".", P::FilmFold, Tap, {}, [](N, N b) { return b.tinting == 12; }},
+            {"O losango guarda a forma neste instante.", P::FilmMark, Tap, {}, [](N, N b) { return b.folds > 0; }},
+            {"Escolhe uma forma já feita.", P::FilmRound, Tap, {}, [](N a, N b) { return b.fold != a.fold; }},
+            {"Ou leva um ponto com o dedo.", P::FilmDot, Show::Pull, {}, [](N a, N b) { return !b.touching && b.fold != a.fold; }},
+            {"Mais à frente, muda-a outra vez: ela vai de uma à outra sozinha. Fecha aqui.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+        }},
+        {"entrar", "O som a entrar e a sair", "Sem começar nem acabar de repente", Tool::Studio, Sign::Music, false, Paper::Edit, {
+            {"Toca na animação, na fita. Ela tem música.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Aqui o som entra a pouco e pouco.", P::FilmRise, Tap, {}, [](N, N b) { return b.tinting == 10; }},
+            {"Puxa: vês quanto tempo ele leva.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.rise > a.rise; }},
+            {"E aqui sai a pouco e pouco.", P::FilmSink, Tap, {}, [](N, N b) { return b.tinting == 11; }},
+            {"Puxa outra vez.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.sink > a.sink; }},
+            {"Ouve o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
         {"congelar", "Congelar e camada de ajuste", "Parar a imagem e pôr cor em tudo de uma vez", Tool::Studio, Sign::Check, false, Paper::Edit, {
             {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
             {"O floco para a imagem neste instante.", P::FilmFreeze, Tap, {}, [](N, N b) { return b.frozen; }},
@@ -627,7 +664,7 @@ inline const std::vector<Lesson>& lessons() {
         {"camara", "Câmara com profundidade", "Gravar uma viagem com o dedo", Tool::Camera, Sign::Check, false, Paper::Ball, {
             {"A câmara do filme mora no Studio. Toca aqui.", Spot::Studio, Show::Press, {}, [](N, N b) { return b.film; }},
             {"Toca no +.", Spot::FilmAdd, Show::Press, {}, [](N, N b) { return b.menu || b.moving; }},
-            {"Escolhe \"Câmara\".", Spot::FilmCamera, Show::Press, {}, [](N, N b) { return b.moving; }},
+            {"Escolhe \"Câmara do filme\".", Spot::FilmCamera, Show::Press, {}, [](N, N b) { return b.moving; }},
             {"Toca no botão vermelho. O filme só anda enquanto o dedo mexe.", Spot::FilmRecord, Show::Press, {}, [](N, N b) { return b.armed; }},
             {"Arrasta devagar: o que fazes com o dedo fica gravado.", Spot::None, Show::Draw, {0.35f, 0.5f, 0.5f, 0.42f, 0.65f, 0.5f}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
             {"Está gravado. Toca em Pronto.", Spot::FilmDone, Show::Press, {}, [](N, N b) { return !b.moving; }},
@@ -636,8 +673,17 @@ inline const std::vector<Lesson>& lessons() {
             {"Puxa para Longe: assim ele anda menos do que a câmara.", Spot::FilmSlider, Show::Pull, {}, [](N, N b) { return !b.touching && b.depth > 0; }},
             {"Vê a viagem.", Spot::FilmPlay, Show::Press, {}, [](N, N b) { return b.playing; }},
         }},
+        {"andar", "Andar num cenário 3D", "Passear lá dentro e gravar o passeio", Tool::Studio, Sign::Check, false, Paper::Room, {
+            {"Leva o comando para onde queres ir. Andas enquanto o seguras.", P::FilmPad, Show::Carry, {}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Arrasta o filme para olhares à volta.", P::None, Show::Draw, {0.4f, 0.3f, 0.55f, 0.32f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"O losango guarda este sítio: é onde o passeio começa.", P::FilmKeep, Tap, {}, [](N, N b) { return b.keys > 0; }},
+            {"Agora o botão vermelho: grava enquanto andas ou olhas.", P::FilmTake, Tap, {}, [](N, N b) { return b.armed; }},
+            {"Anda. O filme corre enquanto o seguras e para quando o largas.", P::FilmPad, Show::Carry, {}, [](N a, N b) { return !b.touching && b.keys > a.keys; }},
+            {"Está gravado. Toca em Pronto.", P::FilmDone, Tap, {}, [](N, N b) { return !b.moving; }},
+            {"Vê o passeio.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
         {"cenario3d", "Cenário 3D", "Andar à volta e pôr o desenho lá dentro", Tool::Studio, Sign::Check, false, Paper::Room, {
-            {"Este é um cenário 3D. Arrasta para andares à volta dele.", P::None, Show::Draw, {0.3f, 0.3f, 0.42f, 0.26f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Este é um cenário 3D. Arrasta o filme para olhares à volta.", P::None, Show::Draw, {0.3f, 0.3f, 0.42f, 0.26f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
             {"Com 2 dedos aproximas.", P::None, Show::Spread, {0.5f, 0.35f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
             {"Agora toca no desenho, na fita.", P::FilmPiece, Tap, {}, did},
             {"Abre a distância.", P::FilmDepth, Tap, {}, [](N, N b) { return b.deep; }},

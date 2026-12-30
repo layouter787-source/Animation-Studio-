@@ -467,7 +467,14 @@ escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se
   O painel (`Open::Effects`): famílias, miniaturas da própria imagem, cursor e o tempo do pedaço com o losango. Segurar no filme mostra como era.
 - **Passagens e animações** (`studio_passages.hpp`): 44 passagens (`Joint`, `crossAt`), 23 maneiras de entrar e sair (`Come`) e 14 de mexer sem parar (`Loop`); também gravadas por ordem. Cada uma é só uma conta: para onde o quadro vai,
   quanto se vê e que efeitos leva; a pintura não sabe que existem. O mesmo painel (`shelved()`), com miniaturas que se mexem: fazem-se poucas por imagem (`budget`), para o ecrã nunca esperar. Cortar um pedaço deixa a entrada numa metade e a saída na outra.
-- Não há ainda modos de mistura, máscaras nem curvas. Testes: `studio_editor_test`, de ponta a ponta, `studio_grade_test`, `studio_effects_test`, `studio_passages_test` e o da GPU; `studio_glfx_test` compara cada efeito na placa e no processador
+- **Recortar, máscaras, curvas, misturar, congelar, espelhar e camada de ajuste** (`studio_trims.hpp`, `Piece::crop/mask/mode/still`, `Grade::curves`, `film::Coat`): versão 11 do filme, com um número de partes que cada pedaço traz (`more(p)`).
+  A mistura faz-se com o que está mesmo por baixo; a camada de ajuste muda tudo o que está abaixo dela.
+- **Textos e formas** (`studio_text.hpp`, `studio_figure.hpp`): um `Look` diz letra, cor, degradê, contorno, sombra, brilho, placa, linhas e arco. `text::paint` faz tudo em C++ e a placa só mostra essa imagem: ecrã e vídeo não podem sair diferentes.
+  Uma forma (`Look::figure`, `figure::Kind`: gravam-se pelo número, uma nova entra no fim) é um texto sem letras, e por isso tem os mesmos estilos, efeitos, animações e keyframes. Um estilo pronto (`kStyles`) dá as cores e não mexe na letra nem no arranjo.
+  No editor o painel é `Open::Dress`; no Studio de uma animação continua o painel simples (`Open::Look`). Uma cor nova da `Look` entra no fim de `kMore`.
+- **O som a entrar e a sair** (`Act::Rise`, `Act::Sink`): vale para o pedaço todo (`pdoc::Clip::Swell`), mesmo que a animação tenha vários sons seguidos; a onda na fita mostra-o.
+- **Dobrar** (`studio_warp.hpp`, `Piece::warp`): 4×4 pontos e uma superfície lisa por eles, com keyframes no tempo da fonte e 12 formas feitas. É um passo da fila de efeitos (`fx::kFolding`), depois do recorte e da máscara; a placa e o processador pintam a mesma rede de triângulos. Bandeira 64 em `more(p)`.
+- Falta: vídeo ao contrário e velocidade em curva. Testes: `studio_editor_test`, de ponta a ponta, `studio_trims_test`, `studio_lettering_test`, `studio_grade_test`, `studio_effects_test`, `studio_passages_test` e o da GPU; `studio_glfx_test` compara cada efeito na placa e no processador
   (precisa de EGL, fora da CI). **Ainda não visto no telemóvel.**
 
 ## Setor 3D

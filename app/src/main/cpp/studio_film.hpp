@@ -45,8 +45,9 @@ struct Seat {
     bool on = false;
     int64_t world = 0, us = 0;                // o pedaço do cenário, e o instante dele
     float turn = 0.f, tilt = 0.f;
+    motion::Walk walk;
     Xform at;                                 // onde estava no filme, sem a câmara
-    bool operator==(const Seat& o) const { return on == o.on && world == o.world && us == o.us && turn == o.turn && tilt == o.tilt && at == o.at; }
+    bool operator==(const Seat& o) const { return on == o.on && world == o.world && us == o.us && turn == o.turn && tilt == o.tilt && walk == o.walk && at == o.at; }
 };
 
 /** O que se cortou de cada beira da imagem, em partes dela. */
@@ -105,10 +106,12 @@ struct Piece {
     Lively lively;                            // como entra, como sai e o que faz enquanto lá está
     int32_t depth = 0;                        // a que distância está da câmara do filme: -100 perto, 0 no plano dela, 100 tão longe que não mexe
     float turn = 0.f, tilt = 0.f;             // num cenário 3D, quanto se andou à volta dele (o resto do lugar é a câmara que faz)
+    motion::Walk walk;                        // e quanto se andou por dentro dele
     std::map<int64_t, int32_t> depths;        // e as camadas dele que estão noutra, a contar da dele (pelo id da camada)
     Seat seat;                                // dentro de um cenário 3D: aí [depth] vai da frente (-100) ao fundo dele (100)
     Crop crop;                                // o que se cortou das beiras, e a forma por onde se vê
     Mask mask;
+    warp::Warp warp;                          // e como a imagem dele se dobra
     int32_t mode = 0;                         // como se mistura com o que está por baixo (style::Mode)
     int64_t still = -1;                       // congelado: mostra sempre este instante da fonte; -1 = não está
     int64_t end() const { return start + length; }
@@ -216,7 +219,7 @@ inline int64_t halfOf(const Lane& l, size_t i);
 inline bool moves(const Film& f) {
     if (f.camera.move.keys.size() > 1) return true;
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (p.move.keys.size() > 1) return true;
-    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if ((p.kind == Text && p.look.typed) || p.kind == World || !p.lively.still() || std::any_of(p.effects.begin(), p.effects.end(), [](const fx::Effect& e) { return fx::moves(e); })) return true;
+    for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if ((p.kind == Text && p.look.typed) || p.kind == World || !p.lively.still() || std::any_of(p.effects.begin(), p.effects.end(), [](const fx::Effect& e) { return fx::moves(e); }) || p.warp.knots.size() > 1) return true;
     for (const Lane& l : f.lanes) for (size_t i = 1; i < l.pieces.size(); ++i) if (halfOf(l, i) > 0) return true;
     return false;
 }
@@ -399,6 +402,7 @@ inline bool freeze(Film& f, int64_t id, int64_t at, int64_t length, int64_t fres
         const int32_t force = static_cast<int32_t>(std::lround(fx::valueAt(e, 0, when))), size = static_cast<int32_t>(std::lround(fx::valueAt(e, 1, when)));
         if (!e.knots.empty()) { e.force = force; e.size = size; e.knots.clear(); }
     }
+    if (!b.warp.knots.empty()) { b.warp.net = warp::netAt(b.warp, static_cast<float>(static_cast<double>(b.still) / static_cast<double>(kStep))); b.warp.knots.clear(); }
     size_t put = w.at + 1;
     if (at - a.start < kLeast) put = w.at;                 // ao princípio: entra antes
     else if (a.end() - at >= kLeast) split(f, id, at, rest);
@@ -660,13 +664,16 @@ inline void tidy(Film& f) {
             p.depth = std::max(-100, std::min(100, p.depth));
             for (auto it = p.depths.begin(); it != p.depths.end();) { it->second = std::max(-200, std::min(200, it->second)); it = it->second ? std::next(it) : p.depths.erase(it); }
             if (p.kind != World || !std::isfinite(p.turn) || !std::isfinite(p.tilt)) p.turn = p.tilt = 0.f;
+            p.walk = p.kind == World ? motion::sane(p.walk) : motion::Walk{}; p.seat.walk = motion::sane(p.seat.walk);
             if (p.kind == World || p.kind == Sound || !std::isfinite(p.seat.turn + p.seat.tilt + p.seat.at.ox + p.seat.at.oy + p.seat.at.angle) || !(p.seat.at.scale > 1e-4f && p.seat.at.scale < 1e4f)) p.seat = {};
             p.look.face = std::max(0, std::min(text::Faces::kCount - 1, p.look.face));
+            p.look = p.kind == Text ? text::tidy(p.look) : text::Look{};
             p.grade = p.kind == Sound ? grade::Grade{} : grade::tidy(p.grade);
             p.effects = p.kind == Sound ? fx::List{} : fx::tidy(std::move(p.effects));
             p.lively = p.kind == Sound ? Lively{} : tidy(p.lively);
             p.crop = p.kind == Sound || p.kind == Text ? Crop{} : tidy(p.crop);
             p.mask = p.kind == Sound ? Mask{} : tidy(p.mask);
+            p.warp = p.kind == Animation || p.kind == Picture || p.kind == Video ? warp::tidy(std::move(p.warp)) : warp::Warp{};
             if (p.mode < 0 || p.mode >= style::kModes || p.kind == Sound || p.kind == Coat) p.mode = 0;
             if (p.kind != Video && p.kind != Animation) p.still = -1;
             p.still = std::max<int64_t>(-1, std::min(kLongest * 10, p.still));
@@ -693,7 +700,8 @@ inline std::vector<uint8_t> encode(const Film& f) {
     bool tinted = false, fancy = false;
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) fancy = fancy || !p.effects.empty() || !p.lively.still();
     bool shaped = false;
-    const auto more = [](const Piece& p) { return (p.crop.none() ? 0 : 1) | (p.mask.shape ? 2 : 0) | (p.grade.curved() ? 4 : 0) | (p.mode ? 8 : 0) | (p.still >= 0 ? 16 : 0); };
+    const auto more = [](const Piece& p) { return (p.crop.none() ? 0 : 1) | (p.mask.shape ? 2 : 0) | (p.grade.curved() ? 4 : 0) | (p.mode ? 8 : 0) | (p.still >= 0 ? 16 : 0) | (p.look.dressed() ? 32 : 0) | (p.warp.none() ? 0 : 64) | (!p.walk.still() || std::any_of(p.move.keys.begin(), p.move.keys.end(), [](const motion::Key& k) { return !k.pose.walk.still(); }) ? 128 : 0) | (p.seat.on && !p.seat.walk.still() ? 256 : 0); };
+    const auto strode = [&](const motion::Walk& w) { for (const float v : {w.x, w.y, w.z, w.yaw, w.pitch}) o.f32(v); };
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) shaped = shaped || more(p) || p.kind == Coat;
     fancy = fancy || shaped;
     tinted = fancy;
@@ -743,6 +751,14 @@ inline std::vector<uint8_t> encode(const Film& f) {
                 if (has & 4) for (const grade::Bend& b : p.grade.curves) { o.u32(static_cast<uint32_t>(b.size())); for (const grade::Dot& d : b) { o.i32(d.x); o.i32(d.y); } }
                 if (has & 8) o.i32(p.mode);
                 if (has & 16) o.i64(p.still);
+                if (has & 32) for (const auto m : text::Look::kMore) o.i32(p.look.*m);
+                if (has & 64) {
+                    for (const float v : p.warp.net) o.f32(v);
+                    o.u32(static_cast<uint32_t>(p.warp.knots.size()));
+                    for (const warp::Knot& k : p.warp.knots) { o.i32(k.at); for (const float v : k.net) o.f32(v); }
+                }
+                if (has & 128) { strode(p.walk); for (const motion::Key& k : p.move.keys) strode(k.pose.walk); }
+                if (has & 256) strode(p.seat.walk);
             }
         }
     }
@@ -795,6 +811,14 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
                 if (has & 4) for (grade::Bend& b : p.grade.curves) for (uint32_t n = in.count(8); n > 0 && in.ok(); --n) { grade::Dot d; d.x = in.i32(); d.y = in.i32(); b.push_back(d); }
                 if (has & 8) p.mode = in.i32();
                 if (has & 16) p.still = in.i64();
+                if (has & 32) for (const auto m : text::Look::kMore) p.look.*m = in.i32();
+                if (has & 64) {
+                    for (float& v : p.warp.net) v = in.f32();
+                    for (uint32_t n = in.count(4 + 4 * warp::kDots * 2); n > 0 && in.ok(); --n) { warp::Knot k; k.at = in.i32(); for (float& v : k.net) v = in.f32(); p.warp.knots.push_back(k); }
+                }
+                const auto strode = [&](motion::Walk* w) { for (float* v : {&w->x, &w->y, &w->z, &w->yaw, &w->pitch}) *v = in.f32(); *w = motion::sane(*w); };
+                if (has & 128) { strode(&p.walk); for (motion::Key& k : p.move.keys) strode(&k.pose.walk); }
+                if (has & 256) strode(&p.seat.walk);
             }
             l.pieces.push_back(std::move(p));
         }

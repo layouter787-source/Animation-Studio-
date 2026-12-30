@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
                 else if (id == "som" && s == 1) tapBox(U.coach().keyBox(1));
                 else if (step.spot == learn::Spot::MoveKey) drag(b.x + 16.f, by, b.x + 180.f, by);
                 else if (id == "efeitos") { const ui::Box z = U.boxOf(S, ui::Btn::Wheel); drag(z.x + z.w * 0.5f, z.y + z.h * 0.45f, z.x + z.w * 0.6f, z.y + z.h * 0.35f); tap(30, H - 12.f); }
-                else if (id == "texto") { U.typed(S, "Olá", 4, false); tap(W * 0.5f, H * 0.6f); }
+                else if (id == "texto" || id == "letreiro") { U.typed(S, "Olá", 4, false); tap(W * 0.5f, H * 0.6f); }
                 else if (id == "exportar" || id == "importar" || id == "cenario3d") away();
                 else { std::printf("%s, passo %d: o aprendiz não sabe\n", id.c_str(), s); ++fails; }
             };

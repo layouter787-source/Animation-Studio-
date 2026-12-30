@@ -11,6 +11,7 @@
 
 #include "studio_gltf.hpp"
 #include "studio_mesh3d.hpp"
+#include "studio_motion.hpp"
 #include "studio_photo.hpp"
 #include "studio_prisma.hpp"
 #include "studio_light.hpp"
@@ -165,7 +166,8 @@ struct Shot {
     Xform place;             // no filme, que tem [fw] x [fh]
     Xform frame;             // do filme para a imagem
     float fw = 1.f, fh = 1.f;
-    bool operator==(const Shot& o) const { return time == o.time && turn == o.turn && tilt == o.tilt && place == o.place && frame == o.frame && fw == o.fw && fh == o.fh; }
+    motion::Walk walk;       // e quanto se andou por dentro dele
+    bool operator==(const Shot& o) const { return time == o.time && turn == o.turn && tilt == o.tilt && place == o.place && frame == o.frame && fw == o.fw && fh == o.fh && walk == o.walk; }
 };
 struct View {
     std::vector<Mat> pose;   // onde está cada coisa do cenário
@@ -223,10 +225,24 @@ inline View view(const Ready& r, const Shot& s) {
     Mat flip;
     if (s.place.flip) flip.m[0] = -1.f;
     v.back = move({(x - cx) / (unit * grow), -(y - cy) / (unit * grow), far - far / grow}) * spin({0, 0, 1}, -s.place.angle) * flip * world::inverse(eye);
+    if (!s.walk.still()) {  // sai-se do sítio e olha-se à volta daí, com os pés no chão: para os lados é sempre em pé
+        const Mat was = world::inverse(v.back);
+        const Vec p = was.point({}), to = p + Vec{s.walk.x, s.walk.y, s.walk.z} * r.reach;
+        v.back = world::inverse(move(to) * spin({0, 1, 0}, s.walk.yaw) * move({-p.x, -p.y, -p.z}) * was * spin({1, 0, 0}, s.walk.pitch));
+    }
     v.eye = world::inverse(v.back).point({});
     v.plane = far / grow;
     v.mirrored = s.place.flip != s.frame.flip;
     return v;
+}
+/** Quanto se anda num segundo a partir de [v], em tamanhos do cenário: devagar entre as coisas, depressa quando está tudo longe. Conta o que está mais perto (um em cada vinte pontos), para uma serra ao fundo não fazer correr. */
+inline float pace(const Ready& r, const View& v) {
+    std::vector<float> d;
+    for (const world::Node& o : r.world.nodes) if (o.mesh >= 0) for (const world::Part& p : r.world.meshes[static_cast<size_t>(o.mesh)]->parts) for (const Vec q : r.world.points(o, p, v.pose)) d.push_back(world::dot(q - v.eye, q - v.eye));
+    if (d.empty()) return 0.45f;
+    const auto k = d.begin() + static_cast<std::ptrdiff_t>(d.size() / 20);
+    std::nth_element(d.begin(), k, d.end());
+    return std::max(0.004f, std::min(0.45f, 0.9f * std::sqrt(*k) / r.reach));
 }
 /** De diante da câmara para a imagem de [w] x [h]: a primeira linha é a de cima, e a profundidade vai de -1 ([near]) a 1 ([far]). */
 inline Mat lens(const View& v, const Shot& s, int w, int h, float near, float far) {

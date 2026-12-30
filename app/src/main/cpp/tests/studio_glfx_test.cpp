@@ -44,6 +44,7 @@ int main() {
         std::vector<fx::Live> live = fx::liveOf({e}, 1.37, 0.f);
         if (k == fx::kCropping) live[0].more = {0.1f, 0.2f, 0.15f, 0.05f};
         if (k == fx::kMasking) { live[0].time = static_cast<float>(form > 12 ? form - 12 : form); live[0].size = static_cast<float>(form % 2); live[0].more = {0.1f, -0.05f, 0.4f, 0.3f, 0.5f, form > 12 ? 0.2f : 0.f}; }
+        if (k == fx::kFolding) { const warp::Net n = warp::ready(turn ? 6 : 1); live[0].net.assign(n.begin(), n.end()); }
         std::vector<float> cpu(raw.begin(), raw.end());
         fx::apply(live, at, cpu, 0, 0, W, H, 255.f);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);

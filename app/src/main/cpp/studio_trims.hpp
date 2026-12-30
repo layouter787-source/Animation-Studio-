@@ -94,6 +94,27 @@ inline std::vector<uint8_t> masked(int shape, const std::vector<uint8_t>& rgba, 
     for (size_t i = 0; i < px.size(); i += 4) { for (size_t c = 0; c < 3; ++c) out[i + c] = static_cast<uint8_t>(std::min(1.f, px[i + c] + (1.f - px[i + 3]) * 0.82f) * 255.f + 0.5f); out[i + 3] = 255; }
     return out;
 }
+/** A miniatura [rgba] dobrada por [n], sobre cinzento. */
+inline std::vector<uint8_t> bent(const warp::Net& n, const std::vector<uint8_t>& rgba, int w, int h) {
+    std::vector<float> px(rgba.size());
+    for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<float>(rgba[i]) / 255.f;
+    fx::Live l;
+    l.kind = fx::kFolding; l.force = 1.f; l.net.assign(n.begin(), n.end());
+    fx::Where at;  // mais pequena, para caber dobrada
+    at.in.w = at.in.iw = static_cast<float>(w); at.in.h = at.in.ih = static_cast<float>(h);
+    at.in.piece = Xform::around(static_cast<float>(w) * 0.5f, static_cast<float>(h) * 0.5f, 0.74f, 0.f);
+    std::vector<float> small(px.size(), 0.f);
+    const float lift = 1.f / 0.74f;
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        const float u = (static_cast<float>(x) + 0.5f - static_cast<float>(w) * 0.5f) * lift + static_cast<float>(w) * 0.5f, v = (static_cast<float>(y) + 0.5f - static_cast<float>(h) * 0.5f) * lift + static_cast<float>(h) * 0.5f;
+        if (u < 0.f || v < 0.f || u >= static_cast<float>(w) || v >= static_cast<float>(h)) continue;
+        std::copy_n(&px[(static_cast<size_t>(v) * static_cast<size_t>(w) + static_cast<size_t>(u)) * 4], 4, &small[(static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4]);
+    }
+    fx::apply({l}, at, small, 0, 0, w, h);
+    std::vector<uint8_t> out(px.size());
+    for (size_t i = 0; i < px.size(); i += 4) { for (size_t c = 0; c < 3; ++c) out[i + c] = static_cast<uint8_t>(std::min(1.f, small[i + c] + (1.f - small[i + 3]) * 0.3f) * 255.f + 0.5f); out[i + 3] = 255; }
+    return out;
+}
 /** A miniatura misturada, pelo modo [mode], com um pôr do sol que está por baixo. */
 inline std::vector<uint8_t> blended(int mode, const std::vector<uint8_t>& rgba, int w, int h, const std::vector<uint8_t>& under, int32_t back) {
     std::vector<uint8_t> out(rgba.size());

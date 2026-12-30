@@ -159,6 +159,27 @@ int main() {
         std::printf("sombra: %zu escuros, %zu com vidro, %zu iguais\n", dark, dim, same);
         CHECK(dark > 300 && dim == 0 && same > 8000);
     }
+    {   // andar por dentro: sai-se do sítio na medida do cenário, e virar a cabeça não anda nem entorta
+        const auto scene = scenery::open(glb).ready;
+        CHECK(scene);
+        scenery::Shot q;
+        q.fw = 1280; q.fh = 720; q.turn = 0.4f; q.tilt = 0.2f;
+        const Vec from = scenery::view(*scene, q).eye;
+        q.walk.x = 0.5f; q.walk.z = -0.25f;
+        const Vec to = scenery::view(*scene, q).eye;
+        CHECK(std::fabs(to.x - from.x - 0.5f * scene->reach) < 1e-3f * scene->reach && std::fabs(to.z - from.z + 0.25f * scene->reach) < 1e-3f * scene->reach && std::fabs(to.y - from.y) < 1e-3f * scene->reach);
+        const world::Mat a = world::inverse(scenery::view(*scene, q).back);
+        q.walk.yaw = 1.2f; q.walk.pitch = 0.3f;
+        const world::Mat b = world::inverse(scenery::view(*scene, q).back);
+        for (const int i : {12, 13, 14}) CHECK(std::fabs(a.m[static_cast<size_t>(i)] - b.m[static_cast<size_t>(i)]) < 1e-3f * scene->reach);
+        CHECK(std::fabs(a.m[1] - b.m[1]) < 1e-3f);  // a direita da imagem não sobe nem desce
+        scenery::Shot out;
+        out.fw = 1280; out.fh = 720;
+        const float slow = scenery::pace(*scene, scenery::view(*scene, q));
+        out.walk.z = 20;
+        CHECK(slow >= 0.004f && slow <= 0.45f && scenery::pace(*scene, scenery::view(*scene, out)) == 0.45f);  // ao longe corre-se
+        CHECK(b.m[9] < a.m[9]);                      // e olhou-se para cima
+    }
     {   // a câmara: uma folha no plano dela e o ponto do cenário que lá está andam sempre juntos
         const auto scene = scenery::open(glb).ready;
         CHECK(scene && scene->lens >= 0 && scene->length > 0.9f);

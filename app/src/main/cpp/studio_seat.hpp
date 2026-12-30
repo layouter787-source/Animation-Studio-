@@ -20,7 +20,7 @@ using world::Vec;
 inline scenery::Shot sightOf(const film::Part& p, float w, float h) {
     scenery::Shot s;
     s.time = static_cast<float>(static_cast<double>(p.us) * 1e-6);
-    s.turn = p.turn; s.tilt = p.tilt; s.place = p.place; s.frame = p.frame; s.fw = w; s.fh = h;
+    s.turn = p.turn; s.tilt = p.tilt; s.walk = p.walk; s.place = p.place; s.frame = p.frame; s.fw = w; s.fh = h;
     return s;
 }
 
@@ -34,7 +34,7 @@ struct Plane {
 inline Plane planeOf(const scenery::Ready& r, const film::Seat& s, int32_t depth, const scenery::Shot& now) {
     scenery::Shot then = now;
     then.time = static_cast<float>(static_cast<double>(s.us) * 1e-6);
-    then.turn = s.turn; then.tilt = s.tilt; then.place = s.at; then.frame = {};
+    then.turn = s.turn; then.tilt = s.tilt; then.walk = s.walk; then.place = s.at; then.frame = {};
     const scenery::View was = scenery::view(r, then), is = scenery::view(r, now);
     // de uma ponta à outra do cenário, com o meio dele no meio
     const float d = std::max(-1.f, std::min(1.f, static_cast<float>(depth) / 100.f)), room = d < 0.f ? std::min(r.reach, was.plane * 0.9f) : r.reach, far = was.plane + room * d;

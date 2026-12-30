@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "studio_grade.hpp"
+#include "studio_warp.hpp"
 #include "studio_xform.hpp"
 
 namespace studio::fx {
@@ -459,6 +460,7 @@ constexpr Entry kEntries[] = {
     {"Destapar", Hidden, &kReveal, nullptr, false, 50, 0, 0.f, 0.f, nullptr, true},
     {"Recorte", Hidden, &kCrop, nullptr, false, 100, 50, 0.f, 0.f, nullptr, true},
     {"Máscara", Hidden, &kMask, nullptr, false, 100, 50, 0.f, 0.f, nullptr, true},
+    {"Dobra", Hidden, &kCrop, nullptr, false, 100, 50, 0.f, 0.f, nullptr, true},  // não tem conta por ponto: é uma rede (studio_warp.hpp)
 };
 constexpr int kKinds = static_cast<int>(sizeof(kEntries) / sizeof(kEntries[0]));
 /** O número de um efeito, pelo nome. */
@@ -527,7 +529,8 @@ inline List tidy(List v) {
 struct Live {
     int32_t kind = 0; float force = 0, size = 0, time = 0;
     std::array<float, 8> more{};  // o recorte e a máscara têm mais medidas
-    bool operator==(const Live& o) const { return kind == o.kind && force == o.force && size == o.size && time == o.time && more == o.more; }
+    std::vector<float> net;       // e a dobra tem a rede
+    bool operator==(const Live& o) const { return kind == o.kind && force == o.force && size == o.size && time == o.time && more == o.more && net == o.net; }
 };
 /** [seconds]: há quanto tempo se vê o pedaço, desde o princípio da fonte; [at]: os keyframes, onde se vai. */
 inline std::vector<Live> liveOf(const List& v, double seconds, float at) {
@@ -541,7 +544,7 @@ inline std::vector<Live> liveOf(const List& v, double seconds, float at) {
     }
     return out;
 }
-constexpr int kCropping = named("Recorte"), kMasking = named("Máscara");
+constexpr int kCropping = named("Recorte"), kMasking = named("Máscara"), kFolding = named("Dobra");
 /** Onde se está: [in] como na cor, e se o pedaço enche o quadro dele. */
 struct Where { grade::Where in; bool fill = false; float opacity = 1.f; };
 /** As contas de um efeito que não dependem do ponto. [x0], [y0]: o canto da imagem w x h no alvo. */
@@ -573,12 +576,21 @@ inline Setup setup(const Live& l, Where at, int x0, int y0, int w, int h) {
     if (e.softF > 0.f || e.soft0 > 0.f) s.spread = std::max(0.4f, (e.softF * l.force * std::sqrt(l.force) + e.soft0) * unit);
     return s;
 }
+/** A rede da dobra [l], no alvo w x h que começa em ([x0], [y0]). */
+inline warp::Mesh folded(const Live& l, const Where& at, int x0, int y0) {
+    warp::Net n{};
+    if (l.net.size() == n.size()) std::copy(l.net.begin(), l.net.end(), n.begin());
+    const grade::Where& w = at.in;
+    const float edge = 1.5f / std::max(1e-3f, w.piece.scale);
+    return warp::mesh(n, [&](float u, float v, float* x, float* y) { w.piece.apply(w.x + u * w.iw, w.y + v * w.ih, x, y); *x -= static_cast<float>(x0); *y -= static_cast<float>(y0); }, edge / std::max(1.f, w.iw), edge / std::max(1.f, w.ih));
+}
 /** Faz os efeitos, por ordem, à imagem [px], w x h, multiplicada pela transparência e de 0 a [full]. */
 inline void apply(const std::vector<Live>& v, const Where& at, std::vector<float>& px, int x0, int y0, int w, int h, float full = 1.f) {
     if (v.empty() || w <= 0 || h <= 0) return;
     if (full != 1.f) for (float& q : px) q /= full;
     std::vector<float> out(px.size());
     for (const Live& l : v) {
+        if (l.kind == kFolding) { warp::paint(folded(l, at, x0, y0), px, out, w, h); px.swap(out); continue; }
         const Entry& e = kEntries[l.kind];
         Setup s = setup(l, at, x0, y0, w, h);
         s.base.image = {px.data(), w, h};

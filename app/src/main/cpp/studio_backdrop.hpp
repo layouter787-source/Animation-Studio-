@@ -44,7 +44,7 @@ public:
         s = sceneAt(film_, doc, page, fps, t, view.after(moved.inverse()));
         if (const int host = in ? hostOf(s.parts, film_, p->seat) : -1; host >= 0) {
             Part& q = s.parts[static_cast<size_t>(host)];
-            q.turn = p->seat.turn; q.tilt = p->seat.tilt; q.place = p->seat.at;
+            q.turn = p->seat.turn; q.tilt = p->seat.tilt; q.walk = p->seat.walk; q.place = p->seat.at;
             const int64_t mine = q.piece;
             s.parts.erase(std::remove_if(s.parts.begin(), s.parts.end(), [&](const Part& o) { return o.piece != mine; }), s.parts.end());
         }

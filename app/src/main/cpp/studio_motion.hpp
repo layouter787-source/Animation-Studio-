@@ -20,10 +20,25 @@ namespace studio::motion {
 enum Ease : int32_t { Smooth = 0, Linear, SpeedUp, SlowDown, Cut, Overshoot, kEases };
 constexpr const char* kEaseNames[kEases] = {"Suave", "Constante", "Acelera", "Trava", "Salta", "Ressalto"};
 
+/** Andar por dentro de um cenário 3D: quanto se saiu do sítio (em tamanhos do cenário) e para onde se olha a partir daí. */
+struct Walk {
+    float x = 0.f, y = 0.f, z = 0.f, yaw = 0.f, pitch = 0.f;
+    bool operator==(const Walk& o) const { return x == o.x && y == o.y && z == o.z && yaw == o.yaw && pitch == o.pitch; }
+    bool operator!=(const Walk& o) const { return !(*this == o); }
+    bool still() const { return *this == Walk{}; }
+    Walk operator+(const Walk& o) const { return {x + o.x, y + o.y, z + o.z, yaw + o.yaw, pitch + o.pitch}; }
+};
+constexpr float kMostWalk = 50.f;
+inline Walk sane(Walk w) {
+    const auto in = [](float v, float most) { return std::isfinite(v) ? std::max(-most, std::min(most, v)) : 0.f; };
+    return {in(w.x, kMostWalk), in(w.y, kMostWalk), in(w.z, kMostWalk), in(w.yaw, 1e4f), in(w.pitch, 4.f)};
+}
+
 struct Pose {
     float dx = 0.f, dy = 0.f, scale = 1.f, angle = 0.f, alpha = 1.f;
     float turn = 0.f, tilt = 0.f;  // num cenário 3D, quanto se andou à volta dele e por cima; nas folhas é sempre zero
-    bool operator==(const Pose& o) const { return dx == o.dx && dy == o.dy && scale == o.scale && angle == o.angle && alpha == o.alpha && turn == o.turn && tilt == o.tilt; }
+    Walk walk = {};                // e quanto se andou por dentro dele
+    bool operator==(const Pose& o) const { return dx == o.dx && dy == o.dy && scale == o.scale && angle == o.angle && alpha == o.alpha && turn == o.turn && tilt == o.tilt && walk == o.walk; }
     bool operator!=(const Pose& o) const { return !(*this == o); }
     bool still() const { return dx == 0.f && dy == 0.f && scale == 1.f && angle == 0.f; }
 };
@@ -64,6 +79,7 @@ inline Pose sane(Pose p) {
     p.angle = in(p.angle, -1e4f, 1e4f, 0.f);
     p.alpha = in(p.alpha, 0.f, 1.f, 1.f);
     p.turn = in(p.turn, -1e4f, 1e4f, 0.f); p.tilt = in(p.tilt, -4.f, 4.f, 0.f);
+    p.walk = sane(p.walk);
     return p;
 }
 
@@ -80,9 +96,9 @@ inline float glide(int32_t ease, float u) {
 }
 
 namespace detail {
-constexpr int kParts = 7;
-inline void split(const Pose& p, float v[kParts]) { v[0] = p.dx; v[1] = p.dy; v[2] = std::log(p.scale); v[3] = p.angle; v[4] = p.alpha; v[5] = p.turn; v[6] = p.tilt; }
-inline Pose join(const float v[kParts]) { return sane({v[0], v[1], std::exp(v[2]), v[3], v[4], v[5], v[6]}); }
+constexpr int kParts = 12;
+inline void split(const Pose& p, float v[kParts]) { v[0] = p.dx; v[1] = p.dy; v[2] = std::log(p.scale); v[3] = p.angle; v[4] = p.alpha; v[5] = p.turn; v[6] = p.tilt; v[7] = p.walk.x; v[8] = p.walk.y; v[9] = p.walk.z; v[10] = p.walk.yaw; v[11] = p.walk.pitch; }
+inline Pose join(const float v[kParts]) { return sane({v[0], v[1], std::exp(v[2]), v[3], v[4], v[5], v[6], {v[7], v[8], v[9], v[10], v[11]}}); }
 /** A inclinação (por frame) da parte [c] no keyframe [i]: zero nas pontas e onde o movimento volta para trás. */
 inline float slope(const std::vector<Key>& K, size_t i, int c) {
     if (i == 0 || i + 1 >= K.size() || K[i - 1].ease == Cut || K[i].ease == Cut) return 0.f;
@@ -138,7 +154,7 @@ inline Xform xformAt(const Motion& m, int64_t frame) { return m.empty() ? Xform{
 inline Pose poseOf(const Xform& x, float px, float py, float turned, float alpha) {
     float qx, qy;
     x.apply(px, py, &qx, &qy);
-    return sane({qx - px, qy - py, x.scale, turned, alpha, 0.f, 0.f});
+    return sane({qx - px, qy - py, x.scale, turned, alpha, 0.f, 0.f, {}});
 }
 
 /** Marca [pose] no frame [at]: muda o keyframe que lá está ou põe um novo, que continua como o troço em que entrou. */
@@ -172,7 +188,7 @@ inline void repivot(Motion& m, float px, float py) {
     for (Key& k : m.keys) {
         const Pose was = k.pose;
         k.pose = poseOf(xform(was, m.px, m.py), px, py, was.angle, was.alpha);
-        k.pose.turn = was.turn; k.pose.tilt = was.tilt;
+        k.pose.turn = was.turn; k.pose.tilt = was.tilt; k.pose.walk = was.walk;
     }
     m.px = px; m.py = py;
 }

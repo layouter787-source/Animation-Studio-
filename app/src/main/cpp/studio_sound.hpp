@@ -459,6 +459,7 @@ public:
         int64_t start, from, length, in, out;
         float gain;
         int32_t speed = 1000;
+        Clip::Swell swell{};
     };
     Mix() = default;
     Mix(const Tracks& tracks, const std::function<std::shared_ptr<const Pcm>(int64_t)>& open) {
@@ -472,7 +473,7 @@ public:
                 const auto goesOn = [](const Clip& a, const Clip& b) { return a.blob == b.blob && a.start + a.length == b.start && a.speed == b.speed && std::llabs(a.from + a.length * a.speed / 1000 - b.from) < 2 && a.volume == b.volume; };
                 const bool from = k && goesOn(t.clips[k - 1], c), to = k + 1 < t.clips.size() && goesOn(c, t.clips[k + 1]);  // partido mas seguido: ouve-se inteiro
                 const int64_t soft = std::min(kSoft, c.length / 2);
-                pieces_.push_back(Piece{pcm, c.start, c.from, c.length, std::max(c.fadeIn, from || c.from == 0 ? int64_t{0} : soft), std::max(c.fadeOut, to ? int64_t{0} : soft), gain, c.speed});
+                pieces_.push_back(Piece{pcm, c.start, c.from, c.length, std::max(c.fadeIn, from || c.from == 0 ? int64_t{0} : soft), std::max(c.fadeOut, to ? int64_t{0} : soft), gain, c.speed, c.swell});
             }
         }
     }
@@ -487,12 +488,14 @@ public:
             for (int64_t i = a; i < b;) {
                 const int64_t src = i - p.start + p.from, run = std::min(b - i, Pcm::kChunk - src % Pcm::kChunk);
                 const int16_t* s = p.pcm->at(src);
+                const bool swells = p.swell.any();
                 float* d = out + (i - at) * 2;
                 for (int64_t k = 0; k < run; ++k) {
                     const int64_t in = i + k - p.start, left = p.length - in;
                     float g = p.gain / 32768.f;
                     if (in < p.in) g *= static_cast<float>(in) / static_cast<float>(p.in);
                     if (left < p.out) g *= static_cast<float>(left) / static_cast<float>(p.out);
+                    if (swells) g *= p.swell.at(i + k);
                     d[k * 2] += g * s[k * 2];
                     d[k * 2 + 1] += g * s[k * 2 + 1];
                 }
@@ -530,6 +533,7 @@ private:
             float g = p.gain / 32768.f;
             if (in < p.in) g *= static_cast<float>(in) / static_cast<float>(p.in);
             if (left < p.out) g *= static_cast<float>(left) / static_cast<float>(p.out);
+            if (p.swell.any()) g *= p.swell.at(i);
             out[(i - at) * 2] += g * l;
             out[(i - at) * 2 + 1] += g * r;
         }

@@ -149,8 +149,8 @@ public:
         const bool idle = !S.playing(), camera = S.moving() == app::Session::Moving::Camera, bones = S.moving() == app::Session::Moving::Bones, build = S.building() || S.knitting(), mesh = S.moving() == app::Session::Moving::Net, here = m.find(S.frame()) >= 0;
         if (boxOf(Act::Undo).x > bar_.x + dp(40)) {
             const Box n{bar_.x + dp(4), bar_.y + dp(4), dp(92), dp(32)};
-            const std::string name = camera ? tr("Câmara") : bones ? tr("Ossos") : S.moving() == app::Session::Moving::Net ? tr("Malha") : S.document().layers[static_cast<size_t>(S.layer())].name;
-            const float ts = dp(12);
+            const std::string name = camera ? tr("Câmara do desenho") : bones ? tr("Ossos") : S.moving() == app::Session::Moving::Net ? tr("Malha") : S.document().layers[static_cast<size_t>(S.layer())].name;
+            const float ts = std::min(dp(12), dp(12) * (camera ? (n.w - dp(12)) / std::max(1.f, font_.width(name, dp(12))) : 1.f));
             g.clip(n);
             g.text(font_, name, n.x + dp(8), n.y + n.h * 0.5f + ts * 0.36f, ts, theme::kStrong);
             g.unclip();

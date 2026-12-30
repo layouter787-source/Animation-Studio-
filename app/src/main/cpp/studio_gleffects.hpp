@@ -21,6 +21,10 @@ public:
         rest();
         if (fbo_) glDeleteFramebuffers(1, &fbo_);
         if (near_) glDeleteSamplers(1, &near_);
+        if (fold_.is) glDeleteProgram(fold_.is);
+        if (fold_.vao) glDeleteVertexArrays(1, &fold_.vao);
+        if (fold_.vbo) glDeleteBuffers(1, &fold_.vbo);
+        fold_ = {};
         fbo_ = near_ = 0;
     }
     /** Larga as texturas. */
@@ -28,15 +32,12 @@ public:
 
     /** Pinta [tex] (o pedaço sozinho, w x h) com o efeito [l] no alvo ligado, com a mistura ligada; [flipH] como em [Grades::draw]. */
     void draw(GLuint tex, const fx::Live& l, const fx::Where& at, int w, int h, float flipH, Grades& grades, GLuint vao) {
+        if (l.kind == fx::kFolding) { fold(tex, l, at, w, h, flipH); return; }
         const fx::Entry& e = fx::kEntries[l.kind];
         const Program& last = of(*e.is);
         if (!last.is) return;
         const fx::Setup s = fx::setup(l, at, 0, 0, w, h);
-        if (!near_) {
-            glGenSamplers(1, &near_);
-            for (const GLenum p : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glSamplerParameteri(near_, p, GL_LINEAR);
-            for (const GLenum p : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glSamplerParameteri(near_, p, GL_CLAMP_TO_EDGE);
-        }
+        smooth();
         GLuint soft = tex;
         int n = 1;
         if (s.spread > 0.f) {
@@ -59,6 +60,40 @@ public:
     }
 
 private:
+    /** A dobra: a rede de triângulos, com a imagem esticada em cada um. */
+    void fold(GLuint tex, const fx::Live& l, const fx::Where& at, int w, int h, float flipH) {
+        if (!fold_.is) {
+            fold_.is = link("#version 300 es\nprecision highp float;\nlayout(location=0) in vec4 p; uniform vec2 size; uniform float flipH; out vec2 st;\n"
+                            "void main(){ st = p.zw / size; float y = flipH > 0.0 ? flipH - p.y : p.y; gl_Position = vec4(vec2(p.x, y) / size * 2.0 - 1.0, 0.0, 1.0); }",
+                            "#version 300 es\nprecision highp float; precision highp sampler2D;\nin vec2 st; uniform sampler2D t; out vec4 o;\nvoid main(){ o = texture(t, st); }");
+            if (!fold_.is) return;
+            glGenVertexArrays(1, &fold_.vao); glGenBuffers(1, &fold_.vbo);
+            glBindVertexArray(fold_.vao); glBindBuffer(GL_ARRAY_BUFFER, fold_.vbo);
+            glEnableVertexAttribArray(0); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, nullptr);
+        }
+        const warp::Mesh m = fx::folded(l, at, 0, 0);
+        std::vector<float> v;
+        v.reserve(static_cast<size_t>(warp::kCells * warp::kCells * 24));
+        warp::triangles([&](int a, int b, int c) { for (const int k : {a, b, c}) v.insert(v.end(), &m.at[static_cast<size_t>(k) * 4], &m.at[static_cast<size_t>(k) * 4] + 4); });
+        glUseProgram(fold_.is);
+        glUniform2f(glGetUniformLocation(fold_.is, "size"), static_cast<float>(w), static_cast<float>(h));
+        glUniform1f(glGetUniformLocation(fold_.is, "flipH"), flipH);
+        glUniform1i(glGetUniformLocation(fold_.is, "t"), 0);
+        smooth();
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tex); glBindSampler(0, near_);
+        glBindVertexArray(fold_.vao); glBindBuffer(GL_ARRAY_BUFFER, fold_.vbo);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(v.size() * sizeof(float)), v.data(), GL_STREAM_DRAW);
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(v.size() / 4));
+        glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0); glBindSampler(0, 0);
+    }
+    /** Como se lê a imagem entre dois píxeis. */
+    void smooth() {
+        if (near_) return;
+        glGenSamplers(1, &near_);
+        for (const GLenum p : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glSamplerParameteri(near_, p, GL_LINEAR);
+        for (const GLenum p : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glSamplerParameteri(near_, p, GL_CLAMP_TO_EDGE);
+    }
+    struct Fold { GLuint is = 0, vao = 0, vbo = 0; } fold_;
     struct Program { GLuint is = 0; BlockProgram at; std::map<std::string, GLint> u; };
     const Program& of(const fx::Recipe& r) {
         const auto had = made_.find(r.text);

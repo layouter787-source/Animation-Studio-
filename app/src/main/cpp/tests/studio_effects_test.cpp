@@ -28,8 +28,9 @@ int main() {
             fx::apply(fx::liveOf({fx::fresh(k)}, when, 0.f), at, now, 0, 0, W, H);
             for (size_t i = 0; i < now.size(); ++i) { OK(std::isfinite(now[i]) && now[i] >= 0.f && now[i] <= 1.0001f && now[i] <= now[i | 3] + 1e-4f); changed = changed || std::fabs(now[i] - px[i]) > 0.01f; }
         }
-        if (!changed) std::printf("não mexe: %s\n", fx::kEntries[k].name);
-        OK(changed);
+        const bool rests = k == fx::kCropping || k == fx::kFolding;  // sem medidas, o recorte e a dobra não mexem em nada
+        if (changed == rests) std::printf("%s: %s\n", rests ? "mexe sem medidas" : "não mexe", fx::kEntries[k].name);
+        OK(changed != rests);
         fx::Effect off = fx::fresh(k);
         off.force = 0;
         OK(fx::liveOf({off}, 1., 0.f).empty());

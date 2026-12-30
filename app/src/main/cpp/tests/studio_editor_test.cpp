@@ -353,6 +353,73 @@ int main(int argc, char** argv) {
     Z.endWriting(S);
     OK(R.picked() && R.picked()->kind == film::Text && R.picked()->look.rgb == 0xFFFFFFu);
     picture(S, "editor_texto");
+    // vestir o texto: estilos, letra, cores, contorno, sombra, brilho, placa e arranjo
+    {
+        const auto now = [&]() -> const text::Look& { return R.picked()->look; };
+        const auto pull = [&](float k) { const ui::Box b = Z.boxOf(S, Act::Slider); const float y = b.y + b.h * 0.5f; U.touch(S, app::Down, 0, b.x + b.w * 0.5f, y, t += 400); U.touch(S, app::Move, 0, b.x + b.w * k, y, t += 30); U.touch(S, app::Up, 0, b.x + b.w * k, y, t += 30); };
+        const auto before = film::encode(R.film());
+        OK(act(Act::Style) && Z.boxOf(S, Act::Pick, 1).w > 0 && Z.boxOf(S, Act::Slider).w == 0);
+        picture(S, "editor_estilos");
+        OK(act(Act::Pick, 6) && now().dressed() && now() == text::styled(now(), 6));
+        picture(S, "editor_estilo_posto");
+        OK(act(Act::Tab, 1) && act(Act::Pick, 1) && now().face == 1); pull(0.7f);
+        OK(now().apart > 0 && !now().leading && act(Act::Dial)); pull(0.7f);
+        OK(now().leading > 0);
+        OK(act(Act::Tab, 3) && act(Act::Pick, 4) && now().second >= 0 && act(Act::Swap) && now().second == -1);
+        OK(act(Act::Tab, 4) && act(Act::Pick, 0) && !now().line && Z.boxOf(S, Act::Slider).w == 0 && act(Act::Pick, 3) && now().line && now().edge >= 0); pull(0.8f);
+        OK(now().thick > 60);
+        OK(act(Act::Tab, 6) && act(Act::Pick, 5) && now().halo >= 0);
+        OK(act(Act::Tab, 7) && act(Act::Pick, 2) && now().board >= 0);
+        picture(S, "editor_placa");
+        OK(act(Act::Tab, 8) && act(Act::Pick, 0) && now().side == 1); pull(0.6f);
+        OK(now().arch > 0);
+        picture(S, "editor_arco");
+        { film::Film g; OK(film::decode(film::encode(R.film()), &g) && film::pieceOf(g, R.chosen)->look == now()); }
+        OK(act(Act::Done) && Z.boxOf(S, Act::Pick, 1).w == 0);
+        for (int i = 0; i < 40 && film::encode(R.film()) != before; ++i) act(Act::Undo);
+        OK(film::encode(R.film()) == before);
+    }
+    // dobrar: uma forma feita, um ponto levado com o dedo, e outro instante com keyframe
+    {
+        const auto before = film::encode(R.film());
+        const int64_t was = R.chosen, needle = R.needle();
+        for (const film::Lane& l : R.film().lanes) for (const film::Piece& p : l.pieces) if (p.kind == film::Animation || p.kind == film::Video) R.chosen = p.id;
+        R.seek(R.picked()->start + film::kRate / 10);
+        const auto net = [&] { return warp::netAt(R.picked()->warp, static_cast<float>(film::tickAt(*R.picked(), R.shown()))); };
+        OK(act(Act::Others) && act(Act::Fold) && act(Act::Pick, 1) && net() == warp::ready(1));
+        picture(S, "editor_dobrar");
+        OK(act(Act::Stamp) && R.picked()->warp.knots.size() == 1);
+        const ui::Box run = Z.boxOf(S, Act::Run);
+        OK(at(S, run, 0.6f));
+        OK(R.needle() > R.picked()->start + film::kRate / 5);
+        const ui::Box d = Z.foldDot(S, 5);
+        U.touch(S, app::Down, 0, d.x + d.w * 0.5f, d.y + d.h * 0.5f, t += 400); U.touch(S, app::Move, 0, d.x + d.w * 0.5f + 24.f, d.y + d.h * 0.5f, t += 30); U.touch(S, app::Move, 0, d.x + d.w * 0.5f + 54.f, d.y + d.h * 0.5f + 20.f, t += 30);
+        picture(S, "editor_dobrar_dedo");
+        U.touch(S, app::Up, 0, d.x + d.w * 0.5f + 54.f, d.y + d.h * 0.5f + 20.f, t += 30);
+        OK(R.picked()->warp.knots.size() == 2 && net()[10] > warp::ready(1)[10] + 0.02f && net()[0] == warp::ready(1)[0]);
+        OK(act(Act::Swap) && R.picked()->warp.none() && act(Act::Done));
+        for (int i = 0; i < 40 && film::encode(R.film()) != before; ++i) act(Act::Undo);
+        OK(film::encode(R.film()) == before);
+        R.chosen = was; R.seek(needle);
+    }
+    // uma forma: junta-se, escolhe-se qual, estica-se, e veste-se como um texto
+    {
+        const auto before = film::encode(R.film());
+        const int64_t was = R.chosen;
+        R.chosen = 0;
+        OK(act(Act::Canvas) && act(Act::Shape) && R.picked() && R.picked()->look.figure == figure::Star);
+        picture(S, "editor_formas");
+        OK(act(Act::Pick, figure::Heart) && R.picked()->look.figure == figure::Heart && Z.boxOf(S, Act::Dial).w == 0);
+        const ui::Box b = Z.boxOf(S, Act::Slider);
+        U.touch(S, app::Down, 0, b.x + b.w * 0.5f, b.y + b.h * 0.5f, t += 400); U.touch(S, app::Move, 0, b.x + b.w * 0.8f, b.y + b.h * 0.5f, t += 30); U.touch(S, app::Up, 0, b.x + b.w * 0.8f, b.y + b.h * 0.5f, t += 30);
+        OK(R.picked()->look.stretch > 20 && act(Act::Tab, 0) && act(Act::Pick, 8) && R.picked()->look.halo >= 0 && R.picked()->look.figure == figure::Heart);
+        OK(act(Act::Tab, 6));
+        picture(S, "editor_forma_vestida");
+        OK(act(Act::Done));
+        for (int i = 0; i < 40 && film::encode(R.film()) != before; ++i) act(Act::Undo);
+        OK(film::encode(R.film()) == before);
+        R.chosen = was;
+    }
     // o que se marcou com keyframes fica onde estava, a contar do meio, quando o formato muda
     {
         film::Film f = R.film();

@@ -2,6 +2,7 @@
 #include <cstdio>
 
 #include "studio_cover.hpp"
+#include "studio_sound.hpp"
 using namespace studio;
 static int fails = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FALHA linha %d: %s\n", __LINE__, #x); ++fails; } } while (0)
@@ -109,6 +110,75 @@ int main() {
         film::Film plain;
         plain.lanes.resize(1);
         CHECK(film::encode(plain)[0] == 1);  // o que não usa nada disto grava-se como dantes
+    }
+    // dobrar: a direito não muda nada; os pontos passam por onde os puseram; as formas feitas cabem e são todas diferentes; e grava-se com os keyframes
+    {
+        constexpr int W = 96, H = 64;
+        std::vector<float> px(W * H * 4, 0.f), out(px.size());
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) { float* d = &px[static_cast<size_t>(y * W + x) * 4]; d[0] = static_cast<float>(x) / W; d[1] = static_cast<float>(y) / H; d[2] = 0.5f; d[3] = 1.f; }
+        fx::Where at;
+        at.in.w = at.in.iw = W; at.in.h = at.in.ih = H;
+        fx::Live l; l.kind = fx::kFolding; l.force = 1.f; l.net.assign(32, 0.f);
+        std::vector<float> same = px;
+        fx::apply({l}, at, same, 0, 0, W, H);
+        float far = 0.f;
+        for (size_t i = 0; i < px.size(); ++i) far = std::max(far, std::fabs(px[i] - same[i]));
+        CHECK(far < 0.002f);
+        // um quarto do lado para a direita: a imagem toda anda, e à esquerda fica vazio
+        for (size_t i = 0; i < 32; i += 2) l.net[i] = 0.25f;
+        std::vector<float> moved = px;
+        fx::apply({l}, at, moved, 0, 0, W, H);
+        CHECK(moved[(32 * W + 10) * 4 + 3] == 0.f && std::fabs(moved[(32 * W + 60) * 4] - 36.f / W) < 0.01f);
+        for (int i = 0; i < warp::kReadyCount; ++i) {
+            const warp::Net n = warp::ready(i);
+            CHECK(warp::tidy(n) == n);
+            for (int k = 0; k < i; ++k) CHECK(warp::ready(k) != n);
+            for (int k = 0; k < warp::kDots; ++k) {
+                float x, y;
+                const float u = static_cast<float>(k % 4) / 3.f, v = static_cast<float>(k / 4) / 3.f;
+                warp::point(n, u, v, &x, &y);
+                CHECK(std::fabs(x - u - n[static_cast<size_t>(k) * 2]) < 1e-4f && std::fabs(y - v - n[static_cast<size_t>(k) * 2 + 1]) < 1e-4f);
+            }
+        }
+        const warp::Net one = warp::pulled({}, 5, 0.f, 0.f, 0.1f, 0.2f), soft = warp::pulled({}, -1, 0.5f, 0.5f, 0.1f, 0.f);
+        CHECK(one[10] == 0.1f && one[11] == 0.2f && one[8] == 0.f && soft[10] > 0.03f && soft[0] < 0.01f);
+        warp::Warp w;
+        warp::set(w, warp::ready(1), 0, 2);
+        CHECK(w.knots.empty() && w.net == warp::ready(1));
+        warp::mark(w, 0); warp::set(w, warp::ready(2), 100, 2);
+        CHECK(w.knots.size() == 2 && warp::netAt(w, 0.f) == warp::ready(1) && warp::netAt(w, 100.f) == warp::ready(2) && warp::netAt(w, 50.f) != warp::ready(1));
+        film::Film f, g;
+        f.lanes.resize(1);
+        film::Piece p;
+        p.id = 9; p.kind = film::Picture; p.length = film::kRate; p.warp = w;
+        CHECK(film::insert(f, 0, p) && film::decode(film::encode(f), &g) && film::pieceOf(g, 9)->warp == w && film::encode(g) == film::encode(f));
+        const std::vector<uint8_t> all = film::encode(f);
+        for (size_t n = 0; n < all.size(); n += 11) film::decode(std::vector<uint8_t>(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n)), &g);
+        warp::unmark(w, 0); warp::unmark(w, 0);
+        CHECK(w.knots.empty() && w.net == warp::ready(2));
+    }
+    // o som a entrar e a sair vale para o pedaço todo: numa animação com dois sons seguidos não há falhas entre eles, a qualquer velocidade
+    for (const int speed : {1000, 2000}) {
+        constexpr int64_t K = film::kRate;
+        pdoc::Doc doc;
+        doc.number = 1;
+        pdoc::Track t;
+        for (const int64_t at : {0, 5}) { pdoc::Clip c; c.id = 10 + at; c.blob = 1; c.start = at * K; c.from = 100; c.length = 5 * K; c.total = 6 * K; t.clips.push_back(c); }
+        doc.tracks.push_back(t);
+        film::Film f;
+        f.lanes.resize(1);
+        film::Piece p;
+        p.id = 3; p.kind = film::Animation; p.source = 1; p.start = K; p.speed = speed; p.length = film::toFilm(10 * K, speed); p.fadeIn = K; p.fadeOut = p.length - 2 * K;
+        f.lanes[0].pieces.push_back(p);
+        const auto pcm = std::make_shared<sound::Pcm>();
+        const std::vector<int16_t> flat(static_cast<size_t>(K) * 12, 16384);
+        CHECK(pcm->begin("/tmp") && pcm->add(flat.data(), K * 6));
+        pcm->end(true);
+        const sound::Mix mix(film::tracksOf(f, doc), [&](int64_t) { return pcm; });
+        const auto level = [&](double at) { float out[2] = {0.f, 0.f}; mix.add(static_cast<int64_t>(at * static_cast<double>(K)), 1, out); return out[0]; };
+        CHECK(level(0.5) == 0.f && std::fabs(level(1.5) - 0.25f) < 0.01f && std::fabs(level(2.5) - 0.5f) < 0.01f);
+        const double a = 3., b = static_cast<double>(p.end()) / static_cast<double>(K);
+        for (const double u : {0.1, 0.35, 0.65, 0.9}) CHECK(std::fabs(level(a + (b - a) * u) - 0.5f * static_cast<float>(1. - u)) < 0.01f);
     }
     if (!fails) std::printf("studio_trims_test OK\n");
     return fails ? 1 : 0;

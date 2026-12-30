@@ -42,6 +42,7 @@ struct Part {
     int64_t world = -1;     // ou um cenário 3D: que ficheiro, no instante [us], visto como se vê a folha que estiver em [place], de lado ([turn], [tilt])
     Xform place;
     float turn = 0.f, tilt = 0.f;
+    motion::Walk walk;
     int host = -1;          // ou está dentro do cenário que é o pedaço [host], à distância [depth]; [place] é a vista do filme sem o 3D (studio_seat.hpp)
     int32_t depth = 0;
     Seat seat;
@@ -55,7 +56,7 @@ struct Part {
     bool dyed() const { return !grade.still() || !effects.empty(); }
     bool blank() const { return sheets.empty() && file < 0 && world < 0 && !plain && !written; }
     /** Pinta-se igual? (de que pedaço é não interessa) */
-    bool operator==(const Part& o) const { return host == o.host && depth == o.depth && seat == o.seat && loose == o.loose && world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters && grade == o.grade && seed == o.seed && effects == o.effects && mode == o.mode && coat == o.coat && cut == o.cut; }
+    bool operator==(const Part& o) const { return host == o.host && depth == o.depth && seat == o.seat && loose == o.loose && world == o.world && place == o.place && turn == o.turn && tilt == o.tilt && walk == o.walk && frame == o.frame && opacity == o.opacity && whole == o.whole && sheets == o.sheets && file == o.file && us == o.us && mixed == o.mixed && plain == o.plain && rgb == o.rgb && written == o.written && words == o.words && look == o.look && letters == o.letters && grade == o.grade && seed == o.seed && effects == o.effects && mode == o.mode && coat == o.coat && cut == o.cut; }
 };
 struct Scene {
     float w = 0.f, h = 0.f;  // o filme
@@ -140,6 +141,10 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
             std::vector<fx::Live> cut;
             if (!p->crop.none()) { fx::Live l; l.kind = fx::kCropping; l.force = 1.f; l.more = {p->crop.l, p->crop.t, p->crop.r, p->crop.b}; cut.push_back(l); }
             if (p->mask.shape) { const Mask& m = p->mask; fx::Live l; l.kind = fx::kMasking; l.force = 1.f; l.time = static_cast<float>(m.shape); l.size = m.out ? 1.f : 0.f; l.more = {m.x, m.y, m.w, m.h, m.angle, static_cast<float>(m.soft * m.soft) * 0.6e-4f}; cut.push_back(l); }
+            if (!p->warp.none()) {
+                const warp::Net n = warp::netAt(p->warp, static_cast<float>(static_cast<double>(sourceAt(*p, t)) / static_cast<double>(kStep)));
+                if (n != warp::Net{}) { fx::Live l; l.kind = fx::kFolding; l.force = 1.f; l.net.assign(n.begin(), n.end()); cut.push_back(l); }
+            }
             part.cut = !cut.empty();
             part.effects.insert(p->kind == Coat ? part.effects.end() : part.effects.begin(), cut.begin(), cut.end());
         }
@@ -147,7 +152,7 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
         part.whole = place.identity() && part.opacity >= 1.f;
         if (part.opacity <= 0.f) return false;
         if (p->kind == World) {  // a câmara anda lá dentro: o quadro dele é sempre o do filme
-            part.world = p->source; part.us = microseconds(shownAt(*p, t)); { const motion::Pose way = poseAt(*p, t); part.turn = p->turn + way.turn; part.tilt = std::max(-kSteep, std::min(kSteep, p->tilt + way.tilt)); }
+            part.world = p->source; part.us = microseconds(shownAt(*p, t)); { const motion::Pose way = poseAt(*p, t); part.turn = p->turn + way.turn; part.walk = p->walk + way.walk; part.tilt = std::max(-kSteep, std::min(kSteep, p->tilt + way.tilt)); }
             part.place = seenFrom(cam, cx, cy, p->depth).after(home);
             part.frame = view.after(by);
             part.whole = by.identity() && part.opacity >= 1.f;
@@ -264,6 +269,7 @@ inline sound::Tracks tracksOf(const Film& f, const pdoc::Doc& doc) {
                     c.start = p.start + toFilm(lo - p.from, p.speed);
                     c.length = toFilm(hi - lo, p.speed);
                     c.fadeIn = std::min(c.length, toFilm(c.fadeIn, p.speed)); c.fadeOut = std::min(c.length - c.fadeIn, toFilm(c.fadeOut, p.speed));
+                    c.swell = {p.start, p.start + p.fadeIn, p.end() - p.fadeOut, p.end()};
                     c.speed = p.speed;
                     c.volume = c.volume * p.volume / 100;
                     mine.clips.push_back(c);

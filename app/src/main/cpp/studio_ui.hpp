@@ -209,6 +209,19 @@ public:
             case P::FilmBlend: return film(suite::Act::Blend);
             case P::FilmFreeze: return film(suite::Act::Freeze);
             case P::FilmCoat: return film(suite::Act::Coat);
+            case P::FilmRise: return film(suite::Act::Rise);
+            case P::FilmSink: return film(suite::Act::Sink);
+            case P::FilmPad: return suite_.on() ? suite_.walkPad(0) : Box{};
+            case P::FilmKeep: return suite_.on() ? suite_.walkPad(3) : Box{};
+            case P::FilmTake: return suite_.on() ? suite_.walkPad(4) : Box{};
+            case P::FilmFold: return film(suite::Act::Fold);
+            case P::FilmDot: return suite_.on() ? suite_.foldDot(S, 5) : Box{};
+            case P::FilmMark: return suite_.on() ? suite_.boxOf(S, suite::Act::Stamp) : Box{};
+            case P::FilmFigure: return film(suite::Act::Shape);
+            case P::FilmHeart: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, figure::Heart) : Box{};
+            case P::FilmNeon: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 7) : Box{};
+            case P::FilmStyles: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 0) : Box{};
+            case P::FilmShadow: return suite_.on() ? suite_.boxOf(S, suite::Act::Tab, 5) : Box{};
             case P::FilmStamp: return film(suite::Act::Stamp);
             case P::FilmRun: return film(suite::Act::Run);
             case P::Category: return when(Popup::Library, Btn::Category, -1, 2);
@@ -470,7 +483,6 @@ public:
             if (!s.opened.ready) { announce(tr(scenery::why(s.opened.trouble)), t, 5000); return; }
             openStudio(S, t);
             if (!suite_.on() || !suite_.space(S, s.name, std::move(s.file), s.opened.ready)) announce(tr("Não se conseguiu ler este cenário"), t, 4000);
-            else say(tr("Um dedo anda à volta do cenário, dois aproximam"), t);
         }
         else if (film_->tune()) {  // um som não se pergunta: vai para a timeline
             std::string name = film_->name;
@@ -880,6 +892,8 @@ private:
             for (const film::Lane& l : suite_.reel().film().lanes) for (const film::Piece& q : l.pieces) { n.coats += q.kind == film::Coat; n.frozen = n.frozen || q.still >= 0; }
             if (p) { n.cropped = !p->crop.none(); n.mask = p->mask.shape; n.maskAt = p->mask.x * 1000.f + p->mask.y; n.blend = p->mode; for (const grade::Bend& b : p->grade.curves) for (const grade::Dot& d : b) n.bends = n.bends * 1.5f + static_cast<float>(d.x + 3 * d.y); }
             if (p) { n.come = p->lively.come; n.go = p->lively.go; n.look = p->grade.look; n.strength = p->grade.strength; n.light = p->grade.v[grade::Light]; n.worn = static_cast<int>(p->effects.size()); if (n.worn) { n.force = p->effects[0].force; n.stamps = static_cast<int>(p->effects[0].knots.size()); } }
+            if (p) { n.folds = static_cast<int>(p->warp.knots.size()); for (const float v : p->warp.knots.empty() ? p->warp.net : p->warp.knots.back().net) n.fold = n.fold * 1.3f + v; }
+            if (p) { n.rise = p->fadeIn; n.sink = p->fadeOut; n.figure = p->look.figure; n.stretch = p->look.stretch; n.inked = static_cast<int>(p->look.rgb); n.halo = p->look.halo; n.shade = p->look.shade; }
             n.keys = p ? static_cast<int>(p->move.keys.size()) : 0;
         }
         n.touching = holding() || S.strokeActive() || S.navigating();
@@ -897,7 +911,7 @@ private:
             n.lanes = static_cast<int>(suite_.reel().film().lanes.size());
             n.needle = suite_.reel().needle();
             n.writing = suite_.writing(); n.written = p && p->kind == film::Text;
-            if (p) for (const float v : {p->base.dx, p->base.dy, p->base.scale, p->base.angle, p->turn, p->tilt, p->seat.on ? 1.f : 0.f}) n.posed = n.posed * 1000003u + static_cast<uint64_t>(std::lround(v * 1000.f));
+            if (p) for (const float v : {p->base.dx, p->base.dy, p->base.scale, p->base.angle, p->turn, p->tilt, p->walk.x, p->walk.z, p->walk.yaw, p->walk.pitch, p->seat.on ? 1.f : 0.f}) n.posed = n.posed * 1000003u + static_cast<uint64_t>(std::lround(v * 1000.f));
         }
         if (S.layer() >= 0 && S.layer() < n.layers) n.styled = doc.layers[static_cast<size_t>(S.layer())].style.clip;
         return n;
@@ -955,7 +969,7 @@ private:
                 draw(round(w * (0.25f + 0.17f * static_cast<float>(i)), h * 0.5f, h * 0.09f, 0, 1.f), 0xFFE0563Bu, h * 0.03f);
                 for (int k = 1; k < each; ++k) S.holdStep(1);
             }
-            if (what == learn::Paper::Tune || what == learn::Paper::Film) melody(S);
+            if (what == learn::Paper::Tune || what == learn::Paper::Film || what == learn::Paper::Edit) melody(S);
             if (what == learn::Paper::Talk) talk(S);
             S.setFrame(what == learn::Paper::Tune ? S.length() / 2 : 0);
         } else {
@@ -3981,7 +3995,7 @@ private:
             case Btn::SoundAct: { static constexpr const char* kActs[4] = {"Partir aqui", "Duplicar", "Apagar", "Boca que fala"}; return tr(kActs[h.frame]); }
             case Btn::Menu: return tr("Menu");
             case Btn::More: return tr("Camadas");
-            case Btn::Camera: return tr("Câmara");
+            case Btn::Camera: return tr("Câmara do desenho");
             case Btn::Fit: return tr("Ver a folha inteira");
             case Btn::Studio: return tr("Modo Studio");
             case Btn::Brush: return tr("Pincel");
