@@ -2,6 +2,8 @@
 // (servidor/conta), que pergunta à loja. A app só acredita numa autorização assinada por ele (Ed25519, studio_seal.hpp), com prazo e presa a esta
 // instalação: um ficheiro mexido, uma autorização copiada de outro sítio, uma assinatura feita à mão ou o relógio atrasado não abrem nada.
 // Sem internet, a última autorização vale até acabar (14 dias); com internet renova-se uma vez por dia. Não há nenhum segredo dentro da app.
+// A sessão é para sempre, como nas outras apps: só acaba se a pessoa sair, apagar a conta ou desinstalar, ou se o servidor a recusar. Sem rede, um
+// servidor em baixo ou uma renovação cortada a meio nunca a apagam; a sessão nova grava-se no disco (sessao) logo que chega, antes de mais nada.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -12,10 +14,14 @@
 #include <ctime>
 #include <functional>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include "studio_json.hpp"
 #include "studio_pro.hpp"
@@ -72,7 +78,7 @@ public:
     struct Defaults { const uint8_t* key = kSigner; std::string device; };
     static Defaults& defaults() { static Defaults d; return d; }
 
-    static constexpr int64_t kRenew = 86400;     // renova-se uma vez por dia
+    static constexpr int64_t kRenew = 6 * 3600;  // pergunta-se ao servidor de 6 em 6 horas, com a app aberta e internet
     static constexpr int64_t kAgain = 15 * 60;   // depois de uma falha
     static constexpr int64_t kSlack = 86400;     // quanto o relógio pode andar para trás sem desconfiar
 
@@ -87,6 +93,10 @@ public:
 
     void open(const std::string& path) {
         path_ = path;
+        {
+            std::lock_guard<std::mutex> g(disk_->m);
+            disk_->path = path.empty() ? std::string() : path + ".sessao";
+        }
         me_ = {};
         if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
             char line[4200];
@@ -104,6 +114,21 @@ public:
                 else if (n == "checked") me_.checked = std::atoll(v.c_str()); else if (n == "ends") me_.ends = std::atoll(v.c_str());
             }
             std::fclose(f);
+        }
+        if (!path.empty()) if (std::FILE* f = std::fopen((path + ".sessao").c_str(), "rb")) {  // a sessão mais nova (pode ter chegado e a app fechou-se logo)
+            char line[4200];
+            Me s;
+            while (std::fgets(line, sizeof line, f)) {
+                std::string l = line;
+                while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+                const size_t sp = l.find(' ');
+                if (sp == std::string::npos || !plain(l.substr(sp + 1))) continue;
+                const std::string n = l.substr(0, sp), v = l.substr(sp + 1);
+                if (n == "user") s.user = v; else if (n == "email") s.email = v; else if (n == "access") s.access = v; else if (n == "refresh") s.refresh = v;
+                else if (n == "until") s.until = std::atoll(v.c_str());
+            }
+            std::fclose(f);
+            if (!s.refresh.empty() && !s.user.empty()) { me_.user = s.user; me_.email = s.email.empty() ? me_.email : s.email; me_.access = s.access; me_.refresh = s.refresh; me_.until = s.until; }
         }
         reread();
         judge();
@@ -145,7 +170,7 @@ public:
         return start(Kind::Enter, [d, e = me_.asked](Ctx& c) {
             Out o;
             const Reply r = c.call(c.base + "/auth/v1/verify", "{\"type\":\"email\",\"email\":\"" + e + "\",\"token\":\"" + d + "\"}", {});
-            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; plan(c, &o, true); return o; }
+            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); plan(c, &o, true); return o; }
             o.news = r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::Wrong : lost(r);
             return o;
         });
@@ -174,7 +199,7 @@ public:
         return start(Kind::Enter, [code, v](Ctx& c) {
             Out o;
             const Reply r = c.call(c.base + "/auth/v1/token?grant_type=pkce", "{\"auth_code\":\"" + code + "\",\"code_verifier\":\"" + v + "\"}", {});
-            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; plan(c, &o, true); return o; }
+            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); plan(c, &o, true); return o; }
             o.news = r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::Google : lost(r);
             return o;
         });
@@ -183,6 +208,13 @@ public:
     bool check(bool now = false) {
         if (!signedIn()) return false;
         return start(Kind::Plan, [now](Ctx& c) { Out o; plan(c, &o, now); return o; });
+    }
+    /** Pergunta ao servidor sem dizer nada à pessoa (ao abrir o ecrã do Pro): o plano e o email voltam sozinhos. */
+    bool look() {
+        if (!signedIn() || working()) return false;
+        const bool ok = check(false);
+        asked_ = false;
+        return ok;
     }
     /** Pede a página do pagamento ([plan]: "mensal" ou "vitalicio"); chega por takeCheckout(). */
     bool buy(const std::string& plan, const std::string& lang, bool dark) {
@@ -276,11 +308,22 @@ private:
         unsigned epoch = 0;
     };
     /** O que um pedido leva para o outro fio: uma cópia, para nunca se mexer no que o ecrã está a ler. */
+    /** O ficheiro da sessão, partilhado com os pedidos: quem recebe uma sessão nova grava-a logo, mesmo noutro fio. */
+    struct Disk { std::mutex m; unsigned epoch = 0; std::string path; };
     struct Ctx {
         Send send;
         std::string base, apikey, device, name;
         Me me;
         int64_t now = 0;
+        std::shared_ptr<Disk> disk;
+        unsigned epoch = 0;
+        /** Grava a sessão que acabou de chegar. Se se saiu da conta entretanto, não a ressuscita. */
+        void keep() const {
+            if (!disk) return;
+            std::lock_guard<std::mutex> g(disk->m);
+            if (disk->epoch != epoch || disk->path.empty()) return;
+            writeSession(disk->path, me);
+        }
         Reply call(const std::string& url, const std::string& body, const std::string& bearer) const {
             Heads h{{"apikey", apikey}};
             if (!bearer.empty()) h.emplace_back("Authorization", "Bearer " + bearer);
@@ -289,7 +332,7 @@ private:
         /** Renova a sessão: 1 renovou; 0 não se chegou lá; -1 acabou. */
         int renew(Out* o) {
             const Reply r = call(base + "/auth/v1/token?grant_type=refresh_token", "{\"refresh_token\":\"" + me.refresh + "\"}", {});
-            if (r.code == 200 && session(r, &me, now)) { o->fresh = true; return 1; }
+            if (r.code == 200 && session(r, &me, now)) { o->fresh = true; keep(); return 1; }
             if (r.code == 400 || r.code == 401 || r.code == 403) { o->gone = true; o->news = News::Ended; return -1; }
             o->news = r.code == 0 ? News::NoNet : News::Later;
             return 0;
@@ -301,13 +344,25 @@ private:
             if (r.code == 401) {
                 if (renew(o) <= 0) return {};
                 r = call(base + "/functions/v1/conta", body, me.access);
-                if (r.code == 401) { o->gone = true; o->news = News::Ended; return {}; }
+                if (r.code == 401) { o->news = News::Later; return {}; }  // a sessão acabou de se renovar: um segundo "não" não é razão para a apagar
             }
             return r;
         }
     };
 
     static const std::string& none() { static const std::string s; return s; }
+    /** Escreve a sessão num ficheiro novo, confirma-o no disco e só então troca: um corte a meio deixa a anterior inteira. */
+    static void writeSession(const std::string& path, const Me& me) {
+        const std::string part = path + ".novo";
+        std::FILE* f = std::fopen(part.c_str(), "wb");
+        if (!f) return;
+        bool ok = true;
+        const auto put = [&](const char* n, const std::string& v) { if (!v.empty() && plain(v)) ok = std::fprintf(f, "%s %s\n", n, v.c_str()) > 0 && ok; };
+        put("user", me.user); put("email", me.email); put("access", me.access); put("refresh", me.refresh);
+        put("until", std::to_string(static_cast<long long>(me.until)));
+        ok = std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0 && ok;
+        if (std::fclose(f) == 0 && ok) std::rename(part.c_str(), path.c_str()); else std::remove(part.c_str());
+    }
     const uint8_t* signer() const { return key ? key : defaults().key; }
     const std::string& here() const { return device.empty() ? defaults().device : device; }
     /** Só letras que não partem o ficheiro (uma linha "nome valor"). */
@@ -368,7 +423,7 @@ private:
     template <class F> bool start(Kind k, F work) {
         if (working() || !send) { if (!working()) news_ = News::NoNet; return false; }
         asked_ = true;
-        Ctx c{send, base, apikey, here(), nameSafe(), me_, clock()};
+        Ctx c{send, base, apikey, here(), nameSafe(), me_, clock(), disk_, epoch_};
         job_ = later([c, k, work, e = epoch_]() mutable { Out o = work(c); o.kind = k; o.me = c.me; o.epoch = e; return o; });
         return true;
     }
@@ -382,6 +437,11 @@ private:
         me_ = {};
         me_.seen = seen;
         ++epoch_;
+        {
+            std::lock_guard<std::mutex> g(disk_->m);
+            disk_->epoch = epoch_;
+            if (!disk_->path.empty()) std::remove(disk_->path.c_str());
+        }
         save();
         reread();
         judge();
@@ -450,6 +510,7 @@ private:
     bool asked_ = false;   // foi a pessoa que pediu
     int64_t next_ = 0;
     unsigned epoch_ = 0;
+    std::shared_ptr<Disk> disk_ = std::make_shared<Disk>();
     std::future<Out> job_;
 };
 

@@ -1,6 +1,7 @@
 // A conta e o Pro, com um servidor a fingir (as autorizações vêm assinadas por uma chave só de testes, tests/seal_cases.py): entrar com o código do
 // email e com o Google, renovar, ficar sem internet, sair, apagar. E os ataques do lado da app: o ficheiro mexido, a autorização copiada para outra
 // instalação, assinada por outra chave ou feita à mão, de outra conta, acabada, vinda do futuro, o relógio atrasado depois de acabar, lixo no ficheiro.
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -26,7 +27,9 @@ struct Server {
     std::string plan = "pro";  // "pro", "free", "409", "500", "401"
     std::string pass = cases::kPassGood;
     std::string checkoutUrl = "https://sandbox.polar.sh/checkout/polar_c_abc";
-    bool refreshFails = false;
+    bool refreshFails = false, alwaysNo = false;
+    std::atomic<bool> slow{false};
+    int refreshCode = 0;  // um erro que não é "não" (servidor em baixo)
     int calls = 0;
     std::string lastBody;
     bool keyless = false;
@@ -56,6 +59,8 @@ struct Server {
             r.code = 200; r.body = sessionJson(v["email"].str()); return r;
         }
         if (url == kBase + "/auth/v1/token?grant_type=refresh_token") {
+            while (slow) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (refreshCode) { r.code = refreshCode; r.body = "{}"; return r; }
             if (refreshFails || v["refresh_token"].str() != refresh) { r.code = 400; r.body = "{}"; return r; }
             r.code = 200; r.body = sessionJson("pessoa@exemplo.com"); return r;
         }
@@ -67,7 +72,7 @@ struct Server {
         }
         if (url == kBase + "/auth/v1/logout") { access.clear(); refresh.clear(); r.code = 204; return r; }
         if (url == kBase + "/functions/v1/conta") {
-            if (bearer.empty() || bearer != access) { r.code = 401; r.body = "{\"error\":\"entrar\"}"; return r; }
+            if (alwaysNo || bearer.empty() || bearer != access) { r.code = 401; r.body = "{\"error\":\"entrar\"}"; return r; }
             const std::string what = v["do"].str();
             if (what == "plano") {
                 if (v["device"].str().size() != 64) { r.code = 400; return r; }
@@ -153,6 +158,7 @@ int main() {
     // ---------- ataques: cada um num ficheiro feito à medida ----------
     server.net = false;
     const auto craft = [&](const std::string& pass, const std::string& user = cases::kUser, long long seen = 0) {
+        std::remove((file + ".sessao").c_str());
         write(file, "user " + user + "\nemail pessoa@exemplo.com\naccess AX\nrefresh RX\npass " + pass + (seen ? "\nseen " + std::to_string(seen) : "") + "\n");
     };
     clockNow = cases::kT0 + 2 * 86400;
@@ -191,11 +197,13 @@ int main() {
     // 6. de outra conta
     craft(cases::kPassLife, "00000000-0000-0000-0000-000000000000"); OK(!onWith(file));
     // 7. sem sessão (só a autorização), ou lixo no lugar dela
+    std::remove((file + ".sessao").c_str());
     write(file, std::string("user ") + cases::kUser + "\npass " + cases::kPassLife + "\n"); OK(!onWith(file));
     for (const std::string& junk : {std::string("."), std::string(".."), std::string("a.b.c"), std::string(5000, 'A') + "." + std::string(86, 'A'), std::string("e30.") + std::string(86, '_')}) {
         craft(junk); OK(!onWith(file));
     }
     // 8. um ficheiro estragado não deixa a app em baixo
+    std::remove((file + ".sessao").c_str());
     write(file, std::string(100000, 'x') + "\npass \"\n" + std::string("\0\0\0", 3) + "\nuser\n");
     OK(!onWith(file));
     craft(cases::kPassLife); OK(onWith(file));
@@ -305,6 +313,108 @@ int main() {
         OK(b.erase() && wait(b) == News::Gone && !pro::on() && !b.signedIn());
         OK(read(file).find("refresh") == std::string::npos);
         OK(!b.check());
+    }
+    // ---------- a sessão é para sempre ----------
+    server.net = true;
+    server.plan = "pro";
+    server.pass = cases::kPassFuture;
+    clockNow = cases::kT0 + 5 * 86400 + 600;
+    {
+        pro::Account b;
+        make(b, file);
+        OK(b.askCode("pessoa@exemplo.com") && wait(b) == News::Sent && b.enter("12345678") && wait(b) == News::On);
+    }
+    // fechar a app, reiniciar o telemóvel, atualizar o APK: o mesmo ficheiro, a mesma conta, sem entrar outra vez
+    for (int i = 0; i < 3; ++i) { pro::Account b; make(b, file); OK(b.signedIn() && pro::on()); }
+    // a renovação foi cortada a meio: o servidor já deu a sessão nova, mas a app fechou-se antes de a usar. A nova já está no disco.
+    {
+        pro::Account b;
+        make(b, file);
+        server.access = "velha";  // obriga a renovar
+        OK(b.check(true));
+        for (int i = 0; i < 4000 && b.pending(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // sem tick(): a app fechou-se aqui
+    }
+    {
+        pro::Account b;
+        make(b, file);
+        OK(b.signedIn());
+        OK(read(file + ".sessao").find("refresh " + server.refresh) != std::string::npos);  // a que o servidor deu por último
+        server.access = "velha";
+        OK(b.check(true) && wait(b) == News::On && b.signedIn());  // e renova-se com ela
+    }
+    // sem internet, ou com o servidor em baixo, ao renovar: a sessão fica
+    for (const int how : {0, 500, 502, 429}) {
+        pro::Account b;
+        make(b, file);
+        server.access = "velha";
+        server.net = how != 0;
+        server.refreshCode = how;
+        b.check(true);
+        wait(b);
+        OK(b.signedIn());
+        pro::Account c;
+        make(c, file);
+        OK(c.signedIn());
+        server.refreshCode = 0;
+        server.net = true;
+    }
+    // a função diz "entrar" duas vezes seguidas (já com a sessão renovada): não se apaga a sessão por isso
+    {
+        pro::Account b;
+        make(b, file);
+        server.alwaysNo = true;
+        OK(b.check(true) && wait(b) == News::Later && b.signedIn());
+        server.alwaysNo = false;
+    }
+    // meses sem abrir a app e sem internet: o Pro acaba com o prazo, mas a sessão não; com internet volta tudo sozinho
+    {
+        server.net = false;
+        clockNow = cases::kT0 + 200 * 86400;
+        pro::Account b;
+        make(b, file);
+        b.tick();
+        OK(!pro::on() && b.signedIn());
+        wait(b);
+        OK(b.signedIn());
+        server.net = true;
+        server.pass = cases::kPassTests;  // dada em 2023, até 2100
+        clockNow = cases::kT0 + 200 * 86400 + 2 * pro::Account::kAgain;
+        for (int i = 0; i < 3 && !pro::on(); ++i) wait(b);
+        OK(pro::on() && b.signedIn());
+        // e abrir o ecrã do Pro pergunta ao servidor sem dizer nada
+        const int calls = server.calls;
+        OK(b.look() && wait(b) == News::None && server.calls > calls);
+    }
+    // sair a meio de uma renovação: a sessão que chega depois não ressuscita
+    {
+        pro::Account b;
+        make(b, file);
+        server.access = "velha";
+        server.slow = true;
+        OK(b.check(true));
+        b.signOut();
+        server.slow = false;
+        for (int i = 0; i < 4000 && b.pending(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        b.tick();
+        OK(!b.signedIn());
+        pro::Account c;
+        make(c, file);
+        OK(!c.signedIn() && !pro::on());
+    }
+    // a sessão recusada pelo próprio servidor (saiu noutro sítio, conta apagada): só aí se pede para entrar outra vez
+    {
+        pro::Account b;
+        make(b, file);
+        OK(b.askCode("pessoa@exemplo.com") && wait(b) == News::Sent && b.enter("12345678") && wait(b) == News::On);
+        server.access = "velha";
+        server.refreshFails = true;
+        OK(b.check(true) && wait(b) == News::Ended && !b.signedIn());
+        server.refreshFails = false;
+        pro::Account c;
+        make(c, file);
+        OK(!c.signedIn());
     }
     // sem internet nada se pode pedir, e diz-se porquê
     server.net = false;

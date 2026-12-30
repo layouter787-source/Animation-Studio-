@@ -23,7 +23,9 @@ Nenhum segredo está neste repositório nem na app. A chave pública do Supabase
      "Authorized redirect URIs": `https://okrutfbrtqizigzjszzv.supabase.co/auth/v1/callback`.
    - No Supabase, em Authentication → Sign In / Providers → Google: ligar e colar o Client ID e o Client secret.
    - No Supabase, em Authentication → URL Configuration → Redirect URLs: juntar `animationstudio://entrar` (é por aí que o Google volta à app).
-4. Um projeto grátis do Supabase pausa depois de uns dias sem uso: para a loja a sério, o plano pago, ou acordá-lo antes de cada teste.
+4. **Sessão permanente**: em Authentication → Sessions, deixar desligados "Time-box user sessions" e "Inactivity timeout" (assim estão por
+   omissão; no plano grátis nem aparecem). A app renova a sessão sozinha e só pede para entrar outra vez se o servidor a recusar.
+5. Um projeto grátis do Supabase pausa depois de uns dias sem uso: para a loja a sério, o plano pago, ou acordá-lo antes de cada teste.
 
 ## Ataques já feitos
 

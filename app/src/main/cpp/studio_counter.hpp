@@ -73,6 +73,7 @@ public:
         enter();
         show_.open(last_, f);
         till.account = account;
+        if (account) account->look();  // o plano e o email voltam do servidor sem a pessoa fazer nada
     }
     Stage stage() const { return stage_; }
     /** A ferramenta que está no palco. */
