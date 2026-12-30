@@ -11,6 +11,7 @@
 #include "studio_deflate.hpp"
 #include "studio_export.hpp"
 #include "studio_gif.hpp"
+#include "studio_jpeg.hpp"
 #include "studio_pfile.hpp"
 #include "studio_zip.hpp"
 
@@ -92,6 +93,28 @@ public:
 
 private:
     gif::Writer to_;
+};
+
+/** Uma fotografia: um PNG ou um JPEG, com a imagem única que se exporta. */
+class Photo : public Still {
+public:
+    Photo(std::string path, bool clear, bool jpeg, std::function<bool()> done) : Still(std::move(path), clear, std::move(done)), jpeg_(jpeg) {}
+    bool start(int w, int h, int) override { w_ = w; h_ = h; return true; }
+    bool frame(const std::vector<uint8_t>& rgba, int) override {
+        if (done_once_) return true;
+        done_once_ = true;
+        std::FILE* f = std::fopen(path_.c_str(), "wb");
+        if (!f) return false;
+        const std::vector<uint8_t> v = jpeg_ ? jpeg::encode(rgba.data(), w_, h_, 95) : one_.encode(rgba.data(), w_, h_, clear_);
+        const bool ok = std::fwrite(v.data(), 1, v.size(), f) == v.size();
+        return std::fclose(f) == 0 && ok;
+    }
+    bool finish() override { return done_once_ && done_(); }
+
+private:
+    Png one_;
+    int w_ = 0, h_ = 0;
+    bool jpeg_ = false, done_once_ = false;
 };
 
 class Sequence : public Still {

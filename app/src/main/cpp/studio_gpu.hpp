@@ -214,7 +214,7 @@ public:
     /** O mesmo no modo Studio: o filme, tal como está em [now]. [soon]: o que vem a seguir, para se ir preparando. */
     void draw(app::Session& S, const film::Scene& now, const std::vector<film::Scene>& soon, GLuint out, bool flip) {
         if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
-        at_ = Look{0, now.view, S.viewportW(), S.viewportH(), false, {now.view, now.w, now.h}};
+        at_ = Look{0, now.view, S.viewportW(), S.viewportH(), false, {now.window().view, now.window().w, now.window().h}};
         compose(S, now, soon, out, flip);
     }
     /**
@@ -230,7 +230,7 @@ public:
     }
     /** O mesmo para o filme do modo Studio, tal como está em [now]. */
     bool film(app::Session& S, const film::Scene& now, int w, int h, std::vector<uint8_t>* rgba, bool clear = false) {
-        return photograph(S, Look{0, now.view, w, h, true, {now.view, now.w, now.h}, clear}, [&] { at_.view = now.view; compose(S, now, {}, filmFbo_, false); }, rgba);
+        return photograph(S, Look{0, now.view, w, h, true, {now.window().view, now.window().w, now.window().h}, clear}, [&] { at_.view = now.view; compose(S, now, {}, filmFbo_, false); }, rgba);
     }
 
     /** Liberta tudo (com o contexto ainda ativo). */
@@ -369,6 +369,7 @@ private:
      */
     void compose(app::Session& S, const film::Scene& given, const std::vector<film::Scene>& soon, GLuint out, bool flip) {
         begin(S);
+        retouched(S);
         dropBehind();
         made_ = scenery::cabinet().news();
         unmade_ = false;
@@ -1157,6 +1158,25 @@ private:
         c.valid = true;
         c.ink = c.generation = ++generation_;
         ++inherited;
+    }
+    /** Uma fotografia que se está a retocar: envia-se só o bocado que mudou, e pinta-se outra vez o desenho que a mostra. */
+    void retouched(app::Session& S) {
+        app::Session::Live& l = S.live;
+        if (spoiled_ >= 0 && l.blob != spoiled_) {  // acabou-se: o que se enviou já não é o que está guardado
+            images_.forget(spoiled_);
+            for (auto it = cels_.begin(); it != cels_.end();) {
+                const Cel& c = *it->second;
+                if (std::any_of(c.items.begin(), c.items.end(), [&](const dpaint::Item& i) { return i.isImage && i.blob == spoiled_; })) { drop(*it->second); it = cels_.erase(it); } else ++it;
+            }
+            spoiled_ = -1;
+        }
+        if (l.blob < 0 || !l.image || l.x1 <= l.x0) return;
+        const auto p = images_.find(l.blob);
+        if (!p) return;
+        gl::Images::patch(*p, *l.image, l.x0, l.y0, l.x1, l.y1);
+        spoiled_ = l.blob;
+        l.x0 = l.y0 = l.x1 = l.y1 = 0;
+        for (auto& c : cels_) for (const Grid& g : c.second->grids) if (g.picture == p) c.second->valid = false;
     }
     Cel& cel(app::Session& S, int64_t id, bool early = false) {
         std::unique_ptr<Cel>& slot = cels_[id];
@@ -2174,6 +2194,7 @@ private:
     gl::Styles styles_;
     gl::Flexer flexer_;
     std::list<Light> lights_;
+    int64_t spoiled_ = -1;  // a imagem que cá está diferente da que está guardada
     std::vector<GLuint> spare_;  // texturas para juntar camadas com aspeto
     size_t spared_ = 0;          // quantas esta imagem já usou
     uint64_t news_ = 0;   // quantas imagens de vídeo tinham chegado quando se pintou

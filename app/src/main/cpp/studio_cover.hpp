@@ -192,6 +192,10 @@ inline Shot shotOf(app::Session& S, film::Scene c, bool exact = false) {
     for (const film::Part& p : c.parts) s.videos.push_back(p.file < 0 ? nullptr : exact ? videos.exact(p.piece, p.file, p.us) : videos.look(p.piece, p.file, p.us, &late));
     for (const film::Part& p : c.parts) s.worlds.push_back(p.world < 0 ? nullptr : exact ? scenery::cabinet().exact(p.world) : scenery::cabinet().look(p.world, &late));
     for (const film::Part& p : c.parts) for (const film::Sheet& d : p.sheets) if (!s.items.count(d.drawing)) dpaint::loadDrawing(*S.project(), d.drawing, &s.items[d.drawing]);
+    if (!exact && S.live.image) for (auto& [id, items] : s.items) for (dpaint::Item& it : items) if (it.isImage && it.blob == S.live.blob) {  // a fotografia que se está a retocar
+        dpaint::resizeImage(&it, S.live.image->w, S.live.image->h);
+        it.img.rgba = S.live.image->rgba;
+    }
     s.scene = std::move(c);
     return s;
 }
@@ -227,7 +231,9 @@ inline void paintFilm(const Shot& given, uint8_t* out, int stride, int w, int h)
         return in(std::min(u, c.w - u) * X.scale) * in(std::min(v, c.h - v) * X.scale);
     };
     float ax, ay, bx, by;
-    c.view.apply(0.f, 0.f, &ax, &ay); c.view.apply(c.w, c.h, &bx, &by);
+    const film::Scene::Window seen = c.window();
+    ax = ay = 1e9f; bx = by = -1e9f;
+    for (const float u : {0.f, seen.w}) for (const float v : {0.f, seen.h}) { float x, y; seen.view.apply(u, v, &x, &y); ax = std::min(ax, x); ay = std::min(ay, y); bx = std::max(bx, x); by = std::max(by, y); }
     if (shot.free) { ax = ay = 0.f; bx = static_cast<float>(w); by = static_cast<float>(h); }
     const int x0 = std::max(0, static_cast<int>(ax)), y0 = std::max(0, static_cast<int>(ay)), x1 = std::min(w, static_cast<int>(bx) + 1), y1 = std::min(h, static_cast<int>(by) + 1);
     if (x1 <= x0 || y1 <= y0) return;

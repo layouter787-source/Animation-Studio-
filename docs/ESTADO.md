@@ -1,8 +1,15 @@
 # Onde ficámos
 
-Atualizado a 29/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa (skill `continuar`).
+Atualizado a 30/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa (skill `continuar`).
 
 ## Agora
+
+- **Editor de fotos** (30/12): setor à parte, em curso. Motor feito (`studio_retouch.hpp`, `studio_darkroom.hpp`, `studio_layers.hpp`, `studio_jpeg.hpp`), falta ligar o ecrã, o setor, exportar PNG/JPG, testes e lições.
+- **A seguir, por ordem do dono**: gravador e editor de voz profissional dentro do editor de vídeo ("para os áudios não saírem muito distorcidos, muito podres": primeiro tirar o ruído); depois os três pedidos de 30/12:
+  - **Boneco peça por peça** ("o mesmo sistema que os outros aplicativos fazem, que é separar peça por peça em camadas diferentes"): cada parte na sua camada, importar PNG transparentes (um por peça), eixo de cada peça, presas ao osso, desenhos que se trocam (mãos, bocas). Pesquisar antes de fazer.
+  - **Setor Desenho** (ilustração): mais definições de camadas e mais ferramentas de desenho.
+  - **Réguas, todos os tipos** ("esquecemos de uma coisa muito importante"): reta, paralelas, círculo e elipse, curva, simetria e perspetiva com 1, 2 e 3 pontos; servem também ao flipbook.
+  - Só no fim: Firebase e Polar.
 
 - **Editor de vídeo refeito** (29/12; o dono: "Isso não é editor de animação, é editor de vídeo"): galeria primeiro, ferramentas com nome, Formato, Fundo, Velocidade e Sobrepor lá dentro, resolução e FPS ao exportar.
   Também feitos: filtros de cor e ajustes, ferramentas por famílias numa fila só, e o ecrã a virar com o telemóvel (só no editor).

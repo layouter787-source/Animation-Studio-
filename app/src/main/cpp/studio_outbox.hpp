@@ -225,7 +225,7 @@ public:
         gallery_ = gallery;
         folder_ = std::string(activity->internalDataPath) + "/exportados";
         mkdir(folder_.c_str(), 0700);
-        for (const char* left : {"/video.mp4", "/video.mp4.prova", "/projeto.zip", "/imagem.gif", "/frames.zip"}) std::remove((folder_ + left).c_str());  // de uma vez que não acabou
+        for (const char* left : {"/video.mp4", "/video.mp4.prova", "/projeto.zip", "/imagem.gif", "/foto.png", "/foto.jpg", "/frames.zip"}) std::remove((folder_ + left).c_str());  // de uma vez que não acabou
     }
     bool ready() override {
         if (activity_->sdkVersion >= 29 || gallery_->allowed()) return true;  // desde o Android 10 não é preciso autorização para guardar
@@ -249,12 +249,12 @@ public:
     /** Na galeria (Filmes ou Imagens) ou nas Transferências, sempre na pasta Animation Studio. */
     bool keep(const std::string& path, const std::string& name) override {
         const std::string end = name.substr(std::min(name.size(), name.rfind('.')));
-        const bool film = end == ".mp4", picture = end == ".gif", solid = end == ".glb";
+        const bool film = end == ".mp4", picture = end == ".gif" || end == ".png" || end == ".jpg", solid = end == ".glb";
         JNIEnv* e = java::here();
         java::Frame frame(e, 64);
         if (!frame.ok) return false;
         java::Java j{e};
-        const std::string mime = film ? "video/mp4" : picture ? "image/gif" : solid ? "model/gltf-binary" : end == ".zip" || end == ".studio" ? "application/zip" : "application/octet-stream", where = std::string(film ? "Movies" : picture ? "Pictures" : "Download") + "/Animation Studio";
+        const std::string mime = film ? "video/mp4" : end == ".png" ? "image/png" : end == ".jpg" ? "image/jpeg" : picture ? "image/gif" : solid ? "model/gltf-binary" : end == ".zip" || end == ".studio" ? "application/zip" : "application/octet-stream", where = std::string(film ? "Movies" : picture ? "Pictures" : "Download") + "/Animation Studio";
         const bool modern = activity_->sdkVersion >= 29;
         jobject r = j.get(activity_->clazz, "getContentResolver", "()Landroid/content/ContentResolver;");
         jobject values = j.make(j.cls("android/content/ContentValues"), "()V");

@@ -164,9 +164,28 @@ constexpr int64_t kCamera = -1;               // o número da câmara, para se l
 constexpr int32_t kLens = 100;                // e a espécie dela: não está em faixa nenhuma
 /** A câmara do filme: dura o filme todo e os keyframes dela contam-se no tempo dele. */
 inline Piece lens() { Piece p; p.id = kCamera; p.kind = kLens; p.length = 1; return p; }
+/**
+ * O corte de uma fotografia inteira: um retângulo sobre o filme, com o meio em ([x], [y]) e rodado [angle]. Só diz o que se mostra e o que se
+ * exporta; os pedaços ficam onde estavam, e por isso alarga-se outra vez quando se quiser.
+ */
+struct Trimmed {
+    bool on = false;
+    float x = 0.f, y = 0.f, w = 0.f, h = 0.f, angle = 0.f;
+    bool operator==(const Trimmed& o) const { return on == o.on && x == o.x && y == o.y && w == o.w && h == o.h && angle == o.angle; }
+    /** Do filme para o que se mostra, com o canto em (0, 0). */
+    Xform out() const {
+        Xform v;
+        if (!on) return v;
+        v.angle = -angle;
+        const float c = std::cos(v.angle), s = std::sin(v.angle);
+        v.ox = w * 0.5f - (c * x - s * y); v.oy = h * 0.5f - (s * x + c * y);
+        return v;
+    }
+};
 struct Film {
     int32_t w = 0, h = 0, fps = 30;           // o formato do filme, em píxeis (0 = o da folha)
     int32_t back = -1;                        // a cor do fundo, 0xRRGGBB; -1 = a folha branca
+    Trimmed cut;                              // só nas fotografias
     Piece camera = lens();
     std::vector<Lane> lanes;                  // [0]: a principal; depois as de cima, de baixo para cima; as de som no fim
     bool empty() const { return std::all_of(lanes.begin(), lanes.end(), [](const Lane& l) { return l.pieces.empty(); }); }
@@ -764,6 +783,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
     const auto more = [](const Piece& p) { return (p.crop.none() ? 0 : 1) | (p.mask.shape ? 2 : 0) | (p.grade.curved() ? 4 : 0) | (p.mode ? 8 : 0) | (p.still >= 0 ? 16 : 0) | (p.look.dressed() ? 32 : 0) | (p.warp.none() ? 0 : 64) | (p.ramp.kind ? 512 : 0) | (p.beats ? 1024 : 0) | (!p.walk.still() || std::any_of(p.move.keys.begin(), p.move.keys.end(), [](const motion::Key& k) { return !k.pose.walk.still(); }) ? 128 : 0) | (p.seat.on && !p.seat.walk.still() ? 256 : 0); };
     const auto strode = [&](const motion::Walk& w) { for (const float v : {w.x, w.y, w.z, w.yaw, w.pitch}) o.f32(v); };
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) shaped = shaped || more(p) || p.kind == Coat;
+    shaped = shaped || f.cut.on;
     fancy = fancy || shaped;
     tinted = fancy;
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) tinted = tinted || !p.grade.still();
@@ -773,7 +793,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
     deep = deep || solid;
     joined = joined || deep;
     const bool filmed = joined || quickest(f) > 0;
-    o.u32(shaped ? 11 : fancy ? 10 : tinted ? 9 : f.back >= 0 ? 8 : inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
+    o.u32(f.cut.on ? 12 : shaped ? 11 : fancy ? 10 : tinted ? 9 : f.back >= 0 ? 8 : inside ? 7 : round ? 6 : solid ? 5 : deep ? 4 : joined ? 3 : filmed ? 2 : 1);  // versão: o que não tem nada de novo grava-se como dantes
     o.i32(f.w); o.i32(f.h); o.i32(f.fps);
     o.u32(static_cast<uint32_t>(f.lanes.size()));
     for (const Lane& l : f.lanes) {
@@ -826,12 +846,13 @@ inline std::vector<uint8_t> encode(const Film& f) {
     }
     if (deep) pdoc::writeMotion(o, f.camera.move);
     if (f.back >= 0 || tinted) o.i32(f.back);
+    if (f.cut.on) for (const float v : {f.cut.x, f.cut.y, f.cut.w, f.cut.h, f.cut.angle}) o.f32(v);
     return o.b;
 }
 inline bool decode(const std::vector<uint8_t>& v, Film* f) {
     pdoc::In in(v.data(), v.size());
     const uint32_t version = in.u32();
-    if (version < 1 || version > 11) return false;
+    if (version < 1 || version > 12) return false;
     Film r;
     r.w = in.i32(); r.h = in.i32(); r.fps = in.i32();
     const uint32_t lanes = in.count(16);
@@ -890,6 +911,11 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
     }
     if (version > 3) r.camera.move = pdoc::readMotion(in);
     if (version > 7) { r.back = in.i32(); if (version < 9 || r.back >= 0) r.back &= 0xFFFFFF; else r.back = -1; }
+    if (version > 11) {
+        for (float* q : {&r.cut.x, &r.cut.y, &r.cut.w, &r.cut.h, &r.cut.angle}) *q = in.f32();
+        r.cut.on = std::isfinite(r.cut.x) && std::isfinite(r.cut.y) && std::isfinite(r.cut.angle) && r.cut.w >= 1.f && r.cut.h >= 1.f && r.cut.w < 16384.f && r.cut.h < 16384.f;
+        if (!r.cut.on) r.cut = {};
+    }
     if (!in.ok()) return false;
     tidy(r);
     *f = std::move(r);

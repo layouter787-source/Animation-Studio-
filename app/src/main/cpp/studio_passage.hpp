@@ -9,10 +9,10 @@ namespace studio::passage {
 struct Rect { float x = 0, y = 0, w = 0, h = 0; };
 
 /**
- * Sweep: entre setores, uma onda da cor do setor traz a página nova. Grow: o cartão em que se tocou cresce até encher o ecrã.
+ * Iris: entre setores, um obturador ao contrário: nasce um ponto ao meio, gira e abre, e a página nova está lá dentro. Grow: o cartão em que se tocou cresce até encher o ecrã.
  * Shrink: o ecrã volta para o cartão dele. Melt: o resto, um ecrã por cima do outro.
  */
-enum class Kind { None, Sweep, Grow, Shrink, Melt };
+enum class Kind { None, Iris, Grow, Shrink, Melt };
 
 /** Onde se está: a lista (com o setor), a cena 3D, a folha de desenho ou o Studio. */
 struct Place {
@@ -23,12 +23,12 @@ struct Place {
 };
 inline Kind between(const Place& a, const Place& b) {
     if (a == b) return Kind::None;
-    if (a.where == Place::Home && b.where == Place::Home) return a.sector != b.sector ? Kind::Sweep : Kind::Melt;
+    if (a.where == Place::Home && b.where == Place::Home) return a.sector != b.sector ? Kind::Iris : Kind::Melt;
     if (a.where == Place::Home) return Kind::Grow;
     return b.where == Place::Home ? Kind::Shrink : Kind::Melt;
 }
 
-constexpr float lasts(Kind k) { return k == Kind::Sweep ? 560.f : k == Kind::Grow ? 460.f : k == Kind::Shrink ? 420.f : k == Kind::Melt ? 260.f : 0.f; }  // ms
+constexpr float lasts(Kind k) { return k == Kind::Iris ? 700.f : k == Kind::Grow ? 460.f : k == Kind::Shrink ? 420.f : k == Kind::Melt ? 260.f : 0.f; }  // ms
 
 /** Sai depressa e pousa devagar, sem parar de repente. */
 inline float land(float t) { t = std::max(0.f, std::min(1.f, t)); const float q = 1.f - t; return 1.f - q * q * q * q; }

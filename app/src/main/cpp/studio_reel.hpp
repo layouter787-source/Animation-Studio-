@@ -13,6 +13,7 @@
 #include "studio_clip.hpp"
 #include "studio_cover.hpp"
 #include "studio_film.hpp"
+#include "studio_layers.hpp"
 #include "studio_scene.hpp"
 #include "studio_scenery.hpp"
 
@@ -34,6 +35,7 @@ public:
     const Piece* piece(int64_t id) const { return pieceOf(const_cast<Film&>(film_), id); }
     const Piece* picked() const { return piece(chosen); }
     int64_t chosen = 0;
+    bool still = false;      // é uma fotografia: cada faixa é uma camada (studio_layers.hpp), e o tempo não anda
     std::set<int64_t> more;  // os que se escolheram com ele; não vale se ele não estiver cá dentro
     /** Sobe sempre que o filme muda. */
     uint64_t revision() const { return revision_; }
@@ -50,8 +52,13 @@ public:
             film_ = {};
             film_.lanes.resize(1);
             const auto kind = doc.meta.find("sector");
-            if (kind == doc.meta.end() || kind->second != "video") film::insert(film_, 0, pieceFor(S, doc.number, 0));
-            else film_.back = 0;  // um vídeo do setor de edição começa vazio, em fundo preto
+            if (kind == doc.meta.end() || (kind->second != "video" && kind->second != "photo")) film::insert(film_, 0, pieceFor(S, doc.number, 0));
+            else if (kind->second == "video") film_.back = 0;  // um vídeo do setor de edição começa vazio, em fundo preto; uma foto, numa folha branca
+        }
+        if (other && known && still) {  // o que ficou dos retoques anteriores já não se desfaz: não vale a pena guardá-lo
+            std::set<int64_t> used;
+            for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) used.insert(p.source);
+            S.sweep(used);
         }
         cover::shelve(S);
         clip::booth().folder = clip::booth(true).folder = clip::folderOf(S.project()->path());
@@ -89,6 +96,8 @@ public:
     void drop() { scenery::cabinet().clear(); clip::booth().clear(); clip::stills().clear(); film_ = {}; undo_.clear(); redo_.clear(); needle_ = 0; chosen = 0; more.clear(); serial_ = 0; held_ = playing_ = false; }
 
     // ---------- mudar ----------
+    /** Daqui para trás já não se desfaz: uma fotografia nova começa com ela lá. */
+    void anew() { undo_.clear(); redo_.clear(); }
     /** Uma mudança, num passo de desfazer. [how] devolve false se não deu. */
     bool edit(app::Session& S, const std::function<bool(Film&)>& how) {
         end(S, true);
@@ -139,12 +148,24 @@ public:
         return film::insert(f, film::laneFor(f, p.kind, p.start, p.length), p);
     }
     field::Field screen(const app::Session& S) const { return screenOf(film_, S.field()); }
+    /** Como entra o que se junta: direito e ao meio do que se vê. Uma fotografia já cortada e endireitada vê-se inclinada em relação à folha. */
+    motion::Pose upright(const app::Session& S, float size = 1.f) const {
+        motion::Pose p;
+        p.scale = size;
+        const Trimmed& c = film_.cut;
+        if (!still || !c.on) return p;
+        const field::Field f = screen(S);
+        const float w = static_cast<float>(f.fw), h = static_cast<float>(f.fh);
+        p.dx = c.x - w * 0.5f; p.dy = c.y - h * 0.5f; p.angle = c.angle;
+        p.scale = size * std::min(c.w / std::max(1.f, w), c.h / std::max(1.f, h));
+        return p;
+    }
     /** Entra na faixa principal, junto à agulha, e fica escolhida. */
     /** [over]: por cima do resto, em vez de na faixa principal, e com o tamanho [size]. */
     bool add(app::Session& S, int64_t animation, bool over = false, float size = 1.f) {
         Piece p = pieceFor(S, animation, needle_);
-        p.base.scale = size;
-        if (!edit(S, [&](Film& f) { return enter(f, p, over); })) return false;
+        p.base = upright(S, size);
+        if (!edit(S, [&](Film& f) { return still ? layers::put(f, p) : enter(f, p, over); })) return false;
         chosen = p.id;
         if (const Piece* q = picked()) seek(q->start);
         return true;
@@ -270,6 +291,7 @@ public:
         p.kind = Coat;
         p.start = needle_;
         p.length = std::max(kStill, length() - needle_);
+        if (still) { if (!edit(S, [&](Film& f) { return layers::put(f, p, chosen); })) return false; chosen = p.id; return true; }
         if (!edit(S, [&](Film& f) {
             size_t top = 0;
             for (size_t i = 0; i < f.lanes.size(); ++i) if (!f.lanes[i].sound) top = i;
@@ -315,6 +337,13 @@ public:
     }
     bool canCut() const { const Piece* p = picked(); return p && needle_ - p->start >= kLeast && p->end() - needle_ >= kLeast; }
     bool twice(app::Session& S) {
+        if (still) {
+            const int64_t fresh = S.freshId();
+            const float step = static_cast<float>(std::min(screen(S).fw, screen(S).fh)) * 0.04f;
+            if (!edit(S, [&](Film& f) { return layers::twice(f, chosen, fresh, step); })) return false;
+            chosen = fresh;
+            return true;
+        }
         if (several()) {
             std::vector<int64_t> made;
             const std::set<int64_t> ids = picks();
@@ -339,6 +368,7 @@ public:
     }
     bool onMain() const { Where w; return find(film_, chosen, &w) && w.lane == 0; }
     bool erase(app::Session& S) {
+        if (still) { if (!edit(S, [&](Film& f) { return layers::remove(f, chosen); })) return false; chosen = 0; return true; }
         if (!edit(S, [&](Film& f) { bool any = false; for (const int64_t k : picks()) any = film::remove(f, k) || any; return any; })) return false;
         chosen = 0;
         return true;

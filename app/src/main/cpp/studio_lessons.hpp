@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "studio_retouch.hpp"
 #include "studio_bones.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_signs.hpp"
@@ -38,6 +39,8 @@ enum class Spot : int {
     // Studio
     FilmRuler, FilmOther, FilmMove, FilmCut, FilmTwice, FilmLift, FilmMany, FilmGroup, FilmTrash, FilmUndo, FilmPrev, FilmEase, FilmRhythm, FilmFade,
     FilmVolume, FilmReset, FilmEnd, FilmJoint, FilmPassage, FilmWords, FilmStyle, FilmFace, FilmInk, FilmTyped, FilmPicture, FilmSound, FilmWorld, FilmSeat,
+    // as fotografias
+    PhotoRetouch, PhotoVivid, PhotoOk, PhotoBefore, PhotoSlice, PhotoSquare, PhotoTurn, PhotoLean, PhotoEye, PhotoDown, PhotoOut,
     // o setor 3D
     SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
     SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSide, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
@@ -52,6 +55,7 @@ enum class Paper : int {
     Tune, Talk,        // e com uma música; ou com uma voz
     Face,              // uma cara
     Puppet, Parts,     // um boneco com ossos, pronto a mexer; e um com cada parte na sua camada, no modo Boneco
+    Photo,             // uma fotografia, no setor delas
     Film, Edit, Room,  // no Studio, com essa animação; no editor de vídeo; e com um cenário 3D
     Solid, SolidCube, SolidBall, SolidArt   // uma cena 3D vazia; e com um cubo, ou uma esfera, já escolhidos; e com um cubo ao pé de um quadro com uma imagem
 };
@@ -78,6 +82,7 @@ struct Now {
     bool library = false, settings = false, colors = false, layerMenu = false, props = false, effects = false, menu = false, exporting = false;
     bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
     int tinting = 0, look = 0, strength = 100, light = 0;  // a dar cor (1 filtros, 2 ajustes, 3 efeitos), e a do pedaço escolhido
+    int darkroom = 0, retouch = -1, hidden = 0, order = 0; bool dabbed = false, sliced = false;  // nas fotografias: 1 a retocar, 2 a cortar; a ferramenta; as camadas escondidas, e em que lugar está a escolhida
     int figure = -1, stretch = 0, inked = 0, halo = -1, shade = -1;  // o aspeto do texto ou da forma
     bool beats = false;
     int ramp = 0, speed = 0;                                // a curva de velocidade, e a média dela
@@ -742,6 +747,44 @@ inline const std::vector<Lesson>& lessons() {
             {"E em PNG saem as imagens, uma por frame.", P::ExportPng, Tap, {}, did},
             {"Com isto saem sem fundo.", P::ExportClear, Tap, {}, did},
             {"Aqui escolhes vídeo, GIF, PNG ou o projeto, e o tamanho. Toca fora para fechar.", Spot::None, Show::None, {}, [](N, N b) { return !b.exporting; }},
+        }},
+        {"foto-retocar", "Retocar uma foto", "Tirar manchas e avivar", Tool::Reference, Sign::Check, false, Paper::Photo, {
+            {"Há uma mancha no céu. Toca em \"Retocar\".", P::PhotoRetouch, Tap, {}, [](N, N b) { return b.darkroom == 1; }},
+            {"Pinta por cima da mancha e levanta o dedo.", P::None, Show::Draw, {0.225f, 0.25f, 0.275f, 0.25f}, [](N, N b) { return !b.touching && b.dabbed; }},
+            {"Com esta as cores ficam mais vivas.", P::PhotoVivid, Tap, {}, [](N, N b) { return b.retouch == retouch::Vivid; }},
+            {"Passa o dedo pelo monte.", P::None, Show::Draw, {0.35f, 0.8f, 0.65f, 0.8f}, [](N, N b) { return !b.touching && b.dabbed; }},
+            {"Enquanto seguras aqui vês como era.", P::PhotoBefore, Tap, {}, did},
+            {"Pronto. A foto original fica sempre guardada.", P::PhotoOk, Tap, {}, [](N, N b) { return !b.darkroom; }},
+        }},
+        {"foto-cortar", "Cortar e endireitar", "Escolher o que fica na foto", Tool::Reference, Sign::Check, false, Paper::Photo, {
+            {"Toca em \"Cortar\".", P::PhotoSlice, Tap, {}, [](N, N b) { return b.darkroom == 2; }},
+            {"Escolhe o quadrado. Os cantos também se puxam com o dedo.", P::PhotoSquare, Tap, {}, did},
+            {"A foto está torta? Puxa até ficar direita.", P::PhotoLean, Show::Pull, {}, did},
+            {"Este botão roda-a um quarto de volta.", P::PhotoTurn, Tap, {}, did},
+            {"Confirma. O que ficou de fora não se perde: podes cortar outra vez.", P::PhotoOk, Tap, {}, [](N, N b) { return b.sliced; }},
+        }},
+        {"foto-cor", "Dar cor a uma foto", "Filtros e ajustes", Tool::Reference, Sign::Check, false, Paper::Photo, {
+            {"Abre os filtros.", P::FilmFilter, Tap, {}, [](N, N b) { return b.tinting == 1; }},
+            {"Escolhe um.", P::FilmLook, Tap, {}, [](N, N b) { return b.look > 0; }},
+            {"Puxa para a esquerda: fica mais leve.", P::FilmSlider, Show::Back, {}, [](N a, N b) { return !b.touching && b.strength < a.strength; }},
+            {"Aqui passas para os ajustes à mão.", P::FilmSwap, Tap, {}, [](N, N b) { return b.tinting == 2; }},
+            {"Dá-lhe mais ou menos brilho.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.light != a.light; }},
+            {"Fecha.", P::FilmDone, Tap, {}, [](N, N b) { return !b.tinting; }},
+        }},
+        {"foto-camadas", "Camadas numa foto", "Pôr formas, textos e outras fotos por cima", Tool::Reference, Sign::Check, false, Paper::Photo, {
+            {"O + junta outra foto, um texto ou uma forma. Toca nele.", P::FilmAdd, Tap, {}, [](N, N b) { return b.menu; }},
+            {"Junta uma forma.", P::FilmFigure, Tap, {}, [](N, N b) { return b.figure >= 0; }},
+            {"Fecha.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
+            {"Arrasta-a para onde quiseres. Com 2 dedos cresce e roda.", P::None, Show::Draw, {0.5f, 0.5f, 0.65f, 0.35f}, [](N a, N b) { return !b.touching && b.posed != a.posed; }},
+            {"Esconde-a.", P::PhotoEye, Tap, {}, [](N a, N b) { return b.hidden > a.hidden; }},
+            {"E volta a mostrá-la.", P::PhotoEye, Tap, {}, [](N a, N b) { return b.hidden < a.hidden; }},
+            {"Manda-a para trás da foto. Na fila de baixo também se arrastam as camadas.", P::PhotoDown, Tap, {}, [](N a, N b) { return b.order < a.order; }},
+            {"Desfaz.", P::FilmUndo, Tap, {}, [](N a, N b) { return b.order > a.order; }},
+        }},
+        {"foto-exportar", "Guardar a foto", "JPG, PNG e fundo transparente", Tool::Reference, Sign::Out, true, Paper::Photo, {
+            {"Toca aqui.", P::PhotoOut, Tap, {}, [](N, N b) { return b.exporting; }},
+            {"O JPG serve para quase tudo. O PNG pode ficar sem fundo: toca nele.", P::ExportGif, Tap, {}, did},
+            {"Aqui escolhes o tamanho e, em baixo, exportas para a galeria. Toca fora para fechar.", P::None, Show::None, {}, [](N, N b) { return !b.exporting; }},
         }},
         {"modelar", "Modelar em 3D", "Pôr formas e andar à volta delas", Tool::Fit, Sign::Cube, true, Paper::Solid, {
             {"Aqui fazes cenários 3D. Toca em Adicionar.", P::SolidAdd, Tap, {}, [](N, N b) { return b.solid.panel == 1; }},

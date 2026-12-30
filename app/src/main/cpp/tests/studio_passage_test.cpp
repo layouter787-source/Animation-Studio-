@@ -6,11 +6,11 @@ using namespace studio::passage;
 #define OK(x) do { if (!(x)) { std::printf("falhou na linha %d: %s\n", __LINE__, #x); return 1; } } while (0)
 int main() {
     const Place motion{Place::Home, 0, 0}, solid{Place::Home, 1, 0}, learn{Place::Home, 0, 3}, bench{Place::Bench}, sheet{Place::Sheet}, film{Place::Film};
-    OK(between(motion, motion) == Kind::None && between(motion, solid) == Kind::Sweep && between(motion, learn) == Kind::Melt);
+    OK(between(motion, motion) == Kind::None && between(motion, solid) == Kind::Iris && between(motion, learn) == Kind::Melt);
     OK(between(solid, bench) == Kind::Grow && between(motion, sheet) == Kind::Grow && between(bench, solid) == Kind::Shrink && between(film, motion) == Kind::Shrink);
     OK(between(sheet, film) == Kind::Melt && between(film, sheet) == Kind::Melt && between(sheet, sheet) == Kind::None);
     const Rect seat{100, 80, 300, 170};
-    for (const Kind k : {Kind::Sweep, Kind::Grow, Kind::Shrink, Kind::Melt}) {
+    for (const Kind k : {Kind::Iris, Kind::Grow, Kind::Shrink, Kind::Melt}) {
         Passage p;
         OK(!p.on() && p.part() == 1.f);
         p.begin(k);
@@ -32,7 +32,7 @@ int main() {
             if (p.on()) OK(k == Kind::Grow ? now >= wide : k == Kind::Shrink ? now <= wide : now == 1640);
             wide = now;
         }
-        OK(static_cast<float>(n) * 16.f < lasts(k) + 20.f && lasts(k) < 600.f);  // curta: nunca se está à espera dela
+        OK(static_cast<float>(n) * 16.f < lasts(k) + 20.f && lasts(k) <= 700.f);  // curta: nunca se está à espera dela
         OK(p.part() == 1.f && p.frame(seat, 1640, 720).w == 1640);
     }
     OK(land(0) == 0 && land(1) == 1 && glide(0) == 0 && glide(1) == 1 && land(0.3f) > glide(0.3f));

@@ -62,6 +62,10 @@ struct Scene {
     float w = 0.f, h = 0.f;  // o filme
     Xform view;              // do filme para o ecrã
     std::vector<Part> parts; // de baixo para cima
+    Trimmed cut;             // o que se cortou de uma fotografia
+    /** A parte do filme que se mostra: o que fica de fora dela não é do filme. */
+    struct Window { Xform view; float w, h; };
+    Window window() const { return cut.on ? Window{view.after(cut.out().inverse()), cut.w, cut.h} : Window{view, w, h}; }
 };
 
 /** De amostras de som para microssegundos. */
@@ -98,6 +102,7 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
     Scene s;
     s.w = static_cast<float>(field.fw); s.h = static_cast<float>(field.fh);
     s.view = view;
+    s.cut = f.cut;
     const float cx = s.w * 0.5f, cy = s.h * 0.5f;
     const motion::Pose cam = poseAt(f.camera, t);
     if (f.back >= 0) {  // o fundo do filme, por trás de tudo

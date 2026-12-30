@@ -13,7 +13,7 @@ public:
         passage::Rect seat, from, to;  // o cartão; e a marca do setor de antes e do de agora
         bool plain = false;  // foi num botão que se tocou: a cor dele estica, as letras não
         float rail = 0, way = 1, corner = 12, dp = 1;
-        uint32_t tintFrom = 0, tintTo = 0, paper = 0, ink = 0;
+        uint32_t tint = 0, paper = 0, ink = 0;
     };
     ~Passages() { release(); }
     void release() {
@@ -54,7 +54,7 @@ public:
         const auto mix = [](float a, float b, float q) { return a + (b - a) * q; };
         const float top = mix(k.from.y, k.to.y, down > 0.f ? behind : ahead), bottom = mix(k.from.y + k.from.h, k.to.y + k.to.h, down > 0.f ? ahead : behind);
         rect("mark", {k.from.x, top, k.from.w, bottom - top}); rect("old", k.from);
-        tint("tintA", k.tintFrom); tint("tintB", k.tintTo); tint("paper", k.paper); tint("ink", k.ink);
+        tint("tint", k.tint); tint("paper", k.paper); tint("ink", k.ink);
         glBindVertexArray(vao_);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindVertexArray(0);
@@ -69,7 +69,7 @@ private:
             program_ = link("#version 300 es\nvoid main(){ vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); gl_Position = vec4(p, 0.0, 1.0); }",
                 "#version 300 es\nprecision highp float;\n"
                 "uniform sampler2D was, now; uniform vec2 size; uniform int kind; uniform float plain, flip, t, k, rail, way, dp, corner; uniform vec4 box, seat, mark, old;\n"
-                "uniform vec3 tintA, tintB, paper, ink; out vec4 o;\n"
+                "uniform vec3 tint, paper, ink; out vec4 o;\n"
                 "vec3 A(vec2 p){ return texture(was, clamp(p, vec2(0.5), size - 0.5) / size).rgb; }\n"
                 "vec3 B(vec2 p){ return texture(now, clamp(p, vec2(0.5), size - 0.5) / size).rgb; }\n"
                 // distância à beira de um retângulo de cantos redondos: negativa por dentro
@@ -79,22 +79,27 @@ private:
                 "vec3 rails(vec2 p){\n"
                 "  vec4 r = old; bool home = p.x > r.x && p.x < r.x + r.z && p.y > r.y && p.y < r.y + r.w; vec3 bare = home ? B(p) : A(p);\n"  // o que lá está sem a marca
                 "  float drawn = clamp(distance(bare, paper) / max(0.05, distance(ink, paper)), 0.0, 1.0);\n"
-                "  vec3 lit = mix(mix(tintA, tintB, ease(t * 1.4)), vec3(1.0), drawn);\n"
+                "  vec3 lit = mix(tint, vec3(1.0), drawn);\n"
                 "  return mix(bare, lit, clamp(0.5 - rim(p, mark, corner), 0.0, 1.0)); }\n"
-                "vec3 sweep(vec2 p){\n"
+                // sete lâminas à volta do meio da página: cada uma tapa a que vem antes, e juntas deixam um buraco que gira e cresce até sair do ecrã
+                "vec3 iris(vec2 p){\n"
                 "  if (p.x < rail) return rails(p);\n"
-                "  float H = size.y, y = way > 0.0 ? p.y : H - p.y, x = (p.x - rail) / (size.x - rail);\n"
-                "  float hill = sin(3.14159 * clamp(x * 0.86 + 0.02, 0.0, 1.0)), one = land(t * 1.12), two = land((t - 0.13) / 0.87);\n"
-                "  float rise = 0.34 * H;\n"  // a onda vai à frente no meio e endireita-se ao chegar
-                "  float a = (H + rise) * (1.0 - one) - rise * hill * (1.0 - one) - 1.0, b = (H + rise) * (1.0 - two) - rise * hill * (1.0 - two) - 1.0;\n"
-                "  float back = 0.10 * H * one; vec2 mid = vec2((size.x + rail) * 0.5, H * 0.5); vec2 q = mid + (p + vec2(0.0, way * back) - mid) * (1.0 + 0.05 * one);\n"
-                "  vec3 c = q.y < 0.0 || q.y > H || q.x < rail || q.x > size.x ? A(vec2(size.x - 1.0, 1.0)) : A(q);\n"
-                "  c *= 1.0 - 0.35 * one - 0.35 * exp(-max(0.0, a - y) / (14.0 * dp)) * step(y, a);\n"
-                "  vec3 sheet = mix(tintB, vec3(1.0), 0.10 + 0.10 * sin(x * 3.0 + t * 5.0)); sheet = mix(sheet, tintB * 0.86, clamp((y - a) / (0.5 * H), 0.0, 1.0));\n"
-                "  c = mix(c, sheet, clamp(y - a + 0.5, 0.0, 1.0));\n"
-                "  float late = land((t - 0.13 - 0.10 * x) / 0.77), drop = 0.16 * H * (1.0 - late);\n"  // a página assenta da esquerda para a direita
-                "  vec3 n = B(p - vec2(0.0, way * drop)); vec3 shade = n * (1.0 - 0.45 * exp(-max(0.0, y - b) / (10.0 * dp)) * (1.0 - two));\n"
-                "  return mix(c, shade, clamp(y - b + 0.5, 0.0, 1.0)); }\n"
+                "  vec2 page = vec2(size.x - rail, size.y), c = vec2(rail, 0.0) + page * 0.5, q = p - c;\n"
+                "  float open = ease((t - 0.14) / 0.86); open *= open * 0.35 + 0.65;\n"
+                "  float R = 6.0 * dp * land(t / 0.2) + (length(page) * 0.5 / 0.9 + 2.0) * open, spin = way * 2.5 * (1.0 - land(t * 0.92)), at = 0.8975979;\n"
+                "  float D = -1e6, own = 0.0, gap = 0.0; vec2 n = vec2(0.0);\n"
+                "  for (int i = 0; i < 7; ++i) {\n"
+                "    float g = spin + float(i) * at; vec2 m = vec2(cos(g), sin(g)); float d = dot(q, m) - R, next = dot(q, vec2(cos(g + at), sin(g + at))) - R;\n"
+                "    D = max(D, d); if (d > 0.0 && next <= 0.0) { own = d; gap = -next; n = m; } }\n"
+                "  float s = smoothstep(0.02, 0.2, t);\n"
+                "  vec2 from = p - n * R * 0.10; from.x = max(from.x, rail + 1.0);\n"  // a página de antes vai agarrada às lâminas
+                "  vec3 blade = A(from) * (1.0 - s * (0.16 + 0.10 * dot(n, vec2(0.5, 0.86))));\n"
+                "  blade *= 1.0 - s * 0.45 * exp(-gap / (14.0 * dp)); blade += s * 0.09 * exp(-own / (1.0 * dp));\n"
+                "  float z = 1.06 - 0.06 * land(t); vec2 to = c + q / z; to.x = max(to.x, rail + 1.0);\n"
+                "  vec3 fresh = B(to) * (1.0 - 0.45 * (1.0 - open) * exp(min(D, 0.0) / (18.0 * dp)));\n"
+                "  fresh = mix(fresh, ink, 0.85 * (1.0 - smoothstep(0.0, 0.10, open)));\n"  // o ponto do princípio é luz
+                "  vec3 o = mix(blade, fresh, clamp(0.5 - D, 0.0, 1.0));\n"
+                "  return mix(o, ink, 0.30 * (1.0 - open) * exp(-abs(D) / (0.8 * dp))); }\n"
                 // o ecrã cheio visto dentro do retângulo [r]
                 "vec2 into(vec2 p, vec4 r){ float s = max(r.z / size.x, r.w / size.y); return size * 0.5 + (p - r.xy - r.zw * 0.5) / s; }\n"
                 "vec3 card(vec2 p, bool open){\n"
@@ -107,7 +112,7 @@ private:
                 "  return mix(under, mix(cover, full, f), clamp(0.5 - d, 0.0, 1.0)); }\n"
                 "vec3 melt(vec2 p){ vec2 m = size * 0.5; float f = ease(t); vec3 a = A(m + (p - m) / (1.0 + 0.05 * k)), b = B(m + (p - m) / (0.965 + 0.035 * k)); return mix(a, b, f); }\n"
                 "void main(){ vec2 p = gl_FragCoord.xy; if (flip > 0.5) p.y = size.y - p.y;\n"
-                "  o = vec4(kind == 1 ? sweep(p) : kind == 2 ? card(p, true) : kind == 3 ? card(p, false) : melt(p), 1.0); }");
+                "  o = vec4(kind == 1 ? iris(p) : kind == 2 ? card(p, true) : kind == 3 ? card(p, false) : melt(p), 1.0); }");
             if (!program_) { bad_ = true; return false; }
             glGenVertexArrays(1, &vao_);
         }

@@ -281,6 +281,134 @@ public:
         }
         return n;
     }
+    /** A fotografia de uma animação parada: em que desenho está, e como assenta na folha. */
+    struct Shot {
+        int64_t drawing = -1, blob = -1, first = -1;  // [first]: a imagem de antes de se retocar; -1 = é a que se vê
+        size_t stroke = 0;
+        float w = 0.f, h = 0.f, m[6] = {1.f, 0.f, 0.f, 1.f, 0.f, 0.f};
+        Xform place;
+        void to(float x, float y, float* a, float* b) const { place.apply(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], a, b); }
+        bool from(float x, float y, float* a, float* b) const {
+            float u, v;
+            place.invert(x, y, &u, &v);
+            const float d = m[0] * m[3] - m[1] * m[2];
+            if (std::fabs(d) < 1e-9f) return false;
+            u -= m[4]; v -= m[5];
+            *a = (m[3] * u - m[2] * v) / d; *b = (m[0] * v - m[1] * u) / d;
+            return true;
+        }
+    };
+    /** O desenho com a imagem de antes de se retocar, que vai escondido por baixo de tudo; -1 = nunca se retocou. */
+    int64_t firstShot(int64_t animation) const {
+        const pdoc::Animation* a = P_ ? P_->doc.animation(animation) : nullptr;
+        if (!a || a->layers.empty() || a->layers.front().visible) return -1;
+        const int64_t d = a->layers.front().drawingAt(0);
+        const auto it = P_->doc.drawings.find(d);
+        return it != P_->doc.drawings.end() && it->second.strokes.size() == 1 && it->second.strokes[0].imageBlob >= 0 ? d : -1;
+    }
+    /** A imagem de cima das que se veem. false = não tem nenhuma. */
+    bool shotOf(int64_t animation, Shot* out) {
+        const pdoc::Animation* a = P_ ? P_->doc.animation(animation) : nullptr;
+        if (!a) return false;
+        for (size_t l = a->layers.size(); l-- > 0;) {
+            if (!a->layers[l].visible) continue;
+            const int64_t d = a->layers[l].drawingAt(0);
+            const auto it = P_->doc.drawings.find(d);
+            if (it == P_->doc.drawings.end()) continue;
+            for (size_t i = it->second.strokes.size(); i-- > 0;) {
+                pstore::StrokeOut s;
+                if (it->second.strokes[i].imageBlob < 0 || !P_->strokeAt(d, i, &s) || !s.hasImage) continue;
+                out->drawing = d; out->stroke = i; out->blob = s.s.imageBlob; out->place = s.s.place;
+                out->w = static_cast<float>(s.image.w); out->h = static_cast<float>(s.image.h);
+                for (int k = 0; k < 6; ++k) out->m[k] = s.image.m[k];
+                if (const int64_t f = firstShot(animation); f >= 0) out->first = P_->doc.drawings.at(f).strokes[0].imageBlob;
+                return true;
+            }
+        }
+        return false;
+    }
+    /** O ficheiro de uma imagem do projeto. */
+    std::vector<uint8_t> fileOf(int64_t blob) {
+        std::vector<uint8_t> v;
+        pimport::ImageBlob im;
+        if (!P_ || !P_->openFile(blob, &v) || !pimport::decodeImage(v, &im)) return {};
+        return std::move(im.png);
+    }
+    /** A mesma animação com a imagem [was] trocada por outra ([file], de [w] x [h]). A de antes de se retocar fica guardada, escondida por baixo. -1 = não deu. */
+    int64_t reshoot(int64_t animation, const Shot& was, const std::vector<uint8_t>& file, int w, int h, png::Image* opened) {
+        const pdoc::Animation* from = P_ && idle() ? P_->doc.animation(animation) : nullptr;
+        if (!from || file.empty() || w < 1 || h < 1) return -1;
+        pdoc::Doc& doc = P_->doc;
+        pdoc::Animation a = *from;
+        a.number = doc.nextId++;
+        const float u = was.w / static_cast<float>(w), v = was.h / static_cast<float>(h);
+        const float img[8] = {static_cast<float>(w), static_cast<float>(h), was.m[0] * u, was.m[1] * u, was.m[2] * v, was.m[3] * v, was.m[4], was.m[5]};
+        pstore::StrokeIn in;
+        in.png = file.data(); in.pngLen = file.size(); in.img = img;
+        pdoc::Stroke fresh;
+        P_->makeStroke(in, &fresh);
+        fresh.place = was.place;
+        if (gpu_ && opened && !opened->rgba.empty()) photo::opener().put({projectSerial_, fresh.imageBlob}, std::move(*opened));
+        const auto keep = [&](std::vector<pdoc::Stroke> strokes) {
+            pdoc::Drawing d;
+            d.id = doc.nextId++;
+            d.strokes = std::move(strokes);
+            for (pdoc::Stroke& s : d.strokes) s.uid = 0;
+            P_->touchDrawing(d.id);
+            const int64_t id = d.id;
+            doc.drawings[id] = std::move(d);
+            return id;
+        };
+        const auto old = doc.drawings.find(was.drawing);
+        if (old == doc.drawings.end() || was.stroke >= old->second.strokes.size()) return -1;
+        const pdoc::Stroke before = old->second.strokes[was.stroke];
+        for (pdoc::Layer& l : a.layers) {
+            std::map<int64_t, int64_t> now;
+            for (int64_t& id : l.drawingIds) {
+                std::vector<pdoc::Stroke> s = doc.drawings.count(id) ? doc.drawings.at(id).strokes : std::vector<pdoc::Stroke>{};
+                if (id == was.drawing) s[was.stroke] = fresh;
+                const int64_t n = keep(std::move(s));
+                now[id] = n;
+                id = n;
+            }
+            for (int64_t& id : l.frames) if (now.count(id)) id = now[id];
+        }
+        if (firstShot(animation) < 0) {
+            pdoc::Layer l;
+            l.id = doc.nextId++;
+            l.name = tr("Original");
+            l.tail = pdoc::TailHold;
+            l.visible = false;
+            l.frames = l.drawingIds = {keep({before})};
+            a.layers.insert(a.layers.begin(), std::move(l));
+        }
+        doc.parked.push_back(std::move(a));
+        touched();
+        return doc.parked.back().number;
+    }
+    /** Deita fora as animações guardadas que não estão em [used]. */
+    void sweep(const std::set<int64_t>& used) {
+        if (!P_ || !idle()) return;
+        pdoc::Doc& doc = P_->doc;
+        const size_t had = doc.parked.size();
+        doc.parked.erase(std::remove_if(doc.parked.begin(), doc.parked.end(), [&](const pdoc::Animation& a) {
+            if (used.count(a.number)) return false;
+            for (const pdoc::Layer& l : a.layers) for (const int64_t id : l.drawingIds) doc.drawings.erase(id);
+            return true;
+        }), doc.parked.end());
+        if (doc.parked.size() != had) touched();
+    }
+    /** A imagem em que se está a mexer com o dedo: a placa gráfica mostra-a em vez da que está guardada, e só recebe o bocado que mudou. */
+    struct Live {
+        int64_t blob = -1;
+        const png::Image* image = nullptr;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // o que mudou e ainda não se mostrou
+        void add(int a0, int b0, int a1, int b1) {
+            if (a1 <= a0 || b1 <= b0) return;
+            if (x1 <= x0) { x0 = a0; y0 = b0; x1 = a1; y1 = b1; return; }
+            x0 = std::min(x0, a0); y0 = std::min(y0, b0); x1 = std::max(x1, a1); y1 = std::max(y1, b1);
+        }
+    } live;
     /** Refaz o que se ouve: o som da animação e, por cima de um vídeo, o dele. */
     void listen() { if (P_) stage_.changed(*P_, backdrop.songs(P_->doc, fps_)); }
     /** As imagens que se importaram ([addImage]) passam a ser uma animação cada uma, com uma camada livre por cima para se desenhar. */

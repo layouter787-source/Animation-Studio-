@@ -302,7 +302,7 @@ void arrive(State& s, int w, int h) {
     k.dp = dp; k.corner = ui::theme::kPanel * dp; k.rail = home.railWide();
     k.from = rect(home.tab(s.left.sector)); k.to = rect(home.tab(now.sector));
     k.way = now.sector >= s.left.sector ? 1.f : -1.f;
-    k.tintFrom = home::Home::hue(s.left.sector); k.tintTo = home::Home::hue(now.sector);
+    k.tint = ui::theme::kBlue;
     k.paper = ui::theme::kPaper; k.ink = ui::theme::kInk;
     s.passing = k;
     s.passage.begin(kind);

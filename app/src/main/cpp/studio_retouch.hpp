@@ -266,6 +266,9 @@ public:
     /** De onde copia o carimbo. O primeiro traço a seguir marca a distância, e ela mantém-se. */
     void source(float x, float y) { sx_ = x; sy_ = y; sourced_ = true; fixed_ = false; }
     bool sourced() const { return sourced_; }
+    std::pair<float, float> aimed() const { return {sx_, sy_}; }
+    /** A fotografia de quando chegou. */
+    const png::Image* first() const { return first_.get(); }
     /** O sítio de onde se está a copiar, com o dedo em ([x], [y]). */
     std::pair<float, float> copying(float x, float y) const { return fixed_ ? std::make_pair(x + ox_, y + oy_) : std::make_pair(sx_, sy_); }
 
@@ -533,7 +536,6 @@ private:
 
     // ---------- empurrar: a imagem estica como borracha ----------
     void push(float cx, float cy, float dx, float dy) {
-        Box did;
         const float r = b_.size * 0.5f;
         const Box b = Box{static_cast<int>(std::floor(cx - r)), static_cast<int>(std::floor(cy - r)), static_cast<int>(std::ceil(cx + r)) + 1, static_cast<int>(std::ceil(cy + r)) + 1}.in(img_.w, img_.h);
         if (b.empty()) return;
