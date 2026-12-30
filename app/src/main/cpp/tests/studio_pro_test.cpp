@@ -218,6 +218,7 @@ int main() {
         b.tick();
         OK(!pro::on());
         OK(!onWith(file));  // e isso ficou no ficheiro
+        for (int i = 0; i < 4000 && b.pending(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));  // um pedido que ficou a meio não vem baralhar o seguinte
     }
     // um relógio que andou para a frente por engano endireita-se com a hora do servidor
     server.net = true;

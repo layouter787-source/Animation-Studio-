@@ -211,7 +211,7 @@ public:
     }
     /** Pergunta ao servidor sem dizer nada à pessoa (ao abrir o ecrã do Pro): o plano e o email voltam sozinhos. */
     bool look() {
-        if (!signedIn() || working()) return false;
+        if (!signedIn() || working() || !send) return false;
         const bool ok = check(false);
         asked_ = false;
         return ok;
