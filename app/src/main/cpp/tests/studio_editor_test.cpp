@@ -477,7 +477,7 @@ int main(int argc, char** argv) {
         picture(S, who ? "editor_alto_escolhido" : "editor_alto");
         const ui::Box tape = Z.band();
         for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Sounds, Act::Tints, Act::Effects, Act::Motions, Act::Others, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Canvas, Act::Kinds}) OK(Z.boxOf(S, a).w > 80);
-        for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Filter, Act::Adjust, Act::Volume, Act::Voice, Act::Move, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Format, Act::Ground, Act::New, Act::World, Act::Camera}) {
+        for (const Act a : who ? std::vector<Act>{Act::Cut, Act::Speed, Act::Filter, Act::Adjust, Act::Volume, Act::Voice, Act::Move, Act::Draw, Act::Trash} : std::vector<Act>{Act::Words, Act::Sound, Act::Over, Act::Format, Act::Ground, Act::New, Act::World, Act::Camera}) {
             reach(a);
             const ui::Box b = Z.boxOf(S, a);
             OK(b.w > 80 && b.y >= tape.y + tape.h && b.x >= 0 && b.x + b.w <= static_cast<float>(W) && b.y + b.h <= static_cast<float>(H));

@@ -164,6 +164,7 @@ public:
         film_.clear();
         stage_.close();
         soundFrom_.reset();
+        pour_.clear(); pouring_ = false;
         if (kept) P_->lighten();
         P_.reset();
         strokeActive_ = opened_ = false;
@@ -177,6 +178,8 @@ public:
     }
 
     bool isOpen() const { return P_ != nullptr; }
+    /** O balde ainda está a ler a folha, um bocadinho em cada imagem. */
+    bool pouring() const { return pouring_; }
     const std::string& error() const { return err_; }
     int sheetW() const { return W_; }
     int sheetH() const { return H_; }
@@ -625,7 +628,7 @@ public:
         if (blocked()) { refused_ = true; return false; }
         return inOne([&] {
             const int64_t d = currentDrawing();
-            return d >= 0 && dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color, {}, alphaLocked(), within(true));
+            return d >= 0 && dfill::bucket(*ed_, *P_, d, W_, H_, sx, sy, color, {}, alphaLocked(), within(true), &pour_);
         }) && (touched(), true);
     }
     /** Muda sempre que o desenho [id] muda (para refazer só as miniaturas que mudaram). */
@@ -863,6 +866,7 @@ public:
         const gesture::Result r = rec_.tick(tMs);
         if (r.action == gesture::Undo) undo();
         else if (r.action == gesture::Redo) redo();
+        pouring_ = tool == Tool::Bucket && idle() && ptrs_.empty() && currentDrawing() >= 0 && !pour_.follow(*P_, currentDrawing(), W_, H_, 5);  // o balde adianta a leitura da folha
         holdStill(tMs);
         holdPivot(tMs);
         kneadOn(tMs);
@@ -3241,7 +3245,7 @@ private:
                 float cx, cy;
                 toLayer(x, y, &cx, &cy);
                 const int sx = static_cast<int>(std::floor(cx)), sy = static_cast<int>(std::floor(cy));
-                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color, {}, alphaLocked(), within(true))) done = true;
+                if (sx >= 0 && sy >= 0 && sx < W_ && sy < H_ && dfill::bucket(*ed_, *P_, drawing_, W_, H_, sx, sy, color, {}, alphaLocked(), within(true), &pour_)) done = true;
             }
         } else if (used_ == Tool::EraseStroke) {
             done = !path_.empty() && derase::eraseWhole(*ed_, *P_, drawing_, path_.data(), path_.size() / 2, std::max(2.f, width * 0.5f) * view_.scale / lens().scale) > 0;
@@ -3471,6 +3475,8 @@ private:
     int64_t clipFrom_ = -1;
     pick::Grab grab_ = pick::None;
     bool dragging_ = false, roamed_ = false, missed_ = false;
+    dfill::Memory pour_;                // a folha como o balde a leu
+    bool pouring_ = false;
     wand::Sheet wandSheet_;             // o desenho como a varinha o vê, e de que estado é
     int64_t wandOf_ = -1;
     uint32_t wandVersion_ = 0;

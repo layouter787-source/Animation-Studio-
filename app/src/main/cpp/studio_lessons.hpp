@@ -349,6 +349,7 @@ inline const std::vector<Lesson>& lessons() {
         {"passar", "Andar pelos frames", "Anterior, seguinte, desfazer", Tool::Play, Sign::Check, false, Paper::Walk, {
             {"Vai ao frame seguinte.", P::Next, Tap, {}, [](N a, N b) { return b.frame > a.frame; }},
             {"E volta ao anterior.", P::Prev, Tap, {}, [](N a, N b) { return b.frame < a.frame; }},
+            {"Rola a fita: vês e ouves tudo a passar debaixo do dedo.", P::Cell, Show::Pull, {}, [](N a, N b) { return !b.touching && b.frame > a.frame; }},
             {"Afasta 2 dedos na fita: os frames ficam mais largos.", P::Strip, Show::Spread, {}, [](N a, N b) { return !b.touching && b.cell > a.cell; }},
             {"Desenha qualquer coisa.", P::None, Show::Draw, wave(), drew},
             {"Desfaz com este botão.", P::Undo, Tap, {}, [](N a, N b) { return b.ink < a.ink; }},
@@ -641,7 +642,7 @@ inline const std::vector<Lesson>& lessons() {
         }},
         {"dobrar", "Dobrar uma imagem", "Pôr uma imagem ou um vídeo a ondular", Tool::Studio, Sign::Check, false, Paper::Edit, {
             {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
-            {"Dobrar está dentro de \"Mais\".", P::FilmFold, Tap, {}, [](N, N b) { return b.tinting == 12; }},
+            {"Dobrar está dentro de \"Movimento\".", P::FilmFold, Tap, {}, [](N, N b) { return b.tinting == 12; }},
             {"O losango guarda a forma neste instante.", P::FilmMark, Tap, {}, [](N, N b) { return b.folds > 0; }},
             {"Escolhe uma forma já feita.", P::FilmRound, Tap, {}, [](N a, N b) { return b.fold != a.fold; }},
             {"Ou leva um ponto com o dedo.", P::FilmDot, Show::Pull, {}, [](N a, N b) { return !b.touching && b.fold != a.fold; }},

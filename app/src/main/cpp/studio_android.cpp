@@ -703,7 +703,7 @@ void android_main(android_app* a) {
         const bool busy = s.fingers > 0 || s.session.playing() || s.ui.studio().moving() || s.desk->workshop().playing();
         const bool drawing = s.session.isOpen();
         const bool opening = drawing && s.gpu && a->window && (s.gpu->wants() || photo::opener().working() || clip::booth().working());
-        int timeout = s.redraw || s.passage.on() ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && s.ui.waiting() ? 8 :
+        int timeout = s.redraw || s.passage.on() ? 0 : busy || opening ? 8 : s.desk->pressing() || (drawing && s.ui.pending()) ? 1 : drawing && (s.ui.waiting() || s.session.pouring()) ? 8 :
                       s.desk->typing() || s.desk->workshop().lively() ? 30 : s.desk->waiting() || (drawing && s.ui.busy()) ? 60 : 500;
         int events = 0;
         android_poll_source* source = nullptr;

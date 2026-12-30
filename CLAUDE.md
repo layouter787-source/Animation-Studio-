@@ -26,6 +26,8 @@ do RoughAnimator. Fala com o dono em português.
   arrancar, a app mostra "Versão C++ <sha>". O dono instala o APK por cima do que tem e diz "verde" quando o CI passa.
 - Testes no computador: a tarefa `testNativeCpp` em `app/build.gradle.kts` tem a lista. Cada um compila sozinho, a partir de
   `app/src/main/cpp`: `g++ -std=c++17 -O1 -Wall -Wextra -pthread -I. -Itests tests/studio_<nome>_test.cpp -o /tmp/t && /tmp/t`
+  Testes de carga (o dono: "testes intensos para a app não travar"): `studio_monkey_test` faz gestos ao acaso em toda a app e reprova se uma imagem demorar demais (com `LENTO=1` e `-fsanitize=address,undefined`
+  apanha o que a fecharia); `studio_paint_test` pinta com todos os pincéis e tamanhos (`TUDO=1`: meia hora). Na CI corre a volta curta. Mexer em estado partilhado ou em memória = correr o do acaso a sério.
 
 ## Telemóvel de teste
 
@@ -46,7 +48,7 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Zoom: cada imagem volta a desenhar os traços (nunca se estica uma imagem pronta), por isso só se faz conta onde ela muda alguma
   coisa. `studio_blocks.hpp` parte a folha em quadradinhos (`studio_glblocks.hpp` pinta-os): no balde, o meio é cor lisa e só a
   borda se calcula; num pincel de toques, só os quadradinhos por onde passou; da interface, só os que têm alguma coisa.
-- Desenho com balde e sem borrachas: uma só passagem, baldes primeiro e tinta depois. Com borrachas são dois grupos. Um atalho novo
+- Desenho com balde: a tinta fica à parte (`inkGroup`) e um balde novo só pinta a cor por baixo dela; a tinta que se juntou depois acrescenta-se. Um atalho novo
   tem de dar a mesma imagem que o caminho comprido (`Renderer::shortcuts = false`): o teste da GPU compara-os em vários zooms.
 - Miniaturas dos frames (`studio_thumbs.hpp`): pintam-se noutro fio; a interface mostra a anterior até a nova estar pronta. Nada que
   cresça com o número de traços pode correr no fio principal depois de um traço.
@@ -59,6 +61,8 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
   cada imagem só se pinta a ponta; nas formas (erva, folhas) refaz-se só o retângulo onde caiu uma nova. O teste da GPU percorre a
   biblioteca toda e exige zero píxeis de diferença para o traço pintado de uma vez. Um toque já dado não pode depender do
   comprimento do traço, senão recomeça tudo. No alvo com várias amostras não limitar com o scissor: usar o modo 3 de `quad`.
+- A tinta de cada desenho cresce na placa sem se reenviar (`studio_glgrow.hpp`, `gl::Growing`: só se acrescenta no fim) e não fica cópia dela na memória da app. Todos os
+  desenhos juntos têm um limite (`kInkBudget`, 160 MB): o que há mais tempo não se vê sai, e volta a fazer-se quando se vir.
 - A caneta atual é `caneta-b` (escolhida pelo dono). Traços antigos mantêm o aspeto.
 
 ## Pincéis
@@ -92,6 +96,8 @@ Depois de um zoom com dois dedos aparece um aviso temporário (`studio_meter.hpp
 - Debaixo de uma linha cada região vai até ao **eixo** e nunca o passa, seja qual for a espessura ou o pincel. Papel dentro de um traço com textura é grão, não região (`body`).
 - Frestas: só se a cor chegar à beira da folha. Primeiro pelas pontas dos traços (`joinEnds`, até 24), depois pelo fecho morfológico.
 - Repintar com cor cheia tira o balde de baixo (`buried`). Tocar em tinta cheia muda a cor do traço (`dye`); a até 4 píxeis da beira conta a região ao lado.
+- Ler a folha é pintar todos os traços: o `dfill::Memory` guarda-a entre dois toques e só junta o que há de novo; com o balde na mão, o `Session::tick` adianta-o aos bocadinhos
+  (`pouring`). Tem de dar sempre o mesmo que ler do princípio (`remember`, no teste).
 - `studio_bucket_test`: espessuras 0,3 a 60, a biblioteca toda, cores, repintar, frestas e 96 folhas de linhas ao acaso com cada zona de sua cor. Mexer no balde = passar neste.
 
 ## Camadas
@@ -477,6 +483,9 @@ escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se
 - **Curva de velocidade** (`film::Ramp`, `kRamps`): `speed` é a média e a curva diz como muda pelo caminho. O tempo de um pedaço conta-se sempre por `passed`/`reached`, nunca por `toSource(t, speed)`; cortar deixa a cada metade a sua parte.
   O som vai em 64 bocados, cada um à sua velocidade (`pour`, em `studio_scene.hpp`). Bandeira 512 em `more(p)`. Uma curva nova entra no fim da lista.
 - **Batidas** (`studio_beat.hpp`, `Piece::beats`, `Act::Beats`): ouve a música noutro fio, marca-a na fita e o que se leva ou apara agarra-se a ela (`film::snap`). As batidas não se gravam, só o pedido (bandeira 1024).
+- **Desenhar por cima** (`Act::Draw`; pedido do dono: um boneco no ombro de quem fala): leva o filme, a linha do tempo e o som para o flipbook. A imagem do vídeo é só para ver por trás da folha
+  (`Session::backdrop`): não entra na animação nem no que se exporta dela. Rolar a fita mostra e ouve cada frame, como a tocar sem estar a tocar.
+- Com o ecrã ao alto cabem oito ferramentas na fila (`kInRow`); a mais, o Desenhar passa para o princípio de "Mais". O teste mede cada botão.
 - Falta: vídeo ao contrário. Testes: `studio_beat_test`, `studio_editor_test`, de ponta a ponta, `studio_trims_test`, `studio_lettering_test`, `studio_grade_test`, `studio_effects_test`, `studio_passages_test` e o da GPU; `studio_glfx_test` compara cada efeito na placa e no processador
   (precisa de EGL, fora da CI). **Ainda não visto no telemóvel.**
 
@@ -513,6 +522,8 @@ Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e 
   Ao entrar, uma peça simples ganha uns 24 mil quadrados (`solid::rounded` primeiro, para o que parecia redondo passar a sê-lo): é um passo de desfazer. Um traço é um passo só.
   Enquanto se esculpe, o objeto não está em `sight_.is` mas em `sight_.clay` (nó `seat`); a capa, `drawPlain` e exportar levam a peça que está na cena. O barro e a peça acabada têm de
   dar a mesma imagem (studio_workgl_test mede-o). O segundo dedo que chega logo (260 ms) desfaz o traço: era para andar à volta.
+- **Exportar** (menu ⋮; pedido do dono: pergunta o formato): `studio_modelout.hpp`, GLB, GLTF, OBJ (num zip, com as cores e as imagens) e STL. O GLTF e o OBJ não trazem o que o formato não tem:
+  o OBJ e o STL saem parados. `studio_sector_test` abre outra vez cada ficheiro e compara a forma.
 - As faces (`solid::Faces`) e as malhas do `world::World` são partilhadas entre cópias: mexer numa peça não copia as outras, e a GPU guarda os pontos pela malha.
 - As lições dele (`Paper::Solid`, `SolidCube`, `SolidBall`) correm dentro do `Workshop`, com o mesmo `Coach`, e fazem-se no `studio_sector_test`. `studio_workgl_test` (GPU) corre à mão, fora do CI.
 

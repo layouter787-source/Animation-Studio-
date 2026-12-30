@@ -272,10 +272,12 @@ public:
     /** Vale a pena voltar a desenhar, mesmo sem nada ter mudado: abriu-se uma imagem que faltava, ou há mais para preparar. */
     bool wants() const { return more_ || (waiting_ && photo::opener().arrivals() != arrivals_) || (late_ && clip::booth().news() != news_) || (unmade_ && scenery::cabinet().news() != made_); }
 
+    /** O que os traços guardados ocupavam na GPU na última imagem. */
+    size_t inkBytes() const { return inkBytes_; }
     /** Quantos desenhos se pintaram do princípio e quantos só com traços novos (para os testes). */
     /** Só para os testes: false pinta tudo pelo caminho comprido (sem quadradinhos, em dois grupos). A imagem tem de ser a mesma. */
     bool shortcuts = true;
-    int fullPaints = 0, appendPaints = 0, liftPaints = 0, posedPaints = 0, glows = 0, inherited = 0;
+    int fullPaints = 0, appendPaints = 0, liftPaints = 0, posedPaints = 0, glows = 0, inherited = 0, inkPaints = 0;
     Stats stats;
 
 private:
@@ -915,6 +917,7 @@ private:
     static constexpr float kNone[4] = {0.f, 0.f, 0.f, 0.f};
 
     static constexpr size_t kBudget = size_t{120} << 20;  // texturas de desenhos guardadas
+    static constexpr size_t kInkBudget = size_t{160} << 20;  // e os traços deles
 
     /** O que um item manda para a GPU: as peças da malha (uma; quatro na borda suave) ou os toques. */
     struct Shape {
@@ -964,12 +967,14 @@ private:
         std::vector<Shape> mesh;       // um por item (vazio nos que não vão por geometria)
         std::vector<Grid> grids;       // um por item: a grelha de cada balde (vazia = ainda não enviada)
         size_t gridBytes = 0;
-        gl::Mesh geo, shaded;          // lisos; com sombra
-        gl::Buffers buf, shadedBuf;
-        std::vector<float> dabs;       // os toques de todos os itens
-        gl::DabBuffer dabBuf;
-        std::vector<float> cells;      // os quadradinhos que os traços de toques tocam
-        gl::BlockBuffer cellBuf;
+        gl::Buffers buf, shadedBuf;    // lisos; com sombra
+        gl::DabBuffer dabBuf;          // os toques de todos os itens
+        gl::BlockBuffer cellBuf;       // os quadradinhos que os traços de toques tocam
+        gl::Mesh geo, shaded;          // o que ainda vai a caminho da GPU: depois de lá estar, já cá não está
+        std::vector<float> dabs, cells;
+        size_t inkBytes() const { return buf.bytes() + shadedBuf.bytes() + dabBuf.data.room + cellBuf.data.room; }
+        /** A tinta que lá está deixa de contar: a próxima começa do princípio. */
+        void restart() { geo = {}; shaded = {}; dabs.clear(); cells.clear(); buf.restart(); shadedBuf.restart(); dabBuf.data.restart(); cellBuf.data.restart(); cellBuf.count = 0; }
         size_t strokes = 0;  // traços do documento já lidos
         uint32_t rewrite = 0;
         uint64_t placed = 0;  // [app::Session::placedSerial] com que os lugares foram lidos
@@ -1044,22 +1049,26 @@ private:
         s.detail = r.detail;
         s.parts = r.parts;
         s.toned = !r.tones.empty();
-        if (!r.polys.empty()) { s.part[0] = s.toned ? gl::append(c.shaded, r.polys, &r.tones) : gl::append(c.geo, r.polys); s.parts = 1; }
-        for (int i = 0; i < r.parts; ++i) { s.part[i] = gl::append(c.geo, r.spine[i], 0.12f / (kMeshScale * r.detail)); s.strength[i] = r.strength[i]; }
+        const auto put = [](gl::Stroke k, const gl::Buffers& after) { k.first += static_cast<int>(after.marks()); return k; };
+        if (!r.polys.empty()) { s.part[0] = s.toned ? put(gl::append(c.shaded, r.polys, &r.tones), c.shadedBuf) : put(gl::append(c.geo, r.polys), c.buf); s.parts = 1; }
+        for (int i = 0; i < r.parts; ++i) { s.part[i] = put(gl::append(c.geo, r.spine[i], 0.12f / (kMeshScale * r.detail)), c.buf); s.strength[i] = r.strength[i]; }
         if (!r.dabs.dabs.empty()) {
             s.dabs = gl::append(c.dabs, r.dabs);
-            s.dabs.cells = static_cast<int>(c.cells.size() / 2);
+            s.dabs.first += static_cast<int>(c.dabBuf.count());
+            s.dabs.cells = c.cellBuf.count + static_cast<int>(c.cells.size() / 2);
             s.dabs.cellCount = static_cast<int>(r.cover.at.size() / 2);
             s.dabs.cellSide = r.cover.side;
             c.cells.insert(c.cells.end(), r.cover.at.begin(), r.cover.at.end());
         }
         return s;
     }
+    /** Leva para a GPU o que se juntou, para o fim do que ela já tem. */
     static void upload(Cel& c) {
-        if (!c.geo.idx.empty()) c.buf.upload(c.geo);
-        if (!c.shaded.idx.empty()) c.shadedBuf.upload(c.shaded);
-        if (!c.dabs.empty()) c.dabBuf.upload(c.dabs);
-        if (!c.cells.empty()) c.cellBuf.upload(c.cells);
+        c.buf.add(c.geo);
+        c.shadedBuf.add(c.shaded);
+        if (!c.dabs.empty()) c.dabBuf.add(c.dabs.data(), c.dabs.size());
+        c.cellBuf.add(c.cells);
+        c.dabs = {}; c.cells = {};
     }
 
     /** Traz as imagens que entretanto se abriram; se alguma se perdeu, o desenho volta a ler-se. */
@@ -1111,7 +1120,7 @@ private:
             const auto had = cels_.find(id);
             if (had != cels_.end() && had->second->loaded && !had->second->waiting) { had->second->used = tick_; continue; }
             if (had != cels_.end() && had->second->loaded && photo::opener().arrivals() == ahead_) { waiting_ = true; continue; }
-            if (bytes_ > kBudget / 2) return;  // só com espaço: senão tirava o que está à vista
+            if (bytes_ > kBudget / 2 || inkBytes_ > kInkBudget / 2) return;  // só com espaço: senão tirava o que está à vista
             ahead_ = photo::opener().arrivals();
             Cel& c = cel(S, id, true);
             if (c.waiting) waiting_ = true;
@@ -1129,8 +1138,7 @@ private:
         for (const dpaint::Item& it : o.items) if (!it.uid || it.stroke >= d.strokes.size() || d.strokes[it.stroke].uid != it.uid || d.strokes[it.stroke].set != it.set || !(d.strokes[it.stroke].place == it.place)) return;
         c.items = o.items;
         c.mesh = o.mesh;
-        c.geo = o.geo; c.shaded = o.shaded; c.dabs = o.dabs; c.cells = o.cells;
-        upload(c);
+        c.buf.copy(o.buf); c.shadedBuf.copy(o.shadedBuf); c.dabBuf.copy(o.dabBuf); c.cellBuf.copy(o.cellBuf);
         c.grids.resize(o.grids.size());  // os baldes enviam-se quando se pintarem
         for (size_t i = 0; i < o.grids.size(); ++i) if ((c.grids[i].picture = o.grids[i].picture)) c.gridBytes += c.grids[i].picture->bytes();
         c.strokes = o.strokes;
@@ -1223,8 +1231,8 @@ private:
         c.rewrite = rewrite;
         c.loaded = true;
         // a malha que já ninguém usa: quando pesa mais do que a que se usa, faz-se de novo
-        if (reload && c.geo.idx.size() + c.shaded.idx.size() + c.dabs.size() / dabs::kStride > 2 * kept + 60000) {
-            c.geo = {}; c.shaded = {}; c.dabs.clear(); c.cells.clear();
+        if (reload && c.buf.marks() + c.shadedBuf.marks() + c.dabBuf.count() > 2 * kept + 60000) {
+            c.restart();
             todo.resize(c.items.size());
             for (size_t i = 0; i < todo.size(); ++i) todo[i] = i;
         }
@@ -1307,10 +1315,37 @@ private:
     static gl::Box meet(const gl::Box& a, const gl::Box& b) { return {std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)}; }
     void whole(Cel& c, GLuint target, const Xform& X) { whole(c, target, looking(X)); }
     void whole(Cel& c, GLuint target, const Looks& X) {
-        if (!c.anyFill || c.plain) { paint(c, target, false, X, 0, c.items.size(), c.anyFill ? Ordered : All); return; }
-        if (!group_) group_ = makeTexture(w_, h_);
-        paint(c, group_, false, X, 0, c.items.size(), Ink);
+        if (!c.anyFill || (c.plain && X.cut)) { paint(c, target, false, X, 0, c.items.size(), c.anyFill ? Ordered : All); return; }
+        inkGroup(c, X);
         paint(c, target, false, X, 0, c.items.size(), Fills, group_);
+    }
+    /**
+     * A tinta do desenho, sem os baldes, na textura [group_]. Um balde novo não mexe nela: numa folha com centenas de traços pinta-se só a cor e
+     * põe-se a tinta por cima, em vez de se fazer tudo outra vez.
+     */
+    struct Held {
+        struct One { uint64_t uid; uint32_t set; Xform place; bool operator==(const One& o) const { return uid == o.uid && set == o.set && place == o.place; } };
+        std::vector<One> ink;
+        Xform view;
+        bool on = false;
+    };
+    void inkGroup(Cel& c, const Looks& X) {
+        if (!group_) group_ = makeTexture(w_, h_);
+        const std::vector<size_t> pick = pickOf(c, 0, c.items.size(), Ink);
+        Held now;
+        now.on = !X.cut;
+        now.view = X.all[0].view;
+        for (const size_t i : pick) {
+            const dpaint::Item& it = c.items[i];
+            now.on = now.on && !it.isImage && it.uid;
+            now.ink.push_back({it.uid, it.set, it.place});
+        }
+        const size_t had = held_.ink.size();
+        const bool same = now.on && held_.on && held_.view == now.view && had <= pick.size() && std::equal(held_.ink.begin(), held_.ink.end(), now.ink.begin()) &&
+                          std::none_of(now.ink.begin() + static_cast<std::ptrdiff_t>(had), now.ink.end(), [](const Held::One& o) { return o.set != 0; });
+        if (!same) { paint(c, group_, false, X, 0, c.items.size(), Ink); ++inkPaints; }
+        else if (had < pick.size()) paint(c, group_, true, X, pick[had], c.items.size(), Ink);
+        held_ = std::move(now);
     }
     /** O desenho dobrado pelos ossos, na textura dele. */
     void posed(Cel& c, GLuint target, const Xform& X, const bones::Skin& skin) {
@@ -1488,8 +1523,7 @@ private:
     }
     void clearLive(const dpaint::Item& it) {
         liveCel_.items.assign(1, it);
-        for (gl::Mesh* m : {&liveCel_.geo, &liveCel_.shaded}) { m->verts.clear(); m->idx.clear(); m->tones.clear(); }
-        liveCel_.dabs.clear();
+        liveCel_.restart();
     }
 
     enum Group { All, Ink, Fills, Ordered };  // Ordered: os baldes e depois a tinta
@@ -1636,6 +1670,7 @@ private:
                 else stepsOf(c, V, p.pick, p.units, r.first.from, r.first.to, &used, &steps);
             }
             if (!last && !group_) group_ = makeTexture(w_, h_);
+            if (!last) held_ = {};
             if (last && hold_.parts.size() > 1) steps.push_back({0, group_});
             run(c, last ? c.tex : group_, false, V, steps);
         }
@@ -1974,6 +2009,7 @@ private:
         if (color_) glDeleteRenderbuffers(1, &color_);
         if (live_) glDeleteTextures(1, &live_);
         if (group_) glDeleteTextures(1, &group_);
+        held_ = {};
         if (page_) glDeleteTextures(1, &page_);
         stencil_ = color_ = live_ = group_ = page_ = 0;
         w_ = h_ = 0;
@@ -2019,20 +2055,23 @@ private:
         liveCel_.buf.release();
         liveCel_.shadedBuf.release();
         liveCel_.dabBuf.release();
+        liveCel_.cellBuf.release();
     }
     /** Acima do orçamento saem os desenhos usados há mais tempo (nunca os do ecrã atual). */
     void trim() {
         bytes_ = 0;
         const size_t each = static_cast<size_t>(w_) * h_ * 4;
-        size_t bytes = 0;
-        for (const auto& kv : cels_) bytes += (kv.second->tex ? each : 0) + kv.second->gridBytes;
+        size_t bytes = 0, ink = 0;
+        for (const auto& kv : cels_) { bytes += (kv.second->tex ? each : 0) + kv.second->gridBytes; ink += kv.second->inkBytes(); }
         bytes_ = bytes;
-        while (bytes > kBudget) {
+        inkBytes_ = ink;
+        while (bytes > kBudget || ink > kInkBudget) {
             auto victim = cels_.end();
             for (auto it = cels_.begin(); it != cels_.end(); ++it)
                 if (it->second->used != tick_ && (victim == cels_.end() || it->second->used < victim->second->used)) victim = it;
             if (victim == cels_.end()) return;
             bytes -= (victim->second->tex ? each : 0) + victim->second->gridBytes;
+            ink -= victim->second->inkBytes();
             drop(*victim->second);
             cels_.erase(victim);
         }
@@ -2050,7 +2089,7 @@ private:
         s.x0 = s.y0 = 8.5f;
         s.x1 = s.y1 = 56.5f;
         gl::Buffers b;
-        b.upload(m);
+        b.add(m);
         const GLuint tex = makeTexture(64, 64);
         const uint8_t black[3] = {0, 0, 0};
         Xform X;
@@ -2104,6 +2143,7 @@ private:
     Msaa ext_;
     int samples_ = 0, w_ = 0, h_ = 0, uiW_ = 0, uiH_ = 0;
     std::map<int64_t, Words> words_;
+    Held held_;  // o que está em [group_]
     GLuint fill_ = 0, flat_ = 0, quad_ = 0, empty_ = 0, msFbo_ = 0, plainFbo_ = 0, stencil_ = 0, color_ = 0, ui_ = 0, live_ = 0, group_ = 0, page_ = 0;
     gl::BlockProgram quadAt_, fillAt_, flatAt_;
     gl::BlockBuffer uiAt_;  // onde a interface tem alguma coisa
@@ -2154,7 +2194,7 @@ private:
     };
     Tip tip_;
     pstore::Project* project_ = nullptr;
-    size_t bytes_ = 0;                       // o que os desenhos guardados ocupavam na última imagem
+    size_t bytes_ = 0, inkBytes_ = 0;                       // o que os desenhos guardados ocupavam na última imagem
     uint64_t arrivals_ = 0, ahead_ = ~uint64_t{0};  // [photo::Opener::arrivals] da última vez
     bool waiting_ = false, more_ = false, missing_ = false;
     Look at_;

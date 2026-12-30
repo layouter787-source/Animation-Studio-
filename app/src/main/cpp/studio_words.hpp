@@ -1165,7 +1165,7 @@ inline constexpr Word kWords[] = {
     {"Dobrar a imagem", "Bend the picture", "Doblar la imagen"},
     {"Dobrar uma imagem", "Bend a picture", "Doblar una imagen"},
     {"Pôr uma imagem ou um vídeo a ondular", "Make a picture or a video wave", "Hacer ondular una imagen o un vídeo"},
-    {"Dobrar está dentro de \"Mais\".", "Bend is inside \"More\".", "Doblar está dentro de \"Más\"."},
+    {"Dobrar está dentro de \"Movimento\".", "Bend is inside \"Motion\".", "Doblar está dentro de \"Movimiento\"."},
     {"O losango guarda a forma neste instante.", "The diamond keeps the shape at this moment.", "El rombo guarda la forma en este instante."},
     {"Escolhe uma forma já feita.", "Pick a ready-made shape.", "Elige una forma ya hecha."},
     {"Ou leva um ponto com o dedo.", "Or move a point with your finger.", "O mueve un punto con el dedo."},
@@ -1312,6 +1312,7 @@ inline constexpr Word kWords[] = {
     {"Abre os três pontos.", "Open the three dots.", "Abre los tres puntos."},
     {"Toca em Exportar.", "Tap Export.", "Toca Exportar."},
     {"Escolhe o formato. O GLB serve quase sempre: leva as cores, as texturas e a animação. O ficheiro fica nas Transferências.", "Choose the format. GLB is almost always right: it carries the colors, textures and animation. The file goes to Downloads.", "Elige el formato. GLB sirve casi siempre: lleva los colores, las texturas y la animación. El archivo queda en Descargas."},
+    {"Rola a fita: vês e ouves tudo a passar debaixo do dedo.", "Scroll the strip: see and hear everything go by under your finger.", "Desliza la tira: ves y oyes todo pasar bajo el dedo."},
 };
 
 }  // namespace studio::lang

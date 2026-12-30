@@ -1465,6 +1465,113 @@ int main(int argc, char** argv) {
         }
     }
 
+    {   // desenhar por cima de um vídeo: ele está por trás da folha, não se repinta a cada traço, e não vai na animação exportada sozinha
+        clip::opener() = [](const std::string&) { return std::make_shared<FakeClip>(60, 320, 180); };
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        for (int i = 0; i < 9; ++i) CHECK(s.addFrame());
+        s.setFrame(0);
+        film::Reel reel;
+        reel.open(s);
+        const int64_t mine = s.document().number;
+        CHECK(reel.edit(s, [&](film::Film& f) {
+            film::Piece v;
+            v.id = 900; v.kind = film::Video; v.source = 1; v.start = 0; v.length = 2 * film::kRate;
+            v.video.w = 320; v.video.h = 180;
+            film::Lane low, high;
+            low.pieces.push_back(v);
+            for (film::Lane& l : f.lanes) for (film::Piece& q : l.pieces) if (q.source == mine && q.kind == film::Animation) { film::Piece one = q; one.start = 0; high.pieces.assign(1, one); }
+            CHECK(high.pieces.size() == 1);
+            f.lanes = {low, high};
+            return true;
+        }));
+        CHECK(s.backdrop.filmed(s.document()));
+        Image bare, with, later, inked, alone;
+        const auto look = [&](Image* px) { for (int i = 0; i < 400; ++i) { CHECK(R.screen(s, px)); if (!R.wants()) return; std::this_thread::sleep_for(std::chrono::milliseconds(2)); } CHECK(!"o vídeo não chegou"); };
+        const auto far = [](const Image& a, const Image& b) { double n = 0; for (size_t i = 0; i < a.size(); ++i) n += std::abs(a[i] - b[i]); return n / static_cast<double>(std::max<size_t>(1, a.size())); };
+        s.backdrop.shown = false;
+        look(&bare);
+        s.backdrop.shown = true;
+        look(&with);
+        CHECK(far(bare, with) > 5.);
+        s.setFrame(9);  // outra imagem do vídeo
+        look(&later);
+        CHECK(far(with, later) > 1.);
+        s.setFrame(0);
+        look(&with);
+        s.brush = "caneta-b"; s.width = 30; s.color = 0xFF2040C0u;
+        s.pointer(app::Down, 1, 60, 160, 1.f, t += 400);
+        for (int i = 1; i < 30; ++i) {
+            s.pointer(app::Move, 1, 60.f + 12.f * static_cast<float>(i), 160, 1.f, t += 8);
+            CHECK(R.screen(s, &inked));
+        }
+        s.pointer(app::Up, 1, 408, 160, 1.f, t += 8);
+        look(&inked);
+        const size_t on = (160 * static_cast<size_t>(s.viewportW()) + 240) * 4, off = (60 * static_cast<size_t>(s.viewportW()) + 240) * 4;
+        CHECK(inked[on + 2] > inked[on] + 60 && std::abs(inked[off] - with[off]) <= 1);  // o traço por cima; à volta o vídeo na mesma
+        CHECK(R.film(s, s.frame(), s.seen(), s.viewportW(), s.viewportH(), &alone));
+        s.backdrop.shown = false;
+        look(&bare);
+        CHECK(far(alone, bare) < 0.01);
+        clip::booth().clear();
+    }
+    {   // o balde numa folha com muita tinta: só se pinta a cor, e fica igual a pintar tudo do princípio
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        s.color = 0xFF206030u;
+        for (int k = 0; k < 12; ++k) { s.brush = k % 3 ? "caneta-b" : "natureza.pinho"; s.width = 3.f + static_cast<float>(k); swipe(s, 20, 20.f + 24.f * static_cast<float>(k), 460, 60.f + 20.f * static_cast<float>(k), t); }
+        Image kept, anew;
+        const auto look = [&](const char* what, bool exact = true) {  // um traço junto depois alisa a borda à parte: aí mudam uns píxeis soltos
+            s.render();
+            CHECK(R.screen(s, &kept));
+            gpu::Renderer clean;
+            CHECK(clean.init(gpu::Msaa{}) && clean.screen(s, &anew));
+            clean.release();
+            const Diff d = compare(kept, anew);
+            std::printf("balde guardado, %s: média %.3f, pior %d, longe %.5f\n", what, d.mean, d.worst, d.far);
+            CHECK(exact ? d.worst <= 2 : d.mean < 0.1 && d.far < 0.001);
+        };
+        s.tool = app::Tool::Bucket;
+        const auto pour = [&](float x, float y, uint32_t c) { s.color = c; s.pointer(app::Down, 1, x, y, 1.f, t += 400); s.pointer(app::Up, 1, x, y, 1.f, t += 30); };
+        pour(240, 8, 0xFFE0A040u); look("primeiro");
+        const int before = R.inkPaints;
+        pour(300, 315, 0xFF4060E0u); look("segundo");
+        pour(240, 8, 0xFF40C060u); look("outra cor");
+        s.undo(); look("desfazer");
+        CHECK(R.inkPaints == before);
+        s.tool = app::Tool::Pen; s.brush = "caneta-b"; s.width = 9; s.color = 0xFF901030u;
+        swipe(s, 40, 300, 440, 30, t); look("mais um traço", false);
+        s.tool = app::Tool::Bucket;
+        pour(300, 315, 0xFFF0F040u); look("por cima do traço novo", false);
+        CHECK(R.inkPaints == before);
+        s.undo(); s.undo(); look("sem o traço");
+        s.tool = app::Tool::Eraser; s.width = 30;
+        swipe(s, 40, 100, 440, 200, t); look("borracha", false);
+        s.tool = app::Tool::Bucket;
+        pour(240, 8, 0xFF8040C0u); look("depois da borracha", false);
+        s.tool = app::Tool::Pen;
+    }
+    {   // pintar muito em muitos frames: a memória dos traços tem limite, e um desenho a que se volta fica igual ao que era
+        app::Session s;
+        open(s, true);
+        int64_t t = 1000;
+        s.brush = "natureza.pinho"; s.width = 3.f; s.color = 0xFF206030u;
+        Image first, again;
+        for (int f = 0; f < 60; ++f) {
+            if (f) CHECK(s.addFrame());
+            for (int k = 0; k < 2; ++k) { s.width = 2.f + static_cast<float>(k); swipe(s, 20, 40.f + 100.f * static_cast<float>(k), 460, 90.f + 100.f * static_cast<float>(k), t); }
+            s.render();
+            CHECK(R.screen(s, f ? &again : &first));
+        }
+        std::printf("60 frames muito pintados: %.0f MB de traços na GPU\n", static_cast<double>(R.inkBytes()) / 1048576.);
+        CHECK(R.inkBytes() > 0 && R.inkBytes() <= (size_t{170} << 20));
+        s.setFrame(0);
+        s.render();
+        CHECK(R.screen(s, &again) && compare(first, again).worst == 0);
+    }
+
     CHECK(!gpu::Renderer::failed());
     R.release();
     std::printf(fails ? "%d falhas\n" : "studio_gpu_test OK\n", fails);

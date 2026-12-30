@@ -362,8 +362,8 @@ private:
         static const std::vector<Family> all = {
             {Act::Sounds, "Som", {Act::Volume, Act::Rise, Act::Sink, Act::Beats, Act::Voice}},
             {Act::Tints, "Cor", {Act::Filter, Act::Adjust, Act::Curves, Act::Blend, Act::Fade}},
-            {Act::Motions, "Movimento", {Act::Walk, Act::Enliven, Act::Move, Act::Depth, Act::Reset}},
-            {Act::Others, "Mais", {Act::Crop, Act::Mask, Act::Fold, Act::Flip, Act::Freeze, Act::Twice, Act::Lift, Act::Many, Act::Group}},
+            {Act::Motions, "Movimento", {Act::Walk, Act::Enliven, Act::Move, Act::Depth, Act::Flip, Act::Fold, Act::Reset}},
+            {Act::Others, "Mais", {Act::Crop, Act::Mask, Act::Freeze, Act::Twice, Act::Lift, Act::Many, Act::Group}},
             {Act::Canvas, "Tela", {Act::Shape, Act::Format, Act::Ground, Act::Coat}},
             {Act::Kinds, "Animação", {Act::New, Act::World, Act::Camera, Act::List}}};
         return all;
@@ -374,7 +374,25 @@ private:
         if (static_cast<int>(a) < kKeys) return shows(S, a);
         return tooling() && (a != Act::List || !S.document().parked.empty());  // os desenhos guardados só aparecem se os houver
     }
-    std::vector<Act> within(const app::Session& S, Act a) const { std::vector<Act> v; if (const Family* f = family(a)) for (const Act q : f->has) if (offers(S, q)) v.push_back(q); return v; }
+    std::vector<Act> kin(const app::Session& S, Act a) const { std::vector<Act> v; if (const Family* f = family(a)) for (const Act q : f->has) if (offers(S, q)) v.push_back(q); return v; }
+    /** As ferramentas de uma família. Com o ecrã ao alto não cabem mais de oito na fila: aí o Desenhar é o primeiro do "Mais". */
+    std::vector<Act> within(const app::Session& S, Act a) const {
+        std::vector<Act> v = kin(S, a);
+        if (a == Act::Others && crowded(S) && shows(S, Act::Draw)) v.insert(v.begin(), Act::Draw);
+        return v;
+    }
+    static constexpr size_t kInRow = 8;
+    bool crowded(const app::Session& S) const { return !wide() && reel_.chosen && forPiece(S).size() > kInRow; }
+    /** O que se pode fazer ao pedaço escolhido: cada família num botão só. */
+    std::vector<Act> forPiece(const app::Session& S) const {
+        std::vector<Act> v;
+        for (const Act q : {Act::Cut, Act::Speed, Act::Write, Act::Style, Act::Draw, Act::Sounds, Act::Tints, Act::Effects, Act::Motions, Act::Others, Act::Trash}) {
+            if (!family(q)) { if (shows(S, q)) v.push_back(q); continue; }
+            const std::vector<Act> in = kin(S, q);
+            if (in.size() == 1) v.push_back(in[0]); else if (!in.empty()) v.push_back(q);  // uma família de um só não precisa de se abrir
+        }
+        return v;
+    }
     /** A família aberta; escolher outra coisa fecha-a. */
     Act opened() const { return family_ != Act::None && familyOf_ == reel_.chosen && !live_ && !choosing() && !reel_.several() ? family_ : Act::None; }
     /** A fila de ferramentas que se vê no editor. */
@@ -385,10 +403,9 @@ private:
         if (tooling()) v = {Act::Words, Act::Sound, Act::Over, Act::Canvas, Act::Kinds};
         else if (live_ || choosing() || reel_.several()) {
             for (const Act q : {Act::Walk, Act::Prev, Act::Mark, Act::Next, Act::Record, Act::Carry, Act::Grow, Act::Turn, Act::Fade, Act::Ease, Act::Clear, Act::Many, Act::Group, Act::Twice, Act::Trash, Act::Done}) if (shows(S, q)) v.push_back(q);
-        } else for (const Act q : {Act::Cut, Act::Speed, Act::Write, Act::Style, Act::Draw, Act::Sounds, Act::Tints, Act::Effects, Act::Motions, Act::Others, Act::Trash}) {
-            if (!family(q)) { if (shows(S, q)) v.push_back(q); continue; }
-            const std::vector<Act> in = within(S, q);
-            if (in.size() == 1) v.push_back(in[0]); else if (!in.empty()) v.push_back(q);  // uma família de um só não precisa de se abrir
+        } else {
+            v = forPiece(S);
+            if (crowded(S)) v.erase(std::remove(v.begin(), v.end(), Act::Draw), v.end());
         }
         return v;
     }
@@ -1329,7 +1346,7 @@ private:
     void sample(app::Session& S, int64_t t) {
         const film::Piece* p = reel_.picked();
         if (!p || p->id != took_.piece || fingers_.empty()) { finish(S, t, true); mode_ = Mode::Idle; return; }
-        const int64_t seen = std::min(reel_.needle(), p->end() - 1);
+        const int64_t end = p->end(), seen = std::min(reel_.needle(), end - 1);  // [p] só serve até se mostrar o gesto: aí o filme passa a ser outro
         const double at = static_cast<double>(film::sourceAt(*p, seen)) / static_cast<double>(film::kStep);
         if (at <= took_.all.front().at) {
             if (!took_.fade) hold();  // o filme ainda não andou: o que o dedo já fez não conta, senão o pedaço dava um salto
@@ -1360,7 +1377,7 @@ private:
             const std::vector<motion::Key> all = whole(*p, seen);
             show([&](motion::Motion& m) { motion::replace(m, all); }, false);
         }
-        if (!reel_.playing() || reel_.needle() >= p->end()) { finish(S, t, true); mode_ = Mode::Idle; act_ = Act::Card; many_ = true; }  // acabou o pedaço
+        if (!reel_.playing() || reel_.needle() >= end) { finish(S, t, true); mode_ = Mode::Idle; act_ = Act::Card; many_ = true; }  // acabou o pedaço
     }
     /** Tudo o que se gravou, até à imagem mais recente. */
     std::vector<motion::Key> whole(const film::Piece& p, int64_t seen) const {
