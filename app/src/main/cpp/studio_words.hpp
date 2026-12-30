@@ -1300,6 +1300,18 @@ inline constexpr Word kWords[] = {
     {"Os cortes agarram-se à música", "Cuts snap to the music", "Los cortes se ajustan a la música"},
     {"Aqui a app ouve a música e marca as batidas.", "The app listens to the music here and marks the beats.", "Aquí la app oye la música y marca el ritmo."},
     {"Os pontos amarelos são as batidas. O que levares ou cortares na fita agarra-se a elas. Vê o filme.", "The yellow dots are the beats. Whatever you move or trim on the tape snaps to them. Watch the film.", "Los puntos amarillos son el ritmo. Lo que muevas o recortes en la cinta se ajusta a ellos. Mira la película."},
+    {"Esconder o vídeo", "Hide the video", "Ocultar el video"},
+    {"Mostrar o vídeo", "Show the video", "Mostrar el video"},
+    {"Tudo, num só ficheiro", "Everything, in a single file", "Todo, en un solo archivo"},
+    {"Tudo, em ficheiro de texto", "Everything, as a text file", "Todo, en un archivo de texto"},
+    {"Formas, cores e texturas", "Shapes, colors and textures", "Formas, colores y texturas"},
+    {"Só a forma, para imprimir em 3D", "Shape only, for 3D printing", "Solo la forma, para imprimir en 3D"},
+    {"Ainda não há nada para exportar", "There is nothing to export yet", "Todavía no hay nada que exportar"},
+    {"Exportar em 3D", "Export in 3D", "Exportar en 3D"},
+    {"Levar a cena para outra app: GLB, GLTF, OBJ ou STL", "Take the scene to another app: GLB, GLTF, OBJ or STL", "Lleva la escena a otra app: GLB, GLTF, OBJ o STL"},
+    {"Abre os três pontos.", "Open the three dots.", "Abre los tres puntos."},
+    {"Toca em Exportar.", "Tap Export.", "Toca Exportar."},
+    {"Escolhe o formato. O GLB serve quase sempre: leva as cores, as texturas e a animação. O ficheiro fica nas Transferências.", "Choose the format. GLB is almost always right: it carries the colors, textures and animation. The file goes to Downloads.", "Elige el formato. GLB sirve casi siempre: lleva los colores, las texturas y la animación. El archivo queda en Descargas."},
 };
 
 }  // namespace studio::lang

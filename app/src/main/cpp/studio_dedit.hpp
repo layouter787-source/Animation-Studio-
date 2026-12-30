@@ -233,6 +233,21 @@ public:
         return id;
     }
 
+    /** Frames em branco no fim da camada, cada um com o seu desenho, até ela chegar ao frame [until]: de uma vez, que por cima de um vídeo podem ser milhares. */
+    void padLayer(size_t layer, size_t until) {
+        if (layer >= P_->doc.layers.size() || P_->doc.layers[layer].frames.size() > until) return;
+        Snap before = snap();
+        pdoc::Layer& l = P_->doc.layers[layer];
+        std::vector<int64_t> made;
+        while (l.frames.size() <= until) {
+            pdoc::Drawing nd;
+            nd.id = P_->doc.nextId++;
+            l.frames.push_back(nd.id); l.drawingIds.push_back(nd.id); made.push_back(nd.id);
+            P_->doc.drawings[nd.id] = std::move(nd);
+        }
+        finishStructure(std::move(before), made);
+    }
+
     /** Duplica o frame [at] numa cópia independente, logo a seguir. Devolve o id do desenho novo, ou -1 se o frame está vazio/não existe. */
     int64_t duplicateFrame(size_t layer, size_t at) {
         if (layer >= P_->doc.layers.size()) return -1;

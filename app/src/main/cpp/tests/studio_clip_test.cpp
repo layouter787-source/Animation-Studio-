@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
     heard = film::tracksOf(R.film(), S.document());
     CHECK(heard[0].clips.size() == 3 && heard[0].clips[1].start == 2 * K && heard[0].clips[1].from == 2 * K - K / 10);
     // separar o som: ouve-se igual, e o do vídeo cala-se
-    CHECK(Z.boxOf(S, Act::Voice).w > 0 && Z.boxOf(S, Act::Draw).w <= 0 && Z.boxOf(S, Act::Volume).w > 0);
+    CHECK(Z.boxOf(S, Act::Voice).w > 0 && Z.boxOf(S, Act::Draw).w > 0 && Z.boxOf(S, Act::Volume).w > 0);
     look("b_cortado");
     const int64_t cutId = main()[1].id;
     tapAt(Z.boxOf(S, Act::Voice));

@@ -41,7 +41,7 @@ enum class Spot : int {
     // o setor 3D
     SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
     SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSide, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
-    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk, SolidTab, SolidFabric, SolidGear, SolidLight, SolidMood, SolidSky, SolidForge, SolidTwist, SolidChain, SolidShelf, SolidSkin, SolidTrim, SolidPicture, SolidArt, SolidCast, SolidKnob
+    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk, SolidTab, SolidFabric, SolidGear, SolidLight, SolidSend, SolidMood, SolidSky, SolidForge, SolidTwist, SolidChain, SolidShelf, SolidSkin, SolidTrim, SolidPicture, SolidArt, SolidCast, SolidKnob
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
@@ -788,6 +788,11 @@ inline const std::vector<Lesson>& lessons() {
             {"Toca no + para pores mais uma.", P::SolidMore, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
             {"Arrasta para as afastares ou juntares.", P::SolidAmount, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
             {"E confirma.", P::SolidDone, Tap, {}, [](N, N b) { return b.solid.panel != 6; }},
+        }},
+        {"exportar3d", "Exportar em 3D", "Levar a cena para outra app: GLB, GLTF, OBJ ou STL", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
+            {"Abre os três pontos.", P::SolidGear, Tap, {}, [](N, N b) { return b.solid.panel == 15; }},
+            {"Toca em Exportar.", P::SolidSend, Tap, {}, [](N, N b) { return b.solid.panel == 22; }},
+            {"Escolhe o formato. O GLB serve quase sempre: leva as cores, as texturas e a animação. O ficheiro fica nas Transferências.", P::None, Show::None, {}, [](N, N) { return false; }},
         }},
         {"materiais", "Materiais e luz", "Dar textura às peças e mudar a luz da cena", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
             {"A cor e o material do cubo estão aqui.", P::SolidColor, Tap, {}, [](N, N b) { return b.solid.panel == 2; }},

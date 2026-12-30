@@ -254,7 +254,7 @@ public:
         java::Frame frame(e, 64);
         if (!frame.ok) return false;
         java::Java j{e};
-        const std::string mime = film ? "video/mp4" : picture ? "image/gif" : solid ? "model/gltf-binary" : "application/zip", where = std::string(film ? "Movies" : picture ? "Pictures" : "Download") + "/Animation Studio";
+        const std::string mime = film ? "video/mp4" : picture ? "image/gif" : solid ? "model/gltf-binary" : end == ".zip" || end == ".studio" ? "application/zip" : "application/octet-stream", where = std::string(film ? "Movies" : picture ? "Pictures" : "Download") + "/Animation Studio";
         const bool modern = activity_->sdkVersion >= 29;
         jobject r = j.get(activity_->clazz, "getContentResolver", "()Landroid/content/ContentResolver;");
         jobject values = j.make(j.cls("android/content/ContentValues"), "()V");

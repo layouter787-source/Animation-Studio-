@@ -104,7 +104,7 @@ public:
     suite::Suite& studio() { return suite_; }
     const suite::Suite& studio() const { return suite_; }
     /** A app vai para trás. */
-    void rest(app::Session& S, int64_t t) { if (voice_.on()) endVoice(S, t); S.endBetween(); suite_.rest(S, t); }
+    void rest(app::Session& S, int64_t t) { if (voice_.on()) endVoice(S, t); S.endBetween(); suite_.rest(S, t); halt(); clip::booth().clear(); }
     /** Há algo que muda com o tempo (um aviso para apagar). */
     bool busy() const { return !toast_.empty() || tuning_ || album_.waiting() || ref_.loading() || popup_ == Popup::Photos || popup_ == Popup::Film || popup_ == Popup::Exporting || popup_ == Popup::Sounds || popup_ == Popup::Hearing || popup_ == Popup::Voice || ear_.busy() || filling_ || opening_; }
     /** Há mais para mostrar já na próxima imagem: amostras de pincéis por fazer (poucas de cada vez, para nada parar) ou a lista a deslizar. */
@@ -518,7 +518,7 @@ public:
     std::function<std::vector<std::pair<std::string, std::string>>()> scenes;
     std::function<media::Finder::Open(const std::string& id, const std::string& name)> scene;
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
-    bool waiting() const { return coach_.moving() || loader_.active() || (suite_.on() && clip::stills().working()) || suite_.listening() || thumbs_.working() || thumbs_.ready() || solids_.working(); }
+    bool waiting() const { return coach_.moving() || rolling_ || heeding_ || loader_.active() || (suite_.on() && clip::stills().working()) || suite_.listening() || thumbs_.working() || thumbs_.ready() || solids_.working(); }
     /** Espera por elas (para os testes). */
     void finishThumbs() { thumbs_.wait(); solids_.wait(); }
     /** Está uma camada levantada, à espera de lugar. */
@@ -584,10 +584,12 @@ public:
             if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
             return redraw;
         }
+        redraw = glideOn(S, dt, tMs);
+        { const int way = S.sound().calm(tMs); heeding_ = way != 0; clip::booth().rolling = S.playing() || way > 0; }
         if (S.moving() != app::Session::Moving::Off) {
             std::string name;
             place(S);
-            redraw = moves_.tick(S, tMs, dt, &name);
+            redraw = moves_.tick(S, tMs, dt, &name) || redraw;
             redraw = rigs_.tick(tMs, &name) || redraw;
             redraw = nets_.tick(tMs, &name) || redraw;
             redraw = S.kneading() || redraw;
@@ -701,6 +703,7 @@ public:
         if (S.betweening()) return true;  // os desenhos do meio ainda se estão a pintar
         if (tie(S, action, id, x, y)) return true;
         if ((ref_.holding() || (action == app::Down && popup_ == Popup::None && !loader_.active())) && ref_.touch(action, id, x, y, tMs)) return true;
+        if (action == app::Down) halt();
         if (action == app::Down) {
             if (ptr_ >= 0) return startPinch(S, id, x, y);
             const Layout L = arrange(S);
@@ -1333,7 +1336,7 @@ private:
             if (b.h <= 0) return;
             add(b, Btn::Layer, layer);
             if (n > 1) add(Box{b.x + b.w - dp(24), b.y, dp(24), b.h}, Btn::LayerGrip, layer);
-            for (int i = 0; i < L.frames; ++i) {  // também os que a camada só segura até ao fim da animação
+            for (int i = std::max(0, static_cast<int>(scroll_ / cellW()) - 1); i < L.frames && L.strip.x + i * cellW() - scroll_ < L.strip.x + L.strip.w; ++i) {  // só os que se veem; também os que a camada só segura até ao fim da animação
                 const float left = L.strip.x + i * cellW() + dp(1.5f) - scroll_;
                 const float x0 = std::max(left, L.strip.x), x1 = std::min(left + cellW() - dp(3), L.strip.x + L.strip.w);
                 if (x1 > x0) add(Box{x0, b.y, x1 - x0, b.h}, Btn::Frame, layer, i);
@@ -1791,6 +1794,41 @@ private:
         return Box{std::max(dp(4), std::min(x, w_ - w - dp(4))), std::max(dp(4), std::min(y, h_ - h - dp(4))), w, h};
     }
 
+    // ---------- rolar a linha do tempo ----------
+    /**
+     * Os frames andam com o dedo e o desenho com eles, como se tocasse: a marca do frame atual fica no sítio e é a fita que passa por ela; onde a fita
+     * acaba, anda a marca. Numa fita que cabe toda no ecrã, a marca vai atrás do dedo.
+     */
+    void roll(app::Session& S, float dx, int64_t tMs) {
+        if (S.strokeActive()) return;
+        if (S.playing()) S.play(false, tMs);
+        const Layout L = arrange(S);
+        const float cell = cellW(), most = maxScroll(L);
+        if (!rolling_ || static_cast<int>(std::min<double>(spot_, S.length() - 1)) != S.frame()) spot_ = S.frame() + 0.5;
+        if (!rolling_) { rolling_ = true; speed_ = 0.f; rolledT_ = tMs; }
+        const double was = std::min<double>(spot_, S.length());
+        const float pin = std::max(0.f, std::min(static_cast<float>(spot_ * cell) - scroll_, L.strip.w));
+        spot_ = std::max(0., std::min(spot_ - (most > 0.f ? dx : -dx) / cell, static_cast<double>(L.span) - 0.01));
+        scroll_ = std::max(0.f, std::min(static_cast<float>(spot_ * cell) - pin, most));
+        S.setFrame(static_cast<int>(spot_));
+        seenFrame_ = S.frame();
+        const auto at = [&](double f) { return static_cast<int64_t>(f * static_cast<double>(sound::kRate) / S.fps()); };
+        S.sound().chase(at(was), at(std::min<double>(spot_, S.length())), tMs);
+        if (tMs > rolledT_) { speed_ = speed_ * 0.6f + 0.4f * dx / static_cast<float>(tMs - rolledT_); rolledT_ = tMs; }
+    }
+    /** Largou-se a fita em andamento: continua e vai parando. */
+    bool glideOn(app::Session& S, float dt, int64_t tMs) {
+        if (!rolling_ || ptr_ >= 0) return false;
+        const float was = scroll_;
+        const double had = spot_;
+        if (tMs - rolledT_ > 60 || std::fabs(speed_) < dp(0.03f)) { rolling_ = false; return false; }
+        const float v = speed_ * std::exp(-dt / 180.f);
+        roll(S, speed_ * dt, tMs);
+        speed_ = v;
+        if (scroll_ == was && spot_ == had) rolling_ = false;
+        return true;
+    }
+
     static Hit hitAt(const Layout& L, float x, float y, Btn skip = Btn::None) {
         for (size_t i = L.zones.size(); i-- > 0;)
             if (L.zones[i].box.has(x, y) && (skip == Btn::None || L.zones[i].hit.b != skip)) return L.zones[i].hit;
@@ -1798,6 +1836,7 @@ private:
     }
 
     void release() { ptr_ = ptr2_ = -1; down_ = Hit{}; dragging_ = false; lifted_ = -1; glide_.clear(); }
+    void halt() { rolling_ = false; speed_ = 0.f; }
 
     void drag(app::Session& S, float x, float y, int64_t tMs) {
         if (std::fabs(y - dy0_) > rowH() * (frames_.carrying() ? 0.75f : 0.5f)) { carried_ = true; }
@@ -1807,7 +1846,7 @@ private:
                 const Layout L = arrange(S);
                 if (frames_.on(S) && !frames_.holding() && down_.layer == S.layer() && frames::Pick::real(S, down_.layer, down_.frame)) frames_.begin(S, down_.frame, x);
                 if (frames_.holding()) frames_.drag(S, framesView(S, L), x, y);
-                else scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(L)));
+                else roll(S, x - lx_, tMs);
                 break;
             }
             case Btn::Frames: {
@@ -1824,10 +1863,10 @@ private:
                 const auto part = static_cast<tracks::Part>(down_.layer);
                 if (rows_.holding() || rows_.grab(S, v, part, down_.frame, dx0_)) rows_.drag(S, v, x, y);
                 else if (part == tracks::Part::Name || part == tracks::Part::Mute) rows_.roll(S, v, ly_ - y);
-                else scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(L)));
+                else roll(S, x - lx_, tMs);
                 break;
             }
-            case Btn::Solid: scroll_ = std::max(0.f, std::min(scroll_ - (x - lx_), maxScroll(arrange(S)))); break;
+            case Btn::Solid: roll(S, x - lx_, tMs); break;
             case Btn::LayerGrip:  // pela pega a camada levanta-se logo
                 if (lifted_ < 0) lift(S, down_.layer);
                 break;
@@ -2261,7 +2300,7 @@ private:
                     if (h.frame == kLayerVoice) { openVoice(S, t); break; }
                     if (h.frame == 3) { popup_ = Popup::Onion; break; }
                     if (h.frame == 4) { popup_ = Popup::Dropper; break; }
-                    if (h.frame == 5) { S.backdrop.shown = !S.backdrop.shown; fit(S); }
+                    if (h.frame == 5) { S.backdrop.shown = !S.backdrop.shown; S.listen(); fit(S); }
                     else if (h.frame == 0) S.addLayer(); else S.addScenery();
                 }
                 else if (popup_ == Popup::LayerProps) {
@@ -3985,7 +4024,7 @@ private:
     }
     const char* itemName(app::Session& S, int i) const {
         static constexpr const char* kMain[kMainCount] = {"Importar", "Sequência ZIP", "Guias", "Exportar", "Projetos"};
-        const char* const kLayer[kLayerCount + 1] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D", "Gravar voz"};
+        const char* const kLayer[kLayerCount + 1] = {"Adicionar camada", "Adicionar cenário", "Adicionar som", "Configurar onion", "Configurar conta-gotas", S.backdrop.filmed(S.document()) ? S.backdrop.shown ? "Esconder o vídeo" : "Mostrar o vídeo" : S.backdrop.shown ? "Esconder o 3D" : "Mostrar o 3D", "Gravar voz"};
         static constexpr const char* kFrames[frames::kActs] = {"Colar", "Novo", "Copiar", "Vários", "Duplicar", "Do meio", "Apagar", "Novo", "Colar"};
         const char* const props[kPropCount + 2] = {"Mudar o nome", S.project()->doc.layers[static_cast<size_t>(S.layer())].visible ? "Esconder" : "Mostrar", "Duplicar", "Duplicar vazia", "Apagar", "Movimento", "Efeitos", "Ossos", "Malha"};
         return tr(popup_ == Popup::Main ? kMain[i] : popup_ == Popup::LayerMenu ? kLayer[i] : popup_ == Popup::LayerProps ? props[i] : kFrames[i]);
@@ -4181,6 +4220,10 @@ private:
     int w_ = 0, h_ = 0;
     float insetTop_ = 0.f, insetBottom_ = 0.f;
     float scroll_ = 0.f;
+    bool rolling_ = false, heeding_ = false;  // a fita anda com o dedo, ou com o balanço; [heeding_]: e ouve-se
+    double spot_ = 0;          // onde está a marca, em frames
+    float speed_ = 0.f;
+    int64_t rolledT_ = 0;
     float holdBarX_ = 0.f;  // onde estava a barra quando se pegou na pega
     int ptr2_ = -1;  // segundo dedo na linha do tempo (esticar/comprimir)
     float x2_ = 0.f, pinchSpan_ = 1.f, pinchCell_ = kCellDefault, pinchFrame_ = 0.f;

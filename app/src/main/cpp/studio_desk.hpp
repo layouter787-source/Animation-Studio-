@@ -260,18 +260,23 @@ private:
         return true;
     }
     // ---------- as cenas 3D ----------
+    /** A cena pronta a sair, com a animação, e as imagens dela em PNG. false = não tem nada. */
+    static bool pack(const maker::Scene& s, world::World* w, std::vector<std::vector<uint8_t>>* images) {
+        maker::Builder b;
+        const auto is = b.make(s);
+        if (is->world.nodes.empty()) return false;
+        *w = is->world;
+        maker::animate(s, b.who(), w);
+        for (const auto& i : is->images) { stills::Png one; images->push_back(one.encode(i->rgba.data(), i->w, i->h, false)); }
+        return true;
+    }
     /** A cena guardada em [path], em GLB; vazio = não se consegue ler, ou não tem nada. */
     static std::vector<uint8_t> glbOf(const std::string& path) {
         maker::Scene s;
         maker::Eye e;
-        if (!maker::load(path, &s, &e)) return {};
-        maker::Builder b;
-        const auto is = b.make(s);
-        if (is->world.nodes.empty()) return {};
-        world::World w = is->world;
-        maker::animate(s, b.who(), &w);
+        world::World w;
         std::vector<std::vector<uint8_t>> images;
-        for (const auto& i : is->images) { stills::Png one; images.push_back(one.encode(i->rgba.data(), i->w, i->h, false)); }
+        if (!maker::load(path, &s, &e) || !pack(s, &w, &images)) return {};
         return glb::write(w, images);
     }
     void model(const home::Want& w, int64_t t) {
@@ -333,6 +338,7 @@ private:
             return true;
         }
         if (workshop_.takeLeaving()) { leave(t); return true; }
+        if (const int k = workshop_.takeFormat(); k >= 0) { sendOut(static_cast<modelout::Kind>(k), t); redraw = true; }
         if (saving_.valid() && saving_.wait_for(std::chrono::seconds(0)) == std::future_status::ready && !saving_.get()) {
             kept_ = 0;
             retry_ = t + 20000;
@@ -342,6 +348,22 @@ private:
         if (const uint64_t r = workshop_.bench().revision(); r != seen_) { seen_ = r; changed_ = t; }
         if (!saving_.valid() && stale() && !workshop_.busy() && t - changed_ > 1500 && t >= retry_) keep(false);
         return redraw;
+    }
+    /** A cena que está aberta para fora da app, no formato que se escolheu. */
+    void sendOut(modelout::Kind kind, int64_t t) {
+        if (!device || lesson_ >= 0) return;
+        if (sending_.valid()) { workshop_.say(tr("A exportar…"), t); return; }
+        if (!device->ready()) { workshop_.say(tr("Autoriza e volta a exportar"), t, 5000); return; }
+        if (workshop_.bench().scene().things.empty()) { workshop_.say(tr("Ainda não há nada para exportar"), t); return; }
+        workshop_.say(tr("A exportar…"), t, 60000);
+        std::string called;
+        for (const shelf::Card& c : shelf_.list()) if (c.id == id_) called = c.name;
+        const char* const end = modelout::kInfo[static_cast<int>(kind)].end;
+        sending_ = std::async(std::launch::async, [d = device, s = workshop_.bench().scene(), kind, at = device->room() + "/cena" + end, name = out::fileName(called) + end] {
+            world::World w;
+            std::vector<std::vector<uint8_t>> images;
+            return pack(s, &w, &images) && modelout::save(w, images, kind, at) && d->keep(at, name);
+        });
     }
     /** Uma cena para fora da app, em GLB. */
     void sendOut(const home::Want& w, int64_t t) {
@@ -479,7 +501,7 @@ private:
         enter(id);
         if (session_.rescued().ok) ui_.announce(session_.rescued().text(), t, 9000);
     }
-    void say(const std::string& text, int64_t t) { if (atHome()) home_.say(text, t, 4000); else ui_.announce(text, t, 4000); }
+    void say(const std::string& text, int64_t t) { if (making()) workshop_.say(text, t, 4000); else if (atHome()) home_.say(text, t, 4000); else ui_.announce(text, t, 4000); }
     void enter(const std::string& id) {
         home_.settle();
         id_ = id;

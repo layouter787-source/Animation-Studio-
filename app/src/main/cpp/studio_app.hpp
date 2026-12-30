@@ -260,13 +260,26 @@ public:
         refused_ = refusing_ = false;
         rend_ = std::make_unique<dpaint::DocRenderer>(P_.get(), W_, H_);
         makeViewRenderer();
-        stage_.changed(*P_);
+        listen();
         screenInvalid_ = true;
         touched();
         return true;
     }
     /** Uma animação nova, em branco, à espera de se abrir. */
     int64_t newAnimation() { return idle() ? park({}) : -1; }
+    /** O mesmo, só com uma camada livre e já com [frames] frames de duração: para se desenhar por cima de um vídeo. */
+    int64_t newOverlay(int frames) {
+        if (!idle()) return -1;
+        const int64_t n = park({});
+        for (pdoc::Animation& a : P_->doc.parked) if (a.number == n) {
+            for (const int64_t id : a.layers.front().drawingIds) P_->doc.drawings.erase(id);
+            a.layers.erase(a.layers.begin());
+            a.sceneLength = std::max(1, frames);
+        }
+        return n;
+    }
+    /** Refaz o que se ouve: o som da animação e, por cima de um vídeo, o dele. */
+    void listen() { if (P_) stage_.changed(*P_, backdrop.songs(P_->doc, fps_)); }
     /** As imagens que se importaram ([addImage]) passam a ser uma animação cada uma, com uma camada livre por cima para se desenhar. */
     std::vector<int64_t> endPictures() {
         std::vector<dedit::Editor::Film> film = std::move(film_);
@@ -766,7 +779,7 @@ public:
     const sound::Stage& sound() const { return stage_; }
     const sound::Tracks& tracks() const { static const sound::Tracks none; return P_ ? P_->doc.tracks : none; }
     /** Ouve-se o frame atual. */
-    void hear() { if (P_ && !playing_ && !tracks().empty()) stage_.snip(sound::atFrame(frame_, fps_), std::max<int64_t>(sound::kRate / fps_, sound::kRate / 12)); }
+    void hear() { if (P_ && !playing_) stage_.snip(sound::atFrame(frame_, fps_), std::max<int64_t>(sound::kRate / fps_, sound::kRate / 12)); }
     /** Um som acabado de abrir fica numa faixa nova, a começar em [start]. Devolve o pedaço; -1 = não dá. */
     int64_t addSound(sound::Heard& h, int64_t start) {
         if (!idle() || h.file.empty() || h.pcm->ready() < sound::kShortest) return -1;
@@ -793,7 +806,7 @@ public:
         if (!soundFrom_) { soundFrom_ = std::make_unique<sound::Tracks>(tracks()); sceneFrom_ = P_->doc.sceneLength; grows_ = followsSound(); }
         P_->doc.tracks = std::move(now);
         if (grows_) P_->doc.sceneLength = std::max(sceneFrom_, soundLength());  // a timeline cresce com o som; só encolhe quando se larga
-        stage_.changed(*P_);
+        listen();
     }
     /** Como estavam quando se pegou nelas. */
     const sound::Tracks& tracksBefore() const { return soundFrom_ ? *soundFrom_ : tracks(); }
@@ -805,7 +818,7 @@ public:
         P_->doc.sceneLength = sceneFrom_;
         soundFrom_.reset();
         if (keep) setTracks(std::move(now));
-        else { stage_.changed(*P_); touched(); }
+        else { listen(); touched(); }
     }
     /** Muda as faixas com [how], num passo de desfazer. */
     bool editTracks(const std::function<bool(sound::Tracks&)>& how) {
@@ -2701,7 +2714,7 @@ private:
         playing_ = false;
         strokeActive_ = false;
         dirty_ = false;
-        stage_.changed(*P_);
+        listen();
         makeViewRenderer();
         screenInvalid_ = true;
         if (vw_ > 0) fitView();
@@ -2847,7 +2860,7 @@ private:
             if (at < 0) at = indexOfLayer(origin_.count(active) ? origin_[active] : -1);
             layer_ = std::max(0, std::min(at >= 0 ? at : layer_, layerCount() - 1));
             recall();
-            stage_.changed(*P_);
+            listen();
             touched();
         }
         return ok;
@@ -2860,7 +2873,7 @@ private:
         if (followed && P_->doc.sceneLength != soundLength()) ed_->setSceneLength(soundLength());  // continua a durar o que dura o som
         ed_->endGroup();
         frame_ = std::min(frame_, length() - 1);
-        stage_.changed(*P_);
+        listen();
         touched();
     }
 
@@ -2886,8 +2899,7 @@ private:
             ed_->beginGroup();
             const auto last = l.frames.empty() || l.tail != pdoc::TailHold ? P_->doc.drawings.end() : P_->doc.drawings.find(l.frames.back());
             if (last != P_->doc.drawings.end() && !last->second.strokes.empty()) ed_->stretchLayer(static_cast<size_t>(layer_), static_cast<size_t>(here));  // o que durava até aqui continua a ver-se
-            while (static_cast<int64_t>(P_->doc.layers[static_cast<size_t>(layer_)].frames.size()) <= here)
-                ed_->insertFrame(static_cast<size_t>(layer_), P_->doc.layers[static_cast<size_t>(layer_)].frames.size());
+            ed_->padLayer(static_cast<size_t>(layer_), static_cast<size_t>(here));
             ed_->endGroup();
             touched();
         }

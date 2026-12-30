@@ -74,7 +74,7 @@ public:
         S.backdrop.piece = chosen;  // no Desenho, o 3D vê-se como neste pedaço; sem nenhum escolhido, como no que está na agulha
         if (!chosen) for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == Animation && holds(p, shown())) S.backdrop.piece = p.id;
         clip::booth().clear();
-        if (S.isOpen()) S.sound().changed(*S.project());
+        if (S.isOpen()) S.listen();
     }
     /** O projeto está gravado e vai fechar-se: já não se desfaz nada, e os vídeos que o filme não usa saem do disco. */
     void leave(app::Session& S) {
@@ -279,6 +279,38 @@ public:
             return film::insert(f, top + 1, p);
         })) return false;
         chosen = p.id;
+        return true;
+    }
+    /** O vídeo que está na agulha: o de cima. */
+    const Piece* video() const {
+        const Piece* top = nullptr;
+        for (const Lane& l : film_.lanes) if (!l.sound && !l.hidden) if (const Piece* p = pieceAt(l, shown()); p && p->kind == Video) top = p;
+        return top;
+    }
+    /** Para se desenhar por cima do vídeo [id]: escolhe a animação que já lá está por cima, na agulha, ou põe uma em branco, do tamanho dele. false = não deu. */
+    bool sketch(app::Session& S, int64_t id) {
+        Where w;
+        if (!find(film_, id, &w)) return false;
+        const Piece v = film_.lanes[w.lane].pieces[w.at];
+        if (!holds(v, shown())) seek(needle_ < v.start ? v.start : v.end() - 1);
+        for (size_t l = w.lane + 1; l < film_.lanes.size(); ++l)
+            if (!film_.lanes[l].sound && !film_.lanes[l].hidden) if (const Piece* p = pieceAt(film_.lanes[l], shown()); p && p->kind == Animation) { chosen = p->id; more.clear(); return true; }
+        const int frames = static_cast<int>(sound::frameAt(v.length - 1, S.fps())) + 1;
+        const int64_t n = S.newOverlay(frames);
+        if (n < 0) return false;
+        Piece p = pieceFor(S, n, v.start);
+        p.kind = Animation;
+        p.total = sound::atFrame(frames, S.fps());
+        p.length = std::min(p.total, v.length);
+        p.name = tr("Desenho");
+        if (!edit(S, [&](Film& f) {
+            size_t at = w.lane + 1;
+            while (at < f.lanes.size() && !f.lanes[at].sound && freeSpot(f.lanes[at], p.length, p.start) != p.start) ++at;
+            if (at >= f.lanes.size() || f.lanes[at].sound) f.lanes.insert(f.lanes.begin() + static_cast<std::ptrdiff_t>(at), Lane{});
+            return film::insert(f, at, p);
+        })) return false;
+        chosen = p.id;
+        more.clear();
         return true;
     }
     bool canCut() const { const Piece* p = picked(); return p && needle_ - p->start >= kLeast && p->end() - needle_ >= kLeast; }

@@ -23,6 +23,7 @@
 #include "studio_lang.hpp"
 #include "studio_learn.hpp"
 #include "studio_maker.hpp"
+#include "studio_modelout.hpp"
 #include "studio_painter.hpp"
 #include "studio_sample.hpp"
 #include "studio_sculptor.hpp"
@@ -54,9 +55,10 @@ enum class Act : int {
     Tab, Fabric, Grain, Light, Mood, Sky, Cinema,  // o material de uma peça; a luz da cena
     Desk, Kin, Gear, Grid,  // o botão do modo; a família de ferramentas; o menu do que se vê; a grelha
     Fetch, Bare, Art, Cast, Rim, Knob,  // uma imagem na peça: ir buscá-la, tirá-la, as que já há, de que lado vem, a beira, os números dela
-    Photos, Photo                       // a galeria, quando o telemóvel não tem a dele
+    Photos, Photo,                      // a galeria, quando o telemóvel não tem a dele
+    Send, Format                        // exportar: a linha do menu, e em que formato
 };
-enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask, Ease, Time, Pivot, Modes, Kin, Gear, Stuff, Light, Forge, Shelf, Art, Photos };
+enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask, Ease, Time, Pivot, Modes, Kin, Gear, Stuff, Light, Forge, Shelf, Art, Photos, Send };
 
 struct Shape { const char* name; Mesh (*make)(); float up; bool round = false; };  // [up]: quanto sobe para pousar no chão; [round]: as faces curvas veem-se lisas
 inline const Shape kShapes[] = {
@@ -179,6 +181,7 @@ public:
             case P::SolidCast: return key(Act::Cast, print::Front);
             case P::SolidKnob: { const Box b = key(Act::Knob, 0); return b.w > 0 ? knobTrack(0) : b; }
             case P::SolidGear: return key(Act::Gear);
+            case P::SolidSend: return key(Act::Send);
             case P::SolidLight: return key(Act::Light);
             case P::SolidMood: return key(Act::Mood, 2);
             case P::SolidSky: return key(Act::Sky);
@@ -250,6 +253,8 @@ public:
     const dope::Sheet& sheet() const { return sheet_; }
     const std::set<int64_t>& chosen() const { return chosen_; }
     const Pick& picked() const { return pick_; }
+    /** Em que formato se quer exportar a cena (modelout::Kind); -1 = não se pediu. Lê-se uma vez. */
+    int takeFormat() { return std::exchange(format_, -1); }
     bool takeLeaving() { return std::exchange(leaving_, false); }
     /** Uma mensagem pequena, uns segundos. */
     void say(const std::string& s, int64_t t, int64_t ms = 2600) { toast_ = s; until_ = t + ms; }
@@ -477,7 +482,7 @@ public:
         else corner({Act::Color, Act::List, Act::Gear});
         if (mode_ == Mode::Sculpt) { add(wideBox(), Act::Wide); add(forceBox(), Act::Force); }
         else { for (int i = 0; i < 3; ++i) add(toolBox(i), Act::Tool, i); add(toolBox(3), Act::Many); }
-        if (open_ != Open::Gear) {  // o menu abre-se por cima deles
+        if (open_ != Open::Gear && open_ != Open::Send) {  // o menu abre-se por cima deles
             for (int i = 0; i < 6; ++i) add(lookBox(i), Act::Look, i);
             add({W - dp(kEdge) - k, dp(130), k, k}, Act::Fit);
         }
@@ -510,7 +515,7 @@ public:
         if (const Zone z = seen(a, i); z.box.w > 0) return z;
         if (a == Act::Herd || a == Act::Brush) return mode_ != Mode::Sculpt ? Zone{} : a == Act::Brush && open_ == Open::Shelf ? seen(Act::Herd, sculpt::familyOf(static_cast<sculpt::Brush>(i))) : seen(Act::Shelf, 0);
         if (a == Act::Mode) return i > 0 && i < kModes - 2 && open_ == Open::Modes ? seen(Act::Mode, static_cast<int>(edit_)) : seen(Act::Desk, 0);
-        if (a == Act::Magnet || a == Act::Flat || a == Act::Grid || a == Act::Light) return seen(Act::Gear, 0);
+        if (a == Act::Magnet || a == Act::Flat || a == Act::Grid || a == Act::Light || a == Act::Send || a == Act::Format) return seen(Act::Gear, 0);
         if (a == Act::Mood || a == Act::Sky || a == Act::Cinema) return seen(open_ == Open::Gear ? Act::Light : Act::Gear, 0);
         if (a == Act::Art || a == Act::Cast || a == Act::Knob || a == Act::Rim || a == Act::Fetch) return painting() ? seen(Act::Tab, 2) : seen(Act::Color, 0);
         if (a == Act::Fabric || a == Act::Grain || a == Act::Tab) return painting() ? seen(Act::Tab, 1) : seen(Act::Color, 0);
@@ -1302,6 +1307,7 @@ private:
             case Act::Flat: return tr("Sem perspetiva");
             case Act::Grid: return tr("Grelha");
             case Act::Light: return tr("Luz");
+            case Act::Send: return tr("Exportar");
             case Act::Sky: return tr("Céu");
             case Act::Cinema: return tr("Cinema");
             case Act::All: return tr("Tudo");
@@ -1400,6 +1406,8 @@ private:
             case Act::Gear: toggle(Open::Gear); break;
             case Act::Grid: grid_ = !grid_; open_ = Open::None; ++look_; break;
             case Act::Light: open_ = Open::Light; ++look_; break;
+            case Act::Send: open_ = Open::Send; ++look_; break;
+            case Act::Format: format_ = i; open_ = Open::None; ++look_; break;
             case Act::Mood: case Act::Sky: case Act::Cinema:
                 bench_.preview([&](Scene& s) { if (a == Act::Mood) s.mood = i; else if (a == Act::Sky) s.sky = !s.sky; else s.cinema = !s.cinema; return true; });
                 bench_.end(true);
@@ -2029,7 +2037,8 @@ private:
             case Open::Ease: w = dp(66 * motion::kEases + 8); h = dp(56); break;
             case Open::Time: w = dp(452); h = dp(50); break;
             case Open::Modes: { const Box b = deskBox(); return {b.x, b.y + b.h + dp(6), dp(70 * 4 + 8), dp(58)}; }
-            case Open::Gear: { const float wide = dp(188); return {std::max(dp(8), W - dp(kEdge) - wide), dp(kEdge + kKey + 6), wide, dp(4 * 36 + 8)}; }
+            case Open::Gear: { const float wide = dp(188); return {std::max(dp(8), W - dp(kEdge) - wide), dp(kEdge + kKey + 6), wide, dp(static_cast<float>(gear().size()) * 36 + 8)}; }
+            case Open::Send: { const float wide = dp(252); return {std::max(dp(8), W - dp(kEdge) - wide), dp(kEdge + kKey + 6), wide, dp(modelout::kKinds * 44 + 8)}; }
             case Open::Shelf: { const Box d = dockBox(); return {d.x, bottom - dp(54), dp(76 * sculpt::kFamilies + 8), dp(54)}; }
             case Open::Kin: case Open::Forge: {
                 const float wide = dp(kCell) * static_cast<float>(family().size()) + dp(8);
@@ -2064,12 +2073,15 @@ private:
     bool stepped() const { return work_ == Act::Bevel || work_ == Act::Cut || work_ == Act::Chain || work_ == Act::Around || work_ == Act::Twist || work_ == Act::Curl || work_ == Act::Puff; }
     /** Esta ferramenta escolhe o eixo? */
     bool turned() const { return work_ >= Act::Chain && work_ <= Act::Taper; }
+    /** As linhas do menu dos três pontos. */
+    std::vector<Act> gear() const { return through_ ? std::vector<Act>{Act::Magnet, Act::Grid, Act::Light, Act::Send} : std::vector<Act>{Act::Magnet, Act::Flat, Act::Grid, Act::Light, Act::Send}; }
     void inside(std::vector<Zone>& z) const {
         const Box p = panelBox();
         const auto add = [&](const Box& b, Act a, int i = 0) { z.push_back({b, a, i}); };
         const auto cell = [&](float from, float w, int i) { return Box{p.x + dp(from) + static_cast<float>(i) * dp(w), p.y + dp(6), dp(w - 4), p.h - dp(12)}; };
         if (open_ == Open::Modes) { const int own[] = {0, static_cast<int>(edit_), kModes - 2, kModes - 1}; for (int i = 0; i < 4; ++i) add({p.x + dp(4) + static_cast<float>(i) * dp(70), p.y + dp(4), dp(70), p.h - dp(8)}, Act::Mode, own[i]); }
-        if (open_ == Open::Gear) { const Act own[] = {Act::Magnet, Act::Flat, Act::Grid, Act::Light}; for (int i = 0; i < 4; ++i) if (own[i] != Act::Flat || !through_) add({p.x + dp(4), p.y + dp(4) + static_cast<float>(i) * dp(36), p.w - dp(8), dp(36)}, own[i]); }
+        if (open_ == Open::Gear) { const std::vector<Act> own = gear(); for (size_t i = 0; i < own.size(); ++i) add({p.x + dp(4), p.y + dp(4) + static_cast<float>(i) * dp(36), p.w - dp(8), dp(36)}, own[i]); }
+        if (open_ == Open::Send) for (int i = 0; i < modelout::kKinds; ++i) add({p.x + dp(4), p.y + dp(4) + static_cast<float>(i) * dp(44), p.w - dp(8), dp(44)}, Act::Format, i);
         if (open_ == Open::Kin || open_ == Open::Forge) { const std::vector<Act> k = family(); for (size_t i = 0; i < k.size(); ++i) add({p.x + dp(4) + static_cast<float>(i) * dp(kCell), p.y + dp(4), dp(kCell), p.h - dp(8)}, k[i]); }
         if (open_ == Open::Shelf) for (int i = 0; i < sculpt::kFamilies; ++i) add({p.x + dp(4) + static_cast<float>(i) * dp(76), p.y + dp(4), dp(76), p.h - dp(8)}, Act::Herd, i);
         if (open_ == Open::Add) for (int i = 0; i < kShapeCount; ++i) add({p.x + dp(6) + static_cast<float>(i % kShapeRow) * dp(66), p.y + dp(6) + static_cast<float>(i / kShapeRow) * dp(68), dp(62), dp(62)}, Act::Shape, i);
@@ -2418,6 +2430,23 @@ private:
                 middle(g, tr(fabric::look(z.i).name), b, b.y + b.h - dp(5), dp(11.5f), on ? theme::kDark : theme::kStrong);
                 break;
             }
+            case Act::Send: {
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                const float x = b.x + dp(18), w = dp(1.7f), q = dp(7);
+                g.capsule(x, cy - q, x, cy + q * 0.35f, w, theme::kInk); g.capsule(x, cy - q, x - q * 0.55f, cy - q * 0.45f, w, theme::kInk); g.capsule(x, cy - q, x + q * 0.55f, cy - q * 0.45f, w, theme::kInk);
+                g.capsule(x - q, cy + q * 0.3f, x - q, cy + q, w, theme::kInk); g.capsule(x - q, cy + q, x + q, cy + q, w, theme::kInk); g.capsule(x + q, cy + q, x + q, cy + q * 0.3f, w, theme::kInk);
+                g.text(font_, nameOf(z.act), b.x + dp(40), cy + ts * 0.36f, ts, theme::kStrong);
+                break;
+            }
+            case Act::Format: {  // o nome do formato e o que ele leva
+                if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
+                const modelout::Info& f = modelout::kInfo[z.i];
+                const std::string what = tr(f.what);
+                const float small = dp(12), room = b.w - dp(24);
+                g.text(font_, f.name, b.x + dp(12), b.y + dp(18), dp(15), theme::kStrong);
+                g.text(font_, what, b.x + dp(12), b.y + dp(35), std::min(small, small * room / std::max(1.f, font_.width(what, small))), theme::kSoft);
+                break;
+            }
             case Act::Magnet: case Act::Flat: case Act::Grid: case Act::Sky: case Act::Cinema: {  // as linhas do menu: o desenho, o nome e se está ligado
                 const bool on = z.act == Act::Magnet ? magnet_ : z.act == Act::Flat ? eye_.flat : z.act == Act::Sky ? bench_.scene().sky : z.act == Act::Cinema ? bench_.scene().cinema : grid_;
                 if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
@@ -2720,6 +2749,7 @@ private:
     mutable std::map<std::pair<int, int>, std::vector<uint8_t>> swatches_;  // a amostra de cada pincel com relevo
     maker::Eye eye_, eye0_;
     bool on_ = false, leaving_ = false;
+    int format_ = -1;
     int w_ = 1, h_ = 1;
     Mode mode_ = Mode::Whole;
     Tool tool_ = Tool::Move;

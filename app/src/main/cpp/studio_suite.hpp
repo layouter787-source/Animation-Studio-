@@ -253,7 +253,7 @@ public:
             if (reel_.playing()) { reel_.play(S, false, t); reel_.seek(back_); redraw = true; }
             until_ = 0;
         }
-        clip::booth().rolling = reel_.playing();
+        clip::booth().rolling = reel_.playing() || S.sound().calm(t) > 0;
         if (reel_.playing())  // os vídeos que entram daqui a menos de um segundo já se vão abrindo
             for (const film::Lane& l : reel_.film().lanes) for (const film::Piece& p : l.pieces)
                 if (p.kind == film::Video && !l.hidden && p.start > reel_.needle() && p.start - reel_.needle() < film::kRate) clip::booth().ready(p.id, p.source, film::microseconds(p.from));
@@ -269,6 +269,7 @@ public:
         if (std::fabs(fling_) > 0.f && fingers_.empty()) {
             const int64_t was = reel_.needle();
             reel_.seek(was - static_cast<int64_t>(static_cast<double>(fling_ * dt) / perSample()));
+            S.sound().chase(was, reel_.needle(), t);
             fling_ *= std::exp(-dt / 180.f);
             if (std::fabs(fling_) < dp(0.02f) || reel_.needle() == was) fling_ = 0.f;
             redraw = true;
@@ -462,7 +463,7 @@ private:
         if (choosing() || reel_.several()) return a == Act::Many || a == Act::Group || a == Act::Twice || a == Act::Trash;
         switch (a) {
             case Act::Prev: case Act::Mark: case Act::Next: case Act::Record: case Act::Carry: case Act::Grow: case Act::Turn: case Act::Ease: case Act::Clear: case Act::Done: return false;
-            case Act::Draw: return seen && !words && !solid && p->kind != film::Video;
+            case Act::Draw: return seen && !words && !solid;
             case Act::Write: return words && p->look.figure < 0;
             case Act::Style: return words;
             case Act::Group: return false;
@@ -781,10 +782,10 @@ private:
         }
         switch (mode_) {
             case Mode::Scroll: {
-                const int64_t was = sound::frameAt(reel_.needle(), S.fps());
+                const int64_t was = reel_.needle();
                 reel_.seek(base_ - static_cast<int64_t>(static_cast<double>(dx - skip_) / perSample()));
                 if (t > lastT_) { speed_ = speed_ * 0.6f + 0.4f * (f.x - lastX_) / static_cast<float>(t - lastT_); lastT_ = t; lastX_ = f.x; }
-                if (sound::frameAt(reel_.needle(), S.fps()) != was) S.sound().snip(reel_.needle(), film::kRate / 12);
+                S.sound().chase(was, reel_.needle(), t);
                 break;
             }
             case Mode::Roll: {
@@ -1651,7 +1652,7 @@ private:
             case Act::Ground: open_ = Open::Ground; break;
             case Act::Ratio: reel_.edit(S, [&](film::Film& f) { const auto was = std::make_pair(f.w, f.h); film::reshape(f, S.field().fw, S.field().fh, film::kRatios[id]); return was != std::make_pair(f.w, f.h); }); break;
             case Act::Shade: reel_.edit(S, [&](film::Film& f) { const int32_t c = static_cast<int32_t>(shadeAt(static_cast<int>(id))); return std::exchange(f.back, c) != c; }); break;
-            case Act::Draw: ask_ = Ask::Draw; break;
+            case Act::Draw: if (const film::Piece* p = reel_.picked(); p && (p->kind != film::Video || reel_.sketch(S, p->id))) ask_ = Ask::Draw; break;  // num vídeo desenha-se por cima dele
             case Act::Write: write(S, reel_.picked()); break;
             case Act::Words: write(S, nullptr); break;
             case Act::Style: if (!edits_) open_ = Open::Look; else if (open_ == Open::Dress) open_ = Open::None; else show(Open::Dress); break;
@@ -1814,7 +1815,11 @@ private:
                 reel_.edit(S, [&](film::Film& f) { film::Piece* p = film::pieceOf(f, reel_.chosen); if (p) p->move = {}; return p != nullptr; });
                 break;
             case Act::Trash: reel_.erase(S); roll_ = std::min(roll_, mostRoll()); break;
-            case Act::New: open_ = Open::None; if (const int64_t n = S.newAnimation(); n >= 0 && reel_.add(S, n, edits_)) ask_ = Ask::Draw; break;
+            case Act::New:
+                open_ = Open::None;
+                if (const film::Piece* v = edits_ ? reel_.video() : nullptr) { if (reel_.sketch(S, v->id)) ask_ = Ask::Draw; break; }
+                if (const int64_t n = S.newAnimation(); n >= 0 && reel_.add(S, n, edits_)) ask_ = Ask::Draw;
+                break;
             case Act::List: open_ = Open::List; list_ = 0.f; break;
             case Act::Picture: open_ = Open::None; ask_ = Ask::Picture; break;
             case Act::World: open_ = Open::None; ask_ = Ask::World; break;

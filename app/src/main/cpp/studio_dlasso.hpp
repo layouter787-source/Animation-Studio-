@@ -315,7 +315,7 @@ inline Picked::Part closedAround(pstore::Project& P, int64_t drawing, size_t i, 
             const int steps = 1 + static_cast<int>(std::hypot(dx, dy) * X.scale * 4.f);
             for (int q = 0; q <= steps; ++q) wall[static_cast<size_t>(cell(at[2 * k] + dx * q / steps, at[2 * k + 1] + dy * q / steps))] = 1;
         }
-        // das costas do risco para fora não se passa: o fecho tem de ficar do lado da abertura, senão ficava escolhido o lado contrário
+        // das costas do risco para fora não se passa: o fecho tem de ficar do lado da abertura, senão ficava escolhido o lado contrário (um risco direito não tem costas)
         {
             float half = 0.f, all = 0.f;
             for (size_t k = 0; k + 1 < n; ++k) all += std::hypot(at[2 * k + 2] - at[2 * k], at[2 * k + 3] - at[2 * k + 1]);
@@ -324,8 +324,8 @@ inline Picked::Part closedAround(pstore::Project& P, int64_t drawing, size_t i, 
             float x, y, cx, cy;
             X.apply(at[2 * k], at[2 * k + 1], &x, &y);
             X.apply((sx + ex) * 0.5f, (sy + ey) * 0.5f, &cx, &cy);
-            const float len = std::max(1e-3f, std::hypot(x - cx, y - cy)), ux = (x - cx) / len * 0.25f, uy = (y - cy) / len * 0.25f;
-            for (; x >= 0.f && y >= 0.f && x < w && y < h; x += ux, y += uy) wall[static_cast<size_t>(y) * w + static_cast<size_t>(x)] = 1;
+            const float len = std::hypot(x - cx, y - cy), ux = (x - cx) / len * 0.25f, uy = (y - cy) / len * 0.25f;
+            if (len > 0.5f) for (; x >= 0.f && y >= 0.f && x < w && y < h; x += ux, y += uy) wall[static_cast<size_t>(y) * w + static_cast<size_t>(x)] = 1;
         }
         // o caminho mais barato, de lado em lado (na diagonal passava pelas frinchas do risco)
         std::vector<long> far(cost.size(), std::numeric_limits<long>::max());

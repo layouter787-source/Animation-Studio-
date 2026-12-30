@@ -208,12 +208,6 @@ public:
     /** Desenha o ecrã no framebuffer [out]. [flip]: a primeira linha do alvo é a de baixo (janela). */
     void draw(app::Session& S, GLuint out, bool flip) {
         if (!S.isOpen() || S.viewportW() < 1 || S.viewportH() < 1) return;
-        for (GLuint& t : parts_) glDeleteTextures(1, &t);  // eram do modo Studio
-        parts_.clear();
-        grades_.rest();
-        effects_.rest();
-        clips_.trim();
-        late_ = unmade_ = false;
         at_ = Look{S.frame(), S.seen(), S.viewportW(), S.viewportH(), false, S.paper(), false, true};
         compose(S, out, flip);
     }
@@ -250,6 +244,7 @@ public:
         cutter_.release();
         images_.release();
         clips_.release();
+        dropUnder();
         grades_.release();
         effects_.release();
         worlds_.release();
@@ -285,7 +280,7 @@ public:
 
 private:
     /** O que se está a pintar: o ecrã, ou uma imagem para exportar. */
-    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; bool bare = false, behind = false; bones::Ref skin{}; };  // [bare]: sem papel; [behind]: com o 3D do filme por trás da folha
+    struct Look { int64_t frame = 0; Xform view; int w = 0, h = 0; bool film = false; app::Paper paper; bool bare = false, behind = false; bones::Ref skin{}; bool under = false; };  // [under]: é o filme que vai ficar por baixo da folha; [bare]: sem papel; [behind]: com o 3D do filme por trás da folha
 
     void begin(app::Session& S) {
         resize(at_.w, at_.h);
@@ -541,6 +536,7 @@ private:
         clips_.trim();
         worlds_.trim();
         for (auto it = words_.begin(); it != words_.end();) if (std::exchange(it->second.used, false)) ++it; else { glDeleteTextures(1, &it->second.tex); it = words_.erase(it); }
+        if (at_.under) return;
         surroundings(S, fh);
         overlay(fh);
         trim();
@@ -582,12 +578,53 @@ private:
         for (Behind& b : behind_) glDeleteTextures(1, &b.tex);
         behind_.clear();
     }
+    /**
+     * Por cima de um vídeo, o que está por baixo da folha é o próprio filme: pinta-se à parte, tal como no editor, e a folha assenta nele.
+     * Só se volta a pintar quando muda: enquanto se desenha, é sempre a mesma imagem.
+     */
+    struct Under { film::Scene is; GLuint tex = 0, fbo = 0; int w = 0, h = 0; uint64_t project = 0, arrivals = 0; bool waiting = false; };
+    void dropUnder() {
+        if (under_.tex) glDeleteTextures(1, &under_.tex);
+        if (under_.fbo) glDeleteFramebuffers(1, &under_.fbo);
+        under_ = {};
+    }
+    void setUnder(app::Session& S) {
+        low_ = at_.behind ? S.backdrop.at(S.document(), S.field(), S.fps(), at_.frame, at_.view) : film::Scene{};
+        if (std::none_of(low_.parts.begin(), low_.parts.end(), [](const film::Part& p) { return p.world < 0; })) {
+            dropUnder();
+            for (GLuint& t : parts_) glDeleteTextures(1, &t);
+            parts_.clear();
+            grades_.rest();
+            effects_.rest();
+            clips_.trim();
+            late_ = unmade_ = false;
+            return;
+        }
+        cover::shelve(S);
+        clip::booth().folder = clip::folderOf(S.project()->path());
+        const bool same = under_.tex && under_.w == at_.w && under_.h == at_.h && under_.project == S.projectSerial() && under_.is.parts == low_.parts && under_.is.view == low_.view &&
+                          under_.is.w == low_.w && under_.is.h == low_.h;
+        if (same && !(late_ && clip::booth().news() != news_) && !(unmade_ && scenery::cabinet().news() != made_) && !(under_.waiting && photo::opener().arrivals() != under_.arrivals)) return;
+        if (under_.w != at_.w || under_.h != at_.h) dropUnder();
+        const Look mine = at_;
+        at_ = Look{0, low_.view, mine.w, mine.h, false, {low_.view, low_.w, low_.h}, true, false, {}, true};
+        if (!under_.tex) {
+            begin(S);
+            under_.tex = makeTexture(mine.w, mine.h);
+            glGenFramebuffers(1, &under_.fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, under_.fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, under_.tex, 0);
+        }
+        compose(S, low_, {}, under_.fbo, false);
+        under_.is = low_; under_.w = mine.w; under_.h = mine.h; under_.project = S.projectSerial(); under_.waiting = waiting_; under_.arrivals = arrivals_;
+        at_ = mine;
+    }
     void setBehind(app::Session& S) {
-        const film::Scene now = at_.behind ? S.backdrop.at(project_->doc, S.field(), S.fps(), at_.frame, at_.view) : film::Scene{};
+        const film::Scene now = under_.tex ? film::Scene{} : std::move(low_);
         if (!at_.behind && !behind_.empty()) dropBehind();
         if (now.parts.empty()) {
             dropBehind();
-            worlds_.trim();
+            if (!under_.tex) worlds_.trim();
             return;
         }
         cover::shelve(S);
@@ -609,7 +646,9 @@ private:
         clear(plainFbo_, 0.f, false);
     }
     void compose(app::Session& S, GLuint out, bool flip) {
+        setUnder(S);
         begin(S);
+        waiting_ = under_.tex && under_.waiting;
         const int w = at_.w, h = at_.h;
         // 1. o que se vê, de baixo para cima (como na composição da CPU)
         const pdoc::Doc& doc = project_->doc;
@@ -662,6 +701,7 @@ private:
         at_.skin = nullptr;
         setBehind(S);
         if (styled) for (size_t i = behind_.size(); i-- > 0;) { Leaf f; f.tex = behind_[i].tex; f.opacity = behind_[i].opacity; leaves.insert(leaves.begin(), f); }
+        if (styled && under_.tex) { Leaf f; f.tex = under_.tex; f.opacity = 1.f; leaves.insert(leaves.begin(), f); }
         if (!S.lifted() && hold_.drawing >= 0) dropHold();
         missing_ = waiting_;
         if (!live && !S.lifted() && !S.navigating()) ahead(S);
@@ -671,6 +711,7 @@ private:
         const float fh = flip ? static_cast<float>(h) : 0.f;
         if (styled) stack(leaves, 0, fh, at_.bare ? 0.f : 1.f, out);
         else {
+            if (under_.tex) ghost(under_.tex, 0, fh, 1.f);
             for (const Behind& b : behind_) if (b.tex) ghost(b.tex, 0, fh, b.opacity);
             for (const Shown& s : list) if (s.tex) ghost(s.tex, s.tint, fh, static_cast<float>(s.opacity) / 100.f);
         }
@@ -2079,6 +2120,8 @@ private:
     Hold hold_;
     std::vector<GLuint> sets_;  // texturas emprestadas aos conjuntos
     gl::Clips clips_;
+    Under under_;
+    film::Scene low_;     // o que há por trás da folha nesta imagem
     gl::Grades grades_;
     gl::Effects effects_;
     gl::Worlds worlds_;

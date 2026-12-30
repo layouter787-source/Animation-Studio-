@@ -25,6 +25,16 @@ inline std::string text(const std::string& s) {
     }
     return o + "\"";
 }
+inline std::string base64(const std::vector<uint8_t>& d) {
+    static constexpr char kSet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string o;
+    o.reserve(d.size() / 3 * 4 + 4);
+    for (size_t i = 0; i < d.size(); i += 3) {
+        const uint32_t v = static_cast<uint32_t>(d[i]) << 16 | (i + 1 < d.size() ? static_cast<uint32_t>(d[i + 1]) << 8 : 0u) | (i + 2 < d.size() ? d[i + 2] : 0u);
+        o += kSet[v >> 18]; o += kSet[v >> 12 & 63]; o += i + 1 < d.size() ? kSet[v >> 6 & 63] : '='; o += i + 2 < d.size() ? kSet[v & 63] : '=';
+    }
+    return o;
+}
 inline void u32(std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>(x >> (8 * i))); }
 }  // namespace detail
 
@@ -52,8 +62,8 @@ inline world::Part unfold(const world::Part& p, world::Vec size, float wrap) {
     }
     return o;
 }
-/** [images]: a par de w.pictures, já em PNG. */
-inline std::vector<uint8_t> write(const world::World& w, const std::vector<std::vector<uint8_t>>& images = {}) {
+/** [images]: a par de w.pictures, já em PNG. [text]: em .gltf, que é o mesmo num só ficheiro de texto. */
+inline std::vector<uint8_t> write(const world::World& w, const std::vector<std::vector<uint8_t>>& images = {}, bool text = false) {
     using detail::number;
     std::vector<uint8_t> bin;
     std::string views, access, meshes, nodes, roots, paints, pictures, textures;
@@ -139,8 +149,9 @@ inline std::vector<uint8_t> write(const world::World& w, const std::vector<std::
     std::string json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Animation Studio\"},\"scene\":0,\"scenes\":[{" + (roots.empty() ? std::string() : "\"nodes\":[" + roots + "],") + "\"extras\":{\"mood\":" + std::to_string(w.mood) + ",\"sky\":" + (w.sky ? "1" : "0") + ",\"lamps\":" + (w.lamps ? "1" : "0") + ",\"cinema\":" + (w.cinema ? "1" : "0") + "}}]";
     const auto list = [&](const char* name, const std::string& s) { if (!s.empty()) json += std::string(",\"") + name + "\":[" + s + "]"; };
     list("nodes", nodes); list("meshes", meshes); list("materials", paints); list("textures", textures); list("samplers", edged ? "{\"wrapS\":33071,\"wrapT\":33071}" : ""); list("images", pictures); list("cameras", lenses); list("animations", clips); list("accessors", access); list("bufferViews", views);
-    if (!bin.empty()) json += ",\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}]";
+    if (!bin.empty()) json += ",\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + (text ? ",\"uri\":\"data:application/octet-stream;base64," + detail::base64(bin) + "\"" : "") + "}]";
     json += "}";
+    if (text) return {json.begin(), json.end()};
     while (json.size() % 4) json += ' ';
     while (bin.size() % 4) bin.push_back(0);
     std::vector<uint8_t> out{'g', 'l', 'T', 'F'};

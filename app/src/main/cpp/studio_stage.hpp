@@ -83,7 +83,7 @@ public:
     ~Stage() { silence(); }
     /** Por onde se ouve. Nulo (ou nunca chamado): tudo funciona, mas calado. */
     void speaker(std::unique_ptr<Speaker> s) { silence(); if (s) player_ = std::make_unique<Player>(std::move(s)); }
-    void silence() { on_ = false; player_.reset(); }
+    void silence() { on_ = chased_ = false; way_ = 0; player_.reset(); }
     /** Onde ficam os temporários. */
     std::string& folder() { return bank_.folder; }
 
@@ -95,7 +95,7 @@ public:
         const auto open = [&](int64_t blob) { return bank_.get(blob, [&] { return raw(P, blob); }); };
         for (const Track& t : tracks) for (const Clip& c : t.clips) open(c.blob);  // também os calados: a onda desenha-se
         mix_ = std::make_shared<const Mix>(tracks, open);
-        if (on_ && player_) player_->change(mix_);
+        if ((on_ || chased_) && player_) player_->change(mix_);
     }
     void put(int64_t blob, std::shared_ptr<Pcm> p) { bank_.put(blob, std::move(p)); }
     std::shared_ptr<const Pcm> pcm(int64_t blob) const { return bank_.peek(blob); }
@@ -107,7 +107,7 @@ public:
     /** Toca em roda a partir de [at]. false = não há nada que dê o ritmo. */
     bool play(int64_t at, int64_t round, int64_t tMs) {
         if (!player_ || !mix()) { stop(); return false; }
-        on_ = true;
+        on_ = true; chased_ = false; way_ = 0;
         from_ = at; round_ = std::max<int64_t>(1, round);
         base_ = last_ = 0;
         lost_ = 0;
@@ -115,7 +115,7 @@ public:
         player_->play(mix_, at, round_);
         return true;
     }
-    void stop() { if (on_ && player_) player_->stop(); on_ = false; }
+    void stop() { if ((on_ || chased_) && player_) player_->stop(); on_ = chased_ = false; way_ = 0; }
     /** Quanto já se ouviu desde [play]; -1 = o som não anda, conta-se pelo relógio. */
     int64_t heard(int64_t tMs) {
         if (!on_ || !player_) return -1;
@@ -130,10 +130,26 @@ public:
         if (h < 0 || (h == 0 && tMs - since_ > kPatience)) { stop(); return -1; }
         return last_ = std::max(last_, base_ + h);
     }
+    /** Os frames andam com o dedo, da agulha em [was] para [at]: ouve-se o que ela passa, como se tocasse a essa velocidade. */
+    void chase(int64_t was, int64_t at, int64_t tMs) {
+        if (on_) return;
+        if (at != was) { way_ = at > was ? 1 : -1; movedMs_ = tMs; }
+        if (chased_) { player_->aim(at); return; }
+        if (at == was || !player_ || !mix()) return;
+        chased_ = true;
+        player_->chase(mix_, was);
+        player_->aim(at);
+    }
+    /** A chamar sempre: pouco depois de a agulha parar, cala-se. Devolve para que lado ela anda (0 = parada). */
+    int calm(int64_t tMs) {
+        if (way_ && tMs - movedMs_ > kCalm) { way_ = 0; if (std::exchange(chased_, false) && player_) player_->stop(); }
+        return way_;
+    }
     /** Um bocadinho, para ouvir onde se está. */
-    void snip(int64_t at, int64_t length) { if (!on_ && player_ && mix()) player_->play(mix_, at, 0, length); }
+    void snip(int64_t at, int64_t length) { if (!on_ && player_ && mix()) { chased_ = false; way_ = 0; player_->play(mix_, at, 0, length); } }
 
 private:
+    static constexpr int64_t kCalm = 220;
     static constexpr int64_t kPatience = 900;  // quanto se espera por um altifalante que não começa
     Raw raw(const pstore::Project& P, int64_t blob) const {
         uint64_t off = 0;
@@ -146,7 +162,9 @@ private:
     Bank bank_;
     std::shared_ptr<const Mix> mix_;
     std::unique_ptr<Player> player_;
-    bool on_ = false;
+    bool on_ = false, chased_ = false;
+    int way_ = 0;
+    int64_t movedMs_ = 0;
     int lost_ = 0;
     int64_t from_ = 0, round_ = 1, base_ = 0, last_ = 0, since_ = 0;
 };

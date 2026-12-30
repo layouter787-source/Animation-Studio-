@@ -570,6 +570,16 @@ public:
         want_ = true;
         wake_.notify_all();
     }
+    /** Ouve-se por onde a agulha passa, à velocidade a que ela vai, para a frente ou para trás: parte de [at] e vai atrás do que se disser em [aim]. */
+    void chase(std::shared_ptr<const Mix> mix, int64_t at) {
+        std::lock_guard<std::mutex> g(m_);
+        hand(std::move(mix));
+        aim_ = at;
+        order_ = Order{at, 0, 0, ++serial_, true};
+        want_ = true;
+        wake_.notify_all();
+    }
+    void aim(int64_t at) { aim_ = at; }
     void stop() {
         std::lock_guard<std::mutex> g(m_);
         want_ = false;
@@ -587,7 +597,32 @@ public:
     bool lost() const { std::lock_guard<std::mutex> g(m_); return want_ && !failed_ && running_ == serial_ && speaker_->lost(); }
 
 private:
-    struct Order { int64_t at = 0, round = 0, most = 0; uint64_t serial = 0; };
+    struct Order { int64_t at = 0, round = 0, most = 0; uint64_t serial = 0; bool chase = false; };
+    struct Pace { double at = 0, rate = 0; bool on = false; };  // onde vai e a que velocidade, atrás da agulha
+    /** Chega à agulha em menos de um décimo de segundo, sem saltos: a velocidade muda aos poucos, como uma fita puxada à mão. */
+    void chased(const Mix& m, Pace& c, float* out, int n) const {
+        constexpr int kBit = 256, kFast = 4;
+        float some[(kBit * kFast + 4) * 2];
+        for (int i = 0; i < n; i += kBit) {
+            const int k = std::min(kBit, n - i);
+            const double goal = static_cast<double>(aim_.load());
+            if (std::fabs(goal - c.at) > kRate) c.at = goal;  // foi parar longe
+            const double want = std::max<double>(-kFast, std::min<double>(kFast, (goal - c.at) / (kRate * 0.08))), was = c.rate, step = (want - was) / k;
+            const double end = c.at + (was + want) * 0.5 * k;
+            const int64_t lo = static_cast<int64_t>(std::floor(std::min({c.at, end, c.at + was, end - want}))) - 1;
+            const int many = static_cast<int>(std::min<int64_t>(kBit * kFast + 4, static_cast<int64_t>(std::ceil(std::max({c.at, end, c.at + was, end - want}))) + 2 - lo));
+            std::fill(some, some + many * 2, 0.f);
+            m.add(lo, many, some);
+            for (int j = 0; j < k; ++j) {
+                c.rate += step;
+                c.at += c.rate;
+                const double x = std::max(0., std::min(static_cast<double>(many - 2), c.at - static_cast<double>(lo)));
+                const int q = static_cast<int>(x);
+                const float u = static_cast<float>(x - q), g = std::min(1.f, static_cast<float>(std::fabs(c.rate)) * 4.f);  // quase parada, cala-se
+                for (int s = 0; s < 2; ++s) out[(i + j) * 2 + s] = (some[q * 2 + s] * (1.f - u) + some[q * 2 + 2 + s] * u) * g;
+            }
+        }
+    }
     /** O fio do som nunca espera por ninguém: diz qual está a usar, e só se deita fora o que não é esse nem o próximo. */
     void hand(std::shared_ptr<const Mix> mix) {
         next_.store(mix.get());
@@ -595,11 +630,14 @@ private:
         const Mix* const using_ = busy_.load();
         held_.erase(std::remove_if(held_.begin(), held_.end() - 1, [&](const auto& p) { return p.get() != using_; }), held_.end() - 1);
     }
-    void fill(const Order& o, int64_t* done, float* out, int n) {
+    void fill(const Order& o, int64_t* done, Pace* pace, float* out, int n) {
         std::fill(out, out + static_cast<size_t>(n) * 2, 0.f);
         const Mix* m = next_.load();
         for (;;) { busy_.store(m); const Mix* const again = next_.load(); if (again == m) break; m = again; }
-        for (int i = 0; i < n && m;) {
+        if (o.chase) {
+            if (!std::exchange(pace->on, true)) pace->at = static_cast<double>(o.at);
+            if (m) chased(*m, *pace, out, n);
+        } else for (int i = 0; i < n && m;) {
             int64_t at = o.at + *done, k = n - i;
             if (o.round > 0) { at %= o.round; k = std::min(k, o.round - at); }
             else if (*done >= o.most) break;
@@ -628,7 +666,7 @@ private:
             const Order o = order_;
             g.unlock();
             speaker_->stop();
-            const bool ok = !on || speaker_->start([this, o, done = int64_t{0}](float* out, int n) mutable { fill(o, &done, out, n); });
+            const bool ok = !on || speaker_->start([this, o, done = int64_t{0}, pace = Pace{}](float* out, int n) mutable { fill(o, &done, &pace, out, n); });
             g.lock();
             if (on) { failed_ = !ok; running_ = seen; }
         }
@@ -638,6 +676,7 @@ private:
     std::condition_variable wake_;
     std::vector<std::shared_ptr<const Mix>> held_;
     std::atomic<const Mix*> next_{nullptr}, busy_{nullptr};
+    std::atomic<int64_t> aim_{0};
     Order order_;
     uint64_t serial_ = 0, running_ = 0;
     bool want_ = false, quit_ = false, failed_ = false;
