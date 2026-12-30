@@ -83,6 +83,43 @@ inline Crop tidy(Crop c) {
     return c;
 }
 
+/** Como a velocidade muda ao longo de um pedaço: o desenho dela (kRamps) e que parte dele lhe toca, que ao cortar cada metade fica com a sua. */
+struct Ramp {
+    int32_t kind = 0;                         // 0 = sempre igual
+    float a = 0.f, b = 1.f;
+    bool operator==(const Ramp& o) const { return kind == o.kind && a == o.a && b == o.b; }
+    bool operator!=(const Ramp& o) const { return !(*this == o); }
+};
+struct RampShape { const char* name; float v[7]; };  // a velocidade em sete pontos, a direito de uns para os outros
+constexpr RampShape kRamps[] = {
+    {"Igual", {1, 1, 1, 1, 1, 1, 1}},
+    {"Golpe", {2.4f, 2.2f, 0.5f, 0.3f, 0.5f, 2.2f, 2.4f}},
+    {"Bala", {3.2f, 3.2f, 3.2f, 0.22f, 0.22f, 3.2f, 3.2f}},
+    {"Salto", {0.6f, 0.6f, 1.6f, 3.4f, 1.6f, 0.6f, 0.6f}},
+    {"Acelerar", {0.3f, 0.4f, 0.6f, 0.9f, 1.4f, 2.1f, 3.f}},
+    {"Travar", {3.f, 2.1f, 1.4f, 0.9f, 0.6f, 0.4f, 0.3f}},
+    {"Batida", {2.8f, 0.4f, 2.8f, 0.4f, 2.8f, 0.4f, 2.8f}},
+    {"Chegar", {3.4f, 3.f, 1.4f, 0.5f, 0.5f, 0.5f, 0.5f}},
+    {"Partir", {0.5f, 0.5f, 0.5f, 0.5f, 1.4f, 3.f, 3.4f}},
+};
+constexpr int kRampCount = static_cast<int>(sizeof kRamps / sizeof kRamps[0]);
+/** A velocidade do desenho [kind] em [u] (0 a 1), e quanto já passou até aí (sem ser a dividir pelo todo). */
+inline double rampSpeed(int kind, double u) {
+    const float* v = kRamps[kind].v;
+    const double x = std::max(0., std::min(1., u)) * 6.;
+    const int i = std::min(5, static_cast<int>(x));
+    return v[i] + (v[i + 1] - v[i]) * (x - i);
+}
+inline double rampDone(int kind, double u) {
+    const float* v = kRamps[kind].v;
+    const double x = std::max(0., std::min(1., u)) * 6.;
+    const int i = std::min(5, static_cast<int>(x));
+    double sum = 0.;
+    for (int k = 0; k < i; ++k) sum += (v[k] + v[k + 1]) * 0.5;
+    const double e = x - i;
+    return (sum + v[i] * e + (v[i + 1] - v[i]) * e * e * 0.5) / 6.;
+}
+
 struct Piece {
     int64_t id = 0;
     int32_t kind = Animation;
@@ -113,6 +150,8 @@ struct Piece {
     Mask mask;
     warp::Warp warp;                          // e como a imagem dele se dobra
     int32_t mode = 0;                         // como se mistura com o que está por baixo (style::Mode)
+    Ramp ramp;                                // a velocidade que muda pelo caminho: [speed] é a média
+    bool beats = false;                       // com as batidas da música marcadas na fita
     int64_t still = -1;                       // congelado: mostra sempre este instante da fonte; -1 = não está
     int64_t end() const { return start + length; }
 };
@@ -138,9 +177,22 @@ struct Where { size_t lane = 0, at = 0; };
 /** Quanto da fonte passa em [t] do filme, e o contrário. */
 inline int64_t toSource(int64_t t, int32_t speed) { return t * speed / 1000; }
 inline int64_t toFilm(int64_t t, int32_t speed) { return t * 1000 / speed; }
+/** O mesmo dentro de um pedaço, que pode mudar de velocidade pelo caminho: [t] conta-se do princípio dele, e o que devolve também. */
+inline int64_t passed(const Piece& p, int64_t t) {
+    if (!p.ramp.kind || t <= 0 || t >= p.length) return toSource(t, p.speed);
+    const double a = p.ramp.a, b = p.ramp.b, lo = rampDone(p.ramp.kind, a), all = rampDone(p.ramp.kind, b) - lo;
+    return static_cast<int64_t>((rampDone(p.ramp.kind, a + (b - a) * static_cast<double>(t) / static_cast<double>(p.length)) - lo) / all * static_cast<double>(toSource(p.length, p.speed)));
+}
+inline int64_t reached(const Piece& p, int64_t s) {
+    const int64_t shown = toSource(p.length, p.speed);
+    if (!p.ramp.kind || s <= 0 || s >= shown) return toFilm(s, p.speed);
+    int64_t lo = 0, hi = p.length;  // o primeiro instante em que já lá se chegou
+    while (lo < hi) { const int64_t m = lo + (hi - lo) / 2; if (passed(p, m) >= s) hi = m; else lo = m + 1; }
+    return lo;
+}
 /** O ponto da fonte que se vê no instante [t] do filme. */
 inline int64_t sourceAt(const Piece& p, int64_t t) {
-    const int64_t s = p.from + toSource(t - p.start, p.speed);
+    const int64_t s = p.from + passed(p, t - p.start);
     return p.total > 0 ? std::max<int64_t>(0, std::min(p.total - 1, s)) : std::max<int64_t>(0, s);
 }
 /** O que ele mostra: num pedaço congelado, sempre o mesmo. */
@@ -157,10 +209,10 @@ inline Xform placeAt(const Piece& p, int64_t t, float cx, float cy) {
 /** O keyframe que se marca no instante [t]: o primeiro que não fica para trás dele, dentro do pedaço. */
 inline int32_t tickAt(const Piece& p, int64_t t) {
     const int64_t s = sourceAt(p, t), k = (s + kStep - 1) / kStep;
-    return static_cast<int32_t>(std::max<int64_t>(0, std::min<int64_t>(motion::kLastFrame, k > 0 && p.start + toFilm(k * kStep - p.from, p.speed) >= p.end() ? k - 1 : k)));
+    return static_cast<int32_t>(std::max<int64_t>(0, std::min<int64_t>(motion::kLastFrame, k > 0 && p.start + reached(p, k * kStep - p.from) >= p.end() ? k - 1 : k)));
 }
 /** O instante do filme em que passa o keyframe [at]. */
-inline int64_t timeOf(const Piece& p, int32_t at) { return p.start + toFilm(static_cast<int64_t>(at) * kStep - p.from, p.speed); }
+inline int64_t timeOf(const Piece& p, int32_t at) { return p.start + reached(p, static_cast<int64_t>(at) * kStep - p.from); }
 inline bool holds(const Piece& p, int64_t t) { return t >= p.start && t < p.end(); }
 /** O índice do keyframe que está em [t], com [near] de folga; -1 = nenhum. */
 inline int keyNear(const Piece& p, int64_t t, int64_t near) {
@@ -367,7 +419,14 @@ inline bool split(Film& f, int64_t id, int64_t at, int64_t fresh) {
     b.id = fresh;
     b.start = at;
     b.length = a.end() - at;
-    b.from = a.from + toSource(at - a.start, a.speed);
+    b.from = a.from + passed(a, at - a.start);
+    if (a.ramp.kind) {  // cada metade leva a sua parte do desenho, e a média dela
+        const int64_t shown = toSource(a.length, a.speed), first = b.from - a.from;
+        const float cut = a.ramp.a + (a.ramp.b - a.ramp.a) * static_cast<float>(static_cast<double>(at - a.start) / static_cast<double>(a.length));
+        a.ramp.b = b.ramp.a = cut;
+        const auto mean = [](int64_t s, int64_t t) { return std::max(kSlowest, std::min(kFastest, static_cast<int32_t>(s * 1000 / std::max<int64_t>(1, t)))); };
+        a.speed = mean(first, at - a.start); b.speed = mean(shown - first, b.length);
+    }
     a.length = at - a.start;
     a.fadeOut = 0; b.fadeIn = 0;
     b.joint = Straight; b.blend = 0;
@@ -388,7 +447,7 @@ inline bool freeze(Film& f, int64_t id, int64_t at, int64_t length, int64_t fres
     Piece b = a;
     b.id = fresh;
     b.still = sourceAt(a, at);
-    b.from = b.total = 0; b.speed = 1000;
+    b.from = b.total = 0; b.speed = 1000; b.ramp = {}; b.beats = false;
     b.length = length;
     b.video.voice = -1;
     b.fadeIn = b.fadeOut = 0;
@@ -629,10 +688,11 @@ template <class Fresh> inline bool twiceAll(Film& f, const std::set<int64_t>& id
 }
 
 /** O ponto a que [t] se agarra (pontas dos pedaços, o zero e [needle]), se estiver a menos de [near]; [but]: os pedaços que se levam. */
-inline int64_t snap(const Film& f, int64_t t, int64_t near, int64_t needle, const std::set<int64_t>& but = {}) {
+inline int64_t snap(const Film& f, int64_t t, int64_t near, int64_t needle, const std::set<int64_t>& but = {}, const std::vector<int64_t>& more = {}) {
     int64_t best = t, gap = near + 1;
     const auto offer = [&](int64_t v) { if (const int64_t d = std::llabs(v - t); d < gap) { gap = d; best = v; } };
     offer(0); offer(needle);
+    for (const int64_t m : more) offer(m);
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) if (!but.count(p.id)) { offer(p.start); offer(p.end()); }
     return best;
 }
@@ -649,6 +709,7 @@ inline void tidy(Film& f) {
         if (l > 0) settle(f, l);
         for (Piece& p : lane.pieces) {
             p.speed = std::max(kSlowest, std::min(kFastest, p.speed));
+            if (p.ramp.kind < 0 || p.ramp.kind >= kRampCount || p.total <= 0 || !(p.ramp.a >= 0.f && p.ramp.b <= 1.f && p.ramp.b - p.ramp.a > 1e-4f)) p.ramp = {};
             p.total = std::max<int64_t>(0, std::min(kLongest * 10, p.total));
             p.from = p.total > 0 ? std::max<int64_t>(0, std::min(p.total - 1, p.from)) : std::max(-kLongest * 10, std::min(kLongest * 10, p.from));
             p.length = std::max<int64_t>(1, std::min(p.length, std::min(kLongest, room(p))));
@@ -700,7 +761,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
     bool tinted = false, fancy = false;
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) fancy = fancy || !p.effects.empty() || !p.lively.still();
     bool shaped = false;
-    const auto more = [](const Piece& p) { return (p.crop.none() ? 0 : 1) | (p.mask.shape ? 2 : 0) | (p.grade.curved() ? 4 : 0) | (p.mode ? 8 : 0) | (p.still >= 0 ? 16 : 0) | (p.look.dressed() ? 32 : 0) | (p.warp.none() ? 0 : 64) | (!p.walk.still() || std::any_of(p.move.keys.begin(), p.move.keys.end(), [](const motion::Key& k) { return !k.pose.walk.still(); }) ? 128 : 0) | (p.seat.on && !p.seat.walk.still() ? 256 : 0); };
+    const auto more = [](const Piece& p) { return (p.crop.none() ? 0 : 1) | (p.mask.shape ? 2 : 0) | (p.grade.curved() ? 4 : 0) | (p.mode ? 8 : 0) | (p.still >= 0 ? 16 : 0) | (p.look.dressed() ? 32 : 0) | (p.warp.none() ? 0 : 64) | (p.ramp.kind ? 512 : 0) | (p.beats ? 1024 : 0) | (!p.walk.still() || std::any_of(p.move.keys.begin(), p.move.keys.end(), [](const motion::Key& k) { return !k.pose.walk.still(); }) ? 128 : 0) | (p.seat.on && !p.seat.walk.still() ? 256 : 0); };
     const auto strode = [&](const motion::Walk& w) { for (const float v : {w.x, w.y, w.z, w.yaw, w.pitch}) o.f32(v); };
     for (const Lane& l : f.lanes) for (const Piece& p : l.pieces) shaped = shaped || more(p) || p.kind == Coat;
     fancy = fancy || shaped;
@@ -759,6 +820,7 @@ inline std::vector<uint8_t> encode(const Film& f) {
                 }
                 if (has & 128) { strode(p.walk); for (const motion::Key& k : p.move.keys) strode(k.pose.walk); }
                 if (has & 256) strode(p.seat.walk);
+                if (has & 512) { o.i32(p.ramp.kind); o.f32(p.ramp.a); o.f32(p.ramp.b); }
             }
         }
     }
@@ -819,6 +881,8 @@ inline bool decode(const std::vector<uint8_t>& v, Film* f) {
                 const auto strode = [&](motion::Walk* w) { for (float* v : {&w->x, &w->y, &w->z, &w->yaw, &w->pitch}) *v = in.f32(); *w = motion::sane(*w); };
                 if (has & 128) { strode(&p.walk); for (motion::Key& k : p.move.keys) strode(&k.pose.walk); }
                 if (has & 256) strode(&p.seat.walk);
+                if (has & 512) { p.ramp.kind = in.i32(); p.ramp.a = in.f32(); p.ramp.b = in.f32(); }
+                p.beats = has & 1024;
             }
             l.pieces.push_back(std::move(p));
         }

@@ -474,7 +474,10 @@ escolher (`Desk::film`), com a folha e as imagens por segundo do primeiro que se
   No editor o painel é `Open::Dress`; no Studio de uma animação continua o painel simples (`Open::Look`). Uma cor nova da `Look` entra no fim de `kMore`.
 - **O som a entrar e a sair** (`Act::Rise`, `Act::Sink`): vale para o pedaço todo (`pdoc::Clip::Swell`), mesmo que a animação tenha vários sons seguidos; a onda na fita mostra-o.
 - **Dobrar** (`studio_warp.hpp`, `Piece::warp`): 4×4 pontos e uma superfície lisa por eles, com keyframes no tempo da fonte e 12 formas feitas. É um passo da fila de efeitos (`fx::kFolding`), depois do recorte e da máscara; a placa e o processador pintam a mesma rede de triângulos. Bandeira 64 em `more(p)`.
-- Falta: vídeo ao contrário e velocidade em curva. Testes: `studio_editor_test`, de ponta a ponta, `studio_trims_test`, `studio_lettering_test`, `studio_grade_test`, `studio_effects_test`, `studio_passages_test` e o da GPU; `studio_glfx_test` compara cada efeito na placa e no processador
+- **Curva de velocidade** (`film::Ramp`, `kRamps`): `speed` é a média e a curva diz como muda pelo caminho. O tempo de um pedaço conta-se sempre por `passed`/`reached`, nunca por `toSource(t, speed)`; cortar deixa a cada metade a sua parte.
+  O som vai em 64 bocados, cada um à sua velocidade (`pour`, em `studio_scene.hpp`). Bandeira 512 em `more(p)`. Uma curva nova entra no fim da lista.
+- **Batidas** (`studio_beat.hpp`, `Piece::beats`, `Act::Beats`): ouve a música noutro fio, marca-a na fita e o que se leva ou apara agarra-se a ela (`film::snap`). As batidas não se gravam, só o pedido (bandeira 1024).
+- Falta: vídeo ao contrário. Testes: `studio_beat_test`, `studio_editor_test`, de ponta a ponta, `studio_trims_test`, `studio_lettering_test`, `studio_grade_test`, `studio_effects_test`, `studio_passages_test` e o da GPU; `studio_glfx_test` compara cada efeito na placa e no processador
   (precisa de EGL, fora da CI). **Ainda não visto no telemóvel.**
 
 ## Setor 3D
@@ -512,6 +515,11 @@ Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e 
   dar a mesma imagem (studio_workgl_test mede-o). O segundo dedo que chega logo (260 ms) desfaz o traço: era para andar à volta.
 - As faces (`solid::Faces`) e as malhas do `world::World` são partilhadas entre cópias: mexer numa peça não copia as outras, e a GPU guarda os pontos pela malha.
 - As lições dele (`Paper::Solid`, `SolidCube`, `SolidBall`) correm dentro do `Workshop`, com o mesmo `Coach`, e fazem-se no `studio_sector_test`. `studio_workgl_test` (GPU) corre à mão, fora do CI.
+
+- **Moldar** (`studio_forge.hpp`): as ferramentas de modelagem. **Esculpir** (`studio_relief.hpp`): 44 pincéis em 4 famílias; mexem na forma, não pintam cor.
+- **Materiais e imagem** (`studio_print.hpp`): 28 materiais e a imagem do utilizador numa peça (4 maneiras de a assentar, 3 de a repetir, tamanho, rotação, relevo e lugar). Com o painel aberto a vista sobe, para a peça não ficar tapada.
+- **Passagem entre setores** (`studio_passage.hpp`, `studio_glpassage.hpp`): uma onda com a cor do setor para onde se vai.
+- Um desenho posto num cenário fica com os pés no chão (`seat::standing`).
 
 ## Modo Studio
 

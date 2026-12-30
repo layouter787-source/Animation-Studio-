@@ -212,6 +212,9 @@ public:
             case P::FilmRise: return film(suite::Act::Rise);
             case P::FilmSink: return film(suite::Act::Sink);
             case P::FilmKeep: return film(suite::Act::Mark);
+            case P::FilmPunch: return suite_.on() ? suite_.boxOf(S, suite::Act::Pick, 1) : Box{};
+            case P::FilmBeats: return film(suite::Act::Beats);
+            case P::FilmSpeed: return film(suite::Act::Speed);
             case P::FilmFold: return film(suite::Act::Fold);
             case P::FilmDot: return suite_.on() ? suite_.foldDot(S, 5) : Box{};
             case P::FilmMark: return suite_.on() ? suite_.boxOf(S, suite::Act::Stamp) : Box{};
@@ -515,7 +518,7 @@ public:
     std::function<std::vector<std::pair<std::string, std::string>>()> scenes;
     std::function<media::Finder::Open(const std::string& id, const std::string& name)> scene;
     /** Há miniaturas a fazer noutro fio: vale a pena voltar daqui a pouco. */
-    bool waiting() const { return coach_.moving() || loader_.active() || (suite_.on() && clip::stills().working()) || thumbs_.working() || thumbs_.ready() || solids_.working(); }
+    bool waiting() const { return coach_.moving() || loader_.active() || (suite_.on() && clip::stills().working()) || suite_.listening() || thumbs_.working() || thumbs_.ready() || solids_.working(); }
     /** Espera por elas (para os testes). */
     void finishThumbs() { thumbs_.wait(); solids_.wait(); }
     /** Está uma camada levantada, à espera de lugar. */
@@ -891,6 +894,7 @@ private:
             if (p) { n.cropped = !p->crop.none(); n.mask = p->mask.shape; n.maskAt = p->mask.x * 1000.f + p->mask.y; n.blend = p->mode; for (const grade::Bend& b : p->grade.curves) for (const grade::Dot& d : b) n.bends = n.bends * 1.5f + static_cast<float>(d.x + 3 * d.y); }
             if (p) { n.come = p->lively.come; n.go = p->lively.go; n.look = p->grade.look; n.strength = p->grade.strength; n.light = p->grade.v[grade::Light]; n.worn = static_cast<int>(p->effects.size()); if (n.worn) { n.force = p->effects[0].force; n.stamps = static_cast<int>(p->effects[0].knots.size()); } }
             if (p) { n.folds = static_cast<int>(p->warp.knots.size()); for (const float v : p->warp.knots.empty() ? p->warp.net : p->warp.knots.back().net) n.fold = n.fold * 1.3f + v; }
+            if (p) { n.beats = p->beats; n.ramp = p->ramp.kind; n.speed = p->speed; }
             if (p) { n.rise = p->fadeIn; n.sink = p->fadeOut; n.figure = p->look.figure; n.stretch = p->look.stretch; n.inked = static_cast<int>(p->look.rgb); n.halo = p->look.halo; n.shade = p->look.shade; }
             n.keys = p ? static_cast<int>(p->move.keys.size()) : 0;
         }

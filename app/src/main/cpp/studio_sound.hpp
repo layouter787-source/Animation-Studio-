@@ -470,7 +470,7 @@ public:
                 const auto pcm = open(c.blob);
                 const float gain = static_cast<float>(c.volume) * static_cast<float>(t.volume) / 10000.f;
                 if (!pcm || gain <= 0.f) continue;
-                const auto goesOn = [](const Clip& a, const Clip& b) { return a.blob == b.blob && a.start + a.length == b.start && a.speed == b.speed && std::llabs(a.from + a.length * a.speed / 1000 - b.from) < 2 && a.volume == b.volume; };
+                const auto goesOn = [](const Clip& a, const Clip& b) { return a.blob == b.blob && a.start + a.length == b.start && std::llabs(a.from + a.length * a.speed / 1000 - b.from) < 2 && a.volume == b.volume; };
                 const bool from = k && goesOn(t.clips[k - 1], c), to = k + 1 < t.clips.size() && goesOn(c, t.clips[k + 1]);  // partido mas seguido: ouve-se inteiro
                 const int64_t soft = std::min(kSoft, c.length / 2);
                 pieces_.push_back(Piece{pcm, c.start, c.from, c.length, std::max(c.fadeIn, from || c.from == 0 ? int64_t{0} : soft), std::max(c.fadeOut, to ? int64_t{0} : soft), gain, c.speed, c.swell});

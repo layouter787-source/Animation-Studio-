@@ -19,7 +19,7 @@ using ui::Tool;
 /** Os botões que uma lição pode marcar. */
 enum class Spot : int {
     None, Brush, Eraser, Lasso, Swatch, Fit, More, AddLayer, AddSound, Voice, VoiceGo, SoundMouth, MouthPick, Between, BetweenMore, BetweenMake, Layer, Effects, Motion, Bones, Clip, AddFrame, Play, Hold, Menu, Export, Wand, AreaFill,
-    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, FilmCrop, FilmCorner, FilmMask, FilmRound, FilmShape, FilmCurves, FilmGraph, FilmChannel, FilmBlend, FilmFreeze, FilmCoat, FilmFigure, FilmHeart, FilmNeon, FilmStyles, FilmShadow, FilmRise, FilmSink, FilmFold, FilmDot, FilmMark, FilmKeep, MoveNext, MoveKey, MovePlay, MoveDone,
+    Studio, FilmAdd, FilmList, FilmRow, FilmPlay, FilmBack, FilmCamera, FilmRecord, FilmDone, FilmSpeed, FilmPunch, FilmBeats, FilmPiece, FilmDepth, FilmFilter, FilmLook, FilmSwap, FilmSlider, FilmEffects, FilmShelf, FilmStamp, FilmRun, FilmEnliven, FilmLeave, FilmCrop, FilmCorner, FilmMask, FilmRound, FilmShape, FilmCurves, FilmGraph, FilmChannel, FilmBlend, FilmFreeze, FilmCoat, FilmFigure, FilmHeart, FilmNeon, FilmStyles, FilmShadow, FilmRise, FilmSink, FilmFold, FilmDot, FilmMark, FilmKeep, MoveNext, MoveKey, MovePlay, MoveDone,
     // a barra e o painel
     Prev, Next, Undo, Redo, Camera, Reference, Cell, Chosen, Strip, BarTab, PanelTab, Expand, LayerGrip,
     // pincéis e cores
@@ -79,6 +79,8 @@ struct Now {
     bool armed = false, deep = false;  // no Studio: pronto a gravar o gesto; a escolher a distância
     int tinting = 0, look = 0, strength = 100, light = 0;  // a dar cor (1 filtros, 2 ajustes, 3 efeitos), e a do pedaço escolhido
     int figure = -1, stretch = 0, inked = 0, halo = -1, shade = -1;  // o aspeto do texto ou da forma
+    bool beats = false;
+    int ramp = 0, speed = 0;                                // a curva de velocidade, e a média dela
     int folds = 0; float fold = 0.f;                        // a dobra: os keyframes, e a forma num número
     int64_t rise = 0, sink = 0;                             // quanto o som leva a entrar e a sair
     int come = 0, go = 0;                                   // como ele entra e sai
@@ -645,6 +647,13 @@ inline const std::vector<Lesson>& lessons() {
             {"Ou leva um ponto com o dedo.", P::FilmDot, Show::Pull, {}, [](N a, N b) { return !b.touching && b.fold != a.fold; }},
             {"Mais à frente, muda-a outra vez: ela vai de uma à outra sozinha. Fecha aqui.", P::FilmDone, Tap, {}, [](N, N b) { return b.tinting == 0; }},
         }},
+        {"arranque", "Curva de velocidade", "Depressa até ao golpe, e aí em câmara lenta", Tool::Studio, Sign::Check, false, Paper::Edit, {
+            {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Aqui muda-se a velocidade.", P::FilmSpeed, Tap, {}, [](N, N b) { return b.tinting == 13; }},
+            {"\"Golpe\" vai depressa, trava a meio e volta a acelerar.", P::FilmPunch, Tap, {}, [](N, N b) { return b.ramp > 0; }},
+            {"O cursor muda a velocidade de tudo.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.speed != a.speed; }},
+            {"Vê o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
         {"entrar", "O som a entrar e a sair", "Sem começar nem acabar de repente", Tool::Studio, Sign::Music, false, Paper::Edit, {
             {"Toca na animação, na fita. Ela tem música.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
             {"Aqui o som entra a pouco e pouco.", P::FilmRise, Tap, {}, [](N, N b) { return b.tinting == 10; }},
@@ -652,6 +661,11 @@ inline const std::vector<Lesson>& lessons() {
             {"E aqui sai a pouco e pouco.", P::FilmSink, Tap, {}, [](N, N b) { return b.tinting == 11; }},
             {"Puxa outra vez.", P::FilmSlider, Show::Pull, {}, [](N a, N b) { return !b.touching && b.sink > a.sink; }},
             {"Ouve o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
+        }},
+        {"batida", "Cortar na batida", "Os cortes agarram-se à música", Tool::Studio, Sign::Music, false, Paper::Edit, {
+            {"Toca na animação, na fita. Ela tem música.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},
+            {"Aqui a app ouve a música e marca as batidas.", P::FilmBeats, Tap, {}, [](N, N b) { return b.beats; }},
+            {"Os pontos amarelos são as batidas. O que levares ou cortares na fita agarra-se a elas. Vê o filme.", P::FilmPlay, Tap, {}, [](N, N b) { return b.playing; }},
         }},
         {"congelar", "Congelar e camada de ajuste", "Parar a imagem e pôr cor em tudo de uma vez", Tool::Studio, Sign::Check, false, Paper::Edit, {
             {"Toca na animação, na fita.", P::FilmPiece, Tap, {}, [](N, N b) { return b.picked > 0; }},

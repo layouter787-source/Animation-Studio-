@@ -61,7 +61,7 @@ public:
         const int64_t many = grown(doc.number, *a, fps);
         int64_t t = 0;
         const Piece* const p = where(doc.number, sound::atFrame(std::max<int64_t>(0, many - 1), fps), &t);
-        return !p || last() <= p->start ? many : std::max(many, sound::frameAt(fromOf(*p) + toSource(last() - 1 - p->start, p->speed), fps) + 1);
+        return !p || last() <= p->start ? many : std::max(many, sound::frameAt(fromOf(*p) + passed(*p, last() - 1 - p->start), fps) + 1);
     }
     /** Em que frames da animação calham os keyframes do cenário e os da câmara do filme. */
     std::vector<int64_t> marks(const pdoc::Doc& doc, int fps) const {
@@ -74,7 +74,7 @@ public:
         const auto mark = [&](int64_t t) {
             for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) {
                 if ((p.kind != Animation && p.kind != Picture) || p.source != doc.number || t < p.start || (t >= p.end() && &p != end)) continue;
-                const int64_t f = sound::frameAt(fromOf(p) + toSource(t - p.start, p.speed), fps);
+                const int64_t f = sound::frameAt(fromOf(p) + passed(p, t - p.start), fps);
                 int64_t back = 0;
                 if (f < 0 || (f < many ? where(doc.number, sound::atFrame(f, fps), &back) != &p : &p != end)) continue;
                 out.push_back(f);
@@ -96,7 +96,7 @@ private:
         return frames;
     }
     static int64_t fromOf(const Piece& p) { return p.kind == Animation ? p.from : 0; }
-    static int64_t beyond(const Piece& p, int64_t from) { return p.start + toFilm(from - fromOf(p), p.speed); }
+    static int64_t beyond(const Piece& p, int64_t from) { return p.start + reached(p, from - fromOf(p)); }
     /** Até quando há cenário. */
     int64_t last() const { int64_t t = 0; for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) if (p.kind == World) t = std::max(t, p.end()); return t; }
     void read(const pdoc::Doc& doc) const {
@@ -114,7 +114,7 @@ private:
         int rank = -1;
         for (const Lane& l : film_.lanes) for (const Piece& p : l.pieces) {
             if ((p.kind != Animation && p.kind != Picture) || p.source != source) continue;
-            const int64_t at = p.start + (p.kind == Animation ? toFilm(from - p.from, p.speed) : 0);
+            const int64_t at = p.start + (p.kind == Animation ? reached(p, from - p.from) : 0);
             const int r = (at >= p.start && at < p.end() ? 2 : 0) + (p.id == piece ? 1 : 0);
             if (r <= rank) continue;
             rank = r;

@@ -230,6 +230,27 @@ inline Scene sceneAt(const Film& f, const pdoc::Doc& doc, const field::Field& pa
     return s;
 }
 
+/** Junta o som [c] do pedaço [p], que começa no instante [lo] da fonte dele. Se a velocidade muda pelo caminho, vai aos bocadinhos, cada um à sua. */
+inline void pour(const Piece& p, const pdoc::Clip& c, int64_t lo, std::vector<pdoc::Clip>* out) {
+    if (!p.ramp.kind || c.length <= 0) { out->push_back(c); return; }
+    constexpr int kBits = 64;
+    const int64_t shown = toSource(p.length, p.speed), s0 = lo - p.from, s1 = s0 + toSource(c.length, p.speed);
+    const int64_t begin = std::min(p.length, reached(p, s0)), end = s1 >= shown - 16 ? p.length : std::min(p.length, reached(p, s1));
+    pdoc::Clip q = c;
+    q.swell = {p.start, p.start + p.fadeIn, p.end() - p.fadeOut, p.end()};
+    int64_t src = c.from;
+    bool first = true;
+    for (int64_t t = begin; t < end;) {
+        const int64_t next = std::min(end, std::max(t + 1, (t * kBits / p.length + 1) * p.length / kBits + 1)), n = next - t;
+        q.start = p.start + t; q.length = n; q.from = src;
+        q.speed = static_cast<int32_t>(std::max<int64_t>(20, (c.from + passed(p, next) - s0 - src) * 1000 / n));
+        const bool mine = p.kind == Sound || p.kind == Video;  // o que entra e sai já vai no conjunto
+        q.fadeIn = first && !mine ? std::min(n, c.fadeIn) : 0; q.fadeOut = next >= end && !mine ? std::min(n - q.fadeIn, c.fadeOut) : 0;
+        out->push_back(q);
+        src += n * q.speed / 1000;
+        t = next; first = false;
+    }
+}
 /** O som do filme: o das faixas de som e o que vem dentro de cada animação, cortado à medida do pedaço. */
 inline sound::Tracks tracksOf(const Film& f, const pdoc::Doc& doc) {
     sound::Tracks out;
@@ -241,7 +262,7 @@ inline sound::Tracks tracksOf(const Film& f, const pdoc::Doc& doc) {
                 pdoc::Clip c;
                 c.id = p.id; c.blob = p.source; c.start = p.start; c.length = p.length; c.from = p.from; c.total = p.total;
                 c.volume = p.volume; c.fadeIn = p.fadeIn; c.fadeOut = p.fadeOut; c.speed = p.speed;
-                t.clips.push_back(c);
+                pour(p, c, p.from, &t.clips);
                 continue;
             }
             if (p.kind == Video) {  // o som que veio com ele, no mesmo sítio da imagem
@@ -251,7 +272,7 @@ inline sound::Tracks tracksOf(const Film& f, const pdoc::Doc& doc) {
                 c.id = p.id; c.blob = p.video.voice; c.total = p.video.spoken; c.start = p.start + skip; c.from = std::max<int64_t>(0, from); c.speed = p.speed;
                 c.length = std::min(p.length - skip, toFilm(c.total - c.from, p.speed));
                 c.volume = p.volume; c.fadeIn = p.fadeIn; c.fadeOut = p.fadeOut;
-                if (c.length > 0) t.clips.push_back(c);
+                if (c.length > 0) pour(p, c, p.from + std::max<int64_t>(0, -from), &t.clips);
                 continue;
             }
             const pdoc::Animation* a = (p.kind == Animation || p.kind == Picture) && p.still < 0 ? doc.animation(p.source) : nullptr;
@@ -272,7 +293,7 @@ inline sound::Tracks tracksOf(const Film& f, const pdoc::Doc& doc) {
                     c.swell = {p.start, p.start + p.fadeIn, p.end() - p.fadeOut, p.end()};
                     c.speed = p.speed;
                     c.volume = c.volume * p.volume / 100;
-                    mine.clips.push_back(c);
+                    pour(p, c, lo, &mine.clips);
                 }
                 if (!mine.clips.empty()) out.push_back(std::move(mine));
             }

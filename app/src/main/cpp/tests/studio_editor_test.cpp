@@ -160,8 +160,10 @@ int main(int argc, char** argv) {
     OK(act(Act::Piece, id) && R.chosen == id && act(Act::Speed));
     picture(S, "editor_velocidade");
     {
+        font::Font seen;
+        OK(seen.load(argc > 1 ? argv[1] : "/system/fonts/Roboto-Regular.ttf"));
         const ui::Box s = Z.boxOf(S, Act::Slider);
-        const float y = s.y + s.h * 0.5f, left = s.x + 32, wide = s.w - 32 - 128;
+        const float y = s.y + s.h * 0.5f, left = s.x + 60 + seen.width("Velocidade", 2 * ui::theme::kText), wide = s.w - (left - s.x) - 128;
         const auto to = [&](float k) { U.touch(S, app::Down, 0, left + wide * 0.5f, y, t += 400); U.touch(S, app::Move, 0, left + wide * k, y, t += 30); U.touch(S, app::Up, 0, left + wide * k, y, t += 30); };
         to(0.65f);
         OK(main_()[0].speed == 2000 && std::llabs(main_()[0].length - whole / 2) < 10 && main_()[1].start == main_()[0].end());
@@ -171,9 +173,16 @@ int main(int argc, char** argv) {
         OK(main_()[0].speed == 500 && std::llabs(main_()[0].length - whole * 2) < 10);
         to(0.51f);
         OK(main_()[0].speed == 1000);
+        // a curva: dura o mesmo, muda por dentro, e o som vai aos bocadinhos atrás dela
+        OK(act(Act::Pick, 1) && main_()[0].ramp.kind == 1 && std::llabs(main_()[0].length - whole) < 10);
+        picture(S, "editor_curva");
+        { const sound::Tracks bits = film::tracksOf(R.film(), S.document()); OK(!bits.empty() && bits[0].clips.size() > 20); }
+        OK(act(Act::Swap) && !main_()[0].ramp.kind && main_()[0].speed == 1000);
         to(0.65f);
     }
-    OK(act(Act::Speed) && act(Act::Tape));
+    OK(Z.tinting() == 13 && act(Act::Speed));
+    OK(Z.tinting() == 0);
+    OK(act(Act::Tape) && !main_()[0].ramp.kind);
 
     // 5b. a cor: um filtro com a sua força, os ajustes, ver como era enquanto se segura, e o filme todo igual
     {
@@ -505,6 +514,36 @@ int main(int argc, char** argv) {
             }
             if (flat) picture(S, "editor_virado");
         }
+    }
+    // as batidas: uma música de duas por segundo, os pontos na fita, e um pedaço que se leva agarra-se a elas
+    {
+        sound::Heard h;
+        h.name = "som";
+        std::vector<int16_t> px(static_cast<size_t>(sound::kRate) * 24);
+        for (size_t i = 0; i < px.size() / 2; ++i) { const float k = static_cast<float>(i % (sound::kRate / 2)) / sound::kRate; px[i * 2] = px[i * 2 + 1] = static_cast<int16_t>(18000.f * std::exp(-k * 18.f) * std::sin(400.f * k)); }
+        OK(h.pcm->begin("/tmp") && h.pcm->add(px.data(), sound::kRate * 12));
+        h.pcm->end(true);
+        h.file.assign(4096, 1);
+        const size_t songs = S.document().tracks.size();
+        OK(S.addSound(h, 0) >= 0 && S.document().tracks.size() == songs + 1);
+        const pdoc::Clip c = S.document().tracks.back().clips[0];
+        int64_t song = 0;
+        R.edit(S, [&](film::Film& f) {
+            film::Piece p;
+            p.id = song = 9001; p.kind = film::Sound; p.source = c.blob; p.start = 0; p.length = p.total = c.length;
+            film::Lane l; l.sound = true; l.pieces.push_back(p); f.lanes.resize(1); f.lanes.push_back(l);
+            return true;
+        });
+        run();
+        R.chosen = song;
+        OK(R.piece(song) && act(Act::Beats) && R.piece(song)->beats);
+        for (int i = 0; i < 400 && Z.listening(); ++i) { run(1); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        const std::vector<int64_t> at_ = Z.beatsOf(S, *R.piece(song));
+        OK(!Z.listening() && at_.size() > 20);
+        for (const int64_t b : at_) OK(std::llabs((b + sound::kRate / 4) % (sound::kRate / 2) - sound::kRate / 4) < sound::kRate / 40);
+        OK(film::snap(R.film(), at_[5] + 700, 1000, 0, {}, at_) == at_[5]);
+        picture(S, "editor_batidas");
+        OK(act(Act::Beats) && !R.piece(song)->beats && Z.beatsOf(S, *R.piece(song)).empty());
     }
     OK(D->leave(t));
     std::puts("studio_editor_test OK");

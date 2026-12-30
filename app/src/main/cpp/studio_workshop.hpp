@@ -2024,7 +2024,7 @@ private:
     Box fabricBox(int i) const { const Box p = panelBox(); const float each = (p.w - dp(12)) / 14.f; return {p.x + dp(6) + static_cast<float>(i % 14) * each, p.y + dp(6) + static_cast<float>(i / 14) * dp(56), each, dp(54)}; }
     Box artBox(int i) const { const Box p = panelBox(); return {p.x + dp(100) + static_cast<float>(i) * dp(54), p.y + dp(8), dp(50), dp(50)}; }
     Box castBox(int i) const { const Box p = panelBox(); const float each = std::min(dp(76), (p.w - dp(100 + 216 + 84)) / 4.f); return {p.x + p.w - dp(84) - each * static_cast<float>(print::kWays - i), p.y + dp(8), each, dp(25)}; }
-    Box rimBox(int i) const { const Box p = panelBox(); const Box a = castBox(0); const float each = a.w * 4.f / 3.f; return {a.x + static_cast<float>(i) * each, a.y + dp(27), each, dp(25)}; }
+    Box rimBox(int i) const { const Box a = castBox(0); const float each = a.w * 4.f / 3.f; return {a.x + static_cast<float>(i) * each, a.y + dp(27), each, dp(25)}; }
     Box knobBox(int i) const { const Box p = panelBox(); const float each = (p.w - dp(16)) / 5.f; return {p.x + dp(8) + static_cast<float>(i) * each, p.y + dp(64), each, dp(42)}; }
     Box knobTrack(int i) const { const Box b = knobBox(i); return {b.x + dp(14), b.y + dp(16), b.w - dp(28), dp(22)}; }
     Box grainBox() const { const Box p = panelBox(); return {p.x + dp(96), p.y + dp(123), p.w - dp(96 + 20), dp(28)}; }

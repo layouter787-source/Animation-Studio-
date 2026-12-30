@@ -180,6 +180,36 @@ int main() {
         const double a = 3., b = static_cast<double>(p.end()) / static_cast<double>(K);
         for (const double u : {0.1, 0.35, 0.65, 0.9}) CHECK(std::fabs(level(a + (b - a) * u) - 0.5f * static_cast<float>(1. - u)) < 0.01f);
     }
+    // com uma curva de velocidade, o som anda agarrado à imagem, sem saltos: numa faixa, num vídeo e dentro de uma animação
+    for (const int kind : {film::Sound, film::Video, film::Animation}) for (int ramp = 1; ramp < film::kRampCount; ++ramp) {
+        constexpr int64_t K = film::kRate;
+        pdoc::Doc doc;
+        doc.number = 1;
+        { pdoc::Track t; pdoc::Clip c; c.id = 9; c.blob = 1; c.start = K; c.from = 0; c.length = 8 * K; c.total = 12 * K; t.clips.push_back(c); doc.tracks.push_back(t); }
+        film::Film f;
+        f.lanes.resize(1);
+        film::Piece p;
+        p.id = 3; p.kind = kind; p.source = 1; p.start = K; p.speed = 1300; p.from = 2 * K; p.total = 12 * K; p.length = 5 * K; p.ramp.kind = ramp;
+        const int64_t late = kind == film::Video ? K / 2 : kind == film::Animation ? K : 0;  // onde o som começa, dentro da imagem
+        if (kind == film::Video) { p.video.voice = 1; p.video.late = late; p.video.spoken = 11 * K; }
+        f.lanes[0].pieces.push_back(p);
+        const auto pcm = std::make_shared<sound::Pcm>();
+        std::vector<int16_t> rise(static_cast<size_t>(K) * 24);  // sobe sempre: pelo valor sabe-se o instante
+        for (size_t i = 0; i < rise.size(); ++i) rise[i] = static_cast<int16_t>(i / 2 * 30000 / static_cast<size_t>(12 * K));
+        CHECK(pcm->begin("/tmp") && pcm->add(rise.data(), K * 12));
+        pcm->end(true);
+        const sound::Mix mix(film::tracksOf(f, doc), [&](int64_t) { return pcm; });
+        float last = 0.f;
+        for (int64_t t = p.start + K / 10; t < p.end() - K / 10; t += K / 23) {
+            const int64_t src = film::sourceAt(p, t) - late;
+            float out[2] = {0.f, 0.f};
+            mix.add(t, 1, out);
+            if (src >= (kind == film::Animation ? 8 * K : 11 * K) - K / 10) break;
+            const float at = out[0] * 32768.f / 30000.f * 12.f;  // em segundos
+            if (std::fabs(at - static_cast<float>(src) / static_cast<float>(K)) > 0.03f || at < last) { std::printf("som %d %d: em %.2f ouve-se %.3f, vê-se %.3f\n", kind, ramp, static_cast<double>(t) / K, static_cast<double>(at), static_cast<double>(src) / K); ++fails; break; }
+            last = at;
+        }
+    }
     if (!fails) std::printf("studio_trims_test OK\n");
     return fails ? 1 : 0;
 }

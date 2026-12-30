@@ -130,4 +130,31 @@ inline std::vector<uint8_t> blended(int mode, const std::vector<uint8_t>& rgba, 
     return out;
 }
 
+/** O desenho de uma velocidade que muda: ao fundo o princípio do pedaço à esquerda, e mais alto onde vai mais depressa. */
+inline std::vector<uint8_t> ramped(int kind, int w, int h) {
+    std::vector<uint8_t> out(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 255);
+    const auto high = [&](float x) { const float k = static_cast<float>(film::rampSpeed(kind, x / static_cast<float>(w - 1))); return static_cast<float>(h) * (0.5f - 0.3f * std::log(k) / std::log(3.4f)); };
+    const float thick = std::max(1.2f, static_cast<float>(h) * 0.035f);
+    std::vector<float> way(static_cast<size_t>(w) + 1);  // a curva em pedacinhos: a grossura é a mesma suba ela muito ou pouco
+    for (int x = 0; x <= w; ++x) way[static_cast<size_t>(x)] = high(static_cast<float>(x));
+    const int reach = static_cast<int>(thick) + 2;
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        const float fx = static_cast<float>(x) + 0.5f, fy = static_cast<float>(y) + 0.5f, at = high(fx);
+        float far = 1e9f;
+        for (int k = std::max(0, x - reach); k <= std::min(w - 1, x + reach); ++k) {
+            const float ay = way[static_cast<size_t>(k)], dy = way[static_cast<size_t>(k) + 1] - ay, px = fx - static_cast<float>(k), py = fy - ay, u = std::max(0.f, std::min(1.f, (px + py * dy) / (1.f + dy * dy)));
+            far = std::min(far, std::hypot(px - u, py - u * dy));
+        }
+        const float line = std::max(0.f, std::min(1.f, thick + 0.5f - far)), under = fy > at ? 0.30f - 0.24f * (fy - at) / static_cast<float>(h) : 0.f;
+        const float mid = std::fabs(fy - static_cast<float>(h) * 0.5f) < 0.6f && x / 4 % 2 == 0 ? 0.16f : 0.f;  // a velocidade normal
+        const float paper[3] = {38, 41, 48}, ink[3] = {92, 128, 245}, white[3] = {240, 243, 250};
+        for (int c = 0; c < 3; ++c) {
+            float v = paper[c] + (ink[c] - paper[c]) * std::max(0.f, under) + (white[c] - paper[c]) * mid;
+            v += (white[c] - v) * line;
+            out[(static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4 + static_cast<size_t>(c)] = static_cast<uint8_t>(v + 0.5f);
+        }
+    }
+    return out;
+}
+
 }  // namespace studio::trims
