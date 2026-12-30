@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <set>
@@ -13,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "studio_album.hpp"
 #include "studio_app.hpp"
 #include "studio_colors.hpp"
 #include "studio_dope.hpp"
@@ -50,9 +52,11 @@ enum class Act : int {
     Play, Prev, Mark, Next, Ease, Copy, Paste, Film, Time, Rhythm, Rate, Shorter, Longer, Ruler, Track, Label,  // a linha do tempo
     Stand,  // onde fica o ponto de apoio
     Tab, Fabric, Grain, Light, Mood, Sky, Cinema,  // o material de uma peça; a luz da cena
-    Desk, Kin, Gear, Grid  // o botão do modo; a família de ferramentas; o menu do que se vê; a grelha
+    Desk, Kin, Gear, Grid,  // o botão do modo; a família de ferramentas; o menu do que se vê; a grelha
+    Fetch, Bare, Art, Cast, Rim, Knob,  // uma imagem na peça: ir buscá-la, tirá-la, as que já há, de que lado vem, a beira, os números dela
+    Photos, Photo                       // a galeria, quando o telemóvel não tem a dele
 };
-enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask, Ease, Time, Pivot, Modes, Kin, Gear, Stuff, Light, Forge, Shelf };
+enum class Open : int { None, Add, Color, List, Soft, Mirror, Work, Detail, Even, Mask, Ease, Time, Pivot, Modes, Kin, Gear, Stuff, Light, Forge, Shelf, Art, Photos };
 
 struct Shape { const char* name; Mesh (*make)(); float up; bool round = false; };  // [up]: quanto sobe para pousar no chão; [round]: as faces curvas veem-se lisas
 inline const Shape kShapes[] = {
@@ -118,7 +122,8 @@ inline scenery::View viewOf(const maker::Eye& e, const Mat& back, float yfov, fl
 
 class Workshop {
 public:
-    Workshop(const float& density, const font::Font& f) : d_(density), font_(f), coach_(density, f), sheet_(density) {}
+    Workshop(const float& density, const font::Font& f) : d_(density), font_(f), coach_(density, f), sheet_(density), album_(density, f) {}
+    media::Source* photos = nullptr;  // a galeria do telemóvel
 
     bool on() const { return on_; }
     // ---------- os tutoriais ----------
@@ -128,6 +133,19 @@ public:
         maker::Scene s;
         maker::Eye e;
         if (l && l->paper == learn::Paper::SolidCube) put(s, 0, {});
+        if (l && l->paper == learn::Paper::SolidArt) {  // um cubo, e ao lado um quadro que já leva a imagem de exemplo
+            put(s, 7, {1.7f, 0.6f, -0.6f});
+            Thing& q = s.things.back();
+            q.place.turn = about({1, 0, 0}, 1.5707963f); q.place.size = {0.6f, 0.6f, 0.6f};
+            Mesh m = *q.mesh;
+            maker::Paint p;
+            p.print.art = example();
+            const int n = s.paint(p);
+            for (solid::Face& f : m.faces) f.paint = n;
+            q.mesh = std::make_shared<const Mesh>(std::move(m));
+            put(s, 0, {});
+            std::rotate(s.things.begin(), s.things.end() - 1, s.things.end());
+        }
         if (l && l->paper == learn::Paper::SolidBall) { put(s, 1, {}); e.to = {0, 0.5f, 0}; e.far = 2.6f; kneader_.tip = {}; }
         open(std::move(s), e);
         if (!bench_.scene().things.empty()) { chosen_ = {bench_.scene().things[0].id}; changed(); }
@@ -136,7 +154,7 @@ public:
     const learn::Coach& coach() const { return coach_; }
     learn::Ask takeLesson() { return coach_.take(); }
     /** O próximo ecrã tem de vir em pouco tempo? */
-    bool lively() const { return on_ && coach_.moving(); }
+    bool lively() const { return on_ && (coach_.moving() || raising()); }
     /** Onde está o que uma lição marca. */
     Box spotBox(learn::Spot s) const {
         using P = learn::Spot;
@@ -156,6 +174,10 @@ public:
             case P::SolidDesk: return key(Act::Desk);
             case P::SolidTab: return key(Act::Tab, 1);
             case P::SolidFabric: return key(Act::Fabric, fabric::Stone);
+            case P::SolidPicture: return key(Act::Tab, 2);
+            case P::SolidArt: return key(Act::Art, 0);
+            case P::SolidCast: return key(Act::Cast, print::Front);
+            case P::SolidKnob: { const Box b = key(Act::Knob, 0); return b.w > 0 ? knobTrack(0) : b; }
             case P::SolidGear: return key(Act::Gear);
             case P::SolidLight: return key(Act::Light);
             case P::SolidMood: return key(Act::Mood, 2);
@@ -209,11 +231,11 @@ public:
         chosen_.clear(); pick_.clear(); toast_.clear(); drive_ = {}; work_ = Act::None;
         build_ = {}; is_.reset(); body_.reset(); seen_ = 0;
         film_ = through_ = playing_ = hooking_ = false; copied_.clear(); sheet_.reset(); bench_.pose(0);
-        kneader_.stop();
+        kneader_.stop(); album_.forget(); fetching_ = {}; arts_.clear();
         release();
         ++look_;
     }
-    void close() { on_ = false; coach_.stop(); kneader_.stop(); is_.reset(); body_.reset(); build_ = {}; bench_.open({}); }
+    void close() { on_ = false; album_.forget(); fetching_ = {}; arts_.clear(); coach_.stop(); kneader_.stop(); is_.reset(); body_.reset(); build_ = {}; bench_.open({}); }
     void layout(int w, int h) { if (w != w_ || h != h_) { w_ = w; h_ = h; sheet_.layout(w, h); ++look_; } }
     const maker::Bench& bench() const { return bench_; }
     const maker::Eye& eye() const { return eye_; }
@@ -236,7 +258,7 @@ public:
         if (!said_.empty()) say(std::exchange(said_, {}), t);
         const bool gone = !toast_.empty() && t >= until_;
         if (gone) toast_.clear();
-        const bool fresh = knead() | roll(t);
+        const bool fresh = knead() | roll(t) | fetched(t) | raise(t);
         if (!coach_.on()) return gone || fresh;
         learn::Now n;
         n.solid.things = static_cast<int>(bench_.scene().things.size()); n.solid.mode = film_ ? 5 : static_cast<int>(mode_); n.solid.panel = static_cast<int>(open_);
@@ -248,7 +270,7 @@ public:
         n.touching = !fingers_.empty(); n.pressed = coach_.pressed();
         return coach_.tick(n, t) || gone || fresh;
     }
-    bool waiting() const { return !toast_.empty() || !said_.empty() || kneader_.busy(); }
+    bool waiting() const { return !toast_.empty() || !said_.empty() || kneader_.busy() || open_ == Open::Photos || album_.waiting() || fetching_.valid() || raising(); }
     const sculpt::Sculptor& sculptor() const { return kneader_; }
     /** Há dedos no ecrã? (não se grava a meio de um gesto) */
     bool busy() const { return !fingers_.empty() || bench_.holding(); }
@@ -317,7 +339,7 @@ public:
         l.place = scenery::move(eye_.to) * scenery::spin({0, 1, 0}, eye_.turn) * scenery::spin({1, 0, 0}, -eye_.tilt) * scenery::move({0, 0, far});
         l.back = world::inverse(l.place);
         l.k = stage() * 0.5f / std::tan(kFov * 0.5f) * wide;
-        l.cx = static_cast<float>(w_) * 0.5f; l.cy = stage() * 0.5f;
+        l.cx = static_cast<float>(w_) * 0.5f; l.cy = stage() * 0.5f - raised_;
         l.far = far;
         l.eye = l.place.point({});
         l.ahead = world::unit(l.place.way({0, 0, -1}));
@@ -489,7 +511,8 @@ public:
         if (a == Act::Mode) return i > 0 && i < kModes - 2 && open_ == Open::Modes ? seen(Act::Mode, static_cast<int>(edit_)) : seen(Act::Desk, 0);
         if (a == Act::Magnet || a == Act::Flat || a == Act::Grid || a == Act::Light) return seen(Act::Gear, 0);
         if (a == Act::Mood || a == Act::Sky || a == Act::Cinema) return seen(open_ == Open::Gear ? Act::Light : Act::Gear, 0);
-        if (a == Act::Fabric || a == Act::Grain || a == Act::Tab) return open_ == Open::Color ? seen(Act::Tab, 1) : seen(Act::Color, 0);
+        if (a == Act::Art || a == Act::Cast || a == Act::Knob || a == Act::Rim || a == Act::Fetch) return painting() ? seen(Act::Tab, 2) : seen(Act::Color, 0);
+        if (a == Act::Fabric || a == Act::Grain || a == Act::Tab) return painting() ? seen(Act::Tab, 1) : seen(Act::Color, 0);
         const auto in = [a](const std::vector<Act>& k) { return std::find(k.begin(), k.end(), a) != k.end(); };
         return in(kin()) ? seen(Act::Kin, 0) : in(mold()) ? seen(Act::Forge, 0) : Zone{};
     }
@@ -957,7 +980,7 @@ private:
     // ---------- gestos ----------
     void release() { fingers_.clear(); act_ = Act::None; item_ = 0; drag_ = Drag::None; most_ = 0; handle_ = -1; roamed_ = false; }
     void press(float x, float y, int64_t t) {
-        down_ = t; roamed_ = false; most_ = 1; act_ = Act::None; drag_ = Drag::None;
+        down_ = t; roamed_ = false; most_ = 1; panned_ = y; act_ = Act::None; drag_ = Drag::None;
         for (const Zone& z : zones()) if (z.box.has(x, y)) { act_ = z.act; item_ = z.i; break; }
         if (act_ == Act::None && open_ != Open::None && open_ != Open::Work && panelBox().has(x, y)) act_ = Act::Card;
         if (act_ == Act::None && film_ && sheet_.box().has(x, y)) act_ = Act::Card;
@@ -971,7 +994,7 @@ private:
         }
         if (act_ == Act::None) {
             if (through_ && playing_) stop();
-            if (open_ != Open::None && open_ != Open::Work && open_ != Open::Color && open_ != Open::Stuff && open_ != Open::Light && open_ != Open::Mask && open_ != Open::Pivot) open_ = Open::None;  // tocar fora fecha; a cor fica, para se ver
+            if (open_ != Open::None && open_ != Open::Work && !painting() && open_ != Open::Light && open_ != Open::Mask && open_ != Open::Pivot) open_ = Open::None;  // tocar fora fecha; a cor fica, para se ver
             act_ = Act::Stage;
             if (mode_ == Mode::Sculpt && touchClay(x, y)) { drag_ = Drag::Stroke; return; }
             if (const int h = grabbed(x, y); h >= 0) {
@@ -981,7 +1004,7 @@ private:
             } else base();
             return;
         }
-        if (act_ == Act::Square || act_ == Act::Hue || act_ == Act::Slider || act_ == Act::Grain || act_ == Act::Amount || act_ == Act::Wide || act_ == Act::Force || act_ == Act::Many2) { drag_ = Drag::Value; value(x, y); }
+        if (act_ == Act::Square || act_ == Act::Hue || act_ == Act::Slider || act_ == Act::Grain || act_ == Act::Knob || act_ == Act::Amount || act_ == Act::Wide || act_ == Act::Force || act_ == Act::Many2) { drag_ = Drag::Value; value(x, y); }
     }
     void base() { eye0_ = eye_; for (auto& f : fingers_) { f.second.x0 = f.second.x; f.second.y0 = f.second.y; } }
     void move(int64_t) {
@@ -991,6 +1014,7 @@ private:
         if (drag_ == Drag::Needle) { go(static_cast<float>(sheet_.at(bench_.scene(), a.x))); return; }
         if (!roamed_) return;
         if (act_ == Act::Track) { slide(); return; }
+        if ((act_ == Act::Photo || act_ == Act::Photos) && open_ == Open::Photos) { album_.pan(photos, panelBox(), panned_ - a.y); panned_ = a.y; ++look_; return; }
         if (drag_ == Drag::Handle) { pull(a.x, a.y); return; }
         if (act_ != Act::Stage) return;
         if (fingers_.size() == 1) {
@@ -1373,12 +1397,23 @@ private:
                 bench_.end(true);
                 ++look_;
                 break;
-            case Act::Tab: open_ = i ? Open::Stuff : Open::Color; ++look_; break;
+            case Act::Tab: open_ = i == 2 ? Open::Art : i ? Open::Stuff : Open::Color; ++look_; break;
+            case Act::Fetch:
+                if (!photos) { say(tr("Só no telemóvel"), t); break; }
+                if (fetching_.valid()) break;
+                if (album_.open(photos, true) == album::Step::Show) open_ = Open::Photos;
+                ++look_;
+                break;
+            case Act::Photo: if (album_.tap(photos, i) == album::Step::Chosen) fetch(); ++look_; break;
+            case Act::Photos: if (static_cast<album::Part>(i) == album::Part::Ask) photos->ask(); else if (static_cast<album::Part>(i) == album::Part::Done) fetch(); ++look_; break;
+            case Act::Art: { const auto all = arts(); if (static_cast<size_t>(i) < all.size()) wear(all[static_cast<size_t>(i)]); break; }
+            case Act::Bare: { maker::Paint p = paintNow(); p.print = {}; cover(p); bench_.end(true); break; }
+            case Act::Cast: case Act::Rim: { maker::Paint p = paintNow(); (a == Act::Cast ? p.print.way : p.print.edge) = i; cover(p); bench_.end(true); break; }
             case Act::Fabric: {
                 maker::Paint p = paintNow();
                 const fabric::Look& l = fabric::look(i);
                 if (i) { p.color = l.color; p.metal = l.metal; p.rough = l.rough; } else if (p.skin) { p.metal = l.metal; p.rough = l.rough; }
-                p.skin = i;
+                p.skin = i; p.print = {};
                 hsv_ = colors::hsv(p.color, hsv_);
                 cover(p);
                 bench_.end(true);
@@ -1421,7 +1456,7 @@ private:
             case Act::Many: many_ = !many_; if (many_) say(tr("Cada toque junta ou tira"), t); break;
             case Act::Magnet: magnet_ = !magnet_; if (magnet_) say(tr("Mexe-se aos passos certos"), t); break;
             case Act::List: toggle(Open::List); break;
-            case Act::Color: if (chosen_.empty()) say(tr("Escolhe primeiro um objeto"), t); else if (open_ == Open::Stuff) toggle(Open::Stuff); else { toggle(Open::Color); if (open_ == Open::Color) hsv_ = colors::hsv(paintNow().color, hsv_); } break;
+            case Act::Color: if (chosen_.empty()) say(tr("Escolhe primeiro um objeto"), t); else if (painting()) toggle(open_); else { toggle(Open::Color); if (open_ == Open::Color) hsv_ = colors::hsv(paintNow().color, hsv_); } break;
             case Act::Fit: eye0_ = eye_; frame(&eye_, static_cast<float>(w_) / static_cast<float>(h_)); ++look_; break;
             case Act::Flat: eye_.flat = !eye_.flat; ++look_; break;
             case Act::Look: {
@@ -1695,6 +1730,88 @@ private:
         });
         ++look_;
     }
+    /** Com o painel da cor aberto, a vista sobe devagar: o que se está a pintar fica no meio do que sobra. */
+    bool raise(int64_t t) {
+        const float to = painting() ? std::max(0.f, stage() * 0.5f - (tabBox(0).y + dp(kEdge)) * 0.5f) : 0.f;
+        const float step = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, t - raisedAt_)));
+        raisedAt_ = t;
+        if (std::fabs(to - raised_) < 0.5f) { if (raised_ == to) return false; raised_ = to; }
+        else raised_ += (to - raised_) * (1.f - std::exp(-step / 70.f));
+        ++look_;
+        return true;
+    }
+    bool raising() const { return (painting() || raised_ > 0.f) && raised_ != (painting() ? std::max(0.f, stage() * 0.5f - (tabBox(0).y + dp(kEdge)) * 0.5f) : 0.f); }
+    /** Está aberto o painel da cor, do material ou da imagem? */
+    bool painting() const { return open_ == Open::Color || open_ == Open::Stuff || open_ == Open::Art; }
+    // ---------- uma imagem na peça ----------
+    /** As que há para escolher: as que estão na cena, e as que se trouxeram desde que ela se abriu. */
+    std::vector<std::shared_ptr<const print::Art>> arts() const {
+        std::vector<std::shared_ptr<const print::Art>> all;
+        const auto add = [&](const std::shared_ptr<const print::Art>& a) { if (a && std::find(all.begin(), all.end(), a) == all.end()) all.push_back(a); };
+        for (const auto& a : arts_) add(a);
+        for (const maker::Paint& p : bench_.scene().paints) add(p.print.art);
+        if (all.size() > kArts) { const auto on = std::find(all.begin(), all.end(), paintNow().print.art); if (on != all.end() && on - all.begin() >= static_cast<std::ptrdiff_t>(kArts)) std::swap(*on, all[kArts - 1]); all.resize(kArts); }
+        return all;
+    }
+    void wear(const std::shared_ptr<const print::Art>& art) {
+        maker::Paint p = paintNow();
+        if (!p.print.art) p.print = {};
+        p.print.art = art; p.skin = 0;
+        cover(p);
+        bench_.end(true);
+    }
+    /** Já se escolheu na galeria: lê-se e abre-se noutro fio. */
+    void fetch() {
+        open_ = Open::Art;
+        if (album_.chosen.empty() || !photos) return;
+        fetching_ = std::async(std::launch::async, [from = photos, id = album_.chosen[0].id]() -> std::shared_ptr<const print::Art> { std::vector<uint8_t> file; return from->read(id, &file) ? print::open(std::move(file)) : nullptr; });
+        album_.clear();
+    }
+    bool fetched(int64_t t) {
+        bool redraw = false;
+        if (on_ && photos && (open_ == Open::Photos || album_.waiting())) {
+            const album::Step s = album_.tick(photos, open_ == Open::Photos);
+            if (s == album::Step::Show) open_ = Open::Photos;
+            if (s == album::Step::Close) open_ = Open::Art;
+            if (s == album::Step::Chosen) fetch();
+            redraw = s != album::Step::None;
+        }
+        if (fetching_.valid() && fetching_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const auto art = fetching_.get();
+            if (!art) say(tr("Não foi possível abrir esta imagem"), t, 4000);
+            else { arts_.insert(arts_.begin(), art); if (!chosen_.empty() && !bench_.holding()) wear(art); }
+            redraw = true;
+        }
+        if (redraw) ++look_;
+        return redraw;
+    }
+    /** A imagem de exemplo da lição: um pôr do sol, feito por contas. */
+    static std::shared_ptr<const print::Art> example() {
+        auto a = std::make_shared<print::Art>();
+        constexpr int n = 256;
+        a->image.w = a->image.h = n; a->image.rgba.resize(static_cast<size_t>(n) * n * 4);
+        for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) {
+            const float u = (static_cast<float>(x) + 0.5f) / n, v = (static_cast<float>(y) + 0.5f) / n, d = std::hypot(u - 0.5f, v - 0.52f), hill = 0.72f + 0.07f * std::sin(u * 9.f + 0.8f) + 0.03f * std::sin(u * 23.f), far = 0.62f + 0.06f * std::sin(u * 6.f + 2.4f);
+            float c[3] = {0.20f + 0.78f * v, 0.16f + 0.52f * v, 0.42f + 0.02f * v};
+            const auto over = [&](float k, float r, float g, float b) { k = std::max(0.f, std::min(1.f, k)); c[0] += (r - c[0]) * k; c[1] += (g - c[1]) * k; c[2] += (b - c[2]) * k; };
+            over(0.55f - d * 1.6f, 1.f, 0.72f, 0.36f); over((0.17f - d) * n * 0.5f, 1.f, 0.90f, 0.62f);
+            over((v - far) * n * 0.5f, 0.46f, 0.24f, 0.42f); over((v - hill) * n * 0.5f, 0.17f, 0.11f, 0.24f);
+            uint8_t* o = &a->image.rgba[(static_cast<size_t>(y) * n + static_cast<size_t>(x)) * 4];
+            for (int k = 0; k < 3; ++k) o[k] = static_cast<uint8_t>(c[k] * 255.f + 0.5f);
+            o[3] = 255;
+        }
+        stills::Png out;
+        a->file = out.encode(a->image.rgba.data(), n, n, false);
+        return a;
+    }
+    static constexpr size_t kArts = 4;
+    static constexpr int kKnobs = 5;
+    static int& knob(print::Print& p, int i) { return i == 0 ? p.size : i == 1 ? p.turn : i == 2 ? p.deep : i == 3 ? p.x : p.y; }
+    static int knobLeast(int i) { return i == 1 ? -180 : i > 2 ? -100 : 0; }
+    static int knobMost(int i) { return i == 1 ? 180 : 100; }
+    static const char* knobName(int i) { return i == 0 ? tr("Tamanho") : i == 1 ? tr("Rodar") : i == 2 ? tr("Relevo") : i == 3 ? tr("Para o lado") : tr("Para cima"); }
+    static const char* castName(int i) { return i == print::Around ? tr("À volta") : i == print::Front ? tr("De frente") : i == print::Roll ? tr("Enrolar") : tr("Esfera"); }
+    static const char* rimName(int i) { return i == print::Repeat ? tr("Repetir") : i == print::Mirror ? tr("Espelhar") : tr("Uma vez"); }
     static int& dial(maker::Paint& p, int i) { return i == 0 ? p.metal : i == 1 ? p.rough : i == 2 ? p.glow : p.clear; }
     static const char* dialName(int i) { return i == 0 ? tr("Metal") : i == 1 ? tr("Rugosidade") : i == 2 ? tr("Luz própria") : tr("Transparência"); }
     void value(float x, float y) {
@@ -1723,6 +1840,13 @@ private:
         }
         maker::Paint p = paintNow();
         if (act_ == Act::Grain) { const Box b = grainBox(); p.size = static_cast<int>(std::lround(100.f * far(x, b.x, b.w))); }
+        else if (act_ == Act::Knob) {
+            const Box b = knobTrack(item_);
+            const float a = static_cast<float>(knobLeast(item_)), z = static_cast<float>(knobMost(item_));
+            int v = static_cast<int>(std::lround(a + (z - a) * far(x, b.x, b.w)));
+            if (a < 0) for (const int stop : {-90, 0, 90}) if (std::abs(v - stop) <= (item_ == 1 ? 5 : 3) && (item_ == 1 || !stop)) v = stop;  // agarra ao meio, e aos cantos direitos
+            knob(p.print, item_) = v;
+        }
         else if (act_ == Act::Square) { const Box b = squareBox(); hsv_.s = far(x, b.x, b.w); hsv_.v = 1.f - far(y, b.y, b.h); p.color = colors::rgb(hsv_); }
         else if (act_ == Act::Hue) { const Box b = hueBox(); hsv_.h = std::min(0.9999f, far(x, b.x, b.w)); p.color = colors::rgb(hsv_); }
         else { const Box b = dialBox(item_); dial(p, item_) = static_cast<int>(std::lround(100.f * far(x, b.x, b.w))); }
@@ -1866,7 +1990,10 @@ private:
         float w = dp(300), h = dp(60);
         switch (open_) {
             case Open::Add: w = dp(66 * kShapeRow + 8); h = dp(6 + 68 * (kShapeCount / kShapeRow)); break;
-            case Open::Color: case Open::Stuff: w = dp(452); h = dp(158); break;
+            case Open::Color: w = dp(452); h = dp(158); break;
+            case Open::Stuff: w = dp(724); h = dp(paintNow().skin && !paintNow().print.art ? 158 : 122); break;
+            case Open::Art: w = dp(724); h = dp(paintNow().print.art ? 110 : 66); break;
+            case Open::Photos: return album_.sheet(0, 0, W, static_cast<float>(h_), false);
             case Open::Light: w = dp(84 * light::kMoods + 118); h = dp(76); break;
             case Open::List: w = dp(250); h = dp(12) + dp(34) * static_cast<float>(std::max<size_t>(1, std::min<size_t>(6, bench_.scene().things.size()))); break;
             case Open::Soft: w = dp(330); h = dp(50); break;
@@ -1893,8 +2020,13 @@ private:
         w = std::min(w, W - dp(16));
         return {std::round((W - w) * 0.5f), bottom - h, w, h};
     }
-    Box tabBox(int i) const { const Box p = panelBox(); return {p.x + static_cast<float>(i) * dp(84), p.y - dp(36), dp(84), dp(30)}; }
-    Box fabricBox(int i) const { const Box p = panelBox(); const float each = (p.w - dp(12)) / 7.f; return {p.x + dp(6) + static_cast<float>(i % 7) * each, p.y + dp(6) + static_cast<float>(i / 7) * dp(56), each, dp(54)}; }
+    Box tabBox(int i) const { const Box p = panelBox(); return {std::max(p.x, dp(50)) + static_cast<float>(i) * dp(84), p.y - dp(36), dp(84), dp(30)}; }
+    Box fabricBox(int i) const { const Box p = panelBox(); const float each = (p.w - dp(12)) / 14.f; return {p.x + dp(6) + static_cast<float>(i % 14) * each, p.y + dp(6) + static_cast<float>(i / 14) * dp(56), each, dp(54)}; }
+    Box artBox(int i) const { const Box p = panelBox(); return {p.x + dp(100) + static_cast<float>(i) * dp(54), p.y + dp(8), dp(50), dp(50)}; }
+    Box castBox(int i) const { const Box p = panelBox(); const float each = std::min(dp(76), (p.w - dp(100 + 216 + 84)) / 4.f); return {p.x + p.w - dp(84) - each * static_cast<float>(print::kWays - i), p.y + dp(8), each, dp(25)}; }
+    Box rimBox(int i) const { const Box p = panelBox(); const Box a = castBox(0); const float each = a.w * 4.f / 3.f; return {a.x + static_cast<float>(i) * each, a.y + dp(27), each, dp(25)}; }
+    Box knobBox(int i) const { const Box p = panelBox(); const float each = (p.w - dp(16)) / 5.f; return {p.x + dp(8) + static_cast<float>(i) * each, p.y + dp(64), each, dp(42)}; }
+    Box knobTrack(int i) const { const Box b = knobBox(i); return {b.x + dp(14), b.y + dp(16), b.w - dp(28), dp(22)}; }
     Box grainBox() const { const Box p = panelBox(); return {p.x + dp(96), p.y + dp(123), p.w - dp(96 + 20), dp(28)}; }
     Box moodBox(int i) const { const Box p = panelBox(); return {p.x + dp(5) + static_cast<float>(i) * dp(84), p.y + dp(5), dp(82), p.h - dp(10)}; }
     Box squareBox() const { const Box p = panelBox(); return {p.x + dp(10), p.y + dp(10), dp(190), dp(82)}; }
@@ -1928,10 +2060,26 @@ private:
             add({p.x + dp(76), p.y + dp(6), dp(36), p.h - dp(12)}, Act::Shorter); add({p.x + dp(176), p.y + dp(6), dp(36), p.h - dp(12)}, Act::Longer);
             for (int i = 0; i < kRateCount; ++i) add({p.x + p.w - dp(6 + 44 * kRateCount) + dp(44) * static_cast<float>(i), p.y + dp(6), dp(40), p.h - dp(12)}, Act::Rate, i);
         }
-        if (open_ == Open::Color || open_ == Open::Stuff) for (int i = 0; i < 2; ++i) add(tabBox(i), Act::Tab, i);
+        if (painting()) for (int i = 0; i < 3; ++i) add(tabBox(i), Act::Tab, i);
         if (open_ == Open::Stuff) {
             for (int i = 0; i < fabric::kKinds; ++i) add(fabricBox(i), Act::Fabric, i);
-            if (paintNow().skin) add(grainBox(), Act::Grain);
+            if (paintNow().skin && !paintNow().print.art) add(grainBox(), Act::Grain);
+        }
+        if (open_ == Open::Photos) {
+            album_.zones(photos, p, [&](const Box& b, album::Part k, int i) { add(b, k == album::Part::Pick ? Act::Photo : Act::Photos, k == album::Part::Pick ? i : static_cast<int>(k)); });
+            std::reverse(z.begin(), z.end());
+            return;
+        }
+        if (open_ == Open::Art) {
+            add({p.x + dp(8), p.y + dp(8), dp(86), dp(50)}, Act::Fetch);
+            const size_t n = arts().size();
+            for (size_t i = 0; i < n; ++i) add(artBox(static_cast<int>(i)), Act::Art, static_cast<int>(i));
+            if (paintNow().print.art) {
+                add({p.x + p.w - dp(8 + 70), p.y + dp(8), dp(70), dp(50)}, Act::Bare);
+                for (int i = 0; i < print::kWays; ++i) add(castBox(i), Act::Cast, i);
+                for (int i = 0; i < print::kEdges; ++i) add(rimBox(i), Act::Rim, i);
+                for (int i = 0; i < kKnobs; ++i) add(knobBox(i), Act::Knob, i);
+            }
         }
         if (open_ == Open::Light) {
             for (int i = 0; i < light::kMoods; ++i) add(moodBox(i), Act::Mood, i);
@@ -2072,8 +2220,29 @@ private:
         const Box p = panelBox();
         g.rrect(p, dp(theme::kPanel), theme::kBar);
         const float ts = dp(theme::kText);
-        if (open_ == Open::Color || open_ == Open::Stuff) bar({tabBox(0).x, tabBox(0).y, 2 * tabBox(0).w, tabBox(0).h});
-        if (open_ == Open::Stuff && paintNow().skin) {
+        if (open_ == Open::Photos) { album_.draw(photos, g, p); return; }
+        if (open_ == Open::Art) {
+            print::Print now = paintNow().print;
+            if (fetching_.valid()) g.text(font_, tr("A abrir a imagem…"), artBox(static_cast<int>(arts().size())).x + dp(6), p.y + dp(33) + ts * 0.36f, ts, theme::kSoft);
+            else if (arts().empty()) g.text(font_, tr("Põe nesta peça uma imagem do telemóvel"), artBox(0).x + dp(8), p.y + dp(33) + ts * 0.36f, ts, theme::kSoft);
+            if (now.art) {
+                const Box a = castBox(0), b = rimBox(0);
+                g.rrect({a.x, a.y, a.w * print::kWays, a.h}, dp(theme::kKey), theme::kTint);
+                g.rrect({b.x, b.y, b.w * print::kEdges, b.h}, dp(theme::kKey), theme::kTint);
+                for (int i = 0; i < kKnobs; ++i) {
+                    const Box d = knobBox(i), t = knobTrack(i);
+                    const float y = t.y + t.h * 0.5f, a = static_cast<float>(knobLeast(i)), z = static_cast<float>(knobMost(i)), v = static_cast<float>(knob(now, i)), zero = t.x + t.w * (-a / (z - a)), at = t.x + t.w * (v - a) / (z - a);
+                    g.text(font_, knobName(i), d.x + dp(6), d.y + dp(13), std::min(dp(12), dp(12) * dp(100) / std::max(1.f, font_.width(knobName(i), dp(12)))), theme::kInk);
+                    g.rrect({t.x, y - dp(2), t.w, dp(4)}, dp(2), theme::kTintOn);
+                    g.rrect({std::min(zero, at), y - dp(2), std::fabs(at - zero), dp(4)}, dp(2), theme::kBlue);
+                    g.circle(at, y, dp(8), theme::kStrong);
+                    const std::string n = number(v, 0) + (i == 1 ? "°" : "");
+                    g.text(font_, n, d.x + d.w - dp(8) - font_.width(n, dp(12)), d.y + dp(13), dp(12), theme::kStrong);
+                }
+            }
+        }
+        if (painting()) bar({tabBox(0).x, tabBox(0).y, 3 * tabBox(0).w, tabBox(0).h});
+        if (open_ == Open::Stuff && paintNow().skin && !paintNow().print.art) {
             const Box t = grainBox();
             const float y = t.y + t.h * 0.5f, at = t.x + t.w * static_cast<float>(paintNow().size) / 100.f;
             g.text(font_, tr("Tamanho"), p.x + dp(14), y + ts * 0.36f, std::min(ts, ts * dp(74) / std::max(1.f, font_.width(tr("Tamanho"), ts))), theme::kInk);
@@ -2189,13 +2358,36 @@ private:
                 break;
             }
             case Act::Tab: {
-                const bool on = (open_ == Open::Stuff) == (z.i == 1);
+                const bool on = z.i == (open_ == Open::Art ? 2 : open_ == Open::Stuff ? 1 : 0);
                 if (on) g.rrect(b, dp(theme::kKey), theme::kAccent); else if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
-                middle(g, z.i ? tr("Material") : tr("Cor"), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
+                middle(g, z.i == 2 ? tr("Imagem") : z.i ? tr("Material") : tr("Cor"), b, cy + ts * 0.36f, ts, on ? theme::kDark : theme::kStrong);
                 break;
             }
+            case Act::Fetch: case Act::Bare: {
+                g.rrect(b, dp(theme::kKey), down ? theme::kPress : theme::kTint);
+                g.icon(z.act == Act::Fetch ? "M19 7v2.99s-1.99.01-2 0V7h-3s.01-1.99 0-2h3V2h2v3h3v2h-3zm-3 4V8h-3V5H5c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-8h-3zM5 19l3-4 2 3 3-4 4 5H5z"
+                                           : "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z", {b.x, b.y + dp(4), b.w, dp(26)}, dp(21), theme::kInk);
+                middle(g, z.act == Act::Fetch ? tr("Adicionar") : tr("Tirar"), b, b.y + b.h - dp(7), dp(12), theme::kStrong);
+                break;
+            }
+            case Act::Art: {
+                const auto all = arts();
+                if (static_cast<size_t>(z.i) >= all.size()) break;
+                const png::Image& i = thumb(all[static_cast<size_t>(z.i)]);
+                g.cover(i.rgba, i.w, i.h, b, dp(theme::kCel));
+                if (paintNow().print.art == all[static_cast<size_t>(z.i)]) g.border(b, dp(theme::kCel), dp(3), theme::kBlue);
+                break;
+            }
+            case Act::Cast: case Act::Rim: {
+                const print::Print now = paintNow().print;
+                const bool on = (z.act == Act::Cast ? now.way : now.edge) == z.i;
+                if (on || down) g.rrect(b, dp(theme::kKey), on ? theme::kAccent : theme::kPress);
+                middle(g, z.act == Act::Cast ? castName(z.i) : rimName(z.i), b, cy + dp(12.5f) * 0.36f, dp(12.5f), on ? theme::kDark : theme::kStrong);
+                break;
+            }
+            case Act::Knob: case Act::Photo: case Act::Photos: break;  // já se pintaram com o painel
             case Act::Fabric: {
-                const bool on = paintNow().skin == z.i;
+                const bool on = paintNow().skin == z.i && !paintNow().print.art;
                 if (on) g.rrect(b, dp(theme::kKey), theme::kAccent); else if (down) g.rrect(b, dp(theme::kKey), theme::kPress);
                 const int s = static_cast<int>(dp(35));
                 g.pixels(samples_.fabric(z.i, s), s, s, static_cast<int>(cx - static_cast<float>(s) * 0.5f), static_cast<int>(b.y + dp(3)));
@@ -2233,7 +2425,7 @@ private:
             case Act::Many: plain("M18 7l-1.41-1.41-6.34 6.34 1.41 1.41L18 7zm4.24-1.41L11.66 16.17 7.48 12l-1.41 1.41L11.66 19l12-12-1.42-1.41zM.41 13.41L6 19l1.41-1.41L1.83 12 .41 13.41z", many_); break;
             case Act::List: plain("M4 5h2v2H4V5zm4 0h12v2H8V5zM4 11h2v2H4v-2zm4 0h12v2H8v-2zM4 17h2v2H4v-2zm4 0h12v2H8v-2z", open_ == Open::List); break;
             case Act::Color: {
-                key(g, b, open_ == Open::Color || open_ == Open::Stuff, down);
+                key(g, b, painting() || open_ == Open::Photos, down);
                 g.circle(cx, cy, dp(12), theme::kStrong);
                 g.circle(cx, cy, dp(10.5f), chosen_.empty() ? theme::kCell : 0xFF000000u | paintNow().color);
                 break;
@@ -2489,6 +2681,18 @@ private:
     maker::Bench bench_;
     maker::Builder build_;
     mutable fabric::Samples samples_;
+    album::Album album_;                                              // a galeria, para pôr uma imagem numa peça
+    std::future<std::shared_ptr<const print::Art>> fetching_;         // a que se está a abrir
+    std::vector<std::shared_ptr<const print::Art>> arts_;             // as que se trouxeram
+    mutable std::map<std::shared_ptr<const print::Art>, png::Image> thumbs_;
+    const png::Image& thumb(const std::shared_ptr<const print::Art>& a) const {
+        if (thumbs_.size() > 24) thumbs_.clear();
+        const auto it = thumbs_.emplace(a, png::Image{});
+        if (it.second) it.first->second = print::fitted(a->image, 128);
+        return it.first->second;
+    }
+    float panned_ = 0, raised_ = 0;
+    int64_t raisedAt_ = 0;
     mutable std::map<std::pair<int, int>, std::vector<uint8_t>> swatches_;  // a amostra de cada pincel com relevo
     maker::Eye eye_, eye0_;
     bool on_ = false, leaving_ = false;

@@ -98,6 +98,7 @@ struct Material {
     std::string name;
     std::array<float, 4> color{1, 1, 1, 1};  // linear, como no glTF
     std::array<float, 3> glow{0, 0, 0};
+    std::array<float, 3> body{1, 1, 1};      // a cor da imagem no meio de tudo, para quando ela não se pode pôr
     int picture = -1;
     float metal = 0.f, rough = 0.75f;        // PBR: de 0 a 1
     float bumpy = 1.f, corners = 1.f;        // quanto conta o relevo, e a sombra dos cantos

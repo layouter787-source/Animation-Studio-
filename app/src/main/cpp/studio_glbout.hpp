@@ -68,12 +68,16 @@ inline std::vector<uint8_t> write(const world::World& w, const std::vector<std::
         more(access, "{\"bufferView\":" + std::to_string(view++) + ",\"componentType\":" + std::to_string(kind) + ",\"count\":" + std::to_string(many) + ",\"type\":\"" + type + "\"" + extra + "}");
         return count++;
     };
+    size_t which = 0;
+    bool edged = false;  // alguma acaba na beira em vez de se repetir?
     for (const std::vector<uint8_t>& i : images) {
+        const bool ends = which < w.pictures.size() && !w.pictures[which].repeatX;
+        ++which; edged = edged || ends;
         const size_t at = bin.size();
         bin.insert(bin.end(), i.begin(), i.end());
         while (bin.size() % 4) bin.push_back(0);
         more(views, "{\"buffer\":0,\"byteOffset\":" + std::to_string(at) + ",\"byteLength\":" + std::to_string(i.size()) + "}");
-        more(textures, "{\"source\":" + std::to_string(view) + "}");
+        more(textures, "{\"source\":" + std::to_string(view) + (ends ? ",\"sampler\":0" : "") + "}");
         more(pictures, "{\"mimeType\":\"image/png\",\"bufferView\":" + std::to_string(view++) + "}");
     }
     const auto image = [&](const char* name, int i) { return i >= 0 && static_cast<size_t>(i) < images.size() ? std::string(",\"") + name + "\":{\"index\":" + std::to_string(i) + "}" : std::string(); };
@@ -134,7 +138,7 @@ inline std::vector<uint8_t> write(const world::World& w, const std::vector<std::
     }
     std::string json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Animation Studio\"},\"scene\":0,\"scenes\":[{" + (roots.empty() ? std::string() : "\"nodes\":[" + roots + "],") + "\"extras\":{\"mood\":" + std::to_string(w.mood) + ",\"sky\":" + (w.sky ? "1" : "0") + ",\"lamps\":" + (w.lamps ? "1" : "0") + ",\"cinema\":" + (w.cinema ? "1" : "0") + "}}]";
     const auto list = [&](const char* name, const std::string& s) { if (!s.empty()) json += std::string(",\"") + name + "\":[" + s + "]"; };
-    list("nodes", nodes); list("meshes", meshes); list("materials", paints); list("textures", textures); list("images", pictures); list("cameras", lenses); list("animations", clips); list("accessors", access); list("bufferViews", views);
+    list("nodes", nodes); list("meshes", meshes); list("materials", paints); list("textures", textures); list("samplers", edged ? "{\"wrapS\":33071,\"wrapT\":33071}" : ""); list("images", pictures); list("cameras", lenses); list("animations", clips); list("accessors", access); list("bufferViews", views);
     if (!bin.empty()) json += ",\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}]";
     json += "}";
     while (json.size() % 4) json += ' ';

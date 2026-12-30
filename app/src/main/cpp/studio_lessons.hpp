@@ -41,7 +41,7 @@ enum class Spot : int {
     // o setor 3D
     SolidAdd, SolidShape, SolidArrow, SolidRound, SolidTurn, SolidFaces, SolidTop, SolidExtrude, SolidAmount, SolidDone, SolidColor, SolidInk, SolidWhole, SolidSoft, SolidLevel, SolidFit,
     SolidSculpt, SolidClay, SolidInvert, SolidEven, SolidSide, SolidSmooth, SolidMould, SolidDetail, SolidRemake,
-    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk, SolidTab, SolidFabric, SolidGear, SolidLight, SolidMood, SolidSky, SolidForge, SolidTwist, SolidChain, SolidShelf, SolidSkin, SolidTrim
+    SolidEdges, SolidAll, SolidBevel, SolidMore, SolidFilm, SolidNeedle, SolidPlay, SolidLens, SolidDesk, SolidTab, SolidFabric, SolidGear, SolidLight, SolidMood, SolidSky, SolidForge, SolidTwist, SolidChain, SolidShelf, SolidSkin, SolidTrim, SolidPicture, SolidArt, SolidCast, SolidKnob
 };
 /** O gesto que o dedo animado mostra. Os sítios são na folha, de 0 a 1. */
 enum class Show : int { None, Press, Twice, Draw, Two, Three, Spread, Fill, Pull, Still, Back, Down, Carry };  // Pull, Back, Down: arrastar o botão para a direita, a esquerda, baixo; Carry: segurar e levar
@@ -53,7 +53,7 @@ enum class Paper : int {
     Face,              // uma cara
     Puppet, Parts,     // um boneco com ossos, pronto a mexer; e um com cada parte na sua camada, no modo Boneco
     Film, Edit, Room,  // no Studio, com essa animação; no editor de vídeo; e com um cenário 3D
-    Solid, SolidCube, SolidBall   // uma cena 3D vazia; e com um cubo, ou uma esfera, já escolhidos
+    Solid, SolidCube, SolidBall, SolidArt   // uma cena 3D vazia; e com um cubo, ou uma esfera, já escolhidos; e com um cubo ao pé de um quadro com uma imagem
 };
 
 /** O que se passa na app, num instante. */
@@ -95,7 +95,7 @@ struct Now {
 };
 
 /** É uma lição do setor de modelar? */
-inline bool solid(Paper p) { return p == Paper::Solid || p == Paper::SolidCube || p == Paper::SolidBall; }
+inline bool solid(Paper p) { return p == Paper::Solid || p == Paper::SolidCube || p == Paper::SolidBall || p == Paper::SolidArt; }
 
 struct Step {
     const char* text;
@@ -784,6 +784,14 @@ inline const std::vector<Lesson>& lessons() {
             {"Experimenta o pôr do sol.", P::SolidMood, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
             {"E liga o céu.", P::SolidSky, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
             {"O Cinema junta brilho, sombra onde as peças se tocam e arrasto no que se mexe depressa. O arrasto só se vê no filme exportado.", P::None, Show::None, {}, [](N, N) { return false; }},
+        }},
+        {"imagem3d", "Uma imagem numa peça", "Pôr uma fotografia ou um desenho teu num objeto 3D", Tool::Fit, Sign::Cube, true, Paper::SolidArt, {
+            {"A cor, o material e a imagem do cubo estão aqui.", P::SolidColor, Tap, {}, [](N, N b) { return b.solid.panel == 2; }},
+            {"Passa para Imagem.", P::SolidPicture, Tap, {}, [](N, N b) { return b.solid.panel == 20; }},
+            {"Adicionar abre a tua galeria. Para experimentar, usa esta que já cá está.", P::SolidArt, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"A imagem pode vir à volta, de frente, enrolada ou em esfera. Escolhe De frente.", P::SolidCast, Tap, {}, [](N a, N b) { return b.solid.revision != a.solid.revision; }},
+            {"Arrasta para a pôr maior ou mais pequena.", P::SolidKnob, Show::Pull, {}, [](N a, N b) { return !b.touching && b.solid.revision != a.solid.revision; }},
+            {"Relevo faz o claro da imagem subir. Uma vez mostra-a sem repetir, como um autocolante.", P::None, Show::None, {}, [](N, N) { return false; }},
         }},
         {"animar3d", "Animar em 3D", "Pôr os objetos e a câmara a mexer", Tool::Fit, Sign::Cube, true, Paper::SolidCube, {
             {"Este botão diz no que estás a mexer. Toca para mudares.", P::SolidDesk, Tap, {}, [](N, N b) { return b.solid.panel == 13; }},

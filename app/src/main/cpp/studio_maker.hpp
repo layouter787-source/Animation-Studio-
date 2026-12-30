@@ -16,11 +16,13 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "studio_fabric.hpp"
 #include "studio_light.hpp"
+#include "studio_print.hpp"
 #include "studio_key3d.hpp"
 #include "studio_scenery.hpp"
 #include "studio_solid.hpp"
@@ -38,7 +40,8 @@ struct Paint {
     uint32_t color = 0xC9CCD6;                       // 0xRRGGBB, cor de ecrã
     int metal = 0, rough = 55, glow = 0, clear = 0;  // 0 a 100
     int skin = 0, size = 50;                         // a textura (studio_fabric.hpp) e o tamanho dela
-    bool operator==(const Paint& o) const { return color == o.color && metal == o.metal && rough == o.rough && glow == o.glow && clear == o.clear && skin == o.skin && size == o.size; }
+    print::Print print;                              // ou uma imagem do telemóvel, no lugar da textura
+    bool operator==(const Paint& o) const { return print == o.print && color == o.color && metal == o.metal && rough == o.rough && glow == o.glow && clear == o.clear && skin == o.skin && size == o.size; }
     bool operator!=(const Paint& o) const { return !(*this == o); }
 };
 struct Thing {
@@ -328,8 +331,45 @@ inline world::Material material(const Paint& p) {
     m.smoke = p.skin == fabric::Smoke;
     m.glass = p.clear > 0 || m.smoke;
     m.bothSides = true;  // uma folha vê-se dos dois lados
-    if (p.skin > 0) m.wrap = fabric::span(p.size);
+    if (p.print.art) {  // a cor da peça já vai na imagem, por baixo do que nela é transparente
+        for (size_t k = 0; k < 3; ++k) { m.color[k] = 1.f; m.glow[k] = static_cast<float>(p.glow) / 100.f; }
+        m.smoke = false; m.glass = p.clear > 0;
+        m.bumpy = static_cast<float>(p.print.deep) / 40.f;
+    } else if (p.skin > 0) m.wrap = fabric::span(p.size);
     return m;
+}
+/** Põe em cada face com imagem o sítio dela onde essa face cai. Um ponto que caia em dois sítios passa a dois pontos. [size]: o da peça no mundo. */
+inline void unfold(world::Mesh* m, const Scene& s, Vec size) {
+    if (std::none_of(m->parts.begin(), m->parts.end(), [&](const world::Part& p) { return s.of(p.material).print.art; })) return;
+    size = {std::max(1e-5f, std::fabs(size.x)), std::max(1e-5f, std::fabs(size.y)), std::max(1e-5f, std::fabs(size.z))};
+    const auto big = [&](Vec v) { return Vec{v.x * size.x, v.y * size.y, v.z * size.z}; };
+    Vec low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
+    for (const world::Part& p : m->parts) for (const Vec& v : p.at) { const Vec q = big(v); low = {std::min(low.x, q.x), std::min(low.y, q.y), std::min(low.z, q.z)}; high = {std::max(high.x, q.x), std::max(high.y, q.y), std::max(high.z, q.z)}; }
+    for (world::Part& p : m->parts) {
+        const Paint paint = s.of(p.material);
+        if (!paint.print.art) continue;
+        const print::Caster cast(paint.print, low, high);
+        const size_t was = p.at.size();
+        std::vector<int> next(was, -2);  // -2: ainda não tem sítio; -1: tem, e é o último dos iguais a ele
+        p.uv.assign(was, {0, 0});
+        for (size_t i = 0; i + 2 < p.index.size(); i += 3) {
+            const Vec a = big(p.at[p.index[i]]), b = big(p.at[p.index[i + 1]]), c = big(p.at[p.index[i + 2]]), n = cross(b - a, c - a), mid = (a + b + c) * (1.f / 3.f);
+            const Vec own[3] = {a, b, c};
+            for (size_t k = 0; k < 3; ++k) {
+                const std::array<float, 2> to = cast.at(own[k], mid, n);
+                int v = static_cast<int>(p.index[i + k]);
+                if (next[static_cast<size_t>(v)] == -2) { next[static_cast<size_t>(v)] = -1; p.uv[static_cast<size_t>(v)] = to; continue; }
+                while (p.uv[static_cast<size_t>(v)] != to && next[static_cast<size_t>(v)] >= 0) v = next[static_cast<size_t>(v)];
+                if (p.uv[static_cast<size_t>(v)] != to) {
+                    const int fresh = static_cast<int>(p.at.size());
+                    p.at.push_back(p.at[static_cast<size_t>(v)]); p.normal.push_back(p.normal[static_cast<size_t>(v)]); p.uv.push_back(to);
+                    next[static_cast<size_t>(v)] = fresh; next.push_back(-1);
+                    v = fresh;
+                }
+                p.index[i + k] = static_cast<uint32_t>(v);
+            }
+        }
+    }
 }
 /** Faz de uma cena o que se pinta, e guarda as peças que não mudaram desde a última vez. */
 class Builder {
@@ -339,16 +379,33 @@ public:
         auto r = std::make_shared<scenery::Ready>();
         world::World& w = r->world;
         w.mood = s.mood; w.sky = s.sky; w.cinema = s.cinema; w.lamps = true;
+        std::map<Wear, Worn> worn;
+        std::map<std::shared_ptr<const png::Image>, int> laid;
         std::map<int, int> first;  // cada textura vai uma vez só, mesmo em várias cores
         for (const Paint& p : s.paints) {
             world::Material m = material(p);
-            if (const fabric::Set& f = fabric::of(p.skin); f.color) {
+            if (p.print.art) {
+                const Wear key{p.print.art, p.print.edge, p.print.art->clear || p.print.edge == print::Once ? p.color & 0xFFFFFF : 0};
+                Worn& o = worn[key];
+                if (!o.color) { if (const auto it = worn_.find(key); it != worn_.end()) o = it->second; else { o.color = print::baked(*p.print.art, p.print.edge, p.color); o.mean = print::mean(*o.color); } }
+                if (p.print.deep && !o.bump) o.bump = print::raised(*o.color);
+                const auto lay = [&](const std::shared_ptr<const png::Image>& i, bool plain) {
+                    const auto it = laid.emplace(i, static_cast<int>(r->images.size()));
+                    if (it.second) { r->images.push_back(i); w.pictures.emplace_back(); w.pictures.back().plain = plain; w.pictures.back().repeatX = w.pictures.back().repeatY = p.print.edge != print::Once; }
+                    return it.first->second;
+                };
+                m.picture = lay(o.color, false);
+                if (p.glow) m.lamp = m.picture;
+                if (p.print.deep) m.bump = lay(o.bump, true);
+                for (size_t k = 0; k < 3; ++k) m.body[k] = world::light(static_cast<float>(o.mean >> (16 - 8 * k) & 255) / 255.f);
+            } else if (const fabric::Set& f = fabric::of(p.skin); f.color) {
                 const auto it = first.emplace(p.skin, static_cast<int>(r->images.size()));
                 if (it.second) for (const auto& i : {f.color, f.finish, f.bump}) { r->images.push_back(i); w.pictures.emplace_back(); w.pictures.back().plain = i != f.color; }
                 m.picture = it.first->second; m.finish = m.picture + 1; m.bump = m.picture + 2;
             }
             w.materials.push_back(std::move(m));
         }
+        worn_ = std::move(worn);
         std::map<int64_t, Held> now;
         who_.clear();
         world::World::Box roam;  // por onde andam os que se mexem: a luz e a sombra têm de chegar lá
@@ -364,13 +421,17 @@ public:
                 continue;
             }
             Held h;
-            if (const auto it = held_.find(t.id); it != held_.end() && it->second.from == t.mesh && it->second.soft == t.soft && it->second.mirror == t.mirror && it->second.round == t.round && it->second.is->name == t.name) h = it->second;
+            if (const auto it = held_.find(t.id); it != held_.end() && it->second.from == t.mesh && it->second.soft == t.soft && it->second.mirror == t.mirror && it->second.round == t.round && it->second.is->name == t.name && it->second.same(s, t)) h = it->second;
             else {
                 world::Mesh m = drawn(shown(t), t.round || t.soft > 0);
                 m.name = t.name;
+                const Vec size = s.where(t, 0).size;
+                unfold(&m, s, size);
                 world::World::Box b;
                 for (const world::Part& p : m.parts) for (const Vec& v : p.at) grow(&b, v);
-                h = {t.mesh, t.soft, t.mirror, t.round, std::make_shared<const world::Mesh>(std::move(m)), b};
+                h = {t.mesh, t.soft, t.mirror, t.round, nullptr, b, {}, size};
+                for (const world::Part& p : m.parts) h.prints.push_back(s.of(p.material).print);
+                h.is = std::make_shared<const world::Mesh>(std::move(m));
             }
             now[t.id] = h;
             if (h.is->parts.empty()) continue;
@@ -405,7 +466,19 @@ private:
         b->low = {std::min(b->low.x, v.x), std::min(b->low.y, v.y), std::min(b->low.z, v.z)};
         b->high = {std::max(b->high.x, v.x), std::max(b->high.y, v.y), std::max(b->high.z, v.z)};
     }
-    struct Held { std::shared_ptr<const Mesh> from; int soft = 0, mirror = 0; bool round = false; std::shared_ptr<const world::Mesh> is; world::World::Box box; };
+    struct Held { std::shared_ptr<const Mesh> from; int soft = 0, mirror = 0; bool round = false; std::shared_ptr<const world::Mesh> is; world::World::Box box;
+        std::vector<print::Print> prints; Vec size;  // as imagens de cada parte, e o tamanho com que lá foram postas
+        /** As imagens caem onde caíam? */
+        bool same(const Scene& s, const Thing& t) const {
+            bool any = false;
+            for (size_t i = 0; i < prints.size(); ++i) { const Paint p = s.of(is->parts[i].material); if (!p.print.sits(prints[i])) return false; any = any || p.print.art; }
+            return !any || dot(s.where(t, 0).size - size, s.where(t, 0).size - size) < 1e-10f;
+        }
+    };
+    /** Uma imagem já feita para a peça: depende dela, do que há para lá da beira e, se se vir, da cor por baixo. */
+    using Wear = std::tuple<std::shared_ptr<const print::Art>, int, uint32_t>;
+    struct Worn { std::shared_ptr<const png::Image> color, bump; uint32_t mean = 0; };
+    std::map<Wear, Worn> worn_;
     std::map<int64_t, Held> held_;
     std::vector<int64_t> who_;
 };
@@ -517,6 +590,15 @@ inline std::vector<uint8_t> encode(const Scene& s, const Eye& eye) {
     for (const key3d::Sight& k : s.sights) { o.i32(k.at); o.i32(k.ease); o.vec(k.to); o.f32(k.turn); o.f32(k.tilt); o.f32(k.far); }
     for (const Paint& p : s.paints) { o.i32(p.skin); o.i32(p.size); }
     o.i32(s.mood); o.u32((s.sky ? 1u : 0u) | (s.cinema ? 2u : 0u));
+    std::vector<std::shared_ptr<const print::Art>> arts;  // cada imagem uma vez só
+    for (const Paint& p : s.paints) if (p.print.art && std::find(arts.begin(), arts.end(), p.print.art) == arts.end()) arts.push_back(p.print.art);
+    o.u32(static_cast<uint32_t>(arts.size()));
+    for (const auto& a : arts) { o.u32(static_cast<uint32_t>(a->file.size())); o.raw(a->file.data(), a->file.size()); }
+    if (!arts.empty()) for (const Paint& p : s.paints) {
+        const print::Print& q = p.print;
+        o.i32(q.art ? static_cast<int32_t>(std::find(arts.begin(), arts.end(), q.art) - arts.begin()) : -1);
+        for (const int v : {q.way, q.edge, q.size, q.turn, q.x, q.y, q.deep}) o.i32(v);
+    }
     detail::Out all;
     all.raw(kMark, 8);
     all.u32(1); all.u32(static_cast<uint32_t>(o.v.size())); all.u32(detail::mark(o.v.data(), o.v.size()));
@@ -597,6 +679,17 @@ inline bool decode(const std::vector<uint8_t>& file, Scene* out, Eye* eye) {
             s.mood = std::max(0, std::min(light::kMoods - 1, i.i32()));
             const uint32_t how = i.u32();
             s.sky = how & 1; s.cinema = how & 2;
+            if (i.n - i.at >= 4) {  // nem imagens
+                std::vector<std::shared_ptr<const print::Art>> arts;
+                for (size_t n = i.many(4); n-- > 0 && i.ok;) { const uint32_t k = i.u32(); if (!i.has(k)) return false; arts.push_back(print::open({i.p + i.at, i.p + i.at + k})); i.at += k; }
+                if (i.ok && !arts.empty() && i.n - i.at >= s.paints.size() * 32) for (Paint& p : s.paints) {
+                    const int32_t which = i.i32();
+                    print::Print q;
+                    for (int* v : {&q.way, &q.edge, &q.size, &q.turn, &q.x, &q.y, &q.deep}) *v = i.i32();
+                    if (which >= 0 && static_cast<size_t>(which) < arts.size() && arts[static_cast<size_t>(which)]) { q.art = arts[static_cast<size_t>(which)]; p.print = print::sane(q); }
+                }
+                if (!i.ok) return false;
+            }
         }
     }
     for (Thing& t : s.things) {  // preso a quem não existe, ou em roda: solta-se

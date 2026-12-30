@@ -1,7 +1,9 @@
 // O ecrã de modelar em 3D, com os dedos de quem usa a app: pôr formas, escolher, mexer nas pegas, as ferramentas, desfazer e a câmara.
 // Com [letra] [pasta], guarda imagens do ecrã sem placa gráfica.
+#include <chrono>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 #include "studio_workshop.hpp"
 using namespace studio;
@@ -422,6 +424,68 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 40; ++i) { h.taps(2); w.sight(); }
         for (int i = 0; i < 40; ++i) { h.taps(3); w.sight(); }
         w.open({}, {});
+    }
+    {   // uma imagem da galeria numa peça
+        struct Phone : media::Source {
+            bool ok = true, asked = false, device = true, waiting = false;
+            std::vector<uint8_t> file;
+            std::shared_ptr<std::vector<media::Entry>> all = std::make_shared<std::vector<media::Entry>>();
+            std::vector<media::Entry> picks;
+            bool allowed() override { return ok; }
+            void ask() override { asked = true; }
+            void browse() override {}
+            bool pick(bool image) override { waiting = device && image; return waiting; }
+            Choice picked(std::vector<media::Entry>* out) override { if (waiting) return Choice::Waiting; *out = picks; return Choice::Made; }
+            void refresh() override {}
+            media::List list() override { return all; }
+            std::shared_ptr<const media::Thumb> thumb(int64_t) override { return nullptr; }
+            bool news() override { return false; }
+            bool read(int64_t id, std::vector<uint8_t>* out) override { *out = id == 7 ? file : std::vector<uint8_t>{1, 2, 3}; return true; }
+            std::shared_ptr<media::Reel> video(const media::Entry&) override { return nullptr; }
+        } phone;
+        for (int i = 0; i < 12; ++i) phone.all->push_back({i, "foto.jpg", 0, -1});
+        { std::vector<uint8_t> px(80 * 40 * 4, 255); for (size_t i = 0; i < px.size(); i += 4) px[i] = static_cast<uint8_t>(i / 4 % 80 * 3); stills::Png p; phone.file = p.encode(px.data(), 80, 40, false); }
+        const auto wait = [&] { for (int i = 0; i < 400; ++i) { w.tick(h.t += 16); if (!w.waiting()) return; std::this_thread::sleep_for(std::chrono::milliseconds(2)); } };
+        const auto print = [&] { return w.bench().scene().of(mesh(w).faces[0].paint).print; };
+        w.open({}, {});
+        OK(h.key(Act::Add) && h.key(Act::Shape, 0) && h.key(Act::Tab, 2) && w.panel() == Open::Art && h.key(Act::Fetch) && w.panel() == Open::Art);  // sem galeria só diz porquê
+        w.photos = &phone;
+        w.back(); h.key(Act::Tab, 2);
+        OK(h.key(Act::Fetch) && phone.waiting && w.waiting());
+        w.tick(h.t += 16);
+        phone.waiting = false; phone.picks = {{7, "foto.png", 0, -1}};
+        wait();
+        OK(print().art && print().art->image.w == 80 && w.panel() == Open::Art);
+        shot(w, dir, "imagem");
+        const size_t faces = mesh(w).faces.size();
+        for (int i = 0; i < print::kWays; ++i) OK(h.key(Act::Cast, i) && print().way == i);
+        for (int i = 0; i < print::kEdges; ++i) OK(h.key(Act::Rim, i) && print().edge == i);
+        for (int i = 0; i < 5; ++i) { const auto was = print(); OK(h.key(Act::Knob, i, 0.8f) && print() != was && w.wayTo(Act::Knob, i).box.w > 80); }
+        OK(h.key(Act::Knob, 1, 0.5f) && print().turn == 0 && mesh(w).faces.size() == faces);
+        h.taps(2);
+        OK(print().turn != 0);  // cada arrasto é um passo
+        const auto art = print().art;
+        OK(h.key(Act::Bare) && !print().art && h.key(Act::Art, 0) && print().art == art && print().size == 50);  // continua à mão, sem ir outra vez à galeria
+        OK(h.key(Act::Tab, 1)); shot(w, dir, "materiais");
+        OK(h.key(Act::Fabric, fabric::Lava) && !print().art && h.key(Act::Tab, 2));
+        // um ficheiro que não é imagem, e desistir de escolher, não mudam nada
+        const auto rev = w.bench().revision();
+        OK(h.key(Act::Fetch)); phone.waiting = false; phone.picks = {{9, "x", 0, -1}}; wait();
+        OK(h.key(Act::Fetch)); phone.waiting = false; phone.picks.clear(); wait();
+        OK(w.bench().revision() == rev && !print().art);
+        // num telemóvel sem galeria própria, há um painel
+        phone.device = false;
+        OK(h.key(Act::Fetch) && w.panel() == Open::Photos);
+        shot(w, dir, "galeria");
+        OK(h.key(Act::Photo, 7)); wait();
+        OK(w.panel() == Open::Art && print().art && print().art != art);
+        phone.ok = false;
+        OK(h.key(Act::Fetch) && phone.asked && w.panel() == Open::Photos && w.back() && w.panel() == Open::None);
+        // a esculpir continua a ver-se a cor dela
+        OK(h.key(Act::Mode, 4)); wait();
+        w.sight();
+        OK(w.back());
+        w.photos = nullptr;
     }
     OK(h.key(Act::Back) && w.takeLeaving() && !w.takeLeaving());
     // um gesto que o sistema corta não deixa nada a meio

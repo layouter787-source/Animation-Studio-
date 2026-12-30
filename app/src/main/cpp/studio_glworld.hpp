@@ -395,7 +395,7 @@ private:
         glBindVertexArray(clayVao_);
         for (const scenery::Live::Run& r : clay_->runs) {
             const world::Material& k = r.material >= 0 ? w.materials[static_cast<size_t>(r.material)] : plain;
-            glUniform4f(color_, k.color[0], k.color[1], k.color[2], 1.f);  // a esculpir vê-se sempre inteira, mesmo que seja de vidro
+            glUniform4f(color_, k.color[0] * k.body[0], k.color[1] * k.body[1], k.color[2] * k.body[2], 1.f);  // a esculpir vê-se sempre inteira, mesmo que seja de vidro
             glUniform3fv(glow_, 1, k.glow.data());
             glUniform1f(cut_, k.cut);
             glUniform1i(flat_, k.flat);

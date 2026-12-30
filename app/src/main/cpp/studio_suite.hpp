@@ -1524,12 +1524,45 @@ private:
         }
         reel_.preview([&](film::Film& f) { film::Piece* q = film::pieceOf(f, id); if (q) (fade ? q->opacity : q->volume) = !fade && std::abs(v - 100) < 5 ? 100 : v; return q != nullptr; });
     }
-    /** O pedaço de cima que está neste ponto do ecrã. */
+    /** Onde o pedaço [p] assenta: o meio do ponto mais baixo do que nele se vê, no filme. Falso se enche o quadro: um fundo não tem pés. */
+    bool feet(app::Session& S, const film::Piece& p, const film::Part& q, float w, float h, float* x, float* y) const {
+        const Xform home = film::placeAt(p, eye(), w * 0.5f, h * 0.5f);
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f;
+        if (!q.sheets.empty()) {
+            constexpr float kSide = 320.f;
+            const float k = kSide / std::max(w, h);
+            Xform small;
+            small.scale = k;
+            canvas::Layer L(std::max(1, static_cast<int>(w * k)), std::max(1, static_cast<int>(h * k)));
+            for (const film::Sheet& s : q.sheets) {
+                if (s.drawing < 0 || s.opacity <= 0) continue;
+                const Xform X = small.after(home).after(q.frame.inverse()).after(s.view);
+                dpaint::paintDrawing(*S.project(), s.drawing, L, true, &X);
+            }
+            int low = -1, high = 1 << 30;
+            wand::detail::eachInk(L, [&](int, int v, const uint8_t* c) { if (c[3] > 60) { low = std::max(low, v); high = std::min(high, v); } });
+            if (low < 0) return false;
+            wand::detail::eachInk(L, [&](int u, int v, const uint8_t* c) { if (c[3] > 60 && v >= low - 3) { x0 = std::min(x0, static_cast<float>(u)); x1 = std::max(x1, static_cast<float>(u + 1)); } });
+            x0 /= k; x1 /= k; *y = static_cast<float>(low + 1) / k; y0 = static_cast<float>(high) / k;
+        } else {
+            Box b = cropped(sightOf(S, p).box, p.crop);
+            if (q.written) { const text::Lines l = text::arrange(q.words, q.look, w, h); b = Box{l.x, l.y, l.w, l.h}; }
+            y0 = 1e9f; *y = -1e9f;
+            for (int i = 0; i < 4; ++i) {
+                float u, v;
+                home.apply(b.x + (i & 1 ? b.w : 0.f), b.y + (i & 2 ? b.h : 0.f), &u, &v);
+                x0 = std::min(x0, u); x1 = std::max(x1, u); y0 = std::min(y0, v); *y = std::max(*y, v);
+            }
+        }
+        *x = (x0 + x1) * 0.5f;
+        return !(x0 < w * 0.02f && x1 > w * 0.98f && y0 < h * 0.02f && *y > h * 0.98f) && *x >= 0.f && *x <= w;
+    }
     /** Põe o pedaço escolhido dentro do cenário 3D que se vê por trás dele, de frente para quem o vê agora; ou tira-o de lá. */
     void plant(app::Session& S) {
         const film::Piece* p = reel_.picked();
         if (!p) return;
         film::Seat to;
+        int32_t deep = p->depth;
         if (!p->seat.on) {
             const film::Scene c = reel_.scene(S, eye(), {});
             for (const film::Part& q : c.parts) {
@@ -1540,12 +1573,17 @@ private:
                 to.at = film::placeAt(*w, eye(), c.w * 0.5f, c.h * 0.5f);
             }
             if (!to.on) { note_ = tr("Aqui não há cenário 3D por trás dele"); return; }
+            const film::Piece* w = reel_.piece(to.world);
+            const auto ready = w ? scenery::cabinet().look(w->source, nullptr) : nullptr;
+            float x, y;
+            if (ready) for (const film::Part& q : c.parts) if (q.piece == p->id && feet(S, *p, q, c.w, c.h, &x, &y)) seat::standing(*ready, to, x, std::min(y, c.h), c.w, c.h, &deep);
         }
         const int64_t id = p->id;
-        reel_.edit(S, [&](film::Film& f) { film::Piece* q = film::pieceOf(f, id); if (q) q->seat = to; return q != nullptr; });
+        reel_.edit(S, [&](film::Film& f) { film::Piece* q = film::pieceOf(f, id); if (q) { q->seat = to; q->depth = deep; } return q != nullptr; });
         note_ = tr(to.on ? "Dentro do cenário 3D" : "Fora do cenário 3D");
     }
 
+    /** O pedaço de cima que está neste ponto do ecrã. */
     int64_t under(app::Session& S, float x, float y) const {
         const film::Scene c = scene(S);
         for (size_t i = c.parts.size(); i-- > 0;) {

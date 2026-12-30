@@ -220,6 +220,106 @@ int main() {
         for (const auto& u : p.uv) for (const auto& v : p.uv) wide = std::max(wide, std::fabs(u[0] - v[0]));
         OK(std::fabs(wide - 2.f / fabric::span(30)) < 1e-3f);
     }
+    {   // uma imagem do telemóvel numa peça
+        png::Image i;  // o dobro de larga, vermelha à esquerda, azul à direita, e com um buraco no meio
+        i.w = 64; i.h = 32; i.rgba.assign(64 * 32 * 4, 255);
+        for (int y = 0; y < 32; ++y) for (int x = 0; x < 64; ++x) { uint8_t* q = &i.rgba[static_cast<size_t>(y * 64 + x) * 4]; q[0] = x < 32 ? 250 : 10; q[1] = 0; q[2] = x < 32 ? 10 : 250; q[3] = x >= 24 && x < 40 ? 0 : 255; }
+        stills::Png w;
+        const std::vector<uint8_t> file = w.encode(i.rgba.data(), 64, 32, true);
+        const auto art = print::open(file);
+        OK(art && art->clear && art->file == file && art->image.w == 64 && !print::open({1, 2, 3}) && !print::open({}));
+        {   // uma grande guarda-se já pequena, e não muda de cor
+            png::Image big; big.w = 1500; big.h = 700; big.rgba.assign(1500 * 700 * 4, 200);
+            for (size_t k = 3; k < big.rgba.size(); k += 4) big.rgba[k] = 255;
+            stills::Png q;
+            const auto less = print::open(q.encode(big.rgba.data(), 1500, 700, false));
+            OK(less && less->image.w == 1024 && less->image.h == 477 && !less->clear && less->image.rgba[4000] == 200 && print::open(less->file)->image.w == 1024);
+        }
+        const auto scene = [&](const print::Print& p, solid::Mesh m, Vec size = {1, 1, 1}) {
+            Scene s; Paint c; c.color = 0x00FF00; c.print = p; c.print.art = art;
+            const int n = s.paint(c);
+            for (auto& f : m.faces) f.paint = n;
+            Thing t; t.id = s.next++; t.name = "Peça"; t.place.size = size; t.mesh = std::make_shared<const solid::Mesh>(std::move(m)); s.things.push_back(t);
+            return s;
+        };
+        const auto part = [](const scenery::Ready& r) { return r.world.meshes[0]->parts[0]; };
+        const auto wide = [](const world::Part& p, int k) { float a = 1e9f, z = -1e9f; for (const auto& u : p.uv) { a = std::min(a, u[static_cast<size_t>(k)]); z = std::max(z, u[static_cast<size_t>(k)]); } return z - a; };
+        Builder b;
+        for (int way = 0; way < print::kWays; ++way) for (int edge = 0; edge < print::kEdges; ++edge) for (const auto& m : {solid::cube(), solid::cylinder(24), solid::ball(24, 12), solid::torus(32, 12)}) {
+            print::Print p; p.way = way; p.edge = edge; p.turn = 30; p.deep = 50; p.size = 40;
+            const auto r = b.make(scene(p, m, {2, 1, 0.5f}));
+            const world::Part q = part(*r);
+            OK(q.uv.size() == q.at.size() && q.normal.size() == q.at.size() && r->images.size() == 2);
+            for (const auto& u : q.uv) OK(std::isfinite(u[0]) && std::isfinite(u[1]));
+            for (const uint32_t k : q.index) OK(k < q.at.size());
+        }
+        {   // num cubo, uma imagem tapa cada lado; esticado para o dobro, não estica com ele
+            const auto one = part(*b.make(scene({}, solid::cube()))), two = part(*b.make(scene({}, solid::cube(), {2, 1, 1})));
+            OK(std::fabs(wide(one, 1) - 1.f) < 1e-4f && std::fabs(wide(one, 0) - 0.5f) < 1e-4f && std::fabs(wide(two, 0) - 0.5f) < 1e-4f && std::fabs(wide(two, 1) - 0.5f) < 0.51f);
+            print::Print p; p.size = 25;  // quatro vezes mais pequena
+            OK(std::fabs(wide(part(*b.make(scene(p, solid::cube()))), 1) - 4.f) < 1e-3f);
+        }
+        {   // enrolada, dá a volta um número certo de vezes: não há emenda, e nenhuma face a atravessa
+            for (const int size : {50, 43, 31, 20}) {
+                print::Print p; p.way = print::Roll; p.size = size;
+                const world::Part q = part(*b.make(scene(p, solid::cylinder(24))));
+                for (size_t k = 0; k < q.index.size(); k += 3) { const float u0 = q.uv[q.index[k]][0], u1 = q.uv[q.index[k + 1]][0], u2 = q.uv[q.index[k + 2]][0]; OK(std::max({u0, u1, u2}) - std::min({u0, u1, u2}) < 1.f + 16.f / 20.f); }
+                std::map<std::array<int, 3>, std::vector<float>> same;
+                for (size_t k = 0; k < q.at.size(); ++k) if (std::fabs(q.normal[k].y) < 0.5f) same[{static_cast<int>(std::lround(q.at[k].x * 1e4f)), static_cast<int>(std::lround(q.at[k].y * 1e4f)), static_cast<int>(std::lround(q.at[k].z * 1e4f))}].push_back(q.uv[k][0]);
+                for (const auto& at : same) for (const float u : at.second) OK(std::fabs(std::remainder(u - at.second[0], 1.f)) < 1e-3f);
+            }
+        }
+        {   // a cor da peça vê-se pelo buraco e à volta, e só nesses casos conta
+            Scene s = scene({}, solid::cube());
+            const auto r = b.make(s);
+            const png::Image& c = *r->images[0];
+            const auto at = [](const png::Image& q, int x, int y) { const uint8_t* o = &q.rgba[static_cast<size_t>(y * q.w + x) * 4]; return static_cast<uint32_t>(o[0]) << 16 | static_cast<uint32_t>(o[1]) << 8 | o[2]; };
+            OK(at(c, 2, 5) == 0xFA000A && at(c, 32, 5) == 0x00FF00 && at(c, 60, 5) == 0x0A00FA && r->images[0] == b.make(s)->images[0]);
+            print::Print p; p.edge = print::Once;
+            const auto o = b.make(scene(p, solid::cube()));
+            OK(at(*o->images[0], 0, 0) == 0x00FF00 && o->images[0]->w > 64 && !o->world.pictures[0].repeatX);
+            p.edge = print::Mirror;
+            const auto m = b.make(scene(p, solid::cube()));
+            OK(m->images[0]->w == 128 && at(*m->images[0], 127, 3) == 0xFA000A && at(*m->images[0], 64, 3) == 0x0A00FA);
+        }
+        {   // só se volta a pôr quando muda o sítio dela: o relevo não mexe na peça
+            Scene s = scene({}, solid::cube());
+            const auto one = b.make(s)->world.meshes[0];
+            for (Paint& p : s.paints) p.print.deep = 60;
+            OK(b.make(s)->world.meshes[0] == one);
+            for (Paint& p : s.paints) p.print.x = 20;
+            const auto two = b.make(s)->world.meshes[0];
+            OK(two != one && b.make(s)->world.meshes[0] == two);
+            s.things[0].place.size = {3, 1, 1};
+            OK(b.make(s)->world.meshes[0] != two);
+        }
+        {   // guarda-se uma vez só, volta igual, e um ficheiro cortado não rebenta
+            print::Print p; p.way = print::Globe; p.edge = print::Once; p.size = 61; p.turn = -90; p.x = 12; p.y = -40; p.deep = 70;
+            Scene s = scene(p, solid::cube()), z;
+            Paint more = s.paints.back(); more.color = 0x112233; s.paint(more);
+            const std::vector<uint8_t> v = encode(s, {});
+            OK(v.size() < file.size() * 2 + 2000 && decode(v, &z, nullptr) && z.paints.size() == s.paints.size());
+            for (size_t k = 0; k < s.paints.size(); ++k) {
+                Paint a = z.paints[k];
+                OK(!a.print.art == !s.paints[k].print.art && (!a.print.art || (a.print.art->file == file && a.print.art == z.paints.back().print.art)));
+                a.print.art = s.paints[k].print.art;
+                OK(a == s.paints[k]);
+            }
+            for (size_t k = 20; k < v.size(); k += 7) {
+                std::vector<uint8_t> cut(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(k));
+                const uint32_t n = static_cast<uint32_t>(k - 20), sum = detail::mark(cut.data() + 20, n);
+                for (int q = 0; q < 4; ++q) { cut[static_cast<size_t>(12 + q)] = static_cast<uint8_t>(n >> (8 * q)); cut[static_cast<size_t>(16 + q)] = static_cast<uint8_t>(sum >> (8 * q)); }
+                Scene y;
+                decode(cut, &y, nullptr);
+            }
+            // e sai no ficheiro GLB com a imagem, o sítio dela, e sem se repetir
+            const auto r = b.make(s);
+            std::vector<std::vector<uint8_t>> png;
+            for (const auto& q : r->images) { stills::Png e; png.push_back(e.encode(q->rgba.data(), q->w, q->h, false)); }
+            const scenery::Opened o = scenery::open(glb::write(r->world, png));
+            OK(o.ready && o.ready->images[0]->rgba == r->images[0]->rgba && !o.ready->world.pictures[0].repeatX && o.ready->world.meshes[0]->parts[0].uv == part(*r).uv);
+        }
+    }
     std::filesystem::remove_all(dir);
     std::puts("studio_maker_test OK");
 }
