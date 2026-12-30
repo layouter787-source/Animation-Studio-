@@ -1,156 +1,318 @@
-// A licença Pro: chaves boas e más, sem internet, canceladas, acabadas, cheias; guardar e confirmar de tempos a tempos.
-#include <sys/stat.h>
-#include <unistd.h>
-
-#include <algorithm>
+// A conta e o Pro, com um servidor a fingir (as autorizações vêm assinadas por uma chave só de testes, tests/seal_cases.py): entrar com o código do
+// email e com o Google, renovar, ficar sem internet, sair, apagar. E os ataques do lado da app: o ficheiro mexido, a autorização copiada para outra
+// instalação, assinada por outra chave ou feita à mão, de outra conta, acabada, vinda do futuro, o relógio atrasado depois de acabar, lixo no ficheiro.
+#include <chrono>
 #include <cstdio>
 #include <fstream>
-#include <memory>
-#include <mutex>
-#include <string>
+#include <map>
+#include <sstream>
 #include <thread>
-#include <vector>
-
-#include "../studio_pro.hpp"
-
+#include <unistd.h>
+#include "seal_cases.hpp"
+#include "studio_account.hpp"
 using namespace studio;
+using pro::News;
+#define OK(x) do { if (!(x)) { std::printf("falhou na linha %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 namespace {
-int bad = 0;
-#define OK(c) do { if (!(c)) { std::printf("FALHOU linha %d: %s\n", __LINE__, #c); ++bad; } } while (0)
+const std::string kBase = "https://contas.teste";
+/** O servidor a fingir: as contas do Supabase e a função "conta". */
+struct Server {
+    bool net = true;
+    std::map<std::string, std::string> codes;  // email → código
+    std::string access = "", refresh = "", challenge = "";
+    std::string user = cases::kUser;
+    int sessions = 0;
+    std::string plan = "pro";  // "pro", "free", "409", "500", "401"
+    std::string pass = cases::kPassGood;
+    std::string checkoutUrl = "https://sandbox.polar.sh/checkout/polar_c_abc";
+    bool refreshFails = false;
+    int calls = 0;
+    std::string lastBody;
+    bool keyless = false;
 
-const std::string KEY = "ASPRO-01234567-89AB-CDEF-0123-456789ABCDEF", OTHER = "ASPRO-AAAAAAAA-89AB-CDEF-0123-456789ABCDEF";
-
-/** Uma loja a fingir, com as respostas da Polar. */
-struct Store {
-    std::mutex m;
-    std::string status = "granted", ends = "null";
-    int most = 3, down = 0;  // down: 1 sem internet, 2 a loja avariada, 3 uma página qualquer em vez da loja (wi-fi de hotel)
-    int asked = 0, taken = 0;
-    std::vector<std::string> seats;
-    pro::Reply answer(const std::string& url, const std::string& body) {
-        std::lock_guard<std::mutex> g(m);
-        ++asked;
-        if (down == 1) return {};
-        if (down == 2) return {503, "oops"};
-        if (down == 3) return {200, "<html>entra no wi-fi</html>"};
-        const pro::Reply none{404, "{\"error\":\"ResourceNotFound\",\"detail\":\"Not found\"}"};
+    std::string sessionJson(const std::string& email) {
+        ++sessions;
+        access = "A" + std::to_string(sessions);
+        refresh = "R" + std::to_string(sessions);
+        return "{\"access_token\":\"" + access + "\",\"refresh_token\":\"" + refresh + "\",\"expires_in\":3600,\"user\":{\"id\":\"" + user + "\",\"email\":\"" + email + "\"}}";
+    }
+    pro::Reply operator()(const std::string& url, const std::string* body, const pro::Heads& heads) {
+        ++calls;
+        pro::Reply r;
+        if (!net) return r;
+        std::string key, bearer;
+        for (const auto& [n, v] : heads) { if (n == "apikey") key = v; if (n == "Authorization") bearer = v.substr(7); }
+        if (key.empty()) { keyless = true; r.code = 401; return r; }
+        const std::string b = body ? *body : "";
+        lastBody = b;
         json::Value v;
-        if (!json::Parser(body.data(), body.size()).parse(&v) || v["organization_id"].str() != STUDIO_PRO_ORG || v["key"].str() != KEY) return none;
-        const std::string seat = v["activation_id"].str();
-        const bool here = std::find(seats.begin(), seats.end(), seat) != seats.end();
-        if (url.find("/validate") != std::string::npos) {
-            if (!seat.empty() && !here) return none;
-            return {200, "{\"id\":\"x\",\"status\":\"" + status + "\",\"limit_activations\":" + (most ? std::to_string(most) : "null") + ",\"expires_at\":" + ends + "}"};
+        json::Parser(b.data(), b.size()).parse(&v);
+        if (url == kBase + "/auth/v1/otp") { codes[v["email"].str()] = "12345678"; r.code = 200; r.body = "{}"; return r; }
+        if (url == kBase + "/auth/v1/verify") {
+            const auto c = codes.find(v["email"].str());
+            if (c == codes.end() || c->second != v["token"].str()) { r.code = 403; r.body = "{\"code\":\"otp_expired\"}"; return r; }
+            codes.erase(c);
+            r.code = 200; r.body = sessionJson(v["email"].str()); return r;
         }
-        if (url.find("/deactivate") != std::string::npos) { if (!here) return none; seats.erase(std::find(seats.begin(), seats.end(), seat)); return {204, ""}; }
-        if (static_cast<int>(seats.size()) >= most) return {403, "{\"error\":\"NotPermitted\",\"detail\":\"License key activation limit already reached\"}"};
-        seats.push_back("lugar" + std::to_string(++taken));
-        return {200, "{\"id\":\"" + seats.back() + "\",\"license_key\":{}}"};
+        if (url == kBase + "/auth/v1/token?grant_type=refresh_token") {
+            if (refreshFails || v["refresh_token"].str() != refresh) { r.code = 400; r.body = "{}"; return r; }
+            r.code = 200; r.body = sessionJson("pessoa@exemplo.com"); return r;
+        }
+        if (url == kBase + "/auth/v1/token?grant_type=pkce") {
+            const std::string ver = v["code_verifier"].str();
+            const auto h = seal::sha256(reinterpret_cast<const uint8_t*>(ver.data()), ver.size());
+            if (v["auth_code"].str() != "codigo-do-google" || seal::base64url(h.data(), h.size()) != challenge) { r.code = 400; r.body = "{}"; return r; }
+            r.code = 200; r.body = sessionJson("pessoa@gmail.com"); return r;
+        }
+        if (url == kBase + "/auth/v1/logout") { access.clear(); refresh.clear(); r.code = 204; return r; }
+        if (url == kBase + "/functions/v1/conta") {
+            if (bearer.empty() || bearer != access) { r.code = 401; r.body = "{\"error\":\"entrar\"}"; return r; }
+            const std::string what = v["do"].str();
+            if (what == "plano") {
+                if (v["device"].str().size() != 64) { r.code = 400; return r; }
+                if (plan == "409") { r.code = 409; r.body = "{\"error\":\"partilhada\"}"; return r; }
+                if (plan == "500") { r.code = 500; r.body = "{\"error\":\"servidor\"}"; return r; }
+                r.code = 200;
+                r.body = plan == "free" ? "{\"pro\":false,\"email\":\"x\"}" : "{\"pro\":true,\"kind\":\"mensal\",\"ends\":null,\"email\":\"x\",\"pass\":\"" + pass + "\"}";
+                return r;
+            }
+            if (what == "comprar") { r.code = 200; r.body = plan == "pro" && v["plan"].str() == "mensal" && pass == "ja" ? "{\"pro\":true}" : "{\"url\":\"" + checkoutUrl + "\",\"secret\":\"polar_c_abc\"}"; return r; }
+            if (what == "recibos") { r.code = 200; r.body = "{\"url\":\"https://sandbox.polar.sh/amatch/portal?customer_session_token=x\"}"; return r; }
+            if (what == "apagar") { access.clear(); refresh.clear(); r.code = 200; r.body = "{\"gone\":true}"; return r; }
+            r.code = 400;
+            return r;
+        }
+        r.code = 404;
+        return r;
     }
 };
-int64_t now = 1800000000;
-constexpr int64_t kDay = 86400;
 
-pro::News run(pro::Keeper& k) { for (int i = 0; i < 2000; ++i) { k.tick(); if (!k.working()) break; std::this_thread::sleep_for(std::chrono::milliseconds(1)); } return k.take(); }
-pro::News put(pro::Keeper& k, const std::string& key) { k.activate(key); return run(k); }
-std::unique_ptr<pro::Keeper> keeper(Store& s, const std::string& path) {
-    auto k = std::make_unique<pro::Keeper>();
-    k->post = [&s](const std::string& u, const std::string& b) { return s.answer(u, b); };
-    k->clock = [] { return now; };
-    k->open(path);
-    return k;
+int64_t clockNow = cases::kT0 + 3600;
+Server server;
+
+void make(pro::Account& a, const std::string& file, const char* phone = cases::kPhone) {
+    a.send = [](const std::string& u, const std::string* b, const pro::Heads& h) { return server(u, b, h); };
+    a.clock = [] { return clockNow; };
+    a.device = phone;
+    a.name = "Telemovel \"teste\"";
+    a.key = cases::kTestKey;
+    a.base = kBase;
+    a.apikey = "chave-publica";
+    a.open(file);
 }
+/** Espera pelo pedido e lê a novidade. */
+News wait(pro::Account& a) {
+    for (int i = 0; i < 4000 && a.pending(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    a.tick();
+    return a.take();
+}
+std::string read(const std::string& f) { std::ifstream in(f); std::stringstream s; s << in.rdbuf(); return s.str(); }
+void write(const std::string& f, const std::string& s) { std::ofstream(f) << s; }
+bool onWith(const std::string& file, const char* phone = cases::kPhone) { pro::Account b; make(b, file, phone); return pro::on(); }
 }  // namespace
 
 int main() {
-    char dir[] = "/tmp/pro-XXXXXX";
+    char dir[] = "/tmp/conta-XXXXXX";
     OK(::mkdtemp(dir));
-    const std::string root = dir, file = root + "/pro.txt";
+    const std::string file = std::string(dir) + "/conta.txt";
 
-    // apanhar a chave de um texto
-    OK(pro::keyIn("  a tua chave: aspro-01234567-89ab-cdef-0123-456789abcdef\n obrigado") == KEY && pro::keyIn(KEY) == KEY);
-    OK(pro::keyIn("").empty() && pro::keyIn("ASPRO-").empty() && pro::keyIn(KEY.substr(0, KEY.size() - 1)).empty() && pro::keyIn(KEY + "9").empty());
-    OK(pro::keyIn("ASPRO-0123456Z-89AB-CDEF-0123-456789ABCDEF").empty() && pro::keyIn("ASPRO-ASPRO-" + KEY) == KEY);
-    OK(pro::when("1970-01-02T00:00:00Z") == kDay && pro::when("2026-12-29T09:46:42.893Z") == 1798537602 && pro::when("") == 0);
+    // ---------- entrar com o código do email ----------
+    pro::Account a;
+    make(a, file);
+    OK(!a.signedIn() && !pro::on());
+    OK(!a.askCode("nao-e-email") && a.take() == News::BadEmail);
+    OK(!a.askCode("a@b") && a.take() == News::BadEmail);
+    OK(!a.askCode("x\"@y.com") && a.take() == News::BadEmail);
+    OK(a.askCode("  Pessoa@Exemplo.com ") && wait(a) == News::Sent && a.asked() == "pessoa@exemplo.com");
+    OK(!server.keyless);
+    OK(a.enter("1111 1111") && wait(a) == News::Wrong && !a.signedIn());
+    OK(!a.enter("12") && a.take() == News::Wrong);
+    OK(a.enter("1234 5678") && wait(a) == News::On && a.signedIn() && pro::on() && a.kind() == "mensal" && a.email() == "pessoa@exemplo.com");
+    OK(server.lastBody.find("Telemovel teste") != std::string::npos);  // o nome vai limpo
+    OK(a.asked().empty());
+    // o ficheiro guarda a autorização: sem internet continua
+    server.net = false;
+    OK(onWith(file));
+    OK(read(file).find("12345678") == std::string::npos);  // o código não se guarda
+    clockNow += 2 * 86400;  // passou o dia: tenta renovar, sem rede, e não diz nada
+    OK(wait(a) == News::None && pro::on());
+    clockNow = cases::kT0 + 14 * 86400 - 60;
+    a.tick();
+    OK(pro::on());
+    clockNow = cases::kT0 + 14 * 86400;  // acabou: fecha-se
+    a.tick();
+    OK(!pro::on() && a.signedIn());
+    // com internet outra vez renova-se sozinha
+    server.net = true;
+    server.pass = cases::kPassLife;
+    clockNow = cases::kT0 + 14 * 86400 + 1000;
+    for (int i = 0; i < 3 && !pro::on(); ++i) wait(a);
+    OK(pro::on() && a.kind() == "vitalicio");
 
-    Store s;
-    {   // ativar: confirma-se primeiro, e só depois se ocupa um lugar; outra vez no mesmo telemóvel não gasta outro
-        auto k = keeper(s, file);
-        OK(!pro::on() && put(*k, "disparate") == pro::News::Unknown && s.asked == 0);
-        OK(put(*k, OTHER) == pro::News::Unknown && !pro::on() && s.taken == 0 && k->licence().key.empty());
-        OK(put(*k, KEY) == pro::News::On && pro::on() && s.taken == 1 && k->licence().seat == "lugar1");
-        OK(put(*k, KEY) == pro::News::On && s.taken == 1);
-        OK(put(*k, OTHER) == pro::News::Unknown && pro::on() && k->licence().key == KEY);  // uma chave má não estraga a boa
+    // ---------- ataques: cada um num ficheiro feito à medida ----------
+    server.net = false;
+    const auto craft = [&](const std::string& pass, const std::string& user = cases::kUser, long long seen = 0) {
+        write(file, "user " + user + "\nemail pessoa@exemplo.com\naccess AX\nrefresh RX\npass " + pass + (seen ? "\nseen " + std::to_string(seen) : "") + "\n");
+    };
+    clockNow = cases::kT0 + 2 * 86400;
+    craft(cases::kPassLife); OK(onWith(file));
+    // 1. a autorização copiada para outra instalação
+    OK(!onWith(file, cases::kOtherPhone));
+    // 2. o texto da autorização mexido (outro prazo), com a assinatura antiga
+    {
+        const std::string p = cases::kPassLife;
+        std::vector<uint8_t> body;
+        OK(seal::unbase64(p.substr(0, p.find('.')), &body));
+        std::string j(body.begin(), body.end());
+        const size_t at = j.find("\"e\":");
+        OK(at != std::string::npos);
+        j.replace(at, j.find('}', at) - at, "\"e\":4102444800");
+        craft(seal::base64url(reinterpret_cast<const uint8_t*>(j.data()), j.size()) + p.substr(p.find('.')));
+        OK(!onWith(file));
     }
-    {   // fecha-se e abre-se: vale logo, sem internet, e não se pergunta antes de tempo
-        s.down = 1; s.asked = 0;
-        auto k = keeper(s, file);
-        OK(pro::on() && run(*k) == pro::News::None && s.asked == 0);
-        now += 4 * kDay;
-        OK(run(*k) == pro::News::None && pro::on() && s.asked == 1);
-        OK(run(*k) == pro::News::None && s.asked == 1);  // não se insiste a cada volta
-        for (const int how : {2, 3}) { s.down = how; now += kDay; OK(run(*k) == pro::News::None && pro::on()); }  // só a loja a pode dar por má
-        now += 23 * kDay;
-        OK((run(*k), pro::on()));
-        now += 2 * kDay;
-        OK((run(*k), !pro::on()) && k->stale());  // trinta dias sem confirmar
-        s.down = 0; now += kDay;
-        OK(run(*k) == pro::News::None && pro::on() && !k->stale() && s.taken == 1);
+    // 3. a assinatura mudada numa letra
+    for (const size_t at : {size_t(0), size_t(10), size_t(40), size_t(85)}) {
+        std::string p = cases::kPassLife;
+        char& c = p[p.find('.') + 1 + at];
+        c = c == 'A' ? 'B' : 'A';
+        craft(p);
+        OK(!onWith(file));
     }
-    {   // cancelada, e devolvida
-        auto k = keeper(s, file);
-        s.status = "revoked"; now += 4 * kDay;
-        OK(run(*k) == pro::News::Revoked && !pro::on());
-        auto again = keeper(s, file);
-        OK(!pro::on() && put(*again, KEY) == pro::News::Revoked && !pro::on());
-        s.status = "granted";
-        OK(put(*again, KEY) == pro::News::On && pro::on() && s.taken == 1);
+    // 4. assinada por outra chave (por quem não é o servidor)
+    craft(cases::kPassOtherKey); OK(!onWith(file));
+    // 5. de outra instalação, de versão desconhecida, acabada, vinda do futuro (relógio atrasado mais de um dia)
+    craft(cases::kPassOtherPhone); OK(!onWith(file));
+    craft(cases::kPassVersion); OK(!onWith(file));
+    craft(cases::kPassOld); OK(!onWith(file));
+    clockNow = cases::kT0 + 3600;
+    craft(cases::kPassFuture); OK(!onWith(file));
+    clockNow = cases::kT0 + 2 * 86400;
+    // 6. de outra conta
+    craft(cases::kPassLife, "00000000-0000-0000-0000-000000000000"); OK(!onWith(file));
+    // 7. sem sessão (só a autorização), ou lixo no lugar dela
+    write(file, std::string("user ") + cases::kUser + "\npass " + cases::kPassLife + "\n"); OK(!onWith(file));
+    for (const std::string& junk : {std::string("."), std::string(".."), std::string("a.b.c"), std::string(5000, 'A') + "." + std::string(86, 'A'), std::string("e30.") + std::string(86, '_')}) {
+        craft(junk); OK(!onWith(file));
     }
-    {   // o lugar foi libertado noutro sítio: deixa de valer, e ativa-se de novo
-        auto k = keeper(s, file);
-        s.seats.clear(); now += 4 * kDay;
-        OK(run(*k) == pro::News::Revoked && !pro::on());
-        OK(put(*k, KEY) == pro::News::On && s.taken == 2);
+    // 8. um ficheiro estragado não deixa a app em baixo
+    write(file, std::string(100000, 'x') + "\npass \"\n" + std::string("\0\0\0", 3) + "\nuser\n");
+    OK(!onWith(file));
+    craft(cases::kPassLife); OK(onWith(file));
+    // 9. o relógio atrasado depois de acabar não volta a abrir
+    clockNow = cases::kT0 + 30 * 86400;
+    {
+        pro::Account b;
+        make(b, file);
+        b.tick();
+        OK(!pro::on());
+        clockNow = cases::kT0 + 3 * 86400;  // dentro do prazo outra vez, mas o relógio já esteve no dia 30
+        b.tick();
+        OK(!pro::on());
+        OK(!onWith(file));  // e isso ficou no ficheiro
     }
-    {   // com data para acabar: acaba sozinha, mesmo sem internet
-        auto k = keeper(s, file);
-        s.ends = "\"2099-01-01T00:00:00Z\"";
-        OK(put(*k, KEY) == pro::News::On && k->licence().until > now);
-        const int64_t was = now;
-        s.down = 1; now = k->licence().until;
-        OK((k->tick(), !pro::on()) && !k->stale());
-        run(*k);
-        now = was; s.down = 0; s.ends = "\"2020-01-01T00:00:00Z\"";
-        OK(put(*k, KEY) == pro::News::Expired && !pro::on());
-        s.ends = "null";
-        OK(put(*k, KEY) == pro::News::On && s.taken == 2);
+    // um relógio que andou para a frente por engano endireita-se com a hora do servidor
+    server.net = true;
+    server.access = "AX";
+    server.refresh = "RX";
+    server.pass = cases::kPassFuture;  // dada no dia 5
+    clockNow = cases::kT0 + 5 * 86400 + 60;
+    {
+        pro::Account b;
+        make(b, file);
+        OK(!pro::on());
+        for (int i = 0; i < 3 && !pro::on(); ++i) wait(b);
+        OK(pro::on());
     }
-    {   // retirar deste telemóvel: sem internet não se finge; depois o lugar fica livre
-        auto k = keeper(s, file);
-        s.down = 1; k->release();
-        OK(run(*k) == pro::News::NoNet && pro::on());
-        s.down = 0; k->release();
-        OK(run(*k) == pro::News::Off && !pro::on() && s.seats.empty() && ::access(file.c_str(), F_OK) != 0);
-        s.seats = {"a", "b", "c"};
-        OK(put(*k, KEY) == pro::News::Full && !pro::on());
-        s.seats.clear(); s.down = 1;
-        OK(put(*k, KEY) == pro::News::NoNet && !pro::on());
-        s.down = 2;
-        OK(put(*k, KEY) == pro::News::Later && !pro::on());
-        s.down = 0; s.most = 0;  // uma chave sem limite de telemóveis não ocupa lugares
-        OK(put(*k, KEY) == pro::News::On && pro::on() && k->licence().seat.empty());
-        k->release();
-        OK(run(*k) == pro::News::Off);
-        s.most = 3;
-    }
-    {   // um ficheiro estragado não dá o Pro nem rebenta
-        std::ofstream(file) << "lixo lixo";
-        auto k = keeper(s, file);
-        OK(!pro::on() && k->licence().key.empty());
-        std::remove(file.c_str());
+    // 10. o servidor responde com uma autorização falsa (alguém no meio): não se guarda
+    {
+        pro::Account b;
+        make(b, file);
+        OK(pro::on());
+        server.pass = cases::kPassOtherKey;
+        OK(b.check(true) && wait(b) == News::Later && pro::on());
+        server.pass = cases::kPassOtherPhone;
+        OK(b.check(true) && wait(b) == News::Later && pro::on());
+        OK(read(file).find(cases::kPassFuture) != std::string::npos);
     }
 
-    std::printf(bad ? "%d falhas\n" : "OK\n", bad);
-    return bad ? 1 : 0;
+    // ---------- o servidor ----------
+    clockNow = cases::kT0 + 5 * 86400 + 120;
+    {
+        pro::Account b;
+        make(b, file);
+        OK(pro::on());
+        server.plan = "500";
+        OK(b.check(true) && wait(b) == News::Later && pro::on());  // um erro não tira o Pro
+        server.plan = "409";
+        OK(b.check(true) && wait(b) == News::Shared);
+        server.plan = "free";  // cancelou e acabou
+        OK(b.check(true) && wait(b) == News::Off && !pro::on() && b.signedIn());
+        OK(read(file).find("pass ") == std::string::npos);
+        server.plan = "pro";
+        server.pass = cases::kPassFuture;
+        // a sessão do servidor acabou (401): renova-se e repete-se, sem a pessoa dar por isso
+        server.access = "outra";
+        OK(b.check(true) && wait(b) == News::On && pro::on());
+        // a renovação também já não vale: tem de se entrar outra vez
+        server.access = "outra";
+        server.refreshFails = true;
+        OK(b.check(true) && wait(b) == News::Out && !pro::on() && !b.signedIn());
+        server.refreshFails = false;
+    }
+
+    // ---------- entrar com o Google ----------
+    {
+        pro::Account b;
+        make(b, file);
+        OK(!b.signedIn());
+        OK(!b.back("animationstudio://entrar?code=codigo-do-google"));  // ninguém pediu: não se aceita
+        const std::string link = b.google();
+        OK(link.compare(0, kBase.size(), kBase) == 0 && link.find("provider=google") != std::string::npos && link.find("code_challenge_method=s256") != std::string::npos);
+        const size_t at = link.find("code_challenge=") + 15;
+        server.challenge = link.substr(at, link.find('&', at) - at);
+        OK(read(file).find("verifier ") != std::string::npos);  // sobrevive a fechar a app enquanto se escolhe a conta
+        pro::Account c;
+        make(c, file);
+        OK(!c.back("https://outro.sitio/entrar?code=codigo-do-google"));
+        OK(!c.back("animationstudio://entrar?code=co\"digo"));
+        OK(c.back("animationstudio://entrar?code=codigo-do-google") && wait(c) == News::On && pro::on() && c.email() == "pessoa@gmail.com");
+        OK(!c.back("animationstudio://entrar?code=codigo-do-google"));  // só uma vez
+        // a pessoa desistiu no Google
+        c.signOut();
+        OK(c.take() == News::Out && !pro::on() && !c.signedIn());
+        wait(c);
+        OK(!c.google().empty() && !c.back("animationstudio://entrar?error=access_denied") && c.take() == News::Google);
+        // um código de outra pessoa (com outro segredo) não entra
+        c.google();
+        OK(c.back("animationstudio://entrar?code=codigo-de-outro") && wait(c) == News::Google && !c.signedIn());
+    }
+
+    // ---------- comprar, recibos, sair e apagar ----------
+    {
+        pro::Account b;
+        make(b, file);
+        OK(b.askCode("pessoa@exemplo.com") && wait(b) == News::Sent && b.enter("12345678") && wait(b) == News::On);
+        OK(!b.buy("anual", "pt-PT", true));
+        OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::None);
+        pro::Account::Checkout k = b.takeCheckout();
+        OK(k.url == server.checkoutUrl && k.secret == "polar_c_abc" && !k.already);
+        server.checkoutUrl = "https://polar.sh.ladrao.com/checkout/x";  // uma página que não é da loja não se abre
+        OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::Later && b.takeCheckout().url.empty());
+        server.checkoutUrl = "http://sandbox.polar.sh/checkout/x";
+        OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::Later && b.takeCheckout().url.empty());
+        OK(b.receipts() && wait(b) == News::None && b.takeLink().find("https://sandbox.polar.sh/") == 0);
+        OK(b.erase() && wait(b) == News::Gone && !pro::on() && !b.signedIn());
+        OK(read(file).find("refresh") == std::string::npos);
+        OK(!b.check());
+    }
+    // sem internet nada se pode pedir, e diz-se porquê
+    server.net = false;
+    {
+        pro::Account b;
+        make(b, file);
+        OK(b.askCode("pessoa@exemplo.com") && wait(b) == News::NoNet);
+    }
+    std::printf("conta: tudo certo\n");
+    return 0;
 }
