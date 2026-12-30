@@ -191,12 +191,30 @@ inline void tidy(Scene& s) {
 }
 
 // ---------- o que se vê ----------
-/** A peça com os espelhos e já alisada. */
-inline Mesh shown(const Thing& t) {
+constexpr size_t kSleekest = 100000;  // até quantas faces se alisa: cada vez são quatro vezes mais
+using Steps = std::vector<std::shared_ptr<const solid::Sleek>>;
+/** A peça com os espelhos e já alisada. [steps]: as contas da última vez, que servem enquanto as faces forem as mesmas. */
+inline Mesh shown(const Thing& t, Steps* steps = nullptr) {
     Mesh m = *t.mesh;
     for (int a = 0; a < 3; ++a) if (t.mirror >> a & 1) m = solid::mirrored(m, a);
-    for (int i = 0; i < t.soft && m.faces.size() < 120000; ++i) m = solid::smoothed(m);
+    size_t k = 0;
+    for (; k < static_cast<size_t>(t.soft) && m.faces.size() * 4 <= kSleekest; ++k) {
+        if (!steps) { m = solid::smoothed(m); continue; }
+        if (k == steps->size()) steps->push_back(nullptr);
+        std::shared_ptr<const solid::Sleek>& s = (*steps)[k];
+        if (!s || !s->fits(m)) s = std::make_shared<const solid::Sleek>(m);
+        m = (*s)(m);
+    }
+    if (steps) steps->resize(k);
     return m;
+}
+/** Quantas vezes ainda se pode alisar esta peça. */
+inline int softest(const Thing& t) {
+    size_t n = t.mesh->faces.size();
+    for (int a = 0; a < 3; ++a) if (t.mirror >> a & 1) n *= 2;
+    int k = 0;
+    while (k < 8 && n * 4 <= kSleekest) { n *= 4; ++k; }
+    return k;
 }
 /** O espelho e o alisar deixam de ser um efeito: passam a fazer parte da peça. */
 inline void bake(Thing* t) {
@@ -423,13 +441,15 @@ public:
             Held h;
             if (const auto it = held_.find(t.id); it != held_.end() && it->second.from == t.mesh && it->second.soft == t.soft && it->second.mirror == t.mirror && it->second.round == t.round && it->second.is->name == t.name && it->second.same(s, t)) h = it->second;
             else {
-                world::Mesh m = drawn(shown(t), t.round || t.soft > 0);
+                Steps steps = it != held_.end() ? it->second.steps : Steps{};
+                world::Mesh m = drawn(shown(t, &steps), t.round || t.soft > 0);
                 m.name = t.name;
                 const Vec size = s.where(t, 0).size;
                 unfold(&m, s, size);
                 world::World::Box b;
                 for (const world::Part& p : m.parts) for (const Vec& v : p.at) grow(&b, v);
-                h = {t.mesh, t.soft, t.mirror, t.round, nullptr, b, {}, size};
+                h = {t.mesh, t.soft, t.mirror, t.round, nullptr, b, {}, size, {}};
+                h.steps = std::move(steps);
                 for (const world::Part& p : m.parts) h.prints.push_back(s.of(p.material).print);
                 h.is = std::make_shared<const world::Mesh>(std::move(m));
             }
@@ -468,6 +488,7 @@ private:
     }
     struct Held { std::shared_ptr<const Mesh> from; int soft = 0, mirror = 0; bool round = false; std::shared_ptr<const world::Mesh> is; world::World::Box box;
         std::vector<print::Print> prints; Vec size;  // as imagens de cada parte, e o tamanho com que lá foram postas
+        Steps steps;                                 // as contas de alisar
         /** As imagens caem onde caíam? */
         bool same(const Scene& s, const Thing& t) const {
             bool any = false;
@@ -784,7 +805,7 @@ public:
     }
 
 private:
-    static constexpr size_t kSteps = 200, kMost = 160u << 20;
+    static constexpr size_t kSteps = 200, kMost = 64u << 20;
     /** Quanto ocupa [a] que não esteja também em [b]. */
     static size_t weight(const Scene& a, const Scene& b) {
         size_t n = 0;

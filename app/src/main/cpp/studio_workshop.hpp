@@ -317,7 +317,7 @@ public:
         if (was == Drag::Handle || was == Drag::Value) { if (!(was == Drag::Value && open_ == Open::Work)) bench_.end(true); note_.clear(); settle(); return; }
         if (through_ && act == Act::Stage && roamed) { shoot(); return; }
         if (many > 1) { if (tap && act == Act::Stage) { if (many == 2) undo(t); else redo(t); } return; }
-        if (act == Act::Stage) { if (tap && mode_ != Mode::Sculpt) choose(f.x, f.y); return; }
+        if (act == Act::Stage) { if (tap && mode_ != Mode::Sculpt) { if (open_ == Open::Work) finish(true); choose(f.x, f.y); } return; }  // tocar noutra coisa dá por acabada a ferramenta que estava a meio
         if (act == Act::Track) { if (tap) pin(f.x, f.y); return; }
         if (!roamed_ && act != Act::None) for (const Zone& z : zones()) if (z.act == act && z.i == i && z.box.has(f.x, f.y)) { press(act, i, t); break; }
     }
@@ -362,6 +362,7 @@ public:
         const auto wide = [&](float v) { return static_cast<int64_t>(std::llround(v / (c * 5.f))); };
         const Floor now{tones(), c, static_cast<int>(std::lround(32.f * (1.f - std::log(std::max(1.f, eye_.far / (3.f * c))) / std::log(5.f)))), wide(eye_.to.x), wide(eye_.to.z)};
         if (!ground_ || !(floorOf_ == now)) { ground_ = floor(c, now.thin, now.x, now.z); floorOf_ = now; }
+        if (const bool now = crowded(l); now != thick_) { thick_ = now; body_.reset(); }
         if (!body_ || bodyRevision_ != bench_.revision() || bodyPick_ != picks_ || bodyPose_ != posed_) { bodyPose_ = posed_; body_ = wires(); bodyRevision_ = bench_.revision(); bodyPick_ = picks_; }
         sight_.ground = grid_ && !(through_ && playing_) ? ground_ : nullptr; sight_.hub = {eye_.to.x, 0, eye_.to.z}; sight_.reach = reach; sight_.body = body_; sight_.tool = handles(l);
         sight_.veil = mode_ == Mode::Whole ? 0.f : 0.16f;
@@ -1308,10 +1309,11 @@ private:
         }
     }
     /** Começa uma ferramenta com medida: vê-se logo, acerta-se no cursor, e ✓ fica. */
-    template <class F> void work(Act a, int64_t t, const char* why, F&& f) {
+    template <class F> void work(Act a, int64_t t, const char* why, F&& f, int fits = 1) {  // [fits]: quantos degraus cabem na peça; 0 = nem um
+        if (fits < 1) { say(tr("Esta peça já tem detalhe de mais para isto"), t); return; }
         solid::Drive d;
         Pick next;
-        steps_ = a == Act::Bevel ? soften_ : a == Act::Chain ? 3 : a == Act::Around ? 8 : a == Act::Twist || a == Act::Curl ? 12 : a == Act::Puff ? 6 : 1;
+        steps_ = a == Act::Bevel ? fits : a == Act::Chain ? 3 : a == Act::Around ? 8 : a == Act::Twist || a == Act::Curl ? 12 : a == Act::Puff ? 6 : 1;
         way_ = a == Act::Chain ? 0 : 1;  // em fila é para o lado; o resto começa ao alto
         raw_ = one()->mesh; again_ = f;
         shape([&](Mesh& m, const Mat&) { d = f(m, &next); if (!d.ok()) return false; d.put(m, d.start); return true; });
@@ -1322,6 +1324,12 @@ private:
         open_ = Open::Work;
         changed();
     }
+    /** As arestas que se chanfram: as escolhidas, e as que rodeiam as faces escolhidas. */
+    static std::set<Edge> bevelled(const Mesh& m, const Pick& p) {
+        std::set<Edge> on = p.lines;
+        for (const int f : p.sides) { const std::vector<int>& v = m.faces.all()[static_cast<size_t>(f)].v; for (size_t k = 0; k < v.size(); ++k) on.insert(solid::edge(v[k], v[(k + 1) % v.size()])); }
+        return on;
+    }
     /** Quantos degraus tem o chanfro, ou quantos cortes se fazem: refaz-se a partir da peça como estava, com a mesma medida. */
     void step(int way) {
         static constexpr int round[] = {1, 2, 4, 6, 8, 12};
@@ -1329,7 +1337,7 @@ private:
         if (work_ == Act::Cut) to = std::max(1, std::min(32, steps_ + way));
         else if (work_ == Act::Chain || work_ == Act::Around) to = std::max(2, std::min(forge::fit(*raw_, 60), steps_ + way));
         else if (work_ != Act::Bevel) to = std::max(2, std::min(48, steps_ + 2 * way));
-        else { int i = 0; while (i < 5 && round[i] < steps_) ++i; to = round[std::max(0, std::min(5, i + way))]; }
+        else { int i = 0; while (i < 5 && round[i] < steps_) ++i; to = solid::bevelFit(*raw_, bevelled(*raw_, was_), round[std::max(0, std::min(5, i + way))]); if (way > 0) to = std::max(to, steps_); }
         if (to != steps_) retry(to, way_);
     }
     /** Outra vez a mesma ferramenta, com outros degraus ou noutro eixo. */
@@ -1495,7 +1503,7 @@ private:
             }
             case Act::Soft: toggle(Open::Soft); break;
             case Act::Mirror: toggle(Open::Mirror); break;
-            case Act::Level: bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) o.soft = i; return true; }); changed(); break;
+            case Act::Level: if (i && !any([&](const Thing& o) { return maker::softest(o) >= i; })) { say(tr("Esta peça já tem detalhe de mais para isto"), t); break; } bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) o.soft = i; return true; }); changed(); break;
             case Act::Glow: { const bool on = !first()->round; bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) o.round = on; return true; }); changed(); break; }
             case Act::Axis: { const bool on = !(first()->mirror >> i & 1); bench_.edit([&](Scene& s) { for (Thing& o : s.things) if (chosen_.count(o.id)) o.mirror = on ? o.mirror | 1 << i : o.mirror & ~(1 << i); return true; }); changed(); break; }
             case Act::Row: if (const auto& all = bench_.scene().things; static_cast<size_t>(i) < all.size()) {
@@ -1531,16 +1539,14 @@ private:
                 break;
             case Act::Inset: work(a, t, tr("Estas faces não têm beira"), [&](Mesh& m, Pick* n) { *n = pick_; return solid::inset(m, pick_.sides); }); break;
             case Act::Bevel: work(a, t, tr("Só se chanfra entre duas faces"), [&](Mesh& m, Pick* n) {
-                std::set<Edge> on = pick_.lines;
-                for (const int f : pick_.sides) { const std::vector<int>& v = m.faces[static_cast<size_t>(f)].v; for (size_t k = 0; k < v.size(); ++k) on.insert(solid::edge(v[k], v[(k + 1) % v.size()])); }
                 std::set<int> made;
-                const solid::Drive d = solid::bevel(m, on, &made, steps_);
+                const solid::Drive d = solid::bevel(m, bevelled(m, pick_), &made, steps_);
                 if (mode_ == Mode::Side) n->sides = made;
                 return d;
-            }); break;
+            }, solid::bevelFit(*one()->mesh, bevelled(*one()->mesh, pick_), soften_)); break;
             case Act::Cut: work(a, t, tr("Aqui não dá para cortar em anel"), [&](Mesh& m, Pick* n) { return pick_.lines.empty() ? solid::Drive{} : solid::loopCut(m, *pick_.lines.begin(), &n->lines, steps_); }); break;
-            case Act::Loop: { std::set<Edge> on; for (const Edge& e : pick_.lines) { const auto l = solid::loopOf(*one()->mesh, e); on.insert(l.begin(), l.end()); } pick_.lines = on; changed(); break; }
-            case Act::Divide: { std::set<int> n; shape([&](Mesh& m, const Mat&) { solid::divide(m, pick_.sides, &n); return true; }); bench_.end(true); pick_.clear(); pick_.sides = n; changed(); break; }
+            case Act::Loop: pick_.lines = solid::loopsOf(*one()->mesh, pick_.lines); changed(); break;
+            case Act::Divide: { std::set<int> n; if (solid::dividedSize(*one()->mesh, pick_.sides) > solid::kRoom) { say(tr("Já tem detalhe de mais para dividir"), t); break; } shape([&](Mesh& m, const Mat&) { solid::divide(m, pick_.sides, &n); return true; }); bench_.end(true); pick_.clear(); pick_.sides = n; changed(); break; }
             case Act::Flip: shape([&](Mesh& m, const Mat&) { solid::flip(m, pick_.sides); return true; }); bench_.end(true); changed(); break;
             case Act::Join: {
                 int n = -1;
@@ -1905,6 +1911,21 @@ private:
         m->line({0, 0, z0}, {0, 0, z1}, (kAxis[2] & 0xFFFFFFu) | 0xC0000000u, dp(1));
         return m;
     }
+    /**
+     * As linhas da peça estão tão juntas que só se via uma mancha escura? Então mostram-se só as escolhidas, e as outras voltam quando se chega mais perto: pintar
+     * dezenas de milhares de linhas umas em cima das outras era o que mais pesava ao rodar a vista.
+     */
+    bool crowded(const Lens& l) const {
+        const Thing* t = editing() ? one() : nullptr;
+        if (!t || t->mesh->faces.size() < maker::kFine) return false;
+        const Mesh& m = *t->mesh;
+        const Mat to = t->place.matrix();
+        const size_t n = m.faces.size(), each = std::max<size_t>(1, n / 200);
+        float sum = 0;
+        int many = 0;
+        for (size_t f = 0; f < n; f += each) { const std::vector<int>& v = m.faces.all()[f].v; const Vec a = to.point(m.p(v[0])); sum += solid::length(to.point(m.p(v[1])) - a) / l.unit(a); ++many; }
+        return sum / static_cast<float>(many) < dp(thick_ ? 5.f : 4.f);  // com folga, para não andar a trocar na fronteira
+    }
     /** O contorno do que está escolhido; a modelar, as arestas, os pontos e as faces acesas. */
     std::shared_ptr<const wire::Marks> wires() const {
         auto m = std::make_shared<wire::Marks>();
@@ -1921,7 +1942,8 @@ private:
             const Mat place = t.place.matrix();
             for (const Vec& v : k.at) at.push_back(place.point(v));
             const auto p = [&](int i) { return at[static_cast<size_t>(i)]; };
-            const solid::Web web(k);
+            if (!web_ || !webOf_.same(k.faces) || webAt_ != k.at.size()) { web_ = std::make_shared<const solid::Web>(k); webOf_ = k.faces; webAt_ = k.at.size(); }  // enquanto se arrasta, as arestas são as mesmas
+            const solid::Web& web = *web_;
             if (mode_ == Mode::Whole) {
                 // só as esquinas: uma bola com todas as linhas não deixava ver a bola
                 for (const auto& e : web.sides) {
@@ -1931,14 +1953,16 @@ private:
                 continue;
             }
             const std::set<int> on = solid::pointsOf(k, pick_);
+            m->lines.reserve(m->lines.size() + (thick_ ? 0 : web.sides.size() + (mode_ == Mode::Point ? at.size() : 0)));
             for (const auto& e : web.sides) {
                 const bool hot = mode_ == Mode::Line ? pick_.lines.count(e.first) != 0 : mode_ == Mode::Side ? std::any_of(e.second.begin(), e.second.end(), [&](int f) { return pick_.sides.count(f) != 0; }) : on.count(e.first.first) && on.count(e.first.second);
+                if (thick_ && !hot) continue;
                 m->line(p(e.first.first), p(e.first.second), hot ? lit : faint, dp(hot ? 2.5f : 1.1f));
             }
             std::vector<std::array<int, 3>> tri;
             for (const int f : pick_.sides) solid::triangles(k, k.faces[static_cast<size_t>(f)], &tri);
             for (const auto& c : tri) m->fills.push_back({{p(c[0]), p(c[1]), p(c[2])}, (lit & 0xFFFFFFu) | 0x70000000u});
-            if (mode_ == Mode::Point) for (size_t i = 0; i < at.size(); ++i) { const bool hot = pick_.points.count(static_cast<int>(i)) != 0; m->dot(at[i], hot ? lit : 0xFF101318, dp(hot ? 10 : 7)); }
+            if (mode_ == Mode::Point) for (size_t i = 0; i < at.size(); ++i) { const bool hot = pick_.points.count(static_cast<int>(i)) != 0; if (hot || !thick_) m->dot(at[i], hot ? lit : 0xFF101318, dp(hot ? 10 : 7)); }
         }
         return m;
     }
@@ -2713,6 +2737,10 @@ private:
     // o que se pinta, e de quando é
     std::shared_ptr<const scenery::Ready> is_;
     std::shared_ptr<const wire::Marks> ground_, body_;
+    mutable std::shared_ptr<const solid::Web> web_;  // as arestas da última peça que se mostrou
+    mutable solid::Faces webOf_;
+    mutable size_t webAt_ = 0;
+    bool thick_ = false;
     wire::Sight sight_;
     int seat_ = -1;                  // que nó é o que se está a esculpir
     uint64_t seenForm_ = 0, shownStir_ = 0;

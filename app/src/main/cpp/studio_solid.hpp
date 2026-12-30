@@ -66,6 +66,8 @@ struct Mesh {
     int add(Vec v) { at.push_back(v); return static_cast<int>(at.size()) - 1; }
 };
 using Edge = std::pair<int, int>;  // o número mais baixo primeiro
+/** Até quantas faces uma ferramenta leva uma peça: partir tudo dá quatro vezes mais de cada vez, e daí para cima um telemóvel fraco pára ou fica sem memória. */
+constexpr size_t kRoom = 60000;
 inline Edge edge(int a, int b) { return a < b ? Edge{a, b} : Edge{b, a}; }
 
 /** O que está escolhido numa peça. */
@@ -421,6 +423,15 @@ inline bool sphere(const std::vector<Vec>& at, Vec* middle, float* radius) {
     return *radius > 0;
 }
 
+/** Quantos degraus pode ter o chanfro destas arestas, até [want]; 0 = nem um. Cada um acrescenta uma tira por aresta, e nos cantos o quadrado deles. */
+inline int bevelFit(const Mesh& m, const std::set<Edge>& lines, int want) {
+    std::map<int, size_t> ends;
+    for (const Edge& e : lines) { ++ends[e.first]; ++ends[e.second]; }
+    double corners = 0;
+    for (const auto& e : ends) if (e.second > 2) corners += static_cast<double>(e.second) * 0.25;
+    for (int n = want; n > 0; --n) if (static_cast<double>(m.faces.size()) + static_cast<double>(lines.size()) * n + corners * n * n <= static_cast<double>(kRoom)) return n;
+    return 0;
+}
 /**
  * Corta as arestas escolhidas: no lugar de cada uma nasce uma face, ou, com mais [steps] (1, ou um número par), uma curva com tantos degraus. Onde três ou mais
  * se encontram, o canto fica redondo. [out]: as faces novas.
@@ -692,6 +703,9 @@ inline void divide(Mesh& m, const std::set<int>& sides, std::set<int>* out = nul
     m.faces = std::move(now);
 }
 
+/** Quantas faces teria a peça depois de partir estas. */
+inline size_t dividedSize(const Mesh& m, const std::set<int>& sides) { size_t n = m.faces.size(); for (const int f : sides) n += m.faces.all()[static_cast<size_t>(f)].v.size() - 1; return n; }
+
 /** Tira o que está escolhido; com pontos ou arestas, as faces que os usam. */
 inline void erase(Mesh& m, const Pick& s) {
     std::vector<Face> keep;
@@ -938,8 +952,7 @@ inline void add(Mesh& m, const Mesh& o, const world::Mat& to) {
 inline void flip(Mesh& m, const std::set<int>& sides) { for (const int f : sides) std::reverse(m.faces[static_cast<size_t>(f)].v.begin(), m.faces[static_cast<size_t>(f)].v.end()); }
 
 /** As arestas em linha com [e]: segue a direito nos pontos com quatro. */
-inline std::set<Edge> loopOf(const Mesh& m, Edge e) {
-    const Web web(m);
+inline std::set<Edge> loopOf(const Mesh& m, const Web& web, Edge e) {
     std::set<Edge> out{e};
     for (const bool back : {false, true}) {
         int from = back ? e.second : e.first, at = back ? e.first : e.second;
@@ -954,6 +967,14 @@ inline std::set<Edge> loopOf(const Mesh& m, Edge e) {
             from = at; at = to;
         }
     }
+    return out;
+}
+inline std::set<Edge> loopOf(const Mesh& m, Edge e) { return loopOf(m, Web(m), e); }
+/** As que estão em linha com qualquer uma destas. Quem está ao lado de quem conta-se uma vez para todas, e uma linha que já se seguiu não se torna a seguir. */
+inline std::set<Edge> loopsOf(const Mesh& m, const std::set<Edge>& lines) {
+    const Web web(m);
+    std::set<Edge> out;
+    for (const Edge& e : lines) if (!out.count(e)) { const std::set<Edge> l = loopOf(m, web, e); out.insert(l.begin(), l.end()); }
     return out;
 }
 
@@ -984,41 +1005,66 @@ inline Mesh mirrored(const Mesh& m, int axis) {
     o.faces = std::move(both);
     return o;
 }
-/** A superfície lisa que passa por esta forma (Catmull-Clark), uma vez; [flat]: parte as faces e deixa a forma como está. */
-inline Mesh smoothed(const Mesh& m, bool flat = false) {
-    const Web web(m);
-    Mesh o;
-    o.at.resize(m.at.size());
-    std::vector<Vec> mid(m.faces.size());
-    for (size_t f = 0; f < m.faces.size(); ++f) mid[f] = middle(m, m.faces[f]);
-    const int half = static_cast<int>(o.at.size());  // o meio da aresta k é o ponto half + k
-    const auto mean = [&](int a, int b) { return half + web.find(edge(a, b))->id; };
-    std::vector<Vec> sum(m.at.size()), rimSum(m.at.size());
-    std::vector<int> many(m.at.size()), rims(m.at.size());
-    for (const auto& e : web.sides) {
-        const size_t a = static_cast<size_t>(e.first.first), b = static_cast<size_t>(e.first.second);
-        const Vec c = (m.at[a] + m.at[b]) * 0.5f;
-        const bool open = flat || e.second.size() != 2;
-        o.add(open ? c : (c * 2.f + mid[static_cast<size_t>(e.second[0])] + mid[static_cast<size_t>(e.second[1])]) * 0.25f);
-        for (const size_t i : {a, b}) { sum[i] = sum[i] + c; ++many[i]; if (open) { rimSum[i] = rimSum[i] + c; ++rims[i]; } }
+/**
+ * A superfície lisa que passa por uma forma (Catmull-Clark), uma vez. Quem está ao lado de quem conta-se uma só vez: enquanto se arrastam pontos, as faces são as
+ * mesmas e só se refazem os sítios. [flat]: parte as faces e deixa a forma como está.
+ */
+class Sleek {
+public:
+    explicit Sleek(const Mesh& m, bool flat = false) : of_(m.faces), points_(m.at.size()), web_(m), flat_(flat) {
+        const int half = static_cast<int>(points_), mids = half + static_cast<int>(web_.sides.size());  // o meio da aresta k é o ponto half + k; o da face f, mids + f
+        size_t corners = 0;
+        for (const Face& f : of_.all()) corners += f.v.size();
+        std::vector<Face> out;
+        out.reserve(corners);
+        std::vector<int> mean;
+        int c = mids;
+        for (const Face& s : of_.all()) {
+            const size_t n = s.v.size();
+            mean.resize(n);
+            for (size_t i = 0; i < n; ++i) mean[i] = half + web_.find(edge(s.v[i], s.v[(i + 1) % n]))->id;
+            for (size_t i = 0; i < n; ++i) out.push_back({{s.v[i], mean[i], c, mean[(i + n - 1) % n]}, s.paint});
+            ++c;
+        }
+        faces_ = Faces(std::move(out));
     }
-    if (flat) o.at = [&] { std::vector<Vec> v = m.at; v.insert(v.end(), o.at.begin() + half, o.at.end()); return v; }();
-    else for (size_t i = 0; i < m.at.size(); ++i) {
-        if (rims[i]) { o.at[i] = rims[i] == 2 ? rimSum[i] * 0.25f + m.at[i] * 0.5f : m.at[i]; continue; }
-        const float n = static_cast<float>(many[i]);
-        if (n < 3) { o.at[i] = m.at[i]; continue; }
-        Vec q;
-        for (const int f : web.round[i]) q = q + mid[static_cast<size_t>(f)];
-        o.at[i] = (q * (1.f / static_cast<float>(web.round[i].size())) + sum[i] * (2.f / n) + m.at[i] * (n - 3.f)) * (1.f / n);
+    bool fits(const Mesh& m) const { return m.at.size() == points_ && of_.same(m.faces); }
+    Mesh operator()(const Mesh& m) const {
+        const Faces& in = of_;
+        const size_t half = points_;
+        Mesh o;
+        o.faces = faces_;
+        o.at.resize(half + web_.sides.size() + in.size());
+        Vec* const mid = o.at.data() + half + web_.sides.size();
+        for (size_t f = 0; f < in.size(); ++f) mid[f] = middle(m, in[f]);
+        std::vector<Vec> sum(half), rimSum(half);
+        std::vector<int> many(half), rims(half);
+        for (const auto& e : web_.sides) {
+            const size_t a = static_cast<size_t>(e.first.first), b = static_cast<size_t>(e.first.second);
+            const Vec c = (m.at[a] + m.at[b]) * 0.5f;
+            const bool open = flat_ || e.second.size() != 2;
+            o.at[half + static_cast<size_t>(e.id)] = open ? c : (c * 2.f + mid[static_cast<size_t>(e.second[0])] + mid[static_cast<size_t>(e.second[1])]) * 0.25f;
+            for (const size_t i : {a, b}) { sum[i] = sum[i] + c; ++many[i]; if (open) { rimSum[i] = rimSum[i] + c; ++rims[i]; } }
+        }
+        for (size_t i = 0; i < half; ++i) {
+            if (flat_) { o.at[i] = m.at[i]; continue; }
+            if (rims[i]) { o.at[i] = rims[i] == 2 ? rimSum[i] * 0.25f + m.at[i] * 0.5f : m.at[i]; continue; }
+            const float n = static_cast<float>(many[i]);
+            if (n < 3) { o.at[i] = m.at[i]; continue; }
+            Vec q;
+            for (const int f : web_.round[i]) q = q + mid[static_cast<size_t>(f)];
+            o.at[i] = (q * (1.f / static_cast<float>(web_.round[i].size())) + sum[i] * (2.f / n) + m.at[i] * (n - 3.f)) * (1.f / n);
+        }
+        return o;
     }
-    for (size_t f = 0; f < m.faces.size(); ++f) {
-        const Face& s = m.faces[f];
-        const size_t n = s.v.size();
-        const int c = o.add(mid[f]);
-        for (size_t i = 0; i < n; ++i) o.faces.push_back({{s.v[i], mean(s.v[i], s.v[(i + 1) % n]), c, mean(s.v[(i + n - 1) % n], s.v[i])}, s.paint});
-    }
-    return o;
-}
+
+private:
+    Faces of_, faces_;
+    size_t points_;
+    Web web_;
+    bool flat_;
+};
+inline Mesh smoothed(const Mesh& m, bool flat = false) { return Sleek(m, flat)(m); }
 
 /** A partir de que ângulo uma esquina é viva (uns 44 graus, em cosseno): a luz não passa, e a forma não se arredonda. */
 constexpr float kSharp = 0.72f;
@@ -1065,32 +1111,41 @@ inline Mesh rounded(const Mesh& m) {
 
 /** Os triângulos de uma face, mesmo que tenha reentrâncias. */
 inline void triangles(const Mesh& m, const Face& f, std::vector<std::array<int, 3>>* out) {
-    std::vector<int> v = f.v;
-    if (v.size() == 3) { out->push_back({v[0], v[1], v[2]}); return; }
+    if (f.v.size() == 3) { out->push_back({f.v[0], f.v[1], f.v[2]}); return; }
     const Vec n = normal(m, f);
     const auto turn = [&](int a, int b, int c) { return dot(n, cross(m.p(b) - m.p(a), m.p(c) - m.p(b))); };
-    if (v.size() == 4) {
+    if (f.v.size() == 4) {
+        const std::vector<int>& v = f.v;
         const bool other = turn(v[0], v[1], v[2]) <= 0 || turn(v[2], v[3], v[0]) <= 0;
         if (other) { out->push_back({v[1], v[2], v[3]}); out->push_back({v[1], v[3], v[0]}); } else { out->push_back({v[0], v[1], v[2]}); out->push_back({v[0], v[2], v[3]}); }
         return;
     }
-    while (v.size() > 3) {
+    // corta-se um canto de cada vez, o que fizer o triângulo menos fino. Só os dois ao lado do que saiu mudam de nota: uma face com centenas de cantos não pode parar a app
+    std::vector<int> v = f.v;
+    std::vector<float> mark(v.size());
+    const auto judge = [&](size_t i) {
         const size_t k = v.size();
-        size_t best = k;
-        float score = -1.f;
-        for (size_t i = 0; i < k; ++i) {
-            const int a = v[(i + k - 1) % k], b = v[i], c = v[(i + 1) % k];
-            const float t = turn(a, b, c);
-            if (t <= 0) continue;
-            bool clear = true;
-            for (const int q : v) if (q != a && q != b && q != c && turn(a, b, q) >= 0 && turn(b, c, q) >= 0 && turn(c, a, q) >= 0) { clear = false; break; }
-            if (!clear) continue;
-            const float s = t / std::max(1e-20f, dot(m.p(a) - m.p(c), m.p(a) - m.p(c)));  // o que fizer triângulos menos finos
-            if (s > score) { score = s; best = i; }
+        const int a = v[(i + k - 1) % k], b = v[i], c = v[(i + 1) % k];
+        const float t = turn(a, b, c);
+        if (t <= 0) return -1.f;
+        for (const int q : v) if (q != a && q != b && q != c && turn(a, b, q) >= 0 && turn(b, c, q) >= 0 && turn(c, a, q) >= 0) return -1.f;
+        return t / std::max(1e-20f, dot(m.p(a) - m.p(c), m.p(a) - m.p(c)));
+    };
+    const auto all = [&] { for (size_t i = 0; i < v.size(); ++i) mark[i] = judge(i); };
+    all();
+    for (bool fresh = true; v.size() > 3;) {
+        const size_t k = v.size();
+        size_t best = static_cast<size_t>(std::max_element(mark.begin(), mark.end()) - mark.begin());
+        if (mark[best] < 0) {  // o que tapava os outros pode já ter saído
+            if (!fresh) { all(); fresh = true; continue; }
+            best = 0;
         }
-        if (best == k) best = 0;
         out->push_back({v[(best + k - 1) % k], v[best], v[(best + 1) % k]});
         v.erase(v.begin() + static_cast<std::ptrdiff_t>(best));
+        mark.erase(mark.begin() + static_cast<std::ptrdiff_t>(best));
+        const size_t n = v.size(), next = best % n, last = (best + n - 1) % n;
+        mark[next] = judge(next); mark[last] = judge(last);
+        fresh = false;
     }
     out->push_back({v[0], v[1], v[2]});
 }
