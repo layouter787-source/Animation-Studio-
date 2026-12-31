@@ -119,7 +119,9 @@ private:
 
     void open(java::Java& j, jobject input) {
         JNIEnv* env = j.e;
-        const int type = ask_.digits ? 0x2 : 0x1 | 0x4000 | 0x20000;  // números; ou texto, maiúscula no início das frases, com tecla de mudar de linha
+        // números; uma senha (o teclado não a guarda nem sugere); um email; ou texto, maiúscula no início das frases. Todos com a tecla de mudar de
+        // linha, que é como se sabe que a pessoa acabou.
+        const int type = ask_.digits ? 0x2 : ask_.secret ? 0x1 | 0x80 | 0x80000 | 0x20000 : ask_.email ? 0x1 | 0x20 | 0x80000 | 0x20000 : 0x1 | 0x4000 | 0x20000;
         if (!view_) {
             // o ecrã não encolhe quando o teclado aparece
             j.run(j.get(activity_->clazz, "getWindow", "()Landroid/view/Window;"), "setSoftInputMode", "(I)V", jint(0x30));

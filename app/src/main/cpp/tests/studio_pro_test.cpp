@@ -1,5 +1,5 @@
-// A conta e o Pro, com um servidor a fingir (as autorizações vêm assinadas por uma chave só de testes, tests/seal_cases.py): entrar com o código do
-// email e com o Google, renovar, ficar sem internet, sair, apagar. E os ataques do lado da app: o ficheiro mexido, a autorização copiada para outra
+// A conta e o Pro, com um servidor a fingir (as autorizações vêm assinadas por uma chave só de testes, tests/seal_cases.py): criar conta e confirmar o
+// email (código e link), entrar com email e senha e com o Google, recuperar a senha, renovar, ficar sem internet, sair, apagar. E os ataques do lado da app: o ficheiro mexido, a autorização copiada para outra
 // instalação, assinada por outra chave ou feita à mão, de outra conta, acabada, vinda do futuro, o relógio atrasado depois de acabar, lixo no ficheiro.
 #include <atomic>
 #include <chrono>
@@ -20,7 +20,12 @@ const std::string kBase = "https://contas.teste";
 /** O servidor a fingir: as contas do Supabase e a função "conta". */
 struct Server {
     bool net = true;
-    std::map<std::string, std::string> codes;  // email → código
+    struct User { std::string password; bool confirmed = false; };
+    std::map<std::string, User> users;          // as contas do servidor de contas
+    std::map<std::string, std::pair<std::string, std::string>> codes;  // email → (para quê, código)
+    std::map<std::string, std::pair<std::string, std::string>> links;  // o código de um link → (segredo pedido, email)
+    bool confirm = true;                         // a confirmação do email ligada no servidor
+    std::string lastPassword;                    // a senha que chegou no último pedido, já lida do JSON
     std::string access = "", refresh = "", challenge = "";
     std::string user = cases::kUser;
     int sessions = 0;
@@ -34,8 +39,10 @@ struct Server {
     std::string lastBody;
     bool keyless = false;
 
+    std::string mailOf;  // de quem é a sessão que está aberta
     std::string sessionJson(const std::string& email) {
         ++sessions;
+        mailOf = email;
         access = "A" + std::to_string(sessions);
         refresh = "R" + std::to_string(sessions);
         return "{\"access_token\":\"" + access + "\",\"refresh_token\":\"" + refresh + "\",\"expires_in\":3600,\"user\":{\"id\":\"" + user + "\",\"email\":\"" + email + "\"}}";
@@ -51,12 +58,46 @@ struct Server {
         lastBody = b;
         json::Value v;
         json::Parser(b.data(), b.size()).parse(&v);
-        if (url == kBase + "/auth/v1/otp") { codes[v["email"].str()] = "12345678"; r.code = 200; r.body = "{}"; return r; }
+        std::string method = body ? "POST" : "GET";
+        for (const auto& [n, x] : heads) if (n == ":method") method = x;
+        const std::string email = v["email"].str(), pw = v["password"].str();
+        if (v["password"].kind == json::Value::Text) lastPassword = pw;
+        const auto error = [&](int code, const char* name) { r.code = code; r.body = std::string("{\"code\":") + std::to_string(code) + ",\"error_code\":\"" + name + "\",\"msg\":\"x\"}"; return r; };
+        if (url == kBase + "/auth/v1/signup?redirect_to=animationstudio%3A%2F%2Fentrar") {
+            if (pw.size() < 6) return error(422, "weak_password");
+            auto u = users.find(email);
+            if (!confirm) {
+                if (u != users.end()) return error(422, "user_already_exists");
+                users[email] = {pw, true};
+                r.code = 200; r.body = sessionJson(email); return r;
+            }
+            if (u == users.end() || !u->second.confirmed) { users[email] = {pw, false}; codes[email] = {"signup", "22223333"}; links["link-signup"] = {v["code_challenge"].str(), email}; }
+            r.code = 200; r.body = "{\"id\":\"" + user + "\",\"email\":\"" + email + "\",\"confirmation_sent_at\":\"2026-12-31T00:00:00Z\"}"; return r;
+        }
+        if (url == kBase + "/auth/v1/token?grant_type=password") {
+            const auto u = users.find(email);
+            if (u == users.end() || u->second.password != pw) return error(400, "invalid_credentials");
+            if (!u->second.confirmed) return error(400, "email_not_confirmed");
+            r.code = 200; r.body = sessionJson(email); return r;
+        }
+        if (url == kBase + "/auth/v1/resend?redirect_to=animationstudio%3A%2F%2Fentrar") { codes[email] = {"signup", "33334444"}; r.code = 200; r.body = "{}"; return r; }
+        if (url == kBase + "/auth/v1/recover?redirect_to=animationstudio%3A%2F%2Fentrar") {
+            if (users.count(email)) { codes[email] = {"recovery", "44445555"}; links["link-recovery"] = {v["code_challenge"].str(), email}; }
+            r.code = 200; r.body = "{}"; return r;  // nunca diz se a conta existe
+        }
         if (url == kBase + "/auth/v1/verify") {
-            const auto c = codes.find(v["email"].str());
-            if (c == codes.end() || c->second != v["token"].str()) { r.code = 403; r.body = "{\"code\":\"otp_expired\"}"; return r; }
+            const auto c = codes.find(email);
+            if (c == codes.end() || c->second.first != v["type"].str() || c->second.second != v["token"].str()) return error(403, "otp_expired");
             codes.erase(c);
-            r.code = 200; r.body = sessionJson(v["email"].str()); return r;
+            users[email].confirmed = true;
+            r.code = 200; r.body = sessionJson(email); return r;
+        }
+        if (url == kBase + "/auth/v1/user") {
+            if (method != "PUT" || bearer != access) { r.code = 401; r.body = "{}"; return r; }
+            if (pw.size() < 6) return error(422, "weak_password");
+            if (users[mailOf].password == pw) return error(422, "same_password");
+            users[mailOf].password = pw;
+            r.code = 200; r.body = "{\"id\":\"" + user + "\"}"; return r;
         }
         if (url == kBase + "/auth/v1/token?grant_type=refresh_token") {
             while (slow) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -65,9 +106,17 @@ struct Server {
             r.code = 200; r.body = sessionJson("pessoa@exemplo.com"); return r;
         }
         if (url == kBase + "/auth/v1/token?grant_type=pkce") {
-            const std::string ver = v["code_verifier"].str();
+            const std::string ver = v["code_verifier"].str(), code = v["auth_code"].str();
             const auto h = seal::sha256(reinterpret_cast<const uint8_t*>(ver.data()), ver.size());
-            if (v["auth_code"].str() != "codigo-do-google" || seal::base64url(h.data(), h.size()) != challenge) { r.code = 400; r.body = "{}"; return r; }
+            const std::string sum = seal::base64url(h.data(), h.size());
+            if (const auto l = links.find(code); l != links.end()) {
+                if (sum != l->second.first) return error(400, "bad_code_verifier");
+                const std::string e = l->second.second;
+                links.erase(l);
+                users[e].confirmed = true;
+                r.code = 200; r.body = sessionJson(e); return r;
+            }
+            if (code != "codigo-do-google" || sum != challenge) { r.code = 400; r.body = "{}"; return r; }
             r.code = 200; r.body = sessionJson("pessoa@gmail.com"); return r;
         }
         if (url == kBase + "/auth/v1/logout") { access.clear(); refresh.clear(); r.code = 204; return r; }
@@ -115,6 +164,11 @@ News wait(pro::Account& a) {
 std::string read(const std::string& f) { std::ifstream in(f); std::stringstream s; s << in.rdbuf(); return s.str(); }
 void write(const std::string& f, const std::string& s) { std::ofstream(f) << s; }
 bool onWith(const std::string& file, const char* phone = cases::kPhone) { pro::Account b; make(b, file, phone); return pro::on(); }
+// uma senha com tudo o que pode partir um pedido: aspas, barra, acentos
+const std::string kPw = "Uma \"senha\" \\ com ção 1", kPw2 = "outra-senha-boa", kPw3 = "terceira senha";
+const std::string kMail = "pessoa@exemplo.com";
+/** Entra com email e senha. */
+News signIn(pro::Account& b, const std::string& pw = kPw) { return b.signIn(kMail, pw) ? wait(b) : b.take(); }
 }  // namespace
 
 int main() {
@@ -122,24 +176,31 @@ int main() {
     OK(::mkdtemp(dir));
     const std::string file = std::string(dir) + "/conta.txt";
 
-    // ---------- entrar com o código do email ----------
+    // ---------- criar conta, confirmar o email e entrar com a senha ----------
     pro::Account a;
     make(a, file);
     OK(!a.signedIn() && !pro::on());
-    OK(!a.askCode("nao-e-email") && a.take() == News::BadEmail);
-    OK(!a.askCode("a@b") && a.take() == News::BadEmail);
-    OK(!a.askCode("x\"@y.com") && a.take() == News::BadEmail);
-    OK(a.askCode("  Pessoa@Exemplo.com ") && wait(a) == News::Sent && a.asked() == "pessoa@exemplo.com");
+    OK(!a.signUp("nao-e-email", kPw) && a.take() == News::BadEmail);
+    OK(!a.signUp("a@b", kPw) && a.take() == News::BadEmail);
+    OK(!a.signUp("x\"@y.com", kPw) && a.take() == News::BadEmail);
+    OK(!a.signUp(kMail, "curta") && a.take() == News::Weak);  // menos de 8
+    OK(!a.signUp(kMail, "ção-çã") && a.take() == News::Weak);  // 6 letras, mais bytes: contam-se as letras
+    OK(!a.signIn(kMail, "") && a.take() == News::Denied);
+    OK(a.signUp("  Pessoa@Exemplo.com ", kPw) && wait(a) == News::Sent && a.asked() == kMail && a.waiting() == "signup" && !a.signedIn());
+    OK(server.lastPassword == kPw);  // a senha chegou inteira, com as aspas e a barra
     OK(!server.keyless);
-    OK(a.enter("1111 1111") && wait(a) == News::Wrong && !a.signedIn());
-    OK(!a.enter("12") && a.take() == News::Wrong);
-    OK(a.enter("1234 5678") && wait(a) == News::On && a.signedIn() && pro::on() && a.kind() == "mensal" && a.email() == "pessoa@exemplo.com");
+    OK(read(file).find("senha") == std::string::npos && read(file).find("Uma") == std::string::npos);  // a senha nunca se guarda
+    OK(signIn(a) == News::Unconfirmed && !a.signedIn() && a.waiting() == "signup");  // falta confirmar
+    OK(a.resend() && wait(a) == News::Sent);
+    OK(a.confirm("1111 1111") && wait(a) == News::Wrong && !a.signedIn());
+    OK(!a.confirm("12") && a.take() == News::Wrong);
+    OK(a.confirm("3333 4444") && wait(a) == News::On && a.signedIn() && pro::on() && a.kind() == "mensal" && a.email() == kMail);
     OK(server.lastBody.find("Telemovel teste") != std::string::npos);  // o nome vai limpo
-    OK(a.asked().empty());
+    OK(a.asked().empty() && a.waiting().empty());
     // o ficheiro guarda a autorização: sem internet continua
     server.net = false;
     OK(onWith(file));
-    OK(read(file).find("12345678") == std::string::npos);  // o código não se guarda
+    OK(read(file).find("33334444") == std::string::npos && read(file).find("senha") == std::string::npos);  // nem o código nem a senha
     clockNow += 2 * 86400;  // passou o dia: tenta renovar, sem rede, e não diz nada
     OK(wait(a) == News::None && pro::on());
     clockNow = cases::kT0 + 14 * 86400 - 60;
@@ -280,7 +341,7 @@ int main() {
         OK(link.compare(0, kBase.size(), kBase) == 0 && link.find("provider=google") != std::string::npos && link.find("code_challenge_method=s256") != std::string::npos);
         const size_t at = link.find("code_challenge=") + 15;
         server.challenge = link.substr(at, link.find('&', at) - at);
-        OK(read(file).find("verifier ") != std::string::npos);  // sobrevive a fechar a app enquanto se escolhe a conta
+        OK(read(file).find("key google:") != std::string::npos);  // sobrevive a fechar a app enquanto se escolhe a conta
         pro::Account c;
         make(c, file);
         OK(!c.back("https://outro.sitio/entrar?code=codigo-do-google"));
@@ -301,7 +362,8 @@ int main() {
     {
         pro::Account b;
         make(b, file);
-        OK(b.askCode("pessoa@exemplo.com") && wait(b) == News::Sent && b.enter("12345678") && wait(b) == News::On);
+        OK(signIn(b, "errada-123") == News::Denied && !b.signedIn());
+        OK(signIn(b) == News::On);
         OK(!b.buy("anual", "pt-PT", true));
         OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::None);
         pro::Account::Checkout k = b.takeCheckout();
@@ -323,7 +385,8 @@ int main() {
     {
         pro::Account b;
         make(b, file);
-        OK(b.askCode("pessoa@exemplo.com") && wait(b) == News::Sent && b.enter("12345678") && wait(b) == News::On);
+        server.users[kMail] = {kPw, true};  // a conta foi apagada acima: volta a existir
+        OK(signIn(b) == News::On);
     }
     // fechar a app, reiniciar o telemóvel, atualizar o APK: o mesmo ficheiro, a mesma conta, sem entrar outra vez
     for (int i = 0; i < 3; ++i) { pro::Account b; make(b, file); OK(b.signedIn() && pro::on()); }
@@ -408,7 +471,7 @@ int main() {
     {
         pro::Account b;
         make(b, file);
-        OK(b.askCode("pessoa@exemplo.com") && wait(b) == News::Sent && b.enter("12345678") && wait(b) == News::On);
+        OK(signIn(b) == News::On);
         server.access = "velha";
         server.refreshFails = true;
         OK(b.check(true) && wait(b) == News::Ended && !b.signedIn());
@@ -422,7 +485,77 @@ int main() {
     {
         pro::Account b;
         make(b, file);
-        OK(b.askCode("pessoa@exemplo.com") && wait(b) == News::NoNet);
+        OK(signIn(b) == News::NoNet);
+        OK(b.forgot(kMail) ? wait(b) == News::NoNet : b.take() == News::NoNet);
+    }
+    server.net = true;
+
+    // ---------- esqueceu-se da senha: o código do email ----------
+    clockNow = cases::kT0 + 200 * 86400 + 3 * pro::Account::kAgain;
+    server.pass = cases::kPassTests;
+    {
+        pro::Account b;
+        make(b, file);
+        OK(b.forgot("Pessoa@exemplo.com") && wait(b) == News::Sent && b.asked() == kMail && b.waiting() == "recovery");
+        OK(!b.reset("44445555", "curta") && b.take() == News::Weak);
+        OK(b.reset("0000 0000", kPw2) && wait(b) == News::Wrong && !b.signedIn());
+        OK(b.reset("4444 5555", kPw) && wait(b) == News::Same && b.signedIn() && b.recovering());  // a mesma de antes: entrou, e escolhe outra
+        OK(b.setPassword(kPw2) && wait(b) == News::Changed && !b.recovering() && pro::on());
+        OK(server.users[kMail].password == kPw2 && read(file).find(kPw2) == std::string::npos);
+        b.signOut();
+        wait(b);
+        OK(signIn(b) == News::Denied && signIn(b, kPw2) == News::On);
+        // uma conta que não existe: a resposta é a mesma (não se diz quem tem conta)
+        OK(b.forgot("ninguem@exemplo.com") && wait(b) == News::Sent);
+    }
+    // ---------- esqueceu-se da senha: o link do email, aberto depois de fechar a app ----------
+    {
+        pro::Account b;
+        make(b, file);
+        b.signOut();
+        wait(b);
+        OK(b.forgot(kMail) && wait(b) == News::Sent);
+        OK(b.signUp("nova@exemplo.com", kPw) && wait(b) == News::Sent);  // entretanto pediu outro link: os dois valem
+        pro::Account c;
+        make(c, file);
+        OK(c.back("animationstudio://entrar?code=link-recovery") && wait(c) == News::Recover && c.signedIn() && c.recovering() && c.email() == kMail);
+        pro::Account d;  // fechou-se a app antes de escolher: continua por escolher
+        make(d, file);
+        OK(d.recovering());
+        OK(!d.setPassword("curta") && d.take() == News::Weak);
+        OK(d.setPassword(kPw3) && wait(d) == News::Changed && !d.recovering());
+        OK(server.users[kMail].password == kPw3);
+        // um link de outro pedido (sem o segredo que ficou aqui) não entra
+        d.signOut();
+        wait(d);
+        server.links["link-de-outro"] = {"outro-segredo", kMail};
+        d.forgot(kMail);
+        wait(d);
+        OK(d.back("animationstudio://entrar?code=link-de-outro") && wait(d) == News::Link && !d.signedIn());
+        // um link que já passou do prazo, ou que traz a sessão feita (qualquer página o podia fazer): não se entra
+        OK(!d.back("animationstudio://entrar?error=access_denied&error_code=otp_expired") && d.take() == News::Link);
+        OK(!d.back("animationstudio://entrar#access_token=" + server.access + "&refresh_token=x&type=recovery") && !d.signedIn());
+        d.take();
+        // o link de confirmação aberto noutro sítio: a conta ficou confirmada; entra-se com a senha
+        OK(!d.back("animationstudio://entrar#access_token=x&refresh_token=y&type=signup") && d.take() == News::Confirmed && !d.signedIn());
+    }
+    // ---------- criar conta: o link do email ----------
+    {
+        server.users.erase("outra@exemplo.com");
+        pro::Account b;
+        make(b, file);
+        OK(b.signUp("outra@exemplo.com", kPw) && wait(b) == News::Sent);
+        OK(b.back("animationstudio://entrar?code=link-signup") && wait(b) == News::On && b.signedIn() && b.email() == "outra@exemplo.com");
+        OK(server.users["outra@exemplo.com"].confirmed);
+        // sem a confirmação ligada no servidor entra logo; e um email que já tem conta diz-se
+        b.signOut();
+        wait(b);
+        server.confirm = false;
+        OK(b.signUp("sem-confirmar@exemplo.com", kPw) && wait(b) == News::On && b.signedIn());
+        b.signOut();
+        wait(b);
+        OK(b.signUp(kMail, kPw) && wait(b) == News::Taken && !b.signedIn());
+        server.confirm = true;
     }
     std::printf("conta: tudo certo\n");
     return 0;

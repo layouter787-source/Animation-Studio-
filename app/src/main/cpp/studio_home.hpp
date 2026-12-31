@@ -100,6 +100,8 @@ public:
     }
     /** O que se passou com a conta. */
     void told(pro::News n, int64_t t) {
+        // o link do email voltou à app: a senha nova, ou entrar depois de confirmar, escolhem-se no ecrã da conta
+        if (page_ != Page::Pro && (n == pro::News::Recover || n == pro::News::Confirmed)) offer(0);
         if (page_ == Page::Pro) pro_.told(n);
         else if (n != pro::News::None && n != pro::News::In && n != pro::News::Sent) say(counter::Counter::words(n), t, 5000);
     }

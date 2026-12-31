@@ -14,10 +14,10 @@ Atualizado a 30/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
   - **Boneco peça por peça** ("o mesmo sistema que os outros aplicativos fazem, que é separar peça por peça em camadas diferentes"): cada parte na sua camada, importar PNG transparentes (um por peça), eixo de cada peça, presas ao osso, desenhos que se trocam (mãos, bocas). Pesquisar antes de fazer.
   - **Setor Desenho** (ilustração): mais definições de camadas e mais ferramentas de desenho.
   - **Réguas, todos os tipos** ("esquecemos de uma coisa muito importante"): reta, paralelas, círculo e elipse, curva, simetria e perspetiva com 1, 2 e 3 pontos; servem também ao flipbook.
-- **Contas e planos** (30/12; "começa já"; "não queremos usar códigos que qualquer um pode pegar"; "tudo feito no servidor"; "e também login com o Google"): **Supabase**, sem chaves nem códigos: o Pro é da conta.
-  Feito no ramo `claude/project-thread-pju1ts` (sai de `pro-testes` com o `claude4-cpp` junto): entrar com o código do email ou com o Google, autorização assinada pelo servidor e conferida em C++ (Ed25519 nosso),
+- **Contas e planos** (30/12; "começa já"; "não queremos usar códigos que qualquer um pode pegar"; "tudo feito no servidor"; "e também login com o Google"; 31/12: "E-mail e senha"): **Supabase**, sem chaves nem códigos: o Pro é da conta.
+  Feito no ramo `claude/project-thread-pju1ts` (sai de `pro-testes` com o `claude4-cpp` junto): entrar com email e senha ou com o Google, criar conta e confirmar o email, recuperar a senha (código ou link do email), sessão permanente, autorização assinada pelo servidor e conferida em C++ (Ed25519 nosso),
   ecrãs sem chaves e **sem nada de "aparelho"**, recibos, sair, apagar a conta; ataques do lado da app nos testes. O servidor está em `servidor/` (ver `servidor/LEIA-ME.md`).
-  **Falta do dono** (no painel do Supabase e na conta Google): o segredo `POLAR_TOKEN`, os modelos de email com o código, o Google (Client ID e segredo) e `animationstudio://entrar` nas Redirect URLs.
+  **Falta do dono** (no painel do Supabase e na conta Google): o segredo `POLAR_TOKEN`; senha mínima 8 e "Confirm email"; os modelos "Confirm signup" e "Reset password" com `{{ .Token }}`; um SMTP próprio (sem ele só a equipa recebe emails); confirmar que o Google ficou ligado e guardado.
   **Falta o telemóvel**: o Google, os emails e o pagamento a sério nunca correram de ponta a ponta. O Polar não tem Pix: só com um segundo serviço de pagamentos.
 
 - **Editor de vídeo refeito** (29/12; o dono: "Isso não é editor de animação, é editor de vídeo"): galeria primeiro, ferramentas com nome, Formato, Fundo, Velocidade e Sobrepor lá dentro, resolução e FPS ao exportar.

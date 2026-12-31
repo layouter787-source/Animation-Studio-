@@ -1,5 +1,5 @@
-// O Pro de ponta a ponta com um servidor, uma loja e um navegador a fingir: entrar com o código do email ou com o Google, escolher, pagar,
-// ficar com o Pro na conta; os recibos, sair, apagar a conta; e o que pode correr mal (sem internet, página que não é da loja, fechar a meio).
+// O Pro de ponta a ponta com um servidor, uma loja e um navegador a fingir: criar conta e confirmar o email, entrar com a senha ou com o Google,
+// esquecer a senha (pelo código e pelo link do email), escolher, pagar, ficar com o Pro na conta; os recibos, sair, apagar a conta; e o que pode correr mal (sem internet, página que não é da loja, fechar a meio).
 // Nenhum ecrã tem chaves para escrever nem fala de onde a app está instalada. [letras] [pasta das imagens]
 #include <unistd.h>
 
@@ -7,7 +7,9 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -31,10 +33,13 @@ const std::string kCheckout = "https://sandbox.polar.sh/checkout/polar_c_segredo
 struct Server {
     std::mutex m;
     bool net = true, pro = false, broken = false;
-    std::string status = "open", to = kCheckout, code, access, refresh, challenge, lastBuy;
+    std::string status = "open", to = kCheckout, access, refresh, challenge, lastBuy, mail;
+    std::map<std::string, std::string> passwords, codes, links;  // email → senha; email → código; link → email
+    std::set<std::string> confirmed;
     int sessions = 0, looks = 0;
     std::string session(const std::string& email) {
         ++sessions;
+        mail = email;
         access = "A" + std::to_string(sessions); refresh = "R" + std::to_string(sessions);
         return "{\"access_token\":\"" + access + "\",\"refresh_token\":\"" + refresh + "\",\"expires_in\":3600,\"user\":{\"id\":\"" + cases::kUser + "\",\"email\":\"" + email + "\"}}";
     }
@@ -47,11 +52,37 @@ struct Server {
         json::Value v;
         if (body) json::Parser(body->data(), body->size()).parse(&v);
         if (url.find("/v1/checkouts/client/polar_c_segredo") != std::string::npos) { ++looks; return {200, "{\"status\":\"" + status + "\"}", ""}; }
-        if (url == kBase + "/auth/v1/otp") { code = "12345678"; return {200, "{}", ""}; }
-        if (url == kBase + "/auth/v1/verify") { if (v["token"].str() != code) return {403, "{}", ""}; code.clear(); return {200, session(v["email"].str()), ""}; }
+        const std::string e = v["email"].str(), pw = v["password"].str();
+        const std::string back = "?redirect_to=animationstudio%3A%2F%2Fentrar";
+        if (url == kBase + "/auth/v1/signup" + back) {
+            if (confirmed.count(e)) return {200, "{\"id\":\"x\"}", ""};
+            passwords[e] = pw; codes[e] = "22223333"; links["link-signup"] = e;
+            return {200, "{\"id\":\"x\",\"email\":\"" + e + "\"}", ""};
+        }
+        if (url == kBase + "/auth/v1/resend" + back) { codes[e] = "33334444"; return {200, "{}", ""}; }
+        if (url == kBase + "/auth/v1/recover" + back) { if (passwords.count(e)) { codes[e] = "44445555"; links["link-recovery"] = e; } return {200, "{}", ""}; }
+        if (url == kBase + "/auth/v1/token?grant_type=password") {
+            if (!passwords.count(e) || passwords[e] != pw) return {400, "{\"error_code\":\"invalid_credentials\"}", ""};
+            if (!confirmed.count(e)) return {400, "{\"error_code\":\"email_not_confirmed\"}", ""};
+            return {200, session(e), ""};
+        }
+        if (url == kBase + "/auth/v1/verify") {
+            if (!codes.count(e) || v["token"].str() != codes[e]) return {403, "{\"error_code\":\"otp_expired\"}", ""};
+            codes.erase(e); confirmed.insert(e);
+            return {200, session(e), ""};
+        }
+        if (url == kBase + "/auth/v1/user") {
+            bool put = false;
+            for (const auto& [n, x] : heads) if (n == ":method" && x == "PUT") put = true;
+            if (!put || bearer != access) return {401, "{}", ""};
+            if (passwords[mail] == pw) return {422, "{\"error_code\":\"same_password\"}", ""};
+            passwords[mail] = pw;
+            return {200, "{}", ""};
+        }
         if (url == kBase + "/auth/v1/token?grant_type=refresh_token") { if (v["refresh_token"].str() != refresh) return {400, "{}", ""}; return {200, session("pessoa@exemplo.com"), ""}; }
         if (url == kBase + "/auth/v1/token?grant_type=pkce") {
             const std::string ver = v["code_verifier"].str();
+            if (const auto l = links.find(v["auth_code"].str()); l != links.end()) { const std::string who = l->second; links.erase(l); confirmed.insert(who); return {200, session(who), ""}; }
             const auto h = seal::sha256(reinterpret_cast<const uint8_t*>(ver.data()), ver.size());
             if (seal::base64url(h.data(), h.size()) != challenge) return {400, "{}", ""};
             return {200, session("pessoa@gmail.com"), ""};
@@ -63,7 +94,7 @@ struct Server {
         if (what == "plano") return {200, pro ? "{\"pro\":true,\"kind\":\"vitalicio\",\"ends\":null,\"pass\":\"" + std::string(cases::kPassTests) + "\"}" : "{\"pro\":false}", ""};
         if (what == "comprar") { lastBuy = *body; return {200, "{\"url\":\"" + to + "\",\"secret\":\"polar_c_segredo\"}", ""}; }
         if (what == "recibos") return {200, "{\"url\":\"https://sandbox.polar.sh/amatch/portal?customer_session_token=x\"}", ""};
-        if (what == "apagar") { access.clear(); refresh.clear(); pro = false; return {200, "{\"gone\":true}", ""}; }
+        if (what == "apagar") { access.clear(); refresh.clear(); pro = false; passwords.erase(mail); confirmed.erase(mail); return {200, "{\"gone\":true}", ""}; }
         return {400, "{}", ""};
     }
 };
@@ -81,6 +112,7 @@ struct Glass : counter::Browser {
 };
 std::string shots;
 int64_t t = 1000;
+const std::string kPw = "uma senha boa", kPw2 = "outra senha boa", kPw3 = "a terceira senha";
 void ppm(home::Home& h, int w, int tall, const char* name) {
     if (shots.empty()) return;
     std::vector<uint8_t> px(static_cast<size_t>(w) * tall * 4);
@@ -155,7 +187,7 @@ int main(int argc, char** argv) {
             const ui::Box& a = z[i].box;
             if (a.x < 0 || a.y < 0 || a.x + a.w > w + 0.5f || a.y + a.h > tall + 0.5f) { std::printf("fora: %d\n", static_cast<int>(z[i].hit.a)); return false; }
             for (size_t j = i + 1; j < z.size(); ++j)
-                if (z[j].hit.a != Act::Clear && a.x < z[j].box.x + z[j].box.w && z[j].box.x < a.x + a.w && a.y < z[j].box.y + z[j].box.h && z[j].box.y < a.y + a.h) {
+                if (z[j].hit.a != Act::Clear && z[j].hit.a != Act::Reveal && a.x < z[j].box.x + z[j].box.w && z[j].box.x < a.x + a.w && a.y < z[j].box.y + z[j].box.h && z[j].box.y < a.y + a.h) {
                     std::printf("por cima: %d e %d\n", static_cast<int>(z[i].hit.a), static_cast<int>(z[j].hit.a));
                     return false;
                 }
@@ -188,23 +220,37 @@ int main(int argc, char** argv) {
 
     // continuar sem conta: entra-se primeiro, e segue-se sozinho para o pagamento
     OK(tap(Act::Plan, 1) && c.plan() == 1 && tap(Act::Buy) && c.stage() == Stage::Login && apart(W, H));
-    OK(c.boxOf(Act::Google).w > 0 && c.boxOf(Act::Send).w > 0);
+    OK(c.boxOf(Act::Google).w > 0 && c.boxOf(Act::Send).w > 0 && c.boxOf(Act::Password).w > 0 && c.boxOf(Act::Forgot).w > 0 && c.boxOf(Act::Join).w > 0);
     ppm(h, W, H, "till_entrar");
-    OK(type(Act::Email, "pessoa@exemplo") && c.stage() == Stage::Login && !c.note().empty());
-    ppm(h, W, H, "till_email_errado");
-    OK(type(Act::Email, "Pessoa@Exemplo.com"));
+    // ainda não há conta: cria-se
+    OK(type(Act::Email, "Pessoa@Exemplo.com") && type(Act::Password, kPw) && c.stage() == Stage::Login);  // as duas preenchidas: tenta entrar
     run(300);
-    OK(c.stage() == Stage::Code && k.asked() == "pessoa@exemplo.com" && apart(W, H));
-    ppm(h, W, H, "till_codigo");
+    OK(!k.signedIn() && !c.note().empty() && c.stage() == Stage::Login);  // não há conta com este email
+    OK(tap(Act::Join) && c.stage() == Stage::Join && apart(W, H));
+    OK(type(Act::Email, "pessoa@exemplo") && tap(Act::Send) && c.stage() == Stage::Join && !c.note().empty());
+    ppm(h, W, H, "till_email_errado");
+    OK(type(Act::Email, "Pessoa@Exemplo.com") && type(Act::Password, "curta") && tap(Act::Send) && c.stage() == Stage::Join && !c.note().empty());
+    OK(tap(Act::Reveal));
+    ppm(h, W, H, "till_criar");
+    OK(tap(Act::Password) && h.typing() && h.typing()->secret && h.typing()->shown);  // o teclado da senha, com o olho aberto
+    OK(h.typing()->seen() == "curta");
+    OK(tap(Act::Reveal) && h.typing() && !h.typing()->shown && h.typing()->seen().find("curta") == std::string::npos);
+    h.endTyping();
+    OK(type(Act::Password, kPw));  // já chega: cria a conta
+    run(300);
+    OK(c.stage() == Stage::Check && k.asked() == "pessoa@exemplo.com" && k.waiting() == "signup" && apart(W, H));
+    ppm(h, W, H, "till_confirmar");
     OK(tap(Act::Paste) && pasted);
     c.pasted("ola");
-    OK(!c.note().empty() && c.stage() == Stage::Code);
+    OK(!c.note().empty() && c.stage() == Stage::Check);
     OK(type(Act::Code, "11112222"));
     run(300);
-    OK(c.stage() == Stage::Code && !k.signedIn() && !c.note().empty());
+    OK(c.stage() == Stage::Check && !k.signedIn() && !c.note().empty());
     ppm(h, W, H, "till_codigo_errado");
+    OK(tap(Act::Confirmed)); run(300);  // "já confirmei": ainda não
+    OK(c.stage() == Stage::Check && !k.signedIn() && !c.note().empty());
     OK(tap(Act::Again)); run(300);  // pede outro
-    c.pasted("O teu código: 1234 5678");
+    c.pasted("O teu código: 3333 4444");
     run(600);
     OK(k.signedIn() && c.stage() == Stage::Pay && glass.opened == 1 && glass.upright && glass.v.url == kCheckout);
     OK(s.lastBuy.find("\"plan\":\"mensal\"") != std::string::npos && s.lastBuy.find("\"lang\":\"pt-PT\"") != std::string::npos);
@@ -290,9 +336,10 @@ int main(int argc, char** argv) {
     run(4500);
     OK(tap(Act::Login) && c.stage() == Stage::Login && h.back() && c.stage() == Stage::Offer);
 
-    // pagou e fechou antes de o Pro chegar
-    OK(tap(Act::Buy) && type(Act::Email, "pessoa@exemplo.com")); run(300);
-    c.pasted("12345678"); run(600);
+    // pagou e fechou antes de o Pro chegar (outra conta nova, confirmada pelo link do email)
+    OK(tap(Act::Buy) && tap(Act::Join) && type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw)); run(300);
+    OK(c.stage() == Stage::Check);
+    OK(k.back("animationstudio://entrar?code=link-signup")); run(600);
     OK(c.stage() == Stage::Pay);
     s.status = "succeeded"; s.pro = false; run(4000);
     OK(c.till.paid() && tap(Act::Shut) && c.stage() == Stage::Offer && !c.note().empty() && !pro::on());
@@ -301,15 +348,37 @@ int main(int argc, char** argv) {
     OK(pro::on());
     OK(h.back() && h.page() == home::Page::Projects);
 
+    // esqueceu-se da senha: o código do email
+    k.signOut(); run(300);
+    enter();
+    OK(tap(Act::Login) && tap(Act::Forgot) && c.stage() == Stage::Forgot && apart(W, H));
+    ppm(h, W, H, "till_esqueci");
+    OK(type(Act::Email, "pessoa@exemplo.com")); run(300);
+    OK(c.stage() == Stage::Reset && k.waiting() == "recovery" && c.boxOf(Act::Code).w > 0 && c.boxOf(Act::Password).w > 0 && apart(W, H));
+    ppm(h, W, H, "till_senha_nova");
+    OK(type(Act::Code, "4444 5555") && c.stage() == Stage::Reset);  // falta a senha
+    OK(type(Act::Password, kPw2)); run(600);
+    OK(k.signedIn() && pro::on() && !k.recovering() && c.stage() == Stage::Mine && !c.note().empty() && s.passwords["pessoa@exemplo.com"] == kPw2);
+    // e pelo link do email, que volta à app quando ela está nos projetos
+    k.signOut(); run(300);
+    c.open();
+    OK(c.stage() == Stage::Offer && tap(Act::Login) && tap(Act::Forgot) && type(Act::Email, "pessoa@exemplo.com")); run(300);
+    OK(c.stage() == Stage::Reset && h.back() && c.stage() == Stage::Login && h.back() && h.back() && h.page() == home::Page::Projects);
+    OK(k.back("animationstudio://entrar?code=link-recovery")); run(600);
+    OK(h.page() == home::Page::Pro && c.stage() == Stage::Reset && k.recovering() && c.boxOf(Act::Code).w <= 0 && c.boxOf(Act::Password).w > 0 && apart(W, H));
+    ppm(h, W, H, "till_link");
+    OK(type(Act::Password, kPw3)); run(600);
+    OK(!k.recovering() && pro::on() && c.stage() == Stage::Mine && s.passwords["pessoa@exemplo.com"] == kPw3);
+    OK(h.back() && h.page() == home::Page::Projects);
+
     // a versão para a Google Play: entra-se, mas não há nada para comprar
     c.browser = nullptr;
     k.signOut(); run(300);
     enter();
     OK(c.stage() == Stage::Login && c.boxOf(Act::Buy).w <= 0 && apart(W, H) && h.back() && h.page() == home::Page::Projects);
     enter();
-    OK(type(Act::Email, "pessoa@exemplo.com")); run(300);
     s.pro = false;
-    c.pasted("12345678"); run(600);
+    OK(type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw3)); run(600);
     OK(k.signedIn() && c.stage() == Stage::Offer && c.boxOf(Act::Buy).w <= 0 && c.boxOf(Act::SignOut).w > 0 && apart(W, H));
     ppm(h, W, H, "till_play");
     s.pro = true;
@@ -328,9 +397,8 @@ int main(int argc, char** argv) {
         OK(c.stage() == Stage::Offer && apart(z.first, z.second));
         if (z.first == 1280) ppm(h, 1280, 720, "till_pequeno");
         OK(tap(Act::Login) && c.stage() == Stage::Login && apart(z.first, z.second));
-        OK(type(Act::Email, "pessoa@exemplo.com")); run(300);
-        OK(c.stage() == Stage::Code && apart(z.first, z.second));
-        c.pasted("12345678"); run(600);
+        for (const Act a : {Act::Join, Act::Forgot}) OK(tap(a) && c.stage() != Stage::Login && apart(z.first, z.second) && h.back() && c.stage() == Stage::Login);
+        OK(type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw3)); run(600);
         OK(pro::on());
     }
     std::printf(bad ? "%d falhas\n" : "OK\n", bad);

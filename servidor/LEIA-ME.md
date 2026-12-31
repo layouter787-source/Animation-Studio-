@@ -2,7 +2,8 @@
 
 Projeto Supabase **animation-studio** (`okrutfbrtqizigzjszzv`). A app só fala com:
 
-- o serviço de contas do Supabase (`/auth/v1/...`): pedir o código por email, entrar com ele, entrar com o Google, renovar a sessão, sair;
+- o serviço de contas do Supabase (`/auth/v1/...`): criar conta, confirmar o email, entrar com email e senha ou com o Google, recuperar a senha,
+  renovar a sessão, sair. A senha vai só para lá; a app nunca a guarda.
 - a função **`conta`** (`servidor/conta/index.ts`), a única porta para as tabelas: `plano`, `comprar`, `recibos`, `apagar`.
 
 As tabelas (`servidor/migracoes/`) não se leem nem escrevem de fora: só a função lá chega. Quem diz se o Pro está pago é sempre a loja (Polar),
@@ -15,17 +16,26 @@ Nenhum segredo está neste repositório nem na app. A chave pública do Supabase
 
 1. **Loja**: em Edge Functions → Secrets, o segredo `POLAR_TOKEN` (token de acesso da organização na Polar; de testes enquanto for a loja de
    testes). Sem ele, "comprar" responde que a loja não está disponível.
-2. **Emails com código**: em Authentication → Emails, os modelos "Magic Link" e "Confirm signup" têm de mostrar `{{ .Token }}` (o código de 8
-   algarismos), em vez de só o link. Para emails a sério (não só para a equipa), ligar um serviço de envio próprio (SMTP: Resend, Brevo, …).
-3. **Entrar com o Google**:
+2. **Email e senha**, em Authentication → Sign In / Providers → Email: deixar o Email ligado. "Confirm email" ligado é o mais seguro (a conta só
+   entra depois de abrir o email); desligado, a conta entra logo ao ser criada. Em "Minimum password length" pôr **8** (a app já pede 8).
+3. **Emails** (confirmar a conta e recuperar a senha), em Authentication → Emails:
+   - Os modelos **"Confirm signup"** e **"Reset password"** têm de ter o código, `{{ .Token }}`, além do link `{{ .ConfirmationURL }}` que já lá
+     está. A pessoa escreve o código na app, ou abre o link no telemóvel e a app abre sozinha. "Magic Link" já não se usa.
+   - **SMTP próprio** (Resend, Brevo, …), em Authentication → Emails → SMTP Settings: continua a ser preciso. O envio do Supabase só entrega
+     emails às pessoas da equipa do projeto e muito poucos por hora; sem SMTP, ninguém de fora recebe a confirmação nem o email da senha
+     esquecida.
+   - Os links voltam à app por `animationstudio://entrar`, o mesmo endereço do Google (ponto 4): não é preciso outro. A "Site URL" pode ficar
+     `animationstudio://entrar`.
+4. **Entrar com o Google**:
    - No Google Cloud Console (console.cloud.google.com): criar um projeto, preencher o ecrã de consentimento (OAuth consent screen, "External",
      nome da app e email de contacto) e, em Credentials, criar um "OAuth client ID" do tipo **Web application**, com este endereço em
      "Authorized redirect URIs": `https://okrutfbrtqizigzjszzv.supabase.co/auth/v1/callback`.
-   - No Supabase, em Authentication → Sign In / Providers → Google: ligar e colar o Client ID e o Client secret.
+   - No Supabase, em Authentication → Sign In / Providers → Google: ligar ("Enable Sign in with Google") e colar o Client ID e o Client secret,
+     e carregar em Save.
    - No Supabase, em Authentication → URL Configuration → Redirect URLs: juntar `animationstudio://entrar` (é por aí que o Google volta à app).
-4. **Sessão permanente**: em Authentication → Sessions, deixar desligados "Time-box user sessions" e "Inactivity timeout" (assim estão por
+5. **Sessão permanente**: em Authentication → Sessions, deixar desligados "Time-box user sessions" e "Inactivity timeout" (assim estão por
    omissão; no plano grátis nem aparecem). A app renova a sessão sozinha e só pede para entrar outra vez se o servidor a recusar.
-5. Um projeto grátis do Supabase pausa depois de uns dias sem uso: para a loja a sério, o plano pago, ou acordá-lo antes de cada teste.
+6. Um projeto grátis do Supabase pausa depois de uns dias sem uso: para a loja a sério, o plano pago, ou acordá-lo antes de cada teste.
 
 ## Ataques já feitos
 

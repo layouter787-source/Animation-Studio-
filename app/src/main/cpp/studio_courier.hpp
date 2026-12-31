@@ -9,7 +9,7 @@
 
 namespace studio::courier {
 
-/** [body] nulo: só se pede. Nunca se segue para outra página: o endereço dela vem em Reply::to. */
+/** [body] nulo: só se pede (GET); com ele, POST, ou o que pedir o cabeçalho ":method". Nunca se segue para outra página: o endereço dela vem em Reply::to. */
 inline pro::Reply send(const std::string& url, const std::string* body, const pro::Heads& extra) {
     pro::Reply r;
     if (url.compare(0, 8, "https://") != 0) return r;
@@ -24,10 +24,14 @@ inline pro::Reply send(const std::string& url, const std::string* body, const pr
     j.run(link, "setInstanceFollowRedirects", "(Z)V", jboolean(0));
     std::vector<std::pair<std::string, std::string>> heads{{"Accept", "application/json"}, {"User-Agent", "AnimationStudio"}};
     if (body) heads.emplace_back("Content-Type", "application/json");
-    for (const auto& h : extra) if (h.first.find_first_of("\r\n:") == std::string::npos && h.second.find_first_of("\r\n") == std::string::npos) heads.push_back(h);
+    std::string method = body ? "POST" : "GET";
+    for (const auto& h : extra) {
+        if (h.first == ":method") { if (body && (h.second == "PUT" || h.second == "PATCH" || h.second == "DELETE")) method = h.second; continue; }
+        if (h.first.find_first_of("\r\n:") == std::string::npos && h.second.find_first_of("\r\n") == std::string::npos) heads.push_back(h);
+    }
     for (const auto& h : heads) j.run(link, "setRequestProperty", "(Ljava/lang/String;Ljava/lang/String;)V", e->NewStringUTF(h.first.c_str()), e->NewStringUTF(h.second.c_str()));
     if (body) {
-        j.run(link, "setRequestMethod", "(Ljava/lang/String;)V", e->NewStringUTF("POST"));
+        j.run(link, "setRequestMethod", "(Ljava/lang/String;)V", e->NewStringUTF(method.c_str()));
         j.run(link, "setDoOutput", "(Z)V", jboolean(1));
         jbyteArray out = j.ok ? e->NewByteArray(static_cast<jsize>(body->size())) : nullptr;
         if (!j.good() || !out) return r;

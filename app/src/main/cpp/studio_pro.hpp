@@ -44,7 +44,8 @@ inline bool may() { return on() || lesson().load(std::memory_order_relaxed); }
 /** Uma resposta da internet; code 0 = não se chegou lá. */
 struct Reply { int code = 0; std::string body{}, to{}; };
 using Heads = std::vector<std::pair<std::string, std::string>>;
-/** Pede [url] (com [body] em JSON, se não for nulo), sem seguir para outra página: o endereço dela vem em Reply::to. Espera: chama-se de outro fio. */
+/** Pede [url] (com [body] em JSON, se não for nulo), sem seguir para outra página: o endereço dela vem em Reply::to. Espera: chama-se de outro fio.
+ *  Com um corpo é POST; um cabeçalho ":method" (como no HTTP/2) pede outro, por exemplo PUT. */
 using Send = std::function<Reply(const std::string& url, const std::string* body, const Heads& heads)>;
 
 /** Faz [work] noutro fio. Fechar a app a meio não fica à espera da internet, como ficaria com std::async. */

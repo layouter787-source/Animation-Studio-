@@ -1,9 +1,11 @@
-// A conta e o Pro. Entra-se com um código que chega ao email ou com o Google; o Pro é da conta, e quem diz se ela o tem é o servidor
+// A conta e o Pro. Entra-se com email e senha ou com o Google; o Pro é da conta, e quem diz se ela o tem é o servidor
 // (servidor/conta), que pergunta à loja. A app só acredita numa autorização assinada por ele (Ed25519, studio_seal.hpp), com prazo e presa a esta
 // instalação: um ficheiro mexido, uma autorização copiada de outro sítio, uma assinatura feita à mão ou o relógio atrasado não abrem nada.
 // Sem internet, a última autorização vale até acabar (14 dias); com internet renova-se uma vez por dia. Não há nenhum segredo dentro da app.
 // A sessão é para sempre, como nas outras apps: só acaba se a pessoa sair, apagar a conta ou desinstalar, ou se o servidor a recusar. Sem rede, um
 // servidor em baixo ou uma renovação cortada a meio nunca a apagam; a sessão nova grava-se no disco (sessao) logo que chega, antes de mais nada.
+// A senha nunca se guarda: vai uma vez ao servidor de contas (Supabase) e esquece-se. Criar conta e recuperar a senha mandam um email com um
+// código e um link; o link volta à app por animationstudio://entrar e só vale com o segredo que ficou guardado aqui (PKCE), como o do Google.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -32,7 +34,7 @@ namespace studio::pro {
 /** A chave pública do servidor. A que assina nasceu lá e nunca saiu. */
 constexpr uint8_t kSigner[32] = {0x4d, 0x42, 0x0e, 0xc7, 0x22, 0x20, 0x45, 0xee, 0x0c, 0xcf, 0x8b, 0xea, 0x91, 0xdc, 0xd0, 0x25,
                                  0x18, 0x73, 0x37, 0x37, 0xa8, 0x4b, 0x40, 0x4b, 0x87, 0x10, 0x26, 0x1f, 0x47, 0xf3, 0x69, 0xa8};
-/** Para onde o Google manda de volta, depois de a pessoa escolher a conta (AndroidManifest.xml). */
+/** Para onde o Google e os links dos emails mandam de volta (AndroidManifest.xml). */
 constexpr const char* kComeBack = "animationstudio://entrar";
 
 /** O que a autorização diz: de que conta é, onde vale, que plano, quando se deu e quando acaba. */
@@ -70,7 +72,30 @@ inline std::string cleanEmail(const std::string& s) {
     return e;
 }
 
-enum class News : int { None, On, Off, In, Sent, Wrong, BadEmail, NoNet, Later, Slow, Shared, Out, Ended, Gone, Google, Nothing };
+/** A senha mais curta que a app aceita (o servidor pede pelo menos 6). */
+constexpr size_t kShortest = 8;
+
+/** Um texto dentro de aspas em JSON: a senha pode ter qualquer letra. */
+inline std::string quoted(const std::string& s) {
+    std::string o = "\"";
+    for (const char c : s) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\') { o += '\\'; o += c; }
+        else if (u < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", u); o += b; }
+        else o += c;
+    }
+    return o + "\"";
+}
+
+/** Uma senha que se pode mandar: o comprimento certo e só letras que se escrevem (contam-se as letras, não os bytes). */
+inline bool goodPassword(const std::string& p) {
+    size_t n = 0;
+    for (const char c : p) { if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++n; if (static_cast<unsigned char>(c) < 0x20) return false; }
+    return n >= kShortest && p.size() <= 72;  // o servidor só lê os primeiros 72 bytes
+}
+
+enum class News : int { None, On, Off, In, Sent, Wrong, BadEmail, NoNet, Later, Slow, Shared, Out, Ended, Gone, Google, Nothing,
+                        Denied, Unconfirmed, Confirmed, Taken, Weak, Same, Changed, Recover, Link };
 
 class Account {
 public:
@@ -108,8 +133,9 @@ public:
                 const std::string n = s.substr(0, sp), v = s.substr(sp + 1);
                 if (!plain(v)) continue;
                 if (n == "user") me_.user = v; else if (n == "email") me_.email = v; else if (n == "access") me_.access = v;
-                else if (n == "refresh") me_.refresh = v; else if (n == "pass") me_.pass = v; else if (n == "verifier") me_.verifier = v;
-                else if (n == "asked") me_.asked = v;
+                else if (n == "refresh") me_.refresh = v; else if (n == "pass") me_.pass = v;
+                else if (n == "asked") me_.asked = v; else if (n == "waiting") me_.waiting = v; else if (n == "recover") me_.recover = v == "1";
+                else if (n == "key") { const size_t c = v.find(':'); if (c != std::string::npos && me_.keys.size() < kKeys) me_.keys.emplace_back(v.substr(0, c), v.substr(c + 1)); }
                 else if (n == "until") me_.until = std::atoll(v.c_str()); else if (n == "seen") me_.seen = std::atoll(v.c_str());
                 else if (n == "checked") me_.checked = std::atoll(v.c_str()); else if (n == "ends") me_.ends = std::atoll(v.c_str());
             }
@@ -150,57 +176,123 @@ public:
     Checkout takeCheckout() { return std::exchange(checkout_, Checkout{}); }
     std::string takeLink() { return std::exchange(link_, {}); }
 
-    /** Manda um código para [email]. */
-    bool askCode(const std::string& email) {
+    /** Entra com email e senha. */
+    bool signIn(const std::string& email, const std::string& password) {
         const std::string e = cleanEmail(email);
         if (e.empty()) { news_ = News::BadEmail; return false; }
-        return start(Kind::Code, [e](Ctx& c) {
+        if (password.empty()) { news_ = News::Denied; return false; }
+        return start(Kind::Enter, [e, b = "{\"email\":\"" + e + "\",\"password\":" + quoted(password) + "}"](Ctx& c) {
             Out o;
-            o.reply = c.call(c.base + "/auth/v1/otp", "{\"email\":\"" + e + "\",\"create_user\":true}", {});
-            o.text = e;
-            o.news = o.reply.code == 200 ? News::Sent : o.reply.code == 429 ? News::Slow : o.reply.code == 400 || o.reply.code == 422 ? News::BadEmail : lost(o.reply);
-            return o;
-        });
-    }
-    /** Entra com o código que chegou ao email. */
-    bool enter(const std::string& code) {
-        std::string d;
-        for (const char ch : code) if (ch >= '0' && ch <= '9') d += ch;
-        if (d.size() < 6 || d.size() > 10 || me_.asked.empty()) { news_ = News::Wrong; return false; }
-        return start(Kind::Enter, [d, e = me_.asked](Ctx& c) {
-            Out o;
-            const Reply r = c.call(c.base + "/auth/v1/verify", "{\"type\":\"email\",\"email\":\"" + e + "\",\"token\":\"" + d + "\"}", {});
+            const Reply r = c.call(c.base + "/auth/v1/token?grant_type=password", b, {});
             if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); plan(c, &o, true); return o; }
-            o.news = r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::Wrong : lost(r);
+            const std::string why = trouble(r);
+            o.text = e;
+            o.news = r.code == 429 ? News::Slow : why == "email_not_confirmed" ? News::Unconfirmed : r.code >= 400 && r.code < 500 ? News::Denied : lost(r);
             return o;
         });
     }
+    /** Cria a conta. Com a confirmação do email ligada no servidor, chega um email (News::Sent); sem ela, entra logo. */
+    bool signUp(const std::string& email, const std::string& password) {
+        const std::string e = cleanEmail(email);
+        if (e.empty()) { news_ = News::BadEmail; return false; }
+        if (!goodPassword(password)) { news_ = News::Weak; return false; }
+        const std::string ch = challenge("signup");
+        return start(Kind::Join, [e, b = "{\"email\":\"" + e + "\",\"password\":" + quoted(password) + ",\"code_challenge\":\"" + ch + "\",\"code_challenge_method\":\"s256\"}"](Ctx& c) {
+            Out o;
+            o.text = e;
+            const Reply r = c.call(c.base + "/auth/v1/signup?redirect_to=" + kBackTo, b, {});
+            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); plan(c, &o, true); return o; }
+            json::Value v;
+            if (r.code == 200 && json::Parser(r.body.data(), r.body.size()).parse(&v) && v.kind == json::Value::Object) { o.news = News::Sent; return o; }
+            const std::string why = trouble(r);
+            o.news = r.code == 429 ? News::Slow : why == "user_already_exists" || why == "email_exists" ? News::Taken : why == "weak_password" ? News::Weak
+                   : why == "email_address_invalid" || why == "validation_failed" ? News::BadEmail : lost(r);
+            return o;
+        });
+    }
+    /** Confirma o email com o código que chegou (depois de criar a conta). */
+    bool confirm(const std::string& code) { return verify(code, "signup"); }
+    /** Manda outra vez o email de confirmação. */
+    bool resend() {
+        if (me_.asked.empty() || me_.waiting != "signup") { news_ = News::BadEmail; return false; }
+        return start(Kind::Again, [e = me_.asked](Ctx& c) {
+            Out o;
+            o.text = e;
+            const Reply r = c.call(c.base + "/auth/v1/resend?redirect_to=" + kBackTo, "{\"type\":\"signup\",\"email\":\"" + e + "\"}", {});
+            o.news = r.code == 200 ? News::Sent : r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::BadEmail : lost(r);
+            return o;
+        });
+    }
+    /** Esqueceu-se da senha: manda um email com um código e um link para escolher outra. */
+    bool forgot(const std::string& email) {
+        const std::string e = cleanEmail(email);
+        if (e.empty()) { news_ = News::BadEmail; return false; }
+        const std::string ch = challenge("recovery");
+        return start(Kind::Forgot, [e, ch](Ctx& c) {
+            Out o;
+            o.text = e;
+            const Reply r = c.call(c.base + "/auth/v1/recover?redirect_to=" + kBackTo,
+                                   "{\"email\":\"" + e + "\",\"code_challenge\":\"" + ch + "\",\"code_challenge_method\":\"s256\"}", {});
+            o.news = r.code == 200 ? News::Sent : r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::BadEmail : lost(r);
+            return o;
+        });
+    }
+    /** O código do email de recuperação e a senha nova, de uma vez. */
+    bool reset(const std::string& code, const std::string& password) {
+        if (!goodPassword(password)) { news_ = News::Weak; return false; }
+        return verify(code, "recovery", password);
+    }
+    /** Muda a senha de quem já entrou (veio pelo link do email de recuperação). */
+    bool setPassword(const std::string& password) {
+        if (!signedIn()) return false;
+        if (!goodPassword(password)) { news_ = News::Weak; return false; }
+        return start(Kind::Change, [b = "{\"password\":" + quoted(password) + "}"](Ctx& c) {
+            Out o;
+            change(c, &o, b);
+            if (o.news == News::Changed) plan(c, &o, false);
+            return o;
+        });
+    }
+    /** O email à espera de um código; e para quê: "signup" (confirmar a conta) ou "recovery" (senha nova). */
+    const std::string& waiting() const { return me_.waiting; }
+    /** Entrou pelo link do email de recuperação e ainda não escolheu a senha nova. */
+    bool recovering() const { return signedIn() && me_.recover; }
     /** A página do Google, para abrir fora da app. Vazio = agora não. */
     std::string google() {
         if (working()) return {};
-        std::array<uint8_t, 32> r{};
-        if (std::FILE* f = std::fopen("/dev/urandom", "rb")) { if (std::fread(r.data(), 1, r.size(), f) != r.size()) r = {}; std::fclose(f); }
-        if (r == std::array<uint8_t, 32>{}) { std::random_device dev; for (auto& b : r) b = static_cast<uint8_t>(dev()); }
-        me_.verifier = seal::base64url(r.data(), r.size());
-        save();
-        const auto h = seal::sha256(reinterpret_cast<const uint8_t*>(me_.verifier.data()), me_.verifier.size());
-        return base + "/auth/v1/authorize?provider=google&redirect_to=animationstudio%3A%2F%2Fentrar&code_challenge=" + seal::base64url(h.data(), h.size()) +
-               "&code_challenge_method=s256";
+        return base + "/auth/v1/authorize?provider=google&redirect_to=" + kBackTo + "&code_challenge=" + challenge("google") + "&code_challenge_method=s256";
     }
-    /** O Google mandou de volta para a app. Só vale se fomos nós que o abrimos (o segredo guardado em google() tem de bater certo no servidor). */
+    /** O Google ou o link de um email mandaram de volta para a app. Só vale se fomos nós que os pedimos: o segredo guardado em challenge() tem
+     *  de bater certo no servidor. Um link que traga a sessão já feita (sem esse segredo) não se aceita: qualquer página podia fazê-lo. */
     bool back(const std::string& url) {
-        if (url.compare(0, std::char_traits<char>::length(kComeBack), kComeBack) != 0 || me_.verifier.empty()) return false;
-        const std::string code = param(url, "code");
-        if (code.empty()) { me_.verifier.clear(); save(); news_ = News::Google; return false; }
-        for (const char ch : code) if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_') { news_ = News::Google; return false; }
-        if (code.size() > 200) { news_ = News::Google; return false; }
-        const std::string v = std::exchange(me_.verifier, {});
-        save();
-        return start(Kind::Enter, [code, v](Ctx& c) {
+        if (url.compare(0, std::char_traits<char>::length(kComeBack), kComeBack) != 0) return false;
+        const std::string code = param(url, "code"), err = param(url, "error_code"), type = param(url, "type");
+        if (code.empty()) {
+            // o email já ficou confirmado no servidor antes de mandar para aqui; só não se entra sem a senha
+            if (err.empty() && (type == "signup" || type == "email")) { news_ = News::Confirmed; me_.waiting.clear(); save(); return false; }
+            const bool google = !me_.keys.empty() && me_.keys.back().first == "google" && err.empty();
+            news_ = google ? News::Google : News::Link;
+            return false;
+        }
+        bool clean = !keys_().empty() && code.size() <= 200;
+        for (const char ch : code) if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_') clean = false;
+        if (!clean) { news_ = News::Link; return false; }
+        const bool google = keys_().back().first == "google";
+        return start(Kind::Enter, [code, keys = keys_(), google](Ctx& c) {
             Out o;
-            const Reply r = c.call(c.base + "/auth/v1/token?grant_type=pkce", "{\"auth_code\":\"" + code + "\",\"code_verifier\":\"" + v + "\"}", {});
-            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); plan(c, &o, true); return o; }
-            o.news = r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::Google : lost(r);
+            Reply r;
+            for (auto k = keys.rbegin(); k != keys.rend(); ++k) {  // o mais novo primeiro: só um deles foi o que pediu este link
+                r = c.call(c.base + "/auth/v1/token?grant_type=pkce", "{\"auth_code\":\"" + code + "\",\"code_verifier\":\"" + k->second + "\"}", {});
+                if (r.code == 200 && session(r, &c.me, c.now)) {
+                    o.fresh = true; c.keep();
+                    o.text = k->first;  // de que foi: google, signup ou recovery
+                    o.recover = k->first == "recovery";  // entrou para escolher uma senha nova
+                    plan(c, &o, true);
+                    return o;
+                }
+                if (r.code == 0 || r.code >= 500 || r.code == 429) break;
+            }
+            o.news = r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? (google ? News::Google : News::Link) : lost(r);
             return o;
         });
     }
@@ -290,15 +382,19 @@ public:
     }
 
 private:
-    enum class Kind : int { None, Code, Enter, Plan, Buy, Receipts, Erase, Logout };
+    enum class Kind : int { None, Enter, Join, Again, Forgot, Verify, Change, Plan, Buy, Receipts, Erase, Logout };
     struct Me {
-        std::string user, email, access, refresh, pass, verifier, asked;
+        std::string user, email, access, refresh, pass, asked, waiting;
+        std::vector<std::pair<std::string, std::string>> keys;  // os segredos dos links pedidos (para quê, segredo), o mais novo no fim
+        bool recover = false;
         int64_t until = 0, seen = 0, checked = 0, ends = 0;
     };
     struct Out {
         Kind kind = Kind::None;
         News news = News::None;
         bool fresh = false, gone = false;  // a sessão mudou; acabou (tem de se entrar outra vez)
+        bool recover = false;              // entrou para escolher uma senha nova
+        bool changed = false;              // a senha mudou
         Me me;
         bool planned = false, pro = false;  // a resposta do plano
         std::string pass, text;
@@ -350,7 +446,66 @@ private:
         }
     };
 
+    static constexpr const char* kBackTo = "animationstudio%3A%2F%2Fentrar";
+    static constexpr size_t kKeys = 4;  // os últimos links pedidos que ainda podem chegar
     static const std::string& none() { static const std::string s; return s; }
+    /** Um segredo novo para um link ([why]: google, signup ou recovery); devolve o que vai ao servidor (o sha256 dele). Fica no disco, porque o
+     *  link pode chegar depois de a app se fechar. */
+    std::string challenge(const std::string& why) {
+        std::array<uint8_t, 32> r{};
+        if (std::FILE* f = std::fopen("/dev/urandom", "rb")) { if (std::fread(r.data(), 1, r.size(), f) != r.size()) r = {}; std::fclose(f); }
+        if (r == std::array<uint8_t, 32>{}) { std::random_device dev; for (auto& b : r) b = static_cast<uint8_t>(dev()); }
+        const std::string v = seal::base64url(r.data(), r.size());
+        me_.keys.emplace_back(why, v);
+        while (me_.keys.size() > kKeys) me_.keys.erase(me_.keys.begin());
+        save();
+        const auto h = seal::sha256(reinterpret_cast<const uint8_t*>(v.data()), v.size());
+        return seal::base64url(h.data(), h.size());
+    }
+    const std::vector<std::pair<std::string, std::string>>& keys_() const { return me_.keys; }
+    /** O nome do erro que o servidor de contas deu ("invalid_credentials", "email_not_confirmed"…); as versões antigas só o escrevem por extenso. */
+    static std::string trouble(const Reply& r) {
+        json::Value v;
+        if (!json::Parser(r.body.data(), r.body.size()).parse(&v) || v.kind != json::Value::Object) return {};
+        std::string c = v["error_code"].str();
+        if (!c.empty()) return c;
+        std::string m = v["msg"].str() + " " + v["error_description"].str() + " " + v["message"].str();
+        for (char& ch : m) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (m.find("not confirmed") != std::string::npos) return "email_not_confirmed";
+        if (m.find("already registered") != std::string::npos) return "user_already_exists";
+        if (m.find("different from the old") != std::string::npos) return "same_password";
+        if (m.find("password should") != std::string::npos) return "weak_password";
+        return {};
+    }
+    /** Confirma um código de email ([type]: signup ou recovery); na recuperação muda logo a senha. */
+    bool verify(const std::string& code, const char* type, const std::string& password = {}) {
+        std::string d;
+        for (const char ch : code) if (ch >= '0' && ch <= '9') d += ch;
+        if (d.size() < 6 || d.size() > 10 || me_.asked.empty()) { news_ = News::Wrong; return false; }
+        const std::string b = "{\"type\":\"" + std::string(type) + "\",\"email\":\"" + me_.asked + "\",\"token\":\"" + d + "\"}";
+        const std::string pw = password.empty() ? std::string() : "{\"password\":" + quoted(password) + "}";
+        return start(Kind::Verify, [b, pw](Ctx& c) {
+            Out o;
+            const Reply r = c.call(c.base + "/auth/v1/verify", b, {});
+            if (r.code == 200 && session(r, &c.me, c.now)) {
+                o.fresh = true; c.keep();
+                if (!pw.empty()) { change(c, &o, pw); if (!o.changed) o.recover = true; }  // a senha não mudou: entrou, e escolhe outra
+                plan(c, &o, true);
+                return o;
+            }
+            o.news = r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::Wrong : lost(r);
+            return o;
+        });
+    }
+    /** Muda a senha de quem tem sessão. */
+    static void change(Ctx& c, Out* o, const std::string& body) {
+        if (c.me.until - c.now < 60 && c.renew(o) <= 0) return;
+        Heads h{{":method", "PUT"}, {"apikey", c.apikey}, {"Authorization", "Bearer " + c.me.access}};
+        const Reply r = c.send(c.base + "/auth/v1/user", &body, h);
+        const std::string why = trouble(r);
+        if (r.code == 200) { o->news = News::Changed; o->changed = true; return; }
+        o->news = r.code == 429 ? News::Slow : why == "same_password" ? News::Same : why == "weak_password" || r.code == 422 ? News::Weak : r.code == 401 ? News::Later : lost(r);
+    }
     /** Escreve a sessão num ficheiro novo, confirma-o no disco e só então troca: um corte a meio deixa a anterior inteira. */
     static void writeSession(const std::string& path, const Me& me) {
         const std::string part = path + ".novo";
@@ -450,8 +605,15 @@ private:
         if (o.kind == Kind::Logout || o.epoch != epoch_) return;  // saiu-se entretanto: o que vinha já não conta
         const bool asked = std::exchange(asked_, false);
         if (o.gone || o.news == News::Gone) { const News n = o.news == News::Gone ? News::Gone : News::Ended; forget(); news_ = n; return; }
-        if (o.fresh) { const int64_t seen = me_.seen; me_.user = o.me.user; me_.email = o.me.email; me_.access = o.me.access; me_.refresh = o.me.refresh; me_.until = o.me.until; me_.seen = seen; me_.asked.clear(); }
-        if (o.kind == Kind::Code && o.news == News::Sent) me_.asked = o.text;
+        if (o.fresh) {
+            const int64_t seen = me_.seen;
+            me_.user = o.me.user; me_.email = o.me.email; me_.access = o.me.access; me_.refresh = o.me.refresh; me_.until = o.me.until; me_.seen = seen;
+            me_.asked.clear(); me_.waiting.clear(); me_.keys.clear();  // entrou: os links que ainda andem por aí já não servem para nada
+            me_.recover = o.recover;
+        }
+        if (o.changed) me_.recover = false;
+        if (o.news == News::Sent) { me_.asked = o.text; me_.waiting = o.kind == Kind::Forgot ? "recovery" : "signup"; }
+        if (o.news == News::Unconfirmed && !o.text.empty()) { me_.asked = o.text; me_.waiting = "signup"; }
         if (o.kind == Kind::Receipts && !o.text.empty()) link_ = o.text;
         if (o.kind == Kind::Buy) checkout_ = o.checkout;
         News n = o.news;
@@ -470,6 +632,8 @@ private:
             if (n == News::On && was && !asked) n = News::None;
             if (n == News::In && !asked) n = News::None;
         }
+        if (o.changed) n = News::Changed;  // a senha mudou: diz-se isso e não "entraste"
+        else if (o.recover) n = o.news == News::Weak || o.news == News::Same ? o.news : News::Recover;  // entrou para escolher a senha nova
         save();
         reread();
         judge();
@@ -495,7 +659,9 @@ private:
         bool ok = true;
         const auto put = [&](const char* n, const std::string& v) { if (!v.empty() && plain(v)) ok = std::fprintf(f, "%s %s\n", n, v.c_str()) > 0 && ok; };
         put("user", me_.user); put("email", me_.email); put("access", me_.access); put("refresh", me_.refresh); put("pass", me_.pass);
-        put("verifier", me_.verifier); put("asked", me_.asked);
+        put("asked", me_.asked); put("waiting", me_.waiting);
+        if (me_.recover) put("recover", "1");
+        for (const auto& [why, v] : me_.keys) put("key", why + ":" + v);
         for (const auto& [n, v] : {std::pair<const char*, int64_t>{"until", me_.until}, {"seen", me_.seen}, {"checked", me_.checked}, {"ends", me_.ends}})
             if (v) put(n, std::to_string(static_cast<long long>(v)));
         if (std::fclose(f) == 0 && ok) std::rename(part.c_str(), path_.c_str()); else std::remove(part.c_str());
