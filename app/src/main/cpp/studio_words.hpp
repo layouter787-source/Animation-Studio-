@@ -1558,6 +1558,7 @@ inline constexpr Word kWords[] = {
     {"O servidor não respondeu: tenta daqui a pouco", "The server didn't respond: try again shortly", "El servidor no respondió: inténtalo en un momento"},
     {"Por mês, até %", "Monthly, until %", "Mensual, hasta %"},
     {"Receber código", "Get a code", "Recibir código"},
+    {"Esta conta já foi reembolsada duas vezes e não pode voltar a comprar o Pro", "This account has already been refunded twice and can't buy Pro again", "Esta cuenta ya recibió dos reembolsos y no puede volver a comprar Pro"},
     {"escolhe uma senha", "choose a password", "elige una contraseña"},
     {"a senha nova", "new password", "contraseña nueva"},
     {"Voltar a entrar", "Back to sign in", "Volver a entrar"},

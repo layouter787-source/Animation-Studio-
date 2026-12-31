@@ -32,7 +32,7 @@ const std::string kCheckout = "https://sandbox.polar.sh/checkout/polar_c_segredo
 /** O servidor das contas e a loja, ao mesmo tempo. */
 struct Server {
     std::mutex m;
-    bool net = true, pro = false, broken = false;
+    bool net = true, pro = false, broken = false, refunded = false;
     std::string status = "open", to = kCheckout, access, refresh, challenge, lastBuy, mail;
     std::map<std::string, std::string> passwords, codes, links;  // email → senha; email → código; link → email
     std::set<std::string> confirmed;
@@ -92,6 +92,7 @@ struct Server {
         if (bearer.empty() || bearer != access) return {401, "{\"error\":\"entrar\"}", ""};
         const std::string what = v["do"].str();
         if (what == "plano") return {200, pro ? "{\"pro\":true,\"kind\":\"vitalicio\",\"ends\":null,\"pass\":\"" + std::string(cases::kPassTests) + "\"}" : "{\"pro\":false}", ""};
+        if (what == "comprar" && refunded) return {403, "{\"error\":\"reembolsos\"}", ""};
         if (what == "comprar") { lastBuy = *body; return {200, "{\"url\":\"" + to + "\",\"secret\":\"polar_c_segredo\"}", ""}; }
         if (what == "recibos") return {200, "{\"url\":\"https://sandbox.polar.sh/amatch/portal?customer_session_token=x\"}", ""};
         if (what == "apagar") { access.clear(); refresh.clear(); pro = false; passwords.erase(mail); confirmed.erase(mail); return {200, "{\"gone\":true}", ""}; }
@@ -266,6 +267,12 @@ int main(int argc, char** argv) {
     OK(h.back() && c.stage() == Stage::Offer && !glass.v.on);
     OK(c.boxOf(Act::SignOut).w > 0 && c.boxOf(Act::Login).w <= 0 && apart(W, H));  // já se entrou: o email e "Sair"
     ppm(h, W, H, "till_oferta_com_conta");
+    // uma conta reembolsada duas vezes já não compra: diz-se, sem página nem "tentar outra vez"
+    s.refunded = true;
+    OK(tap(Act::Buy)); run(400);
+    OK(c.stage() == Stage::Offer && !c.note().empty() && c.boxOf(Act::Retry).w <= 0 && !glass.v.on);
+    ppm(h, W, H, "till_reembolsos");
+    s.refunded = false;
     // fechada pelo próprio telemóvel
     OK(tap(Act::Plan, 0) && tap(Act::Buy)); run(400);
     OK(glass.opened == 2 && s.lastBuy.find("\"plan\":\"vitalicio\"") != std::string::npos);

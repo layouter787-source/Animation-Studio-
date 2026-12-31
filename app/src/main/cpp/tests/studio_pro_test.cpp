@@ -38,6 +38,7 @@ struct Server {
     int calls = 0;
     std::string lastBody;
     bool keyless = false;
+    bool refunded = false;  // a conta já foi reembolsada duas vezes
 
     std::string mailOf;  // de quem é a sessão que está aberta
     std::string sessionJson(const std::string& email) {
@@ -131,6 +132,7 @@ struct Server {
                 r.body = plan == "free" ? "{\"pro\":false,\"email\":\"x\"}" : "{\"pro\":true,\"kind\":\"mensal\",\"ends\":null,\"email\":\"x\",\"pass\":\"" + pass + "\"}";
                 return r;
             }
+            if (what == "comprar" && refunded) { r.code = 403; r.body = "{\"error\":\"reembolsos\"}"; return r; }
             if (what == "comprar") { r.code = 200; r.body = plan == "pro" && v["plan"].str() == "mensal" && pass == "ja" ? "{\"pro\":true}" : "{\"url\":\"" + checkoutUrl + "\",\"secret\":\"polar_c_abc\"}"; return r; }
             if (what == "recibos") { r.code = 200; r.body = "{\"url\":\"https://sandbox.polar.sh/amatch/portal?customer_session_token=x\"}"; return r; }
             if (what == "apagar") { access.clear(); refresh.clear(); r.code = 200; r.body = "{\"gone\":true}"; return r; }
@@ -372,6 +374,9 @@ int main() {
         OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::Later && b.takeCheckout().url.empty());
         server.checkoutUrl = "http://sandbox.polar.sh/checkout/x";
         OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::Later && b.takeCheckout().url.empty());
+        server.refunded = true;  // dois reembolsos: a loja já não vende a esta conta, e diz-se porquê
+        OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::Refunded && b.takeCheckout().url.empty() && b.signedIn());
+        server.refunded = false;
         OK(b.receipts() && wait(b) == News::None && b.takeLink().find("https://sandbox.polar.sh/") == 0);
         OK(b.erase() && wait(b) == News::Gone && !pro::on() && !b.signedIn());
         OK(read(file).find("refresh") == std::string::npos);

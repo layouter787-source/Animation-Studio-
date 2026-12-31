@@ -18,6 +18,7 @@ Atualizado a 30/12/2026. Lê-se ao começar e atualiza-se ao acabar cada tarefa 
   Feito no ramo `claude/project-thread-pju1ts` (sai de `pro-testes` com o `claude4-cpp` junto): entrar com email e senha ou com o Google, criar conta e confirmar o email, recuperar a senha (código ou link do email), sessão permanente, autorização assinada pelo servidor e conferida em C++ (Ed25519 nosso),
   ecrãs sem chaves e **sem nada de "aparelho"**, recibos, sair, apagar a conta; ataques do lado da app nos testes. O servidor está em `servidor/` (ver `servidor/LEIA-ME.md`).
   **Falta do dono** (no painel do Supabase e na conta Google): o segredo `POLAR_TOKEN`; senha mínima 8 e "Confirm email"; os modelos "Confirm signup" e "Reset password" com `{{ .Token }}`; um SMTP próprio (sem ele só a equipa recebe emails); confirmar que o Google ficou ligado e guardado.
+  Servidor no ar (31/12, com o sim do dono, a partir da tarefa do site): função `conta` v3 (reembolsos: perde o Pro; 2 reembolsos = 403 `reembolsos`, com aviso na app) e migração `senhas_ligadas` (tirou o gatilho que apagava as senhas; antes dela nenhuma senha entrava). Ambas guardadas em `servidor/`.
   **Falta o telemóvel**: o Google, os emails e o pagamento a sério nunca correram de ponta a ponta. O Polar não tem Pix: só com um segundo serviço de pagamentos.
 
 - **Editor de vídeo refeito** (29/12; o dono: "Isso não é editor de animação, é editor de vídeo"): galeria primeiro, ferramentas com nome, Formato, Fundo, Velocidade e Sobrepor lá dentro, resolução e FPS ao exportar.

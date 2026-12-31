@@ -144,6 +144,10 @@ public:
                 if (!password_.empty() && account && !account->working()) { submitAs(Stage::Login); return; }
                 say(words(n), false);
                 return;
+            case pro::News::Refunded:  // a loja não vende a esta conta: não há página de pagamento nem "tentar outra vez"
+                if (stage_ == Stage::Pay) leave();
+                say(words(n), true);
+                return;
             case pro::News::Taken:  // já há conta com este email: entra-se nela
                 if (stage_ == Stage::Join) { stage_ = Stage::Login; enter(); }
                 say(words(n), true, Act::Email);
@@ -177,6 +181,7 @@ public:
             case pro::News::Changed: return tr("A tua senha nova ficou guardada");
             case pro::News::Recover: return tr("Escolhe a tua senha nova");
             case pro::News::Link: return tr("Este link já não vale: pede outro email");
+            case pro::News::Refunded: return tr("Esta conta já foi reembolsada duas vezes e não pode voltar a comprar o Pro");
             case pro::News::BadEmail: return tr("Este email não está completo");
             case pro::News::NoNet: return tr("Sem internet: liga-te e tenta outra vez");
             case pro::News::Later: return tr("O servidor não respondeu: tenta daqui a pouco");

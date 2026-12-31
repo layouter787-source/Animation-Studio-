@@ -95,7 +95,7 @@ inline bool goodPassword(const std::string& p) {
 }
 
 enum class News : int { None, On, Off, In, Sent, Wrong, BadEmail, NoNet, Later, Slow, Shared, Out, Ended, Gone, Google, Nothing,
-                        Denied, Unconfirmed, Confirmed, Taken, Weak, Same, Changed, Recover, Link };
+                        Denied, Unconfirmed, Confirmed, Taken, Weak, Same, Changed, Recover, Link, Refunded };
 
 class Account {
 public:
@@ -558,6 +558,10 @@ private:
         if (r.code == 0) return News::NoNet;
         if (r.code == 429) return News::Slow;
         if (r.code == 409) return News::Shared;
+        if (r.code == 403) {  // a função só diz 403 a uma conta que já foi reembolsada vezes de mais (servidor/conta, REFUNDS)
+            json::Value v;
+            if (json::Parser(r.body.data(), r.body.size()).parse(&v) && v["error"].str() == "reembolsos") return News::Refunded;
+        }
         return News::Later;
     }
     /** O pedido do plano; a autorização confere-se em settle(), no fio do ecrã. */

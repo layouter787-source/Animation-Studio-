@@ -13,6 +13,7 @@ const MONTH = "e37b8a41-4429-441c-a15d-791e5245681a";
 
 const SEATS = 3, SWAPS = 8;            // telemóveis ao mesmo tempo; telemóveis novos em 30 dias
 const FRESH = 10 * 60, STALE = 3 * 86400; // segundos: até quando não se torna a perguntar; até quando vale se a loja não responder
+const REFUNDS = 2;                     // com tantos reembolsos, a conta deixa de poder comprar
 const PASS = 14 * 86400;               // quanto dura uma autorização sem internet
 
 class Stop extends Error { constructor(public code: number, public why: string) { super(why); } }
@@ -78,6 +79,10 @@ async function customer(p: Person, make: boolean): Promise<string | null> {
   return (await table("GET", `customers?user_id=eq.${p.id}&select=polar_id`))[0].polar_id;
 }
 
+interface Order { product_id: string; status: string; refunded_amount: number }
+/** Os pedidos deste cliente, do mais novo para o mais antigo. */
+const orders = async (id: string): Promise<Order[]> => (await shop("GET", `/v1/orders/?organization_id=${ORG}&customer_id=${encodeURIComponent(id)}&sorting=-created_at&limit=100`)).items;
+
 interface Plan { pro: boolean; kind: string; ends: string | null; checked: string }
 async function plan(p: Person, now: boolean): Promise<Plan> {
   const had: Plan | undefined = (await table("GET", `plans?user_id=eq.${p.id}&select=pro,kind,ends,checked`))[0];
@@ -89,14 +94,18 @@ async function plan(p: Person, now: boolean): Promise<Plan> {
     if (id) {
       const s = await shop("GET", `/v1/customers/${encodeURIComponent(id)}/state`);
       if (s.organization_id !== ORG) throw new Stop(500, "servidor");
-      next.pro = s.granted_benefits.some((b: { benefit_id: string }) => b.benefit_id === PRO);
-      if (next.pro) {
-        const paid = await shop("GET", `/v1/orders/?organization_id=${ORG}&customer_id=${encodeURIComponent(id)}&product_id=${LIFE}&status=paid&limit=1`);
+      if (s.granted_benefits.some((b: { benefit_id: string }) => b.benefit_id === PRO)) {
+        // Devolver o dinheiro não fecha sozinho o benefício na loja (no mensal nunca fecha): quem foi reembolsado perde o Pro por esta conta.
+        const mine = await orders(id);
+        const life = mine.some((o) => o.product_id === LIFE && (o.status === "paid" || o.status === "partially_refunded"));
         const month = s.active_subscriptions.find((b: { product_id: string }) => b.product_id === MONTH);
-        next.kind = paid.items.length ? "vitalicio" : "mensal";
-        if (next.kind === "mensal" && month?.cancel_at_period_end) next.ends = month.ends_at ?? month.current_period_end;
+        const back = mine.find((o) => o.product_id === MONTH)?.status === "refunded"; // o último mês pago foi devolvido
+        next.pro = life || (!!month && !back);
+        if (next.pro) next.kind = life ? "vitalicio" : "mensal";
+        if (next.kind === "mensal" && month.cancel_at_period_end) next.ends = month.ends_at ?? month.current_period_end;
+        if (month && back) await shop("DELETE", `/v1/subscriptions/${encodeURIComponent(month.id)}`).catch(() => null); // já se devolveu: não se torna a cobrar; se falhar, o Pro fecha na mesma e tenta-se na próxima
         // comprou para sempre e ainda tinha o mensal: deixa de se lhe cobrar
-        if (paid.items.length && month && !month.cancel_at_period_end) await shop("PATCH", `/v1/subscriptions/${encodeURIComponent(month.id)}`, { cancel_at_period_end: true });
+        else if (life && month && !month.cancel_at_period_end) await shop("PATCH", `/v1/subscriptions/${encodeURIComponent(month.id)}`, { cancel_at_period_end: true });
       }
     }
     await table("POST", "plans?on_conflict=user_id", { user_id: p.id, ...next }, "resolution=merge-duplicates,return=minimal");
@@ -153,7 +162,9 @@ async function serve(req: Request): Promise<Response> {
     const l = await plan(p, true);
     if (l.kind === "vitalicio" || (l.pro && q.plan === "mensal")) return answer(200, { pro: true }); // já é seu: não se cobra duas vezes
     const lang = ["pt-PT", "pt-BR", "en", "es"].includes(q.lang as string) ? q.lang : "en";
-    const c = await shop("POST", "/v1/checkouts/", { products: [q.plan === "mensal" ? MONTH : LIFE], customer_id: await customer(p, true), metadata: { conta: p.id }, locale: lang });
+    const who = await customer(p, true) as string;
+    if ((await orders(who)).filter((o) => o.status === "refunded" && o.refunded_amount > 0).length >= REFUNDS) throw new Stop(403, "reembolsos");
+    const c = await shop("POST", "/v1/checkouts/", { products: [q.plan === "mensal" ? MONTH : LIFE], customer_id: who, metadata: { conta: p.id }, locale: lang });
     const u = new URL(c.url);
     u.searchParams.set("theme", q.dark === true ? "dark" : "light");
     return answer(200, { url: u.toString(), secret: c.client_secret });

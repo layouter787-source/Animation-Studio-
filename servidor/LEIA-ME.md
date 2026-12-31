@@ -6,7 +6,12 @@ Projeto Supabase **animation-studio** (`okrutfbrtqizigzjszzv`). A app só fala c
   renovar a sessão, sair. A senha vai só para lá; a app nunca a guarda.
 - a função **`conta`** (`servidor/conta/index.ts`), a única porta para as tabelas: `plano`, `comprar`, `recibos`, `apagar`.
 
-As tabelas (`servidor/migracoes/`) não se leem nem escrevem de fora: só a função lá chega. Quem diz se o Pro está pago é sempre a loja (Polar),
+As tabelas (`servidor/migracoes/`) não se leem nem escrevem de fora: só a função lá chega.
+
+O que está no ar (31/12): a função `conta` na versão 3 e as migrações deste ramo. Desde a v3, quem foi reembolsado perde o Pro, o mensal
+devolvido deixa de se cobrar, e uma conta com 2 reembolsos já não pode comprar (`comprar` responde 403 `reembolsos`; a app diz-o).
+A migração `senhas_ligadas` (31/12) tirou o gatilho `no_passwords`, que vinha do tempo do código por email e apagava todas as senhas:
+antes dela, nenhuma conta conseguia entrar com senha. Quem diz se o Pro está pago é sempre a loja (Polar),
 perguntada pela função. O Pro vai para a app numa autorização assinada (Ed25519) com prazo de 14 dias e presa à instalação; a app confere-a com
 a chave pública (`studio_account.hpp`, `kSigner`). A chave que assina nasceu no servidor e nunca sai de lá.
 
