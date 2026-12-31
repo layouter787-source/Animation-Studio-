@@ -180,11 +180,19 @@ val testNativeCpp by tasks.registering {
                 while (true) {
                     val name = synchronized(lock) { queue.removeFirstOrNull() } ?: break
                     val bad = try { one(name) } catch (e: Exception) { "Teste C++ $name: ${e.message}" }
-                    if (bad != null) synchronized(lock) { failures.add(bad) }
+                    if (bad != null) synchronized(lock) { failures.add(name) }
                 }
             }.also { it.start() }
         }
         for (w in workers) w.join()
+        // Muitos testes medem o tempo (nenhuma imagem pode demorar demais) e, com outros a correr ao lado, a máquina é mais lenta.
+        // O que falhou volta a correr sozinho, como corria antes: só conta como falha se falhar assim.
+        val again = failures.toList()
+        failures.clear()
+        for (name in again) {
+            val bad = try { one(name) } catch (e: Exception) { "Teste C++ $name: ${e.message}" }
+            if (bad != null) failures.add(bad) else logger.lifecycle("C++ $name: passou sozinho (com outros ao lado tinha falhado)")
+        }
         if (failures.isNotEmpty()) throw GradleException(failures.joinToString("\n\n"))
     }
 }
