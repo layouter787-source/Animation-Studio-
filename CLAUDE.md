@@ -28,6 +28,7 @@ do RoughAnimator. Fala com o dono em português.
   `app/src/main/cpp`: `g++ -std=c++17 -O1 -Wall -Wextra -pthread -I. -Itests tests/studio_<nome>_test.cpp -o /tmp/t && /tmp/t`
   Testes de carga (o dono: "testes intensos para a app não travar"): `studio_monkey_test` faz gestos ao acaso em toda a app e reprova se uma imagem demorar demais (com `LENTO=1` e `-fsanitize=address,undefined`
   apanha o que a fecharia); `studio_paint_test` pinta com todos os pincéis e tamanhos (`TUDO=1`: meia hora). Na CI corre a volta curta. Mexer em estado partilhado ou em memória = correr o do acaso a sério.
+  Na CI os testes correm três de cada vez (cabe tudo no limite de 60 min, com o AAB); o que falha volta a correr sozinho e só conta se falhar assim, porque muitos medem o tempo.
 
 ## Telemóvel de teste
 
