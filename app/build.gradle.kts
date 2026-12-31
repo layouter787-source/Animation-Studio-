@@ -158,25 +158,33 @@ val testNativeCpp by tasks.registering {
     outputs.dir(outDir)
     doLast {
         outDir.get().asFile.mkdirs()
-        // três de cada vez (cada teste compila e corre sozinho, na sua pasta): a lista inteira cabe no tempo que a CI dá
         val names = listOf("studio_solid_test", "studio_forge_test", "studio_heavy_test", "studio_passage_test", "studio_beat_test", "studio_retouch_test", "studio_vocal_test", "studio_console_test", "studio_maker_test", "studio_key3d_test", "studio_workshop_test", "studio_sculpt_test", "studio_carve_test", "studio_sector_test", "studio_grade_test", "studio_editor_test", "studio_lock_test", "studio_pro_test", "studio_seal_test", "studio_till_test", "studio_world_test", "studio_scenery_test", "studio_seat_test", "studio_rig_test", "studio_puppet_test", "studio_net_test", "studio_skin_test", "studio_mesh_test", "studio_camera_test", "studio_motion_test", "studio_bones_test", "studio_voice_test", "studio_mouth_test", "studio_tween_test", "studio_take_test", "studio_stills_test", "studio_moves_test", "studio_film_test", "studio_clip_test", "studio_style_test", "studio_wand_test", "studio_dropper_test", "studio_learn_test", "studio_lang_test", "studio_suite_test", "studio_canvas_test", "studio_view_test", "studio_raster_test", "studio_stroke_test", "studio_tune_test", "studio_field_test", "studio_render_test", "studio_brushspec_test", "studio_library_test", "studio_brushlist_test", "studio_colors_test", "studio_png_test", "studio_image_test", "studio_pfile_test", "studio_pdoc_test", "studio_pimport_test", "studio_pstore_test", "studio_space_test", "studio_effects_test", "studio_passages_test", "studio_trims_test", "studio_lettering_test", "studio_rescue_test", "studio_desk_test", "studio_dcomp_test", "studio_dpaint_test", "studio_gesture_test", "studio_snap_test", "studio_dedit_test", "studio_dthumb_test", "studio_dfill_test", "studio_cut_test", "studio_intake_test", "studio_photo_test", "studio_zip_test", "studio_export_test", "studio_reference_test", "studio_sound_test", "studio_tracks_test", "studio_timing_test", "studio_frames_test", "studio_dlasso_test", "studio_pick_test", "studio_blocks_test", "studio_thumbs_test", "studio_derase_test", "studio_dpatch_test", "studio_dlive_test", "studio_dthreads_test", "studio_dfillhair_test", "studio_bucket_test", "studio_app_test", "studio_icon_test", "studio_overlay_test", "studio_monkey_test", "studio_paint_test", "studio_layers_test", "studio_photo_ui_test", "studio_ui_test")
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(maxOf(1, minOf(3, Runtime.getRuntime().availableProcessors())))
-        val failures = java.util.Collections.synchronizedList(mutableListOf<String>())
-        val jobs = names.map { name ->
-            pool.submit(Runnable {
-                val exe = outDir.get().file(name).asFile
-                val build = ProcessBuilder("g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-pthread", "-I..", "-I.", "tests/$name.cpp", "-o", exe.absolutePath)
-                    .directory(cpp).redirectErrorStream(true).start()
-                val buildLog = build.inputStream.bufferedReader().readText()
-                if (build.waitFor() != 0) { failures.add("Falhou a compilar $name:\n$buildLog"); return@Runnable }
-                val run = ProcessBuilder(exe.absolutePath).directory(cpp).redirectErrorStream(true).start()  // o teste das línguas lê o código
-                val runLog = run.inputStream.bufferedReader().readText()
-                if (run.waitFor() != 0) { failures.add("Teste C++ $name falhou:\n$runLog"); return@Runnable }
-                logger.lifecycle("C++ $name: ${runLog.trim().lines().lastOrNull() ?: "ok"}")
-            })
+        // Três de cada vez: só com classes que o Kotlin do Gradle vê sem "java." (aqui "java" é a extensão do Gradle).
+        val queue = ArrayDeque(names)
+        val lock = Any()
+        val failures = mutableListOf<String>()
+        fun one(name: String): String? {
+            val exe = outDir.get().file(name).asFile
+            val build = ProcessBuilder("g++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-pthread", "-I..", "-I.", "tests/$name.cpp", "-o", exe.absolutePath)
+                .directory(cpp).redirectErrorStream(true).start()
+            val buildLog = build.inputStream.bufferedReader().readText()
+            if (build.waitFor() != 0) return "Falhou a compilar $name:\n$buildLog"
+            val run = ProcessBuilder(exe.absolutePath).directory(cpp).redirectErrorStream(true).start()  // o teste das línguas lê o código
+            val runLog = run.inputStream.bufferedReader().readText()
+            if (run.waitFor() != 0) return "Teste C++ $name falhou:\n$runLog"
+            logger.lifecycle("C++ $name: ${runLog.trim().lines().lastOrNull() ?: "ok"}")
+            return null
         }
-        jobs.forEach { it.get() }
-        pool.shutdown()
+        val workers = (1..maxOf(1, minOf(3, Runtime.getRuntime().availableProcessors()))).map {
+            Thread {
+                while (true) {
+                    val name = synchronized(lock) { queue.removeFirstOrNull() } ?: break
+                    val bad = try { one(name) } catch (e: Exception) { "Teste C++ $name: ${e.message}" }
+                    if (bad != null) synchronized(lock) { failures.add(bad) }
+                }
+            }.also { it.start() }
+        }
+        for (w in workers) w.join()
         if (failures.isNotEmpty()) throw GradleException(failures.joinToString("\n\n"))
     }
 }
