@@ -24,8 +24,8 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
-                // -Ploja=play tira a compra; -Ppolar=producao -PpolarOrg=… -PpolarMensal=… -PpolarVitalicio=… -PpolarPortal=… liga à loja a sério.
-                for ((nome, para) in listOf("loja" to "STUDIO_LOJA", "polar" to "STUDIO_POLAR", "polarOrg" to "STUDIO_POLAR_ORG", "polarMensal" to "STUDIO_POLAR_MENSAL", "polarVitalicio" to "STUDIO_POLAR_VITALICIO", "polarPortal" to "STUDIO_POLAR_PORTAL"))
+                // -PgoogleCliente=… (o ID do cliente Web do Google) liga a folha das contas; -Ploja=play tira a compra; -Ppolar=producao -PpolarOrg=… -PpolarMensal=… -PpolarVitalicio=… -PpolarPortal=… liga à loja a sério.
+                for ((nome, para) in listOf("loja" to "STUDIO_LOJA", "polar" to "STUDIO_POLAR", "polarOrg" to "STUDIO_POLAR_ORG", "polarMensal" to "STUDIO_POLAR_MENSAL", "polarVitalicio" to "STUDIO_POLAR_VITALICIO", "polarPortal" to "STUDIO_POLAR_PORTAL", "googleCliente" to "STUDIO_GOOGLE_CLIENT"))
                     (project.findProperty(nome) as String?)?.let { arguments += "-D$para=$it" }
             }
         }
@@ -111,8 +111,17 @@ android {
     sourceSets {
         getByName("main") {
             res.srcDir(layout.buildDirectory.dir("generated/icon-res"))
+            // A única peça em Java: a folha das contas do Google (src/main/folha). O Kotlin antigo em src/main/java não entra.
+            java.setSrcDirs(listOf("src/main/folha"))
         }
     }
+}
+
+dependencies {
+    // Só para a folha das contas do Google (Folha.java).
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 }
 
 // Ícone: junta as partes em base64 (icon/app_icon_01.b64, 02, …) e descodifica o JPEG; escreve o PNG do primeiro

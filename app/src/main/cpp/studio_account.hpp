@@ -262,6 +262,29 @@ public:
         if (working()) return {};
         return base + "/auth/v1/authorize?provider=google&redirect_to=" + kBackTo + "&code_challenge=" + challenge("google") + "&code_challenge_method=s256";
     }
+    /** Para a folha das contas do Google (studio_googlesheet.hpp): um segredo novo, guardado só em memória; devolve o sha256 dele em hex, que vai
+     *  ao Google e volta dentro do token. Vazio = agora não. */
+    std::string sheetNonce() {
+        if (working()) return {};
+        std::array<uint8_t, 32> r{};
+        if (std::FILE* f = std::fopen("/dev/urandom", "rb")) { if (std::fread(r.data(), 1, r.size(), f) != r.size()) r = {}; std::fclose(f); }
+        if (r == std::array<uint8_t, 32>{}) { std::random_device dev; for (auto& b : r) b = static_cast<uint8_t>(dev()); }
+        sheet_ = seal::base64url(r.data(), r.size());
+        return seal::sha256hex(sheet_);
+    }
+    /** A folha devolveu o token do Google: o servidor de contas confere-o (e que traz o nosso segredo) e abre a sessão. Sem segredo pedido, não se aceita. */
+    bool withGoogle(const std::string& token) {
+        if (sheet_.empty() || token.empty() || token.size() > 8192) { news_ = News::Google; return false; }
+        for (const char ch : token) if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-' && ch != '_' && ch != '.') { news_ = News::Google; return false; }
+        const std::string b = "{\"provider\":\"google\",\"id_token\":\"" + token + "\",\"nonce\":\"" + std::exchange(sheet_, {}) + "\"}";
+        return start(Kind::Enter, [b](Ctx& c) {
+            Out o;
+            const Reply r = c.call(c.base + "/auth/v1/token?grant_type=id_token", b, {});
+            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); o.text = "google"; plan(c, &o, true); return o; }
+            o.news = r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::Google : lost(r);
+            return o;
+        });
+    }
     /** O Google ou o link de um email mandaram de volta para a app. Só vale se fomos nós que os pedimos: o segredo guardado em challenge() tem
      *  de bater certo no servidor. Um link que traga a sessão já feita (sem esse segredo) não se aceita: qualquer página podia fazê-lo. */
     bool back(const std::string& url) {
@@ -676,6 +699,7 @@ private:
     Pass pass_;
     News news_ = News::None;
     Checkout checkout_;
+    std::string sheet_;  // o segredo da folha do Google à espera do token (só em memória)
     std::string link_;
     bool asked_ = false;   // foi a pessoa que pediu
     int64_t next_ = 0;

@@ -54,13 +54,15 @@ struct Zone { Box box; Hit hit; };
 class Counter {
 public:
     enum class Stage : int { Offer, Login, Join, Check, Forgot, Reset, Pay, Mine, Desk, Start };  // Check: confirmar o email; Reset: a senha nova; Start: Google ou email
-    static constexpr int64_t kPop = 420, kBurst = 900, kEnter = 460, kSlow = 25000, kFrame = 33, kHold = 1600, kDone = 480;
+    static constexpr int64_t kPop = 420, kBurst = 900, kEnter = 460, kSlow = 25000, kFrame = 33, kHold = 1600, kDone = 480, kFocus = 220;
 
     pro::Account* account = nullptr;
     pro::Till till;
     Browser* browser = nullptr;                          // nulo: nesta versão não se compra nada
     std::function<void()> paste;                         // pede o que está copiado; chega por pasted()
     std::function<void(const std::string&)> outside;    // abre uma página no navegador do telemóvel (para o Google); nulo: sem Google
+    std::function<bool(const std::string&)> googleSheet;  // abre a folha das contas do Google com este nonce; false ou nulo: vai-se pelo navegador
+    bool calm = false;                                  // o Android pede para reduzir as animações: tudo aparece já no sítio
 
     Counter(const float& density, const font::Font& f) : density_(density), font_(f) {}
 
@@ -199,8 +201,18 @@ public:
         }
     }
 
+    /** A folha do Google respondeu: com o token entra-se; sem conta no telemóvel ou com uma falha vai-se pelo navegador; se a pessoa desistiu, nada. */
+    void sheetSaid(const std::string& token, bool quit) {
+        if (!account) return;
+        if (!token.empty()) { if (!account->withGoogle(token)) told(account->take()); return; }
+        if (!quit) viaBrowser();
+    }
     bool tick(int64_t t) {
         const bool was = spinning();
+        {  // o botão de seguir encolhe até ser uma roda enquanto se espera, e volta se não deu
+            const float want = signing() && busy() ? 1.f : 0.f, step = static_cast<float>(std::min<int64_t>(80, std::max<int64_t>(0, t - last_)));
+            morph_ = calm ? want : want > morph_ ? std::min(want, morph_ + step / 240.f) : std::max(want, morph_ - step / 240.f);
+        }
         last_ = t;
         bool redraw = false;
         if (browsing() && browser) {
@@ -248,7 +260,7 @@ public:
     /** Há movimento no ecrã: trinta imagens por segundo chegam. */
     bool alive() const {
         return stage_ == Stage::Offer || stage_ == Stage::Mine || (signing() && !typing_ && split()) || (stage_ == Stage::Pay && !view_.ready && !failed()) ||
-               last_ - shakeAt_ < 360 || last_ - enterAt_ < kEnter || then_ || down_.a == Act::Erase;
+               last_ - shakeAt_ < 360 || last_ - enterAt_ < kEnter || then_ || down_.a == Act::Erase || (morph_ > 0.f && morph_ < 1.f) || last_ - focusAt_ < kFocus;
     }
     bool waiting() const { return browsing() || spinning() || then_; }
 
@@ -259,7 +271,7 @@ public:
         if (busy()) return true;
         if (stage_ == Stage::Check) { stage_ = Stage::Join; note_.clear(); enter(); return true; }
         if (stage_ == Stage::Join || stage_ == Stage::Forgot || (stage_ == Stage::Reset && !recovering())) { stage_ = Stage::Login; note_.clear(); code_.clear(); enter(); return true; }
-        if (stage_ == Stage::Login && outside) { stage_ = Stage::Start; note_.clear(); enter(); return true; }
+        if (stage_ == Stage::Login && outside) { stage_ = Stage::Start; note_.clear(); enter(-1); return true; }
         if ((stage_ == Stage::Login || stage_ == Stage::Start) && home() == Stage::Offer) { stage_ = Stage::Offer; buying_ = false; note_.clear(); forget(); enter(); return true; }
         return false;
     }
@@ -358,6 +370,8 @@ private:
     Stage home() const { return recovering() ? Stage::Reset : pro::on() ? Stage::Mine : (browser || signedIn()) ? Stage::Offer : entry(); }
     /** Por onde se entra: com o Google há uma escolha primeiro, como nas apps que se usam todos os dias; sem ele, o email logo. */
     Stage entry() const { return outside ? Stage::Start : Stage::Login; }
+    /** O Google pelo navegador do telemóvel (sem folha, ou quando ela não pôde). */
+    void viaBrowser() { if (account && outside) { const std::string link = account->google(); if (!link.empty()) { note_.clear(); outside(link); } } }
     bool busy() const { return (account && account->working() && asked_) || then_ != nullptr; }
     /** Mostra o visto no botão e só depois muda de ecrã. */
     void after(std::function<void()> go) { doneAt_ = last_; then_ = std::move(go); }
@@ -373,7 +387,8 @@ private:
             default: return Act::None;
         }
     }
-    void enter() { enterAt_ = last_; }
+    /** Um ecrã novo: as peças entram uma a uma; [from] 1 = vêm da direita (seguir), -1 = da esquerda (voltar). */
+    void enter(int from = 1) { enterAt_ = last_; from_ = from; }
     void shutWeb() { if (browser) browser->shut(); view_ = {}; }
     static std::string digits(const std::string& s) { std::string d; for (const char c : s) if (c >= '0' && c <= '9') d += c; return d; }
     /** O que estava a ser escrito fica, ao sair do campo. A senha fica só na memória, nunca no disco. */
@@ -482,6 +497,7 @@ private:
         field_.shown = reveal_;
         field_.limit = a == Act::Code ? 10 : a == Act::Password ? 72 : 120;
         field_.set(a == Act::Code ? code_ : a == Act::Password ? password_ : email_);
+        if (!typing_) focusAt_ = last_;
         typing_ = true;
         note_.clear();
     }
@@ -503,7 +519,9 @@ private:
             case Act::Send: submit(); break;
             case Act::Confirmed: submitAs(Stage::Login); break;
             case Act::Google:
-                if (account && outside) { const std::string link = account->google(); if (!link.empty()) { note_.clear(); outside(link); } }
+                if (!account) break;
+                if (googleSheet) { const std::string n = account->sheetNonce(); if (!n.empty() && googleSheet(n)) { note_.clear(); break; } }
+                viaBrowser();
                 break;
             case Act::Paste: if (paste) paste(); break;
             case Act::Enter: submit(); break;
@@ -546,11 +564,26 @@ private:
     Box sheet() const { Box b = body(460, 260); b.y = dp(56); return b; }
     /** Deitado, os ecrãs da conta ficam como o dos planos: a montra à esquerda, no mesmo sítio, e o formulário no lugar dos planos. */
     bool split() const { return w_ >= dp(640) && h_ >= dp(300); }
-    Box form() const { if (!split()) return sheet(); const Box r = right(); return Box{r.x, r.y, r.w, std::max(dp(200), h_ - r.y - dp(12))}; }
+    Box form() const {
+        if (!split()) return sheet();
+        const Box r = right();
+        if (typing_) { const float w = std::min(dp(560), w_ - dp(96)); return Box{std::floor((w_ - w) * 0.5f), r.y + dp(8), w, std::max(dp(200), h_ - r.y - dp(12))}; }  // a escrever: ao meio, por cima do teclado
+        return Box{r.x, r.y, r.w, std::max(dp(200), h_ - r.y - dp(12))};
+    }
     /** Há uma frase por cima dos campos (para onde foi o email, o que fazer). */
     bool about() const { return stage_ == Stage::Check || stage_ == Stage::Forgot || stage_ == Stage::Reset; }
-    Box slot(int i) const { const Box b = form(); return Box{b.x, b.y + dp(about() ? 28 : 0) + dp(52) * static_cast<float>(i), b.w, dp(44)}; }
-    Box eyeBox(const Box& f) const { return Box{f.x + f.w - dp(44), f.y, dp(44), f.h}; }
+    /** Por cima dos campos, ao meio: o que se está a fazer (só deitado, e não a escrever). */
+    const char* heading() const { return typing_ || !split() ? nullptr : stage_ == Stage::Login ? tr("Entra com o email") : stage_ == Stage::Join ? tr("Cria a tua conta") : nullptr; }
+    /** A altura do que se mostra no formulário, para o pôr ao meio do espaço dele. */
+    float block() const {
+        if (stage_ == Stage::Start) return dp(kStartH);
+        const int rows = links() == 3 && split() ? 2 : links() > 0 ? 1 : 0;
+        return dp(about() ? 28 : 0) + dp(heading() ? 54 : 0) + dp(kRow) * static_cast<float>(std::max<size_t>(1, fields().size())) + dp(kFieldH) + dp(6) + dp(32) * static_cast<float>(rows) + dp(26);
+    }
+    /** Onde começa: ao meio do formulário; a escrever, em cima, onde o teclado não chega. */
+    float top() const { const Box f = form(); return typing_ ? f.y : f.y + std::max(0.f, std::floor((f.h - block()) * 0.5f)); }
+    Box slot(int i) const { const Box b = form(); return Box{b.x, top() + dp(about() ? 28 : 0) + dp(heading() ? 54 : 0) + dp(kRow) * static_cast<float>(i), b.w, dp(kFieldH)}; }
+    Box eyeBox(const Box& f) const { return Box{f.x + f.w - dp(50), f.y, dp(44), f.h}; }
     Box goBox() const {
         const Box s = slot(static_cast<int>(std::max<size_t>(1, fields().size())));
         if (stage_ == Stage::Check) { const Box p = pasteBox(); return Box{p.x + p.w + dp(10), s.y, s.x + s.w - p.x - p.w - dp(10), s.h}; }
@@ -565,9 +598,9 @@ private:
                                  : Box{b.x + w * static_cast<float>(i), g.y + g.h + dp(4), w, dp(32)};
     }
     /** A primeira escolha: Google, email, ou criar conta. */
-    Box googleBox() const { const Box f = form(); return Box{f.x, f.y + dp(76), f.w, dp(48)}; }
-    Box mailBox() const { const Box f = form(); return Box{f.x, f.y + dp(134), f.w, dp(48)}; }
-    Box joinBox() const { const Box f = form(); return Box{f.x, f.y + dp(192), f.w, dp(34)}; }
+    Box googleBox() const { const Box f = form(); return Box{f.x, top() + dp(58), f.w, dp(kFieldH)}; }
+    Box mailBox() const { const Box f = form(); return Box{f.x, top() + dp(58 + kRow), f.w, dp(kFieldH)}; }
+    Box joinBox() const { const Box f = form(); return Box{f.x, top() + dp(58 + 2 * kRow), f.w, dp(36)}; }
     /** Onde vai o aviso. */
     float noteY() const {
         const Box l = linkBox(std::max(0, links() - 1));
@@ -586,7 +619,28 @@ private:
     // ---------- desenhar ----------
 
     /** Cada peça entra pouco depois da anterior; [far] é de onde vem. */
-    float slide(int order, float far) const { const float u = std::min(1.f, std::max(0.f, (static_cast<float>(last_ - enterAt_) - 45.f * static_cast<float>(order)) / static_cast<float>(kEnter - 180))); return far * (1.f - u) * (1.f - u) * (1.f - u); }
+    float slide(int order, float far) const { return far * (1.f - rise(order)); }
+    /** Quanto já entrou a peça [order] (0 a 1), pela curva que desacelera com ênfase (a do Material 3): sai depressa e pousa devagar. */
+    float rise(int order) const {
+        if (calm) return 1.f;
+        const float u = std::min(1.f, std::max(0.f, (static_cast<float>(last_ - enterAt_) - 40.f * static_cast<float>(order)) / static_cast<float>(kEnter - 160)));
+        return settle(u);
+    }
+    /** A curva de Bézier (0,05 0,7 0,1 1). */
+    static float settle(float u) {
+        float t = u;
+        for (int i = 0; i < 6; ++i) {  // x(t) = u, por Newton
+            const float a = 1.f - t, x = 3 * a * a * t * 0.05f + 3 * a * t * t * 0.1f + t * t * t, dx = 3 * a * a * 0.05f + 6 * a * t * (0.1f - 0.05f) + 3 * t * t * (1.f - 0.1f);
+            if (dx < 1e-4f) break;
+            t = std::min(1.f, std::max(0.f, t - (x - u) / dx));
+        }
+        const float a = 1.f - t;
+        return 3 * a * a * t * 0.7f + 3 * a * t * t + t * t * t;
+    }
+    /** [c] com a transparência multiplicada por [k]. */
+    static uint32_t faded(uint32_t c, float k) { return (c & 0xFFFFFFu) | static_cast<uint32_t>(static_cast<float>(c >> 24) * std::min(1.f, std::max(0.f, k)) + 0.5f) << 24; }
+    /** Uma peça do formulário a entrar: vem de lado ([from_]) e aparece. */
+    Box arriving(Box b, int order) const { b.x += from_ * dp(36) * (1.f - rise(order)); return b; }
     static Box moved(Box b, float dx, float dy = 0) { b.x += dx; b.y += dy; return b; }
     float fits(const std::string& s, float size, float room) const { return size * std::min(1.f, room / std::max(1.f, font_.width(s, size))); }
     void middle(Painter& g, const std::string& s, const Box& b, float size, uint32_t ink) const {
@@ -625,8 +679,8 @@ private:
         g.text(font_, s, x + (spin ? dp(28) : 0.f), b.y + b.h * 0.5f + size * 0.36f, size, ink);
     }
     void link(Painter& g, const Box& b, const std::string& s, Act a) const {
-        if (pressed(a)) g.rrect(b, dp(theme::kKey), theme::kPress);
-        middle(g, s, Box{b.x + dp(6), b.y, b.w - dp(12), b.h}, dp(13), theme::kInk);
+        if (pressed(a)) g.rrect(b, signing() ? b.h * 0.5f : dp(theme::kKey), theme::kPress);
+        middle(g, s, Box{b.x + dp(6), b.y, b.w - dp(12), b.h}, dp(signing() ? 13.5f : 13.f), signing() ? (a == Act::Join || a == Act::Confirmed ? theme::kBlue : theme::kSoft) : theme::kInk);
     }
     void spinner(Painter& g, float x, float y, float r, uint32_t ink) const {
         for (int i = 0; i < 8; ++i) {
@@ -710,7 +764,7 @@ private:
         }
         if (!note_.empty()) middle(g, note_, Box{right().x, offer().y + offer().h + dp(4), right().w, dp(20)}, dp(12), bad_ ? theme::kDanger : theme::kInk);
     }
-    float nudge() const { const float since = static_cast<float>(last_ - shakeAt_); return since < 360 ? std::sin(since * 0.055f) * dp(7) * (1.f - since / 360.f) : 0.f; }
+    float nudge() const { const float since = static_cast<float>(last_ - shakeAt_); return !calm && since < 360 ? std::sin(since * 0.055f) * dp(7) * (1.f - since / 360.f) : 0.f; }
     static constexpr const char* kEye = "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z";
     static constexpr const char* kEyeOff = "M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z";
     const char* hintOf(Act a) const {
@@ -718,33 +772,67 @@ private:
         if (a == Act::Password) return stage_ == Stage::Join ? tr("escolhe uma senha") : stage_ == Stage::Reset ? tr("a senha nova") : tr("a senha");
         return "00000000";
     }
-    /** Um campo fechado; [a] diz qual. */
+    /** Um campo: arredondado como os botões, com o ícone à esquerda. Ao tocar ganha a cor de ação (contorno e um halo que cresce), o nome sobe para
+     *  cima do que se escreve, e um email bem escrito ganha um visto. Errado, fica vermelho e treme (nudge), com o motivo escrito por baixo. */
     void field(Painter& g, const Box& f, Act a) const {
-        const bool secret = a == Act::Password;
-        if (typing_ && which_ == a) {
-            field_.draw(g, font_, f, density_, hintOf(a));
+        const bool secret = a == Act::Password, open = typing_ && which_ == a;
+        const std::string& value = open ? field_.text : a == Act::Email ? email_ : a == Act::Password ? password_ : code_;
+        const bool wrong = !open && bad_ && !note_.empty() && (blame_ == Act::None || blame_ == a);
+        const float r = f.h * 0.5f, lit = open ? (calm ? 1.f : settle(std::min(1.f, static_cast<float>(last_ - focusAt_) / static_cast<float>(kFocus)))) : 0.f;
+        if (lit > 0.f) g.border(Box{f.x - dp(4) * lit, f.y - dp(4) * lit, f.w + dp(8) * lit, f.h + dp(8) * lit}, r + dp(4) * lit, dp(4) * lit, faded(theme::kBlue, 0.22f * lit));
+        g.rrect(f, r, theme::kDark);
+        if (open) g.border(f, r, dp(1) + dp(1) * lit, faded(theme::kBlue, 0.5f + 0.5f * lit));
+        else g.border(f, r, wrong ? dp(1.5f) : dp(1), wrong ? theme::kDanger : value.empty() ? faded(theme::kSoft, 0.3f) : faded(theme::kSoft, 0.55f));
+        const float ix = f.x + dp(20), cy = f.y + f.h * 0.5f, tx = f.x + dp(50);
+        const uint32_t mark = wrong ? theme::kDanger : open ? theme::kBlue : value.empty() ? theme::kSoft : theme::kInk;
+        if (a == Act::Email) g.icon(kMail, Box{ix, cy - dp(9), dp(18), dp(18)}, dp(18), mark);
+        else if (a == Act::Password) g.icon(kLock, Box{ix, cy - dp(9), dp(18), dp(18)}, dp(18), mark);
+        else for (int i = 0; i < 3; ++i) g.circle(ix + dp(3) + dp(6) * static_cast<float>(i), cy, dp(2.2f), mark);
+        const float right = f.x + f.w - dp(secret || open ? 52 : 18);
+        const char* name = a == Act::Email ? tr("Email") : a == Act::Password ? tr("Senha") : tr("Código");
+        const bool raised = open || !value.empty();
+        if (raised) g.text(font_, name, tx, f.y + dp(18), dp(11), wrong ? theme::kDanger : open ? theme::kBlue : theme::kSoft);
+        if (open) {
+            g.clip(Box{tx - dp(4), f.y, right - tx + dp(4), f.h});
+            field_.drawText(g, font_, Box{f.x, f.y + dp(9), f.w, f.h - dp(9)}, tx - std::max(0.f, font_.width(field_.seen().substr(0, field_.seenCaret()), dp(15)) - (right - tx - dp(8))), dp(15), density_, nullptr, true);
+            g.unclip();
+            if (!field_.text.empty() && !secret) g.icon(ui::path::kClose, typing::Field::clearBox(f, density_), dp(16), theme::kInk);
         } else {
-            // fechado: um ícone à esquerda; com alguma coisa escrita, o nome do campo fica pequeno por cima do que se escreveu
-            const std::string& value = a == Act::Email ? email_ : a == Act::Password ? password_ : code_;
-            const bool wrong = bad_ && !note_.empty() && (blame_ == Act::None || blame_ == a);
-            g.rrect(f, dp(theme::kKey), theme::kDark);
-            if (wrong) g.border(f, dp(theme::kKey), dp(1.5f), theme::kDanger);
-            const float ix = f.x + dp(14), cy = f.y + f.h * 0.5f, tx = f.x + dp(44);
-            const uint32_t mark = wrong ? theme::kDanger : value.empty() ? theme::kSoft : theme::kInk;
-            if (a == Act::Email) g.icon(kMail, Box{ix, cy - dp(9), dp(18), dp(18)}, dp(18), mark);
-            else if (a == Act::Password) g.icon(kLock, Box{ix, cy - dp(9), dp(18), dp(18)}, dp(18), mark);
-            else for (int i = 0; i < 3; ++i) g.circle(ix + dp(3) + dp(6) * static_cast<float>(i), cy, dp(2.2f), mark);
             std::string s = value.empty() ? std::string(hintOf(a)) : value;
             if (secret && !value.empty() && !reveal_) { typing::Field m; m.secret = true; m.text = value; s = m.seen(); }
-            const float size = fits(s, dp(15), f.x + f.w - tx - dp(secret ? 48 : 12));
+            const float size = fits(s, dp(15), right - tx);
             if (value.empty()) g.text(font_, s, tx, cy + size * 0.36f, size, theme::kSoft);
-            else {
-                const char* name = a == Act::Email ? tr("Email") : a == Act::Password ? tr("Senha") : tr("Código");
-                g.text(font_, name, tx, f.y + dp(16), dp(10.5f), wrong ? theme::kDanger : theme::kSoft);
-                g.text(font_, s, tx, f.y + f.h - dp(10), size, theme::kStrong);
-            }
+            else g.text(font_, s, tx, f.y + f.h - dp(12), size, theme::kStrong);
+            if (a == Act::Email && !wrong && !pro::cleanEmail(value).empty()) check(g, f.x + f.w - dp(26), cy, dp(8));  // bem escrito
         }
-        if (secret) g.icon(reveal_ ? kEyeOff : kEye, eyeBox(f), dp(20), pressed(Act::Reveal) ? theme::kAccent : theme::kSoft);
+        if (secret) g.icon(reveal_ ? kEyeOff : kEye, eyeBox(f), dp(20), pressed(Act::Reveal) ? theme::kAccent : open ? theme::kInk : theme::kSoft);
+    }
+    /** O botão de seguir destes ecrãs: uma pílula azul. Cinzento enquanto falta alguma coisa (tocar leva ao que falta); a esperar, encolhe até ser uma
+     *  roda que gira; se deu, a roda fica com um visto que cresce; se não deu, volta a crescer e o campo errado treme. */
+    void go(Painter& g, Box b, const std::string& s, Act a, bool work) const {
+        const float m = calm ? (morph_ > 0.f ? 1.f : 0.f) : settle(morph_);
+        const float w = b.w + (b.h - b.w) * m;
+        b = Box{b.x + (b.w - w) * 0.5f, b.y, w, b.h};
+        if (pressed(a) && m == 0.f) b = b.inset(dp(1.5f));
+        const bool full = ready() || work || then_;
+        g.rrect(b, b.h * 0.5f, pressed(a) ? theme::kActive : full ? theme::kBlue : theme::kCell);
+        const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f;
+        if (then_) {
+            const float u = calm ? 1.f : std::min(1.f, static_cast<float>(last_ - doneAt_) / 220.f), v = u - 1.f, r = dp(11) * (1.f + 2.7f * v * v * v + 1.7f * v * v);
+            ui::sign(g, ui::Sign::Check, Box{cx - r, cy - r, 2 * r, 2 * r}, r * 1.6f, theme::kWhite);
+            return;
+        }
+        if (m > 0.35f) {  // a roda: um arco que gira, feito de pontos que se apagam
+            const float rr = b.h * 0.26f, turn = static_cast<float>(last_ % 900) / 900.f * 6.2831853f;
+            for (int i = 0; i < 14; ++i) {
+                const float t = static_cast<float>(i) / 13.f, ang = turn + t * 4.4f;
+                g.circle(cx + std::cos(ang) * rr, cy + std::sin(ang) * rr, dp(1.6f), faded(theme::kWhite, (0.15f + 0.85f * t) * std::min(1.f, (m - 0.35f) / 0.3f)));
+            }
+            return;
+        }
+        const uint32_t ink = faded(full ? theme::kWhite : theme::kSoft, 1.f - m / 0.35f);
+        const float size = fits(s, dp(16), b.w - dp(32));
+        g.text(font_, s, cx - font_.width(s, size) * 0.5f, cy + size * 0.36f, size, ink);
     }
     const char* titleOf() const {
         switch (stage_) {
@@ -798,57 +886,71 @@ private:
             field(g, moved(slot(0), nudge()), which_);
             return;
         }
+        if (const char* h = heading()) {
+            const float size = fits(h, dp(22), b.w), k = rise(0);
+            g.text(font_, h, b.x + (b.w - font_.width(h, size)) * 0.5f, top() + dp(26) + dp(12) * (1.f - k), size, faded(theme::kStrong, k));
+        }
         const std::vector<Act> f = fields();
-        for (size_t i = 0; i < f.size(); ++i) field(g, moved(slot(static_cast<int>(i)), nudge()), f[i]);
-        if (stage_ == Stage::Check) main(g, pasteBox(), tr("Colar"), Act::Paste, false, false);
-        main(g, goBox(), goWord(work), stage_ == Stage::Check || stage_ == Stage::Reset ? Act::Enter : Act::Send, work, true);
+        for (size_t i = 0; i < f.size(); ++i) {
+            const bool blamed = bad_ && !note_.empty() && (blame_ == Act::None || blame_ == f[i]);
+            field(g, moved(arriving(slot(static_cast<int>(i)), static_cast<int>(i)), blamed ? nudge() : 0.f), f[i]);
+        }
+        const int after = static_cast<int>(f.size());
+        if (stage_ == Stage::Check) {
+            const Box p = arriving(pasteBox(), after);
+            g.rrect(pressed(Act::Paste) ? p.inset(dp(1.5f)) : p, p.h * 0.5f, pressed(Act::Paste) ? theme::kActive : theme::kCell);
+            middle(g, tr("Colar"), p, dp(15), theme::kStrong);
+        }
+        go(g, arriving(goBox(), after), goWord(false), stage_ == Stage::Check || stage_ == Stage::Reset ? Act::Enter : Act::Send, work);
         for (int i = 0; i < links(); ++i) {
             const Act a = linkOf(i);
-            link(g, linkBox(i), linkWord(a == Act::Login && (stage_ == Stage::Forgot || stage_ == Stage::Reset) ? Act::Leave : a), a);
+            link(g, arriving(linkBox(i), after + 1), linkWord(a == Act::Login && (stage_ == Stage::Forgot || stage_ == Stage::Reset) ? Act::Leave : a), a);
         }
         std::string note = note_;
         if (note.empty() || (about() && note_.find('@') != std::string::npos && note_ == lang::with(tr("Enviámos um email para %"), {to}))) {
             note = stage_ == Stage::Check ? tr("Abre o link do email ou escreve o código. Vê também a pasta de spam.")
                  : stage_ == Stage::Reset && !recovering() ? tr("Escreve o código do email e a senha nova.")
                  : std::string();
-            if (!note.empty()) { story(g, note, b.x, noteY(), dp(12), b.w, theme::kSoft); return; }
+            if (!note.empty()) { story(g, note, b.x, noteY(), dp(12.5f), b.w, theme::kSoft, true); return; }
         }
-        if (!note.empty()) story(g, note, b.x, noteY(), dp(12), b.w, bad_ ? theme::kDanger : theme::kSoft);
+        if (!note.empty()) story(g, note, b.x, noteY(), dp(12.5f), b.w, bad_ ? theme::kDanger : theme::kSoft, true);
     }
-    /** A primeira escolha: entrar com o Google, com o email, ou criar uma conta. */
+    /** A primeira escolha: entrar com o Google, com o email, ou criar uma conta. Tudo ao meio, em pílulas, a entrar uma a uma. */
     void drawStart(Painter& g) const {
         const Box f = form();
-        const float in = slide(1, dp(40));
-        const std::string head = tr("Entra na tua conta"), sub = tr("O Pro fica guardado nela.");
-        g.text(font_, head, f.x + in, f.y + dp(26), fits(head, dp(22), f.w), theme::kStrong);
-        g.text(font_, sub, f.x + in, f.y + dp(50), fits(sub, dp(13.5f), f.w), theme::kSoft);
+        const std::string head = tr("Entra na tua conta");
+        {
+            const float size = fits(head, dp(24), f.w), k = rise(0);
+            g.text(font_, head, f.x + (f.w - font_.width(head, size)) * 0.5f, top() + dp(30) + dp(12) * (1.f - k), size, faded(theme::kStrong, k));
+        }
+        const auto pill = [&](Box k, Act a, uint32_t fill, uint32_t down) {
+            if (pressed(a)) k = k.inset(dp(1.5f));
+            g.rrect(k, k.h * 0.5f, pressed(a) ? down : fill);
+            return k;
+        };
         if (outside) {  // o botão do Google é branco, com a marca dele, como em todo o lado
-            Box k = moved(googleBox(), slide(2, dp(40)));
-            if (pressed(Act::Google)) k = k.inset(dp(1.5f));
-            g.rrect(k, dp(theme::kKey), pressed(Act::Google) ? 0xFFE6E8EBu : theme::kWhite);
+            const Box k = pill(arriving(googleBox(), 1), Act::Google, theme::kWhite, 0xFFE6E8EBu);
             const std::string s = busy() ? tr("Um momento…") : tr("Continuar com o Google");
-            const float size = fits(s, dp(15), k.w - dp(70)), wide = font_.width(s, size) + dp(30), x = k.x + (k.w - wide) * 0.5f, cy = k.y + k.h * 0.5f;
+            const float size = fits(s, dp(15.5f), k.w - dp(70)), wide = font_.width(s, size) + dp(32), x = k.x + (k.w - wide) * 0.5f, cy = k.y + k.h * 0.5f;
             gee(g, x + dp(10), cy, dp(10));
-            g.text(font_, s, x + dp(30), cy + size * 0.36f, size, theme::kNight);
+            g.text(font_, s, x + dp(32), cy + size * 0.36f, size, theme::kNight);
         }
         {
-            Box k = moved(mailBox(), slide(3, dp(40)));
-            if (pressed(Act::Mail)) k = k.inset(dp(1.5f));
-            g.rrect(k, dp(theme::kKey), pressed(Act::Mail) ? theme::kActive : theme::kCell);
+            const Box k = pill(arriving(mailBox(), 2), Act::Mail, theme::kCell, theme::kActive);
             const std::string s = tr("Continuar com o email");
-            const float size = fits(s, dp(15), k.w - dp(70)), wide = font_.width(s, size) + dp(30), x = k.x + (k.w - wide) * 0.5f, cy = k.y + k.h * 0.5f;
+            const float size = fits(s, dp(15.5f), k.w - dp(70)), wide = font_.width(s, size) + dp(32), x = k.x + (k.w - wide) * 0.5f, cy = k.y + k.h * 0.5f;
             g.icon(kMail, Box{x, cy - dp(10), dp(20), dp(20)}, dp(20), theme::kStrong);
-            g.text(font_, s, x + dp(30), cy + size * 0.36f, size, theme::kStrong);
+            g.text(font_, s, x + dp(32), cy + size * 0.36f, size, theme::kStrong);
         }
         {
-            const Box k = moved(joinBox(), slide(4, dp(40)));
-            if (pressed(Act::Join)) g.rrect(k, dp(theme::kKey), theme::kPress);
+            const Box k = arriving(joinBox(), 3);
+            if (pressed(Act::Join)) g.rrect(k, k.h * 0.5f, theme::kPress);
             const std::string a = tr("Ainda não tens conta?"), c = tr("Criar conta");
-            const float size = fits(a + " " + c, dp(13), k.w - dp(12)), wa = font_.width(a + " ", size), x = k.x + (k.w - wa - font_.width(c, size)) * 0.5f, y = k.y + k.h * 0.5f + size * 0.36f;
+            const float size = fits(a + " " + c, dp(13.5f), k.w - dp(12)), wa = font_.width(a + " ", size), x = k.x + (k.w - wa - font_.width(c, size)) * 0.5f, y = k.y + k.h * 0.5f + size * 0.36f;
             g.text(font_, a + " ", x, y, size, theme::kSoft);
             g.text(font_, c, x + wa, y, size, theme::kBlue);
         }
-        if (!note_.empty()) story(g, note_, f.x, noteY(), dp(12), f.w, bad_ ? theme::kDanger : theme::kSoft);
+        if (!note_.empty()) story(g, note_, f.x, noteY(), dp(12.5f), f.w, bad_ ? theme::kDanger : theme::kSoft, true);
     }
     /** A marca do Google, desenhada aqui: um G com as quatro cores dele. */
     void gee(Painter& g, float x, float y, float r) const {
@@ -943,6 +1045,10 @@ private:
     mutable showcase::Showcase show_;  // as gravações leem-se ao desenhar
     int64_t last_ = 0, popAt_ = -100000, sureAt_ = 0, enterAt_ = -100000, planAt_ = -100000, shakeAt_ = -100000, drawnAt_ = 0, holdAt_ = -100000, doneAt_ = 0;
     std::function<void()> then_;  // o ecrã seguinte, depois do visto no botão
+    int from_ = 1;                // de que lado entram as peças do ecrã novo
+    int64_t focusAt_ = -100000;   // quando se abriu o campo onde se escreve
+    float morph_ = 0;             // o botão de seguir: 0 = inteiro, 1 = uma roda a girar
+    static constexpr float kFieldH = 52, kRow = 62, kStartH = 58 + 2 * 62 + 36;
 };
 
 }  // namespace studio::counter

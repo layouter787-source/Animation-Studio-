@@ -13,10 +13,10 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Guardar o que se exporta; desde o Android 10 já não é precisa. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-    <!-- A aplicação é 100% C++: não há código Java nem Kotlin (hasCode="false"). -->
+    <!-- A aplicação é C++. A única peça em Java é a folha das contas do Google (src/main/folha/Folha.java), por isso hasCode="true". -->
     <application
         android:allowBackup="true"
-        android:hasCode="false"
+        android:hasCode="true"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"

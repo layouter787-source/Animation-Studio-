@@ -33,6 +33,7 @@
 #include "studio_meter.hpp"
 #include "studio_courier.hpp"
 #include "studio_door.hpp"
+#include "studio_googlesheet.hpp"
 #include "studio_outbox.hpp"
 #include "studio_shopfront.hpp"
 #include "studio_ui.hpp"
@@ -629,7 +630,10 @@ void onCommand(android_app* a, int32_t cmd) {
         case APP_CMD_GAINED_FOCUS:
             s.redraw = true;
             break;
-        case APP_CMD_RESUME: s.gallery.uncovered(); s.lookBack = true; break;
+        case APP_CMD_RESUME:
+            s.gallery.uncovered(); s.lookBack = true;
+            if (s.desk) s.desk->home().pro().calm = door::still(a->activity);  // pode ter mudado nas definições
+            break;
         case APP_CMD_PAUSE:
         case APP_CMD_SAVE_STATE:
             if (s.gpu && s.gpuFrames > 0) writeGpuFlag(a, "ok");
@@ -735,6 +739,9 @@ void android_main(android_app* a) {
     }
     s.desk->home().pro().paste = [&s] { s.front.paste(); };
     s.desk->home().pro().outside = [act = a->activity](const std::string& url) { door::outside(act, url); };
+    s.desk->home().pro().calm = door::still(a->activity);
+    googlesheet::bind(a->activity);
+    if (googlesheet::ready()) s.desk->home().pro().googleSheet = [act = a->activity](const std::string& nonce) { return googlesheet::open(act, nonce); };
 #if STUDIO_SHOP
     s.desk->home().pro().till.get = courier::get;
     s.desk->home().pro().browser = &s.front;
@@ -786,6 +793,13 @@ void android_main(android_app* a) {
             ANativeActivity_setWindowFlags(a->activity, awake ? AWINDOW_FLAG_KEEP_SCREEN_ON : 0, awake ? 0 : AWINDOW_FLAG_KEEP_SCREEN_ON);
         }
         if (std::string text; s.front.take(&text)) { if (s.desk->atHome()) s.desk->home().pro().pasted(text); s.redraw = true; }
+        {  // a folha das contas do Google respondeu
+            std::string token;
+            if (const googlesheet::Said said = googlesheet::take(&token); said != googlesheet::Said::None) {
+                s.desk->home().pro().sheetSaid(token, said == googlesheet::Said::Quit);
+                s.redraw = true;
+            }
+        }
         if (std::exchange(s.lookBack, false) && !s.comeBack.empty()) if (const std::string back = door::take(s.comeBack); !back.empty()) { s.desk->account().back(back); s.redraw = true; }
 #if STUDIO_SHOP
         s.front.tick(nowMs());

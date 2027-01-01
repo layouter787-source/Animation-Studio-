@@ -30,6 +30,20 @@ inline std::string device(ANativeActivity* a) {
     const std::string id = gallery::textOf(j, s);
     return id.empty() ? std::string() : seal::sha256hex("animation-studio:" + id);
 }
+/** A pessoa pediu ao Android para tirar as animações (Acessibilidade ou Opções de programador: escala das animações a 0)? */
+inline bool still(ANativeActivity* a) {
+    JNIEnv* e = java::here();
+    java::Frame frame(e, 8);
+    if (!frame.ok) return false;
+    java::Java j{e};
+    jobject resolver = j.get(a->clazz, "getContentResolver", "()Landroid/content/ContentResolver;");
+    jclass global = j.cls("android/provider/Settings$Global");
+    if (!resolver || !global) return false;
+    jmethodID m = e->GetStaticMethodID(global, "getFloat", "(Landroid/content/ContentResolver;Ljava/lang/String;F)F");
+    if (!j.good() || !m) return false;
+    const jfloat v = e->CallStaticFloatMethod(global, m, resolver, e->NewStringUTF("animator_duration_scale"), 1.f);
+    return j.good() && v == 0.f;
+}
 /** O modelo do telemóvel, para a pessoa se orientar se um dia o vir. */
 inline std::string model() {
     JNIEnv* e = java::here();
