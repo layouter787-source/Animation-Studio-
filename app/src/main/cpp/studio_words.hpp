@@ -1628,6 +1628,7 @@ inline constexpr Word kWords[] = {
     {"Entra com o email", "Sign in with email", "Entra con el correo"},
     {"Cria a tua conta", "Create your account", "Crea tu cuenta"},
     {"Entra na tua conta", "Sign in to your account", "Entra en tu cuenta"},
+    {"Volta outra vez para sair do projeto", "Go back again to leave the project", "Vuelve otra vez para salir del proyecto"},
     {"Continuar com o email", "Continue with email", "Continuar con el correo"},
     {"Ainda não tens conta?", "No account yet?", "¿Aún no tienes cuenta?"},
 };

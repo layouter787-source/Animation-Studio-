@@ -28,6 +28,7 @@
 #include "studio_speaker.hpp"
 #include "studio_phonemic.hpp"
 #include "studio_keyboard.hpp"
+#include "studio_immersive.hpp"
 #include "studio_egl.hpp"
 #include "studio_gpu.hpp"
 #include "studio_meter.hpp"
@@ -73,6 +74,7 @@ struct State {
     bool awake = false;           // o ecrã não se apaga (a importar ou a exportar)
     bool turns = false;  // o ecrã pode virar (só no editor de vídeo)
     keyboard::Keyboard keyboard;  // o do telemóvel
+    immersive::Bars bars;         // a barra de baixo do Android, escondida
     float keysHeight = 0;
     bool redraw = true;
     int fingers = 0;
@@ -626,8 +628,9 @@ void onCommand(android_app* a, int32_t cmd) {
             break;
         case APP_CMD_WINDOW_RESIZED:
         case APP_CMD_WINDOW_REDRAW_NEEDED:
-        case APP_CMD_CONFIG_CHANGED: listen(a); s.redraw = true; break;
-        case APP_CMD_GAINED_FOCUS:
+        case APP_CMD_CONFIG_CHANGED: listen(a); s.bars.hide(); s.redraw = true; break;
+        case APP_CMD_GAINED_FOCUS:  // depois do teclado, da galeria, da folha do Google ou do navegador as barras voltam: escondem-se outra vez
+            s.bars.hide();
             s.redraw = true;
             break;
         case APP_CMD_RESUME:
@@ -718,7 +721,9 @@ void android_main(android_app* a) {
         __android_log_print(ANDROID_LOG_ERROR, "studio", "sem ficheiro de letras");
     loadPrefs(a, s);
     s.desk = std::make_unique<desk::Desk>(a->activity->internalDataPath, s.session, s.ui);
+    s.desk->askTwice = true;  // o gesto da beira não tira ninguém do projeto sem querer
     s.keyboard.start(a->activity, a->looper);
+    s.bars.start(a->activity, s.ui.density);
     sound::others() = &ear::open;
     clip::opener() = &video::Reel::file;
     unpackShowcase(a->activity);
@@ -818,6 +823,7 @@ void android_main(android_app* a) {
     s.desk->workshop().photos = nullptr;
     s.gallery.stop();
     s.front.stop();
+    s.bars.stop();
     s.keyboard.stop();
     s.desk->pause(nowMs());
     s.session.close();

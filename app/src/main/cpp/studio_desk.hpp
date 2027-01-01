@@ -208,14 +208,26 @@ public:
     /** O botão de voltar. false = sai-se da app. */
     bool back(int64_t t) {
         if (atHome()) return home_.back();
-        if (making()) { if (!workshop_.back()) leave(t); return true; }
-        if (!ui_.back(session_)) leave(t);
+        if (making()) { if (!workshop_.back() && twice(t)) leave(t); return true; }
+        if (!ui_.back(session_) && twice(t)) leave(t);
         return true;
     }
+    /** No telemóvel, voltar com o gesto da beira fecha primeiro o que está aberto e só sai do projeto à segunda vez (pedido do dono em 01/01/2027:
+     *  sair sem querer a meio de um traço). O projeto já está guardado; o aviso diz como sair. Nos testes sai-se à primeira. */
+    bool askTwice = false;
     /** Espera pelas capas (para os testes). */
     void finish() { covers_.wait(); if (covering_.valid()) covering_.wait(); if (sending_.valid()) sending_.wait(); }
 
 private:
+    bool twice(int64_t t) {
+        if (!askTwice || (warned_ >= 0 && t - warned_ <= kTwiceMs)) { warned_ = -1; return true; }
+        warned_ = t;
+        const std::string text = tr("Volta outra vez para sair do projeto");
+        if (making()) workshop_.say(text, t, kTwiceMs); else ui_.announce(text, t, kTwiceMs);
+        return false;
+    }
+    static constexpr int64_t kTwiceMs = 2500;
+    int64_t warned_ = -1;
     /** Exportar: o que se pediu na interface, uma imagem por volta, e o fim. */
     bool deliver(int64_t t) {
         if (const ui::Ui::Out o = ui_.takeExport(); o != ui::Ui::Out::None && device && !exporting()) {
