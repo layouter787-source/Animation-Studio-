@@ -171,7 +171,7 @@ public:
     int pending() const { const Status s = fresh(); return s.count(Mark::Waiting) + s.count(Mark::Sending) + s.count(Mark::Failed) + s.count(Mark::Full) + s.count(Mark::Broken); }
     int onlyThere() const { const Status s = fresh(); int n = 0; for (const Item& i : s.items) n += !i.here && !i.deleted && i.version > 0; return n; }
     /** Está tudo igual dos dois lados? (os testes esperam por isto) */
-    bool calm() const { std::lock_guard<std::mutex> g(c_->m); return !c_->busy && !c_->soon && c_->seen && !c_->settling && c_->landings.empty() && c_->errands.empty() && c_->olds.empty() && (c_->settled || c_->wait > 0); }
+    bool calm() const { std::lock_guard<std::mutex> g(c_->m); return !c_->busy && !c_->soon && (!c_->retry || c_->wait > 0) && c_->seen && !c_->settling && c_->landings.empty() && c_->errands.empty() && c_->olds.empty() && (c_->settled || c_->wait > 0); }
 
 private:
     struct Entry { int version = 0; std::string stamp, hash; bool trashed = false; };  // o que se sabe de um projeto já enviado: a versão, como estava a pasta e o manifesto
@@ -189,7 +189,7 @@ private:
     struct Core {
         mutable std::mutex m;
         std::condition_variable wake;
-        bool quit = false, busy = false, settling = false, soon = true, seen = false, settled = false, allowed = false, everything = false;
+        bool quit = false, busy = false, settling = false, retry = false, soon = true, seen = false, settled = false, allowed = false, everything = false;
         bool on = true, mobile = false;
         unsigned turn = 0;  // muda com a conta: o que vinha da anterior já não conta
         uint64_t look = 1;
@@ -366,7 +366,7 @@ private:
             std::unique_lock<std::mutex> g(m);
             while (!quit) {
                 const int64_t t = clock();
-                const bool due = soon || t - asked >= kLook || t < asked;
+                const bool due = soon || retry || t - asked >= kLook || t < asked;
                 if (user.empty() || !on || token.empty()) { phase = Phase::Idle; busy = false; show(); wake.wait_for(g, std::chrono::seconds(user.empty() || !on ? 30 : 2)); continue; }
                 if (t < wait && !soon) { busy = false; wake.wait_for(g, std::chrono::seconds(1)); continue; }
                 const Shift s{turn, user, token};
@@ -414,8 +414,10 @@ private:
                 g.lock();
                 now.clear();
                 if (turn != s.turn) { busy = false; continue; }
+                retry = w != Went::Ok && w != Went::Halt;  // o que não chegou ao fim volta a tentar-se, cada vez com mais espaço
                 if (w == Went::Ok) { tries = 0; wait = 0; phase = Phase::Idle; allowed = false; }
-                else if (w == Went::Halt || w == Went::Again) { wait = 0; if (w == Went::Again) soon = ++tries < 4; }
+                else if (w == Went::Halt) wait = 0;
+                else if (w == Went::Again && ++tries < 4) wait = 0;
                 else {
                     ++tries;
                     wait = clock() + std::min<int64_t>(300, int64_t{w == Went::Slow ? 60 : 4} << std::min(tries - 1, 6));
@@ -724,6 +726,7 @@ private:
                 to = t;
             }
             struct Done { Core* c; const std::string& id; ~Done() { c->hush(id); } } done{this, id};
+            { std::lock_guard<std::mutex> g(m); trouble.erase(id); }
             tell(id, Mark::Coming, 0);
             const std::string at = home + "/chegar/" + to, pieces = at + "/pedacos", ready = at + "/pronto";
             ::mkdir(at.c_str(), 0700);

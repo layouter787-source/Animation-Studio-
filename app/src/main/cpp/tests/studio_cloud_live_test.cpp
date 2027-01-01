@@ -249,7 +249,8 @@ int main(int argc, char** argv) {
         CHECK(count("putBytes") < (80 << 20) + 6 * 4300000);
         // e a trazer
         fault("{\"cut\":5,\"fail\":5}");
-        for (int i = 0; i < 3000 && b.shelf->list().size() < 2; ++i) { b.tick(); ::usleep(10000); ++gTime; }
+        for (int i = 0; i < 3000 && b.shelf->list().size() < 2; ++i) { if (std::getenv("VER") && i % 200 == 0) { b.tell("b"); for (const auto& x : b.ferry->status().items) std::printf("   %.2f\n", static_cast<double>(x.part)); } b.tick(); ::usleep(10000); ++gTime; }
+        if (std::getenv("VER")) { a.tell("a"); b.tell("b"); }
         cloud::Bytes x, y;
         CHECK(b.shelf->list().size() == 2 && cloud::detail::read(a.shelf->folder(big) + "/video-6.mp4", &x, 1u << 27) && cloud::detail::read(b.shelf->folder(big) + "/video-6.mp4", &y, 1u << 27) && x == y);
         // sem internet nenhuma: diz-se, e depois segue
