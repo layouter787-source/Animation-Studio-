@@ -83,7 +83,10 @@ int main(int argc, char** argv) {
     frames(30 * 16);  // as gravações a passar sozinhas
     tap(counter::Act::Show, 3); frames(30 * 4);
     keep("pro-planos-3d");
-    tap(counter::Act::Show, 4); frames(30 * 5);
+    tap(counter::Act::Show, 4); frames(30 * 3);
+    tap(counter::Act::Plan, 1); frames(30 * 2);  // a moldura salta para o mensal e o total rola
+    keep("pro-mensal");
+    tap(counter::Act::Plan, 0); frames(30 * 2);
     tap(counter::Act::Login); frames(30 * 3);
     fx = fy = -99;
     frames(30 * 2);

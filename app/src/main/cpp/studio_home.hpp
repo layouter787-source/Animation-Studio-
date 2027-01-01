@@ -255,7 +255,10 @@ public:
             redraw = settings_.tick(tMs) || redraw;
             if (const std::string told = settings_.takeTold(); !told.empty()) say(told, tMs);
         }
-        if (page_ == Page::Pro) redraw = pro_.tick(tMs) || redraw;
+        if (page_ == Page::Pro) {
+            redraw = pro_.tick(tMs) || redraw;
+            if (pro_.takeAccountDone()) { settings_.show(settings::Part::Account); turn(Page::Settings); redraw = true; }  // entrou pela Conta: volta lá
+        }
         if (!toast_.empty() && tMs >= toastUntil_) { toast_.clear(); redraw = true; }
         if (ptr_ >= 0 && !dragging_ && !held_ && (down_.b == Btn::Card || down_.b == Btn::Folder) && tMs - downT_ >= kLongPressMs) {
             held_ = true;
@@ -299,6 +302,15 @@ public:
                 turn(Page::Projects);
                 say(tr("Definições guardadas"), t);
             } else if (end == settings::End::Left) settle();
+            else if (end == settings::End::Asked) {  // a Conta pede para entrar, criar conta ou ver o Pro: ao sair dali volta-se às Definições
+                const settings::Want w = settings_.takeWant();
+                if (w == settings::Want::Pro) offer(0);
+                else if (w != settings::Want::None) {
+                    behind_ = Page::Settings; then_ = {};
+                    pro_.openAccount(w == settings::Want::Google ? counter::Act::Google : w == settings::Want::Join ? counter::Act::Join : counter::Act::Mail);
+                    turn(Page::Pro);
+                }
+            }
             return true;
         }
         if (page_ == Page::Pro && busy_.empty()) {
@@ -795,6 +807,8 @@ private:
             case Btn::Bin: turn(Page::Bin); break;
             case Btn::Empty: sheet_ = Sheet::Empty; break;
             case Btn::Settings:
+                settings_.account = pro_.account;
+                settings_.google = static_cast<bool>(pro_.outside);
                 settings_.open(chosenLook ? chosenLook() : settings::Choice{});
                 turn(Page::Settings);
                 break;

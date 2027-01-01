@@ -55,7 +55,7 @@ inline bool readPass(const std::string& s, const uint8_t key[32], Pass* out) {
     Pass p;
     p.user = v["u"].str(); p.device = v["d"].str(); p.kind = v["k"].str();
     p.t = v["t"].index(); p.e = v["e"].index();
-    if (p.user.empty() || p.device.size() != 64 || (p.kind != "mensal" && p.kind != "vitalicio") || p.t <= 0 || p.e <= p.t) return false;
+    if (p.user.empty() || p.device.size() != 64 || (p.kind != "mensal" && p.kind != "anual" && p.kind != "vitalicio") || p.t <= 0 || p.e <= p.t) return false;
     *out = std::move(p);
     return true;
 }
@@ -162,9 +162,19 @@ public:
 
     bool signedIn() const { return !me_.refresh.empty() && !me_.user.empty(); }
     const std::string& email() const { return me_.email; }
+    /** Quem entrou (o id da conta no servidor); vazio sem sessão. Para a nuvem. No fio do ecrã. */
+    const std::string& user() const { return me_.user; }
+    /** A chave de acesso para pedir ao servidor em nome da conta, se ainda valer mais de um minuto; senão pede a renovação (como check())
+     *  e devolve vazio: pergunta-se outra vez daí a pouco. No fio do ecrã. */
+    std::string bearer() {
+        if (!signedIn()) return {};
+        if (me_.until - clock() > 60 && !me_.access.empty()) return me_.access;
+        if (!working()) check();
+        return {};
+    }
     /** O email para onde se mandou o código, à espera dele. */
     const std::string& asked() const { return me_.asked; }
-    /** "mensal" ou "vitalicio", com o Pro; vazio sem ele. */
+    /** "mensal" ou "anual" (ou "vitalicio", de quem o comprou nos testes), com o Pro; vazio sem ele. */
     const std::string& kind() const { return on() ? pass_.kind : none(); }
     /** Quando acaba o mensal que se cancelou; 0 = continua. */
     int64_t ends() const { return on() ? me_.ends : 0; }
@@ -331,9 +341,9 @@ public:
         asked_ = false;
         return ok;
     }
-    /** Pede a página do pagamento ([plan]: "mensal" ou "vitalicio"); chega por takeCheckout(). */
+    /** Pede a página do pagamento ([plan]: "mensal" ou "anual"); chega por takeCheckout(). */
     bool buy(const std::string& plan, const std::string& lang, bool dark) {
-        if (!signedIn() || (plan != "mensal" && plan != "vitalicio")) return false;
+        if (!signedIn() || (plan != "mensal" && plan != "anual")) return false;
         return start(Kind::Buy, [plan, lang, dark](Ctx& c) {
             Out o;
             const Reply r = c.fn("{\"do\":\"comprar\",\"plan\":\"" + plan + "\",\"lang\":\"" + lang + "\",\"dark\":" + (dark ? "true" : "false") + "}", &o);

@@ -13,7 +13,8 @@
 #include "studio_java.hpp"
 
 #ifndef STUDIO_GOOGLE_CLIENT
-#define STUDIO_GOOGLE_CLIENT ""  // o ID do cliente Web do Google (não é segredo); vazio = só o navegador
+// O ID do cliente Web do Google do dono (dado por ele a 01/01/2027; não é segredo, vai dentro de cada token). -DSTUDIO_GOOGLE_CLIENT="" desliga a folha.
+#define STUDIO_GOOGLE_CLIENT "980756421990-8fbh88nc2pqk93bp6n540hufb9m531o5.apps.googleusercontent.com"
 #endif
 
 namespace studio::googlesheet {

@@ -70,6 +70,7 @@ public:
     /** [f]: a ferramenta que se quis usar, que é a primeira a mostrar-se. */
     void open(int f = 0) {
         stage_ = home();
+        forAccount_ = accountDone_ = false;
         note_.clear(); bad_ = typing_ = bought_ = buying_ = reveal_ = false;
         forget();
         ptr_ = -1; down_ = {}; holdAt_ = -100000; then_ = nullptr;
@@ -102,6 +103,18 @@ public:
         code_ = d;
         if (ready()) submit();
     }
+    /** Entrar a partir da Conta, nas Definições: [a] é o que se tocou lá (Google, Mail ou Join). Quando entra, volta-se lá (takeAccountDone). */
+    void openAccount(Act a) {
+        open(0);
+        forAccount_ = true;
+        stage_ = a == Act::Join ? Stage::Join : a == Act::Mail || !outside ? Stage::Login : Stage::Start;
+        if (a == Act::Google && account) {
+            if (googleSheet) { const std::string n = account->sheetNonce(); if (!n.empty() && googleSheet(n)) return; }
+            viaBrowser();
+        }
+    }
+    /** Entrou pela Conta: é hora de voltar às Definições. Lê-se uma vez. */
+    bool takeAccountDone() { return std::exchange(accountDone_, false); }
     /** O ecrã de entrar está a ser usado (não há montra a mexer por trás). */
     bool signing() const { return stage_ == Stage::Start || stage_ == Stage::Login || stage_ == Stage::Join || stage_ == Stage::Check || stage_ == Stage::Forgot || stage_ == Stage::Reset; }
     /** O que se passou com a conta. */
@@ -111,11 +124,12 @@ public:
         switch (n) {
             case pro::News::On:
                 note_.clear(); forget();
+                if (forAccount_) { after([this] { accountDone_ = true; }); return; }
                 if (!browsing()) after([this] { stage_ = Stage::Mine; popAt_ = last_; enter(); });
                 return;
             case pro::News::In:  // entrou, ainda sem o Pro: se ia comprar, segue para o pagamento
                 note_.clear(); forget();
-                if (signing()) after([this] { if (buying_ && browser) { buy(); return; } stage_ = Stage::Offer; enter(); });
+                if (signing()) after([this] { if (forAccount_) { accountDone_ = true; return; } if (buying_ && browser) { buy(); return; } stage_ = Stage::Offer; enter(); });
                 return;
             case pro::News::Changed:  // a senha nova ficou
                 forget();
@@ -271,6 +285,7 @@ public:
         if (busy()) return true;
         if (stage_ == Stage::Check) { stage_ = Stage::Join; note_.clear(); enter(); return true; }
         if (stage_ == Stage::Join || stage_ == Stage::Forgot || (stage_ == Stage::Reset && !recovering())) { stage_ = Stage::Login; note_.clear(); code_.clear(); enter(); return true; }
+        if (forAccount_ && (stage_ == Stage::Start || (stage_ == Stage::Login && !outside))) return false;  // volta à Conta, nas Definições
         if (stage_ == Stage::Login && outside) { stage_ = Stage::Start; note_.clear(); enter(-1); return true; }
         if ((stage_ == Stage::Login || stage_ == Stage::Start) && home() == Stage::Offer) { stage_ = Stage::Offer; buying_ = false; note_.clear(); forget(); enter(); return true; }
         return false;
@@ -289,6 +304,7 @@ public:
         if (action == 1) return false;
         const Hit h = std::exchange(down_, Hit{});
         ptr_ = -1;
+        let_ = h; letAt_ = last_;
         if (action == 3 || h.a == Act::None || !(at(x, y) == h)) return false;
         return tap(h);
     }
@@ -306,10 +322,8 @@ public:
         add(backBox(), Act::Leave);
         if (stage_ == Stage::Offer) {
             for (int i = 0; i < showcase::kFeatures; ++i) add(showcase::Showcase::cell(stripBox(), i, density_), Act::Show, i);
-            if (browser) { for (int i = 0; i < 2; ++i) add(planBox(i), Act::Plan, i); add(buyBox(), Act::Buy); }
+            if (browser) { for (int i = 0; i < kPlanCount; ++i) add(planBox(i), Act::Plan, i); add(buyBox(), Act::Buy); }
             else if (!signedIn()) add(buyBox(), Act::Login);
-            if (signedIn()) { add(outBox(), Act::SignOut); add(eraseBox(), Act::Erase); }
-            else if (browser) add(haveBox(), Act::Login);
         } else if (signing()) {
             if (busy()) return z;
             if (typing_) {  // a escrever só se vê o campo, por cima do teclado
@@ -319,11 +333,9 @@ public:
                 return z;
             }
             if (stage_ == Stage::Start) {
-                if (split()) for (int i = 0; i < showcase::kFeatures; ++i) add(showcase::Showcase::cell(stripBox(), i, density_), Act::Show, i);
                 add(googleBox(), Act::Google); add(mailBox(), Act::Mail); add(joinBox(), Act::Join);
                 return z;
             }
-            if (split()) for (int i = 0; i < showcase::kFeatures; ++i) add(showcase::Showcase::cell(stripBox(), i, density_), Act::Show, i);
             const std::vector<Act> f = fields();
             for (size_t i = 0; i < f.size(); ++i) {
                 add(slot(static_cast<int>(i)), f[i]);
@@ -338,8 +350,6 @@ public:
             for (int i = 0; i < showcase::kFeatures; ++i) add(showcase::Showcase::cell(stripBox(), i, density_), Act::Show, i);
             add(doneBox(), Act::Done);
             if (browser) add(manageBox(), Act::Manage);
-            add(outMine(), Act::SignOut);
-            add(eraseMine(), Act::Erase);
         }
         return z;
     }
@@ -361,8 +371,23 @@ private:
     static constexpr const char* kLock = "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM8.9 8V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2H8.9z";
     static constexpr const char* kAgain = "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
     static constexpr const char* kMail = "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z";
-    static constexpr const char* kPrice[2] = {"19,99 USD", "2,99 USD"};
-    static constexpr const char* kSum[2] = {"19,99", "2,99"};
+    /** Os planos, pela ordem dos cartões (o dono em 01/01/2027: mensal e anual, sem compra única). O preço é o que a loja cobra; a poupança do
+     *  anual calcula-se daqui, não se escreve à mão. */
+    struct Plan { const char* id; const char* name; const char* renews; double price; const char* per; };
+    static constexpr Plan kPlans[2] = {{"anual", "Anual", "Renova todos os anos", 24.99, "por ano"}, {"mensal", "Mensal", "Renova todos os meses, cancelas quando quiseres", 2.99, "por mês"}};
+    static constexpr int kPlanCount = 2;
+    /** "24,99" (ou "24.99" em inglês). */
+    static std::string money(double v) {
+        char b[24];
+        std::snprintf(b, sizeof b, "%.2f", v);
+        std::string s = b;
+        if (lang::now() != lang::kEnglish) for (char& c : s) if (c == '.') c = ',';
+        return s;
+    }
+    /** Quanto se poupa no anual em relação a doze meses, em %, arredondado para baixo; 0 se não se poupa. */
+    static int saved() { const double year = kPlans[1].price * 12.0; return year > kPlans[0].price ? static_cast<int>((1.0 - kPlans[0].price / year) * 100.0) : 0; }
+    /** O total que se cobra no plano [i], com a unidade: "24,99 USD por ano". */
+    static std::string total(int i) { return lang::with(tr("% USD"), {money(kPlans[i].price)}) + " " + tr(kPlans[i].per); }
 
     float dp(float v) const { return v * density_; }
     bool signedIn() const { return account && account->signedIn(); }
@@ -479,7 +504,7 @@ private:
         const uint32_t c = theme::kBack;
         const bool dark = (c >> 16 & 255) + (c >> 8 & 255) + (c & 255) < 384;
         till.account = account;
-        till.start(plan_ ? "mensal" : "vitalicio", kSpoken[lang::now()], dark);
+        till.start(kPlans[plan_].id, kSpoken[lang::now()], dark);
     }
     Hit at(float x, float y) const {
         const std::vector<Zone> z = zones();
@@ -506,7 +531,7 @@ private:
         switch (h.a) {
             case Act::Leave: return !back();
             case Act::Done: return true;
-            case Act::Plan: if (plan_ != h.i) { plan_ = h.i; planAt_ = last_; } break;
+            case Act::Plan: if (plan_ != h.i) { was_ = plan_; plan_ = h.i; planAt_ = last_; } break;
             case Act::Show: show_.pick(h.i); break;
             case Act::Buy: buy(); break;
             case Act::Login: if (!signing()) { buying_ = false; stage_ = entry(); } else stage_ = Stage::Login; note_.clear(); code_.clear(); enter(); break;
@@ -554,8 +579,8 @@ private:
     Box stageBox() const { const Box b = offer(); const float v = filmH(); return Box{b.x, b.y, 2 * v, v + dp(52)}; }
     Box stripBox() const { const Box s = stageBox(); return Box{s.x, s.y + s.h + dp(8), s.w, dp(52)}; }
     Box right() const { const Box s = stageBox(), b = offer(); const float x = s.x + s.w + dp(28); return Box{x, b.y, b.x + b.w - x, std::min(b.h, dp(290))}; }
-    Box planBox(int i) const { const Box b = right(); return Box{b.x, b.y + dp(78) * static_cast<float>(i), b.w, dp(68)}; }
-    Box buyBox() const { const Box b = right(); return browser ? Box{b.x, b.y + dp(164), b.w, dp(52)} : Box{b.x, b.y + dp(150), b.w, dp(52)}; }
+    Box planBox(int i) const { const Box b = right(); return Box{b.x, b.y + dp(10) + dp(82) * static_cast<float>(i), b.w, dp(72)}; }
+    Box buyBox() const { const Box b = right(); return browser ? Box{b.x, b.y + dp(10) + dp(82) * static_cast<float>(kPlanCount) + dp(6), b.w, dp(56)} : Box{b.x, b.y + dp(150), b.w, dp(52)}; }
     Box haveBox() const { const Box b = right(); return Box{b.x, b.y + dp(246), b.w, dp(36)}; }
     /** Quem já entrou: o email, e Sair / Apagar a conta, por baixo do botão. */
     Box whoRow() const { const Box b = right(); return Box{b.x, b.y + dp(browser ? 236 : 222), b.w, dp(18)}; }
@@ -566,9 +591,9 @@ private:
     bool split() const { return w_ >= dp(640) && h_ >= dp(300); }
     Box form() const {
         if (!split()) return sheet();
-        const Box r = right();
-        if (typing_) { const float w = std::min(dp(560), w_ - dp(96)); return Box{std::floor((w_ - w) * 0.5f), r.y + dp(8), w, std::max(dp(200), h_ - r.y - dp(12))}; }  // a escrever: ao meio, por cima do teclado
-        return Box{r.x, r.y, r.w, std::max(dp(200), h_ - r.y - dp(12))};
+        // a conta já não vive no Pro: o formulário fica sozinho, ao meio do ecrã (a escrever, um pouco mais largo, por cima do teclado)
+        const float w = std::min(dp(typing_ ? 560 : 440), w_ - dp(96)), y = dp(typing_ ? 60 : 52);
+        return Box{std::floor((w_ - w) * 0.5f), y, w, std::max(dp(200), h_ - y - dp(12))};
     }
     /** Há uma frase por cima dos campos (para onde foi o email, o que fazer). */
     bool about() const { return stage_ == Stage::Check || stage_ == Stage::Forgot || stage_ == Stage::Reset; }
@@ -715,52 +740,112 @@ private:
         }
         middle(g, eraseWord(), Box{b.x + dp(4), b.y, b.w - dp(8), b.h}, dp(12.5f), theme::kDanger);
     }
+    /** Uma mola: de 0 a 1 em [ms] desde o toque, a passar um pouco e a voltar. [period] em segundos por oscilação, [damp] de 0 (sem travão) a 1. */
+    float spring(float ms, float period, float damp) const {
+        if (calm || ms >= 2500.f) return 1.f;
+        const float t = std::max(0.f, ms) / 1000.f, w = 6.2831853f / period, z = damp;
+        const float wd = w * std::sqrt(std::max(0.01f, 1.f - z * z));
+        return 1.f - std::exp(-z * w * t) * (std::cos(wd * t) + z * w / wd * std::sin(wd * t));
+    }
+    /** O cartão do plano [i], a entrar (sobe em mola, um de cada vez) e a responder ao dedo (afunda ao tocar, volta a saltar ao largar). */
+    Box card(int i) const { return arrivingOffer(pushed(planBox(i), Act::Plan, i), 1 + i); }
+    Box arrivingOffer(Box b, int order) const {
+        if (calm) return b;
+        const float k = spring(static_cast<float>(last_ - enterAt_) - 70.f * static_cast<float>(order), 0.5f, 0.6f);
+        b.y += dp(34) * (1.f - k);
+        return b;
+    }
+    /** Afundado enquanto o dedo está em cima; ao largar, volta com um pequeno salto. */
+    Box pushed(Box b, Act a, int i = 0) const {
+        float k = 0.f;
+        if (pressed(a, i)) k = 1.f;
+        else if (let_ == Hit{a, i}) k = 1.f - spring(static_cast<float>(last_ - letAt_), 0.32f, 0.35f);
+        if (calm) k = pressed(a, i) ? 1.f : 0.f;
+        const float dx = b.w * 0.018f * k, dy = b.h * 0.05f * k;
+        return Box{b.x + dx, b.y + dy, b.w - 2 * dx, b.h - 2 * dy};
+    }
+    /** O botão principal do Pro: uma luz que corre devagar por dentro dele sem parar, um halo que respira por baixo, e o total do plano escolhido,
+     *  que rola para cima quando se muda de plano. */
+    void buyKey(Painter& g, Box b) const {
+        b = pushed(b, Act::Buy);
+        const float r = b.h * 0.5f, breath = calm ? 0.5f : 0.5f + 0.5f * std::sin(static_cast<float>(last_ % 2600) / 2600.f * 6.2831853f);
+        g.rrect(Box{b.x + dp(18), b.y + dp(9), b.w - dp(36), b.h}, r, faded(theme::kBlue, 0.08f + 0.10f * breath));  // o halo
+        g.rrect(b, r, pressed(Act::Buy) ? theme::kActive : theme::kBlue);
+        if (!calm) {  // a luz: uma faixa larga e suave que atravessa o botão em 3,2 s, e volta
+            const float u = static_cast<float>(last_ % 3200) / 3200.f, x = b.x - b.w * 0.5f + b.w * 2.f * u;
+            g.clip(b);
+            const float w = b.w * 0.42f;  // tiras finas lado a lado, cada uma com a sua luz (uma curva em sino): sem degraus que se vejam
+            constexpr int kStrips = 48;
+            for (int k = 0; k < kStrips; ++k) {
+                const float u0 = static_cast<float>(k) / kStrips, d = (u0 + 0.5f / kStrips - 0.5f) / 0.2f, a = 44.f * std::exp(-d * d);
+                if (a < 1.f) continue;
+                const float x0 = x - w * 0.5f + w * u0, x1 = x0 + w / kStrips + 0.6f;
+                g.fresh({4, x0, b.y + b.h, x0 + b.h * 0.6f, b.y, x1 + b.h * 0.6f, b.y, x1, b.y + b.h}, static_cast<uint32_t>(a) << 24 | 0xFFFFFFu);
+            }
+            g.unclip();
+        }
+        const float cx = b.x + b.w * 0.5f;
+        const std::string word = tr("Continuar");
+        g.text(font_, word, cx - font_.width(word, dp(16)) * 0.5f, b.y + dp(25), dp(16), theme::kWhite);
+        const float roll = spring(static_cast<float>(last_ - planAt_), 0.5f, 0.75f);  // o total novo vem de baixo, o antigo sai por cima
+        g.clip(Box{b.x, b.y + dp(30), b.w, b.h - dp(32)});
+        const std::string now = total(plan_), before = total(was_);
+        const float y = b.y + dp(45);
+        if (roll < 1.f && was_ != plan_) g.text(font_, before, cx - font_.width(before, dp(12)) * 0.5f, y - dp(16) * roll, dp(12), faded(theme::kWhite, 0.8f * (1.f - roll)));
+        g.text(font_, now, cx - font_.width(now, dp(12)) * 0.5f, y + dp(16) * (1.f - roll), dp(12), faded(theme::kWhite, 0.85f * std::min(1.f, roll * 1.4f)));
+        g.unclip();
+    }
     void drawOffer(Painter& g) const {
         g.text(font_, "Animation Studio Pro", dp(54), dp(34), dp(20), theme::kStrong);
         drawShow(g);
         if (browser) {
-            const char* const names[2] = {tr("Para sempre"), tr("Por mês")};
-            const char* const abouts[2] = {tr("Um só pagamento"), tr("Cancelas quando quiseres")};
-            const float u = std::min(1.f, static_cast<float>(last_ - planAt_) / 200.f), go = 1.f - (1.f - u) * (1.f - u);
-            for (int i = 0; i < 2; ++i) {
-                const Box p = moved(planBox(i), slide(1 + i, dp(60)));
-                g.rrect(p, dp(14), pressed(Act::Plan, i) ? theme::kBar : theme::kPaper);
-            }
-            const Box a = planBox(1 - plan_), z = planBox(plan_);  // a moldura escorrega de um plano para o outro
-            g.border(moved(Box{z.x, a.y + (z.y - a.y) * go, z.w, z.h}, slide(1 + plan_, dp(60))), dp(14), dp(2.5f), theme::kBlue);
-            for (int i = 0; i < 2; ++i) {
-                const Box p = moved(planBox(i), slide(1 + i, dp(60)));
+            // a moldura azul salta de um cartão para o outro como uma mola (passa um pouco e volta), e o cartão escolhido acende
+            const float go = spring(static_cast<float>(last_ - planAt_), 0.62f, 0.55f);
+            for (int i = 0; i < kPlanCount; ++i) {
+                const Box p = card(i);
                 const bool on = i == plan_;
-                const float cx = p.x + dp(26), cy = p.y + p.h * 0.5f;
-                if (on) check(g, cx, cy, dp(11) * (0.6f + 0.4f * go));
-                else g.border(Box{cx - dp(11), cy - dp(11), dp(22), dp(22)}, dp(11), dp(1.75f), theme::kSoft);
-                const std::string unit = i ? std::string(tr("USD por mês")) : std::string("USD");
-                const float sum = dp(24), wide = std::max(font_.width(kSum[i], sum), font_.width(unit, dp(10.5f))), left = p.x + dp(50), space = p.w - dp(50 + 16 + 10) - wide, end = p.x + p.w - dp(16);
-                g.text(font_, names[i], left, p.y + dp(30), fits(names[i], dp(16), space), theme::kStrong);
-                g.text(font_, abouts[i], left, p.y + dp(49), fits(abouts[i], dp(12), space), theme::kSoft);
-                g.text(font_, kSum[i], end - font_.width(kSum[i], sum), p.y + dp(35), sum, theme::kStrong);
-                g.text(font_, unit, end - font_.width(unit, dp(10.5f)), p.y + dp(51), dp(10.5f), theme::kSoft);
+                g.rrect(p, dp(16), on ? theme::kCell : theme::kPaper);
             }
-            main(g, moved(buyBox(), slide(3, dp(60))), tr("Continuar"), Act::Buy);
+            {
+                const Box a = card(was_), z = card(plan_);
+                const Box f{z.x, a.y + (z.y - a.y) * go, z.w, a.h + (z.h - a.h) * go};
+                g.border(f.inset(-dp(1)), dp(17), dp(2.5f), theme::kBlue);
+                g.border(f.inset(-dp(5)), dp(21), dp(4), faded(theme::kBlue, 0.16f));  // o brilho à volta
+            }
+            for (int i = 0; i < kPlanCount; ++i) {
+                const Box p = card(i);
+                const bool on = i == plan_;
+                const float cx = p.x + dp(28), cy = p.y + p.h * 0.5f;
+                if (on) check(g, cx, cy, dp(11) * std::max(0.2f, spring(static_cast<float>(last_ - planAt_), 0.45f, 0.4f)));
+                else g.border(Box{cx - dp(11), cy - dp(11), dp(22), dp(22)}, dp(11), dp(1.75f), theme::kSoft);
+                const std::string name = tr(kPlans[i].name), price = money(kPlans[i].price), unit = lang::with(tr("USD %"), {tr(kPlans[i].per)});
+                const std::string about = i == 0 && saved() > 0 ? lang::with(tr("% USD por mês, renova todos os anos"), {money(kPlans[0].price / 12.0)}) : std::string(tr(kPlans[i].renews));
+                const float sum = dp(26), wide = std::max(font_.width(price, sum), font_.width(unit, dp(11))), left = p.x + dp(54), space = p.w - dp(54 + 16 + 12) - wide, end = p.x + p.w - dp(18);
+                const uint32_t ink = on ? theme::kStrong : theme::kInk;
+                g.text(font_, name, left, p.y + dp(31), fits(name, dp(17), space), ink);
+                g.text(font_, about, left, p.y + dp(52), fits(about, dp(12), space), theme::kSoft);
+                g.text(font_, price, end - font_.width(price, sum), p.y + dp(37), sum, ink);
+                g.text(font_, unit, end - font_.width(unit, dp(11)), p.y + dp(55), dp(11), theme::kSoft);
+                if (i == 0 && saved() > 0) {  // a poupança, numa pílula presa ao canto do cartão
+                    const std::string tag = lang::with(tr("Poupas %"), {std::to_string(saved()) + "%"});
+                    const float tw = font_.width(tag, dp(11)) + dp(16);
+                    const Box t{p.x + p.w - tw - dp(16), p.y - dp(10), tw, dp(20)};
+                    g.rrect(t, dp(10), theme::kBlue);
+                    g.text(font_, tag, t.x + dp(8), t.y + dp(14), dp(11), theme::kWhite);
+                }
+            }
+            buyKey(g, arrivingOffer(buyBox(), kPlanCount + 1));
             if (!signedIn()) {
                 const std::string safe = pro::trial() ? tr("Modo de testes: nada se paga a sério") : tr("Pagamento seguro");
                 const Box b = moved(buyBox(), slide(4, dp(60)));
                 const float size = fits(safe, dp(12), b.w - dp(30)), x = b.x + (b.w - font_.width(safe, size) - dp(18)) * 0.5f, y = b.y + b.h + dp(20);
                 g.icon(kLock, Box{x, y - dp(11.5f), dp(14), dp(14)}, dp(14), theme::kSoft);
                 g.text(font_, safe, x + dp(18), y, size, theme::kSoft);
-                link(g, moved(haveBox(), slide(5, dp(60))), tr("Já tenho conta: entrar"), Act::Login);
             }
         } else {
             const Box r = right();
             story(g, tr("O Pro fica na tua conta. Entra para o abrir aqui."), r.x, r.y + dp(40), dp(15), r.w, theme::kStrong);
             if (!signedIn()) main(g, moved(buyBox(), slide(3, dp(60))), tr("Entrar"), Act::Login);
-        }
-        if (signedIn()) {
-            const Box w = whoRow();
-            const std::string who = lang::with(tr("Entraste como %"), {account->email()});
-            middle(g, who, w, dp(12), theme::kSoft);
-            quiet(g, outBox(), busy() ? tr("Um momento…") : tr("Sair"), Act::SignOut);
-            eraseKey(g, eraseBox());
         }
         if (!note_.empty()) middle(g, note_, Box{right().x, offer().y + offer().h + dp(4), right().w, dp(20)}, dp(12), bad_ ? theme::kDanger : theme::kInk);
     }
@@ -836,7 +921,7 @@ private:
     }
     const char* titleOf() const {
         switch (stage_) {
-            case Stage::Start: return "Animation Studio Pro";
+            case Stage::Start: return tr("Conta");
             case Stage::Join: return tr("Criar conta");
             case Stage::Check: return tr("Confirma o teu email");
             case Stage::Forgot: return tr("Esqueceste-te da senha?");
@@ -869,7 +954,6 @@ private:
     void drawSign(Painter& g) const {
         const Box b = form();
         const bool work = busy();
-        if (split() && !typing_) drawShow(g);
         g.text(font_, titleOf(), dp(54), dp(34), dp(20), theme::kStrong);
         if (stage_ == Stage::Start) { drawStart(g); return; }
         const std::string to = account && !account->asked().empty() ? account->asked() : email_;
@@ -954,18 +1038,7 @@ private:
         }
         if (!note_.empty()) story(g, note_, f.x, noteY(), dp(12.5f), f.w, bad_ ? theme::kDanger : theme::kSoft, true);
     }
-    /** A marca do Google: o "G" das regras de marca do Google para o botão de entrar, com as quatro formas e cores dele (em 48 unidades), sem
-     *  mudar nada. [x], [y] é o meio, [size] o lado. */
-    void gee(Painter& g, float x, float y, float size) const {
-        static constexpr const char* kParts[4] = {
-            "M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z",
-            "M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z",
-            "M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z",
-            "M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"};
-        static constexpr uint32_t kInk[4] = {0xFFEA4335u, 0xFF4285F4u, 0xFFFBBC05u, 0xFF34A853u};  // vermelho, azul, amarelo, verde
-        const float half = size * 0.5f;  // icon() lê 24 unidades por [size]; o G tem 48
-        for (int i = 0; i < 4; ++i) g.icon(kParts[i], Box{x - half, y - half, half, half}, half, kInk[i]);
-    }
+    void gee(Painter& g, float x, float y, float size) const { ui::googleMark(g, x, y, size); }
     void drawMine(Painter& g) const {
         g.text(font_, "Animation Studio Pro", dp(54), dp(34), dp(20), theme::kStrong);
         drawShow(g);
@@ -982,7 +1055,7 @@ private:
         const float u = std::min(1.f, std::max(0.f, since / static_cast<float>(kPop))), v = u - 1.f;
         check(g, cx, cy, dp(27) * std::max(0.05f, 1.f + 2.7f * v * v * v + 1.7f * v * v));
         middle(g, tr("Tens o Pro"), Box{b.x, b.y + dp(62), b.w, dp(30)}, dp(22), theme::kStrong);
-        std::string plan = account && account->kind() == "vitalicio" ? tr("Para sempre") : tr("Por mês");
+        std::string plan = account && account->kind() == "vitalicio" ? tr("Para sempre") : account && account->kind() == "anual" ? tr("Anual") : tr("Mensal");
         if (account && account->ends() > 0) {
             char d[40];
             const std::time_t e = static_cast<std::time_t>(account->ends());
@@ -995,8 +1068,7 @@ private:
         middle(g, note, Box{b.x, b.y + dp(94), b.w, dp(20)}, dp(12.5f), bad_ && !note_.empty() ? theme::kDanger : theme::kSoft);
         main(g, doneBox(), bought_ ? tr("Começar a criar") : tr("Voltar aos projetos"), Act::Done);
         if (browser) link(g, manageBox(), busy() ? tr("Um momento…") : tr("Recibos e cancelar"), Act::Manage);
-        link(g, outMine(), tr("Sair da conta"), Act::SignOut);
-        eraseKey(g, eraseMine());
+
     }
     void drawWeb(Painter& g) const {
         const Box bar{0, 0, w_, dp(kBar)}, web = webBox();
@@ -1029,14 +1101,16 @@ private:
         const float pw = std::min(w_ - dp(48), dp(300)), ph = std::min(pw * 0.5f, web.h * 0.5f);
         show_.alone(g, font_, Box{(w_ - pw) * 0.5f, mid - dp(36) - ph, pw, ph}, dp(14));
         middle(g, pay ? tr("A abrir o pagamento…") : tr("A abrir as tuas compras…"), Box{dp(24), mid - dp(20), w_ - dp(48), dp(28)}, dp(16), theme::kStrong);
-        if (pay) middle(g, std::string(plan_ ? tr("Por mês") : tr("Para sempre")) + ": " + kPrice[plan_], Box{dp(24), mid + dp(8), w_ - dp(48), dp(22)}, dp(13), theme::kSoft);
+        if (pay) middle(g, std::string(tr(kPlans[plan_].name)) + ": " + total(plan_), Box{dp(24), mid + dp(8), w_ - dp(48), dp(22)}, dp(13), theme::kSoft);
     }
 
     const float& density_;
     const font::Font& font_;
     float w_ = 0, h_ = 0;
     Stage stage_ = Stage::Login;
-    int plan_ = 0, step_ = 0, ptr_ = -1;
+    int plan_ = 0, was_ = 0, step_ = 0, ptr_ = -1;
+    Hit let_;               // o último botão largado, para ele voltar a saltar
+    int64_t letAt_ = -100000;
     std::string email_, password_, code_, note_;  // a senha só vive aqui, enquanto se escreve e se manda
     bool bad_ = false, typing_ = false, bought_ = false, asked_ = false, buying_ = false, reveal_ = false;
     Act which_ = Act::Email;  // o campo onde se está a escrever
@@ -1048,6 +1122,8 @@ private:
     int64_t last_ = 0, popAt_ = -100000, sureAt_ = 0, enterAt_ = -100000, planAt_ = -100000, shakeAt_ = -100000, drawnAt_ = 0, holdAt_ = -100000, doneAt_ = 0;
     std::function<void()> then_;  // o ecrã seguinte, depois do visto no botão
     int from_ = 1;                // de que lado entram as peças do ecrã novo
+    bool forAccount_ = false;     // veio da Conta, nas Definições: ao entrar volta lá
+    bool accountDone_ = false;
     int64_t focusAt_ = -100000;   // quando se abriu o campo onde se escreve
     float morph_ = 0;             // o botão de seguir: 0 = inteiro, 1 = uma roda a girar
     static constexpr float kFieldH = 52, kRow = 62, kStartH = 58 + 2 * 62 + 36;

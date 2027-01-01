@@ -366,16 +366,16 @@ int main() {
         make(b, file);
         OK(signIn(b, "errada-123") == News::Denied && !b.signedIn());
         OK(signIn(b) == News::On);
-        OK(!b.buy("anual", "pt-PT", true));
-        OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::None);
+        OK(!b.buy("vitalicio", "pt-PT", true));  // a compra única já não se vende
+        OK(b.buy("anual", "pt-PT", true) && wait(b) == News::None);
         pro::Account::Checkout k = b.takeCheckout();
         OK(k.url == server.checkoutUrl && k.secret == "polar_c_abc" && !k.already);
         server.checkoutUrl = "https://polar.sh.ladrao.com/checkout/x";  // uma página que não é da loja não se abre
-        OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::Later && b.takeCheckout().url.empty());
+        OK(b.buy("anual", "pt-PT", true) && wait(b) == News::Later && b.takeCheckout().url.empty());
         server.checkoutUrl = "http://sandbox.polar.sh/checkout/x";
-        OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::Later && b.takeCheckout().url.empty());
+        OK(b.buy("anual", "pt-PT", true) && wait(b) == News::Later && b.takeCheckout().url.empty());
         server.refunded = true;  // dois reembolsos: a loja já não vende a esta conta, e diz-se porquê
-        OK(b.buy("vitalicio", "pt-PT", true) && wait(b) == News::Refunded && b.takeCheckout().url.empty() && b.signedIn());
+        OK(b.buy("anual", "pt-PT", true) && wait(b) == News::Refunded && b.takeCheckout().url.empty() && b.signedIn());
         server.refunded = false;
         OK(b.receipts() && wait(b) == News::None && b.takeLink().find("https://sandbox.polar.sh/") == 0);
         OK(b.erase() && wait(b) == News::Gone && !pro::on() && !b.signedIn());

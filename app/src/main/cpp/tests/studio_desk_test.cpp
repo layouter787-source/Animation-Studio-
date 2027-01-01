@@ -98,7 +98,13 @@ int main(int argc, char** argv) {
         if (S.isOpen()) for (const auto& d : S.project()->doc.drawings) strokes += d.second.strokes.size();
         CHECK(strokes == 1 && S.sheetW() == 1920);
         CHECK(S.rescued().ok == (std::string(name) != "Projeto 1"));
-        CHECK(D->back(t) && D->atHome());
+        if (std::string(name) == "Projeto 1") {  // no telemóvel sai-se à segunda vez, e só se for logo a seguir
+            D->askTwice = true;
+            CHECK(D->back(t) && !D->atHome());
+            CHECK(D->back(t + 4000) && !D->atHome());
+            CHECK(D->back(t + 5000) && D->atHome());
+            D->askTwice = false;
+        } else CHECK(D->back(t) && D->atHome());
     }
 
     // criar um TikTok com nome e 24 fps

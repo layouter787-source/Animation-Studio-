@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
         };
         const auto tap = [&](const ui::Box& b) { CHECK(b.w > 0); t += 400; h.tick(t); h.touch(app::Down, 1, b.x + b.w * 0.5f, b.y + b.h * 0.5f, t); h.touch(app::Up, 1, b.x + b.w * 0.5f, b.y + b.h * 0.5f, t += 30); };
         using B = settings::Btn;
-        const auto speak = [&](int i) { tap(h.options().boxOf(B::Tongue)); keep("lista"); tap(h.options().boxOf(B::Speak, i)); };
+        const auto speak = [&](int i) { tap(h.options().boxOf(B::Part, static_cast<int>(settings::Part::Tongue))); keep("lista"); tap(h.options().boxOf(B::Speak, i)); };
         keep("casa_en");
         tap(h.boxOf(home::Btn::Settings));
         CHECK(lang::state().chosen == lang::kAuto && lang::now() == lang::kEnglish);
@@ -123,9 +123,8 @@ int main(int argc, char** argv) {
         CHECK(lang::state().chosen == lang::kAuto);
         tap(h.boxOf(home::Btn::Settings));
         speak(1 + lang::kSpanish);
-        tap(h.options().boxOf(B::Tongue));
-        tap(ui::Box{0, H - 20.f, 20, 20});  // tocar fora fecha a lista e não muda nada
-        CHECK(lang::now() == lang::kSpanish && h.options().boxOf(B::Speak, 1).w <= 0);
+        tap(ui::Box{0, H - 20.f, 20, 20});  // tocar fora não muda nada
+        CHECK(lang::now() == lang::kSpanish);
         tap(h.options().boxOf(B::Done));
         CHECK(lang::state().chosen == lang::kSpanish);
         keep("casa_es");
