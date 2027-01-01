@@ -533,13 +533,13 @@ private:
         }
         return {};
     }
-    /** Uma página da loja (https, polar.sh): só essas se abrem no navegador. */
+    /** Uma página da loja (https, num dos sítios de pro::storePage): só essas se abrem no navegador. */
     static bool shop(const std::string& url) {
         if (url.compare(0, 8, "https://") != 0) return false;
         std::string h = url.substr(8, url.find_first_of("/?#", 8) - 8);
         if (h.find('@') != std::string::npos || h.find(':') != std::string::npos) return false;
         for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return h == "polar.sh" || (h.size() > 9 && h.compare(h.size() - 9, 9, ".polar.sh") == 0);
+        return storePage(h);
     }
     static bool session(const Reply& r, Me* m, int64_t now) {
         json::Value v;

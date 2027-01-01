@@ -27,8 +27,8 @@ inline std::string hostOf(const std::string& url) {
     for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return h;
 }
-/** É uma página da própria loja? As do banco e do cartão não são, e nelas não se lê nada. */
-inline bool ours(const std::string& host) { return host == "polar.sh" || (host.size() > 9 && host.compare(host.size() - 9, 9, ".polar.sh") == 0); }
+/** É uma página da própria loja? (A lista está em studio_pro.hpp.) */
+inline bool ours(const std::string& host) { return storePage(host); }
 
 class Till {
 public:
@@ -92,6 +92,11 @@ public:
         if (tMs < next_) return false;
         if (paid_) {  // pago: a conta pergunta ao servidor, que pergunta à loja e assina
             if (account && !account->working() && !on()) { account->check(true); next_ = tMs + kFetch; }
+            return false;
+        }
+        if (!storeAsked()) {  // a loja não responde à app: o servidor pergunta-lhe e traz o Pro quando estiver pago
+            if (account && !account->working() && !on()) account->check(true);
+            next_ = tMs + kLook;
             return false;
         }
         if (!secret_.empty() && get && clean(secret_)) job_ = later([g = get, s = secret_] { return g(STUDIO_PRO_API "/v1/checkouts/client/" + s); });

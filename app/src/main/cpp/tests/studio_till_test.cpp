@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "ffmpeg_clip.hpp"
 #include "seal_cases.hpp"
 #include "../studio_home.hpp"
 
@@ -125,6 +126,7 @@ void ppm(home::Home& h, int w, int tall, const char* name) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    ffclip::fromEnvironment();
     char dir[] = "/tmp/till-XXXXXX";
     OK(::mkdtemp(dir));
     const std::string root = dir;
@@ -132,6 +134,7 @@ int main(int argc, char** argv) {
 
     OK(pro::hostOf("https://Sandbox.Polar.sh/checkout?x") == "sandbox.polar.sh" && pro::hostOf("https://polar.sh") == "polar.sh" && pro::hostOf("http://polar.sh/").empty() && pro::hostOf("").empty());
     OK(pro::hostOf("https://polar.sh:443/a") == "polar.sh" && pro::hostOf("https://polar.sh@mau.com/").empty());
+    OK(pro::ours("sandbox-pay.paddle.io") && pro::ours("paddle.com") && !pro::ours("xpaddle.io") && !pro::ours("paddle.io.mau.com"));
     OK(pro::ours("polar.sh") && pro::ours("sandbox.polar.sh") && !pro::ours("notpolar.sh") && !pro::ours("polar.sh.mau.com") && !pro::ours(""));
     {   // nada sobre onde a app está instalada, nem chaves para escrever (o dono: "ficam muito medíocres")
         std::ifstream in("studio_counter.hpp");
@@ -181,6 +184,17 @@ int main(int argc, char** argv) {
         h.touch(app::Up, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t += 30);
         return true;
     };
+    // segurar até encher (apagar a conta): a meio pode desenhar-se o botão a encher
+    const auto hold = [&](Act a, int ms, const char* shot) {
+        const ui::Box z = c.boxOf(a);
+        if (z.w <= 0) return false;
+        h.touch(app::Down, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t);
+        run(ms / 2);
+        if (shot) ppm(h, W, H, shot);
+        run(ms - ms / 2);
+        h.touch(app::Up, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t += 30);
+        return true;
+    };
     const auto enter = [&] { const ui::Box z = h.boxOf(home::Btn::Pro); h.touch(app::Down, 1, z.x + 9, z.y + 9, t); h.touch(app::Up, 1, z.x + 9, z.y + 9, t += 30); };
     const auto apart = [&](int w, int tall) {  // nada fora do ecrã nem por cima de outra coisa
         const std::vector<counter::Zone> z = c.zones();
@@ -214,18 +228,23 @@ int main(int argc, char** argv) {
         const auto look = [&] { std::vector<uint8_t> px(static_cast<size_t>(W) * H * 4); h.draw(px.data(), W * 4); return px; };
         run(600);
         const auto a = look();
-        run(300);
+        run(700);
         OK(a != look());
     }
     OK(h.lively());
 
     // continuar sem conta: entra-se primeiro, e segue-se sozinho para o pagamento
-    OK(tap(Act::Plan, 1) && c.plan() == 1 && tap(Act::Buy) && c.stage() == Stage::Login && apart(W, H));
-    OK(c.boxOf(Act::Google).w > 0 && c.boxOf(Act::Send).w > 0 && c.boxOf(Act::Password).w > 0 && c.boxOf(Act::Forgot).w > 0 && c.boxOf(Act::Join).w > 0);
+    OK(tap(Act::Plan, 1) && c.plan() == 1 && tap(Act::Buy) && c.stage() == Stage::Start && apart(W, H));
+    OK(c.boxOf(Act::Google).w > 0 && c.boxOf(Act::Mail).w > 0 && c.boxOf(Act::Join).w > 0 && c.boxOf(Act::Send).w <= 0);
+    run(600);
+    ppm(h, W, H, "till_comecar");
+    OK(tap(Act::Mail) && c.stage() == Stage::Login && apart(W, H));
+    OK(c.boxOf(Act::Google).w <= 0 && c.boxOf(Act::Send).w > 0 && c.boxOf(Act::Password).w > 0 && c.boxOf(Act::Forgot).w > 0 && c.boxOf(Act::Join).w > 0);
+    run(600);
     ppm(h, W, H, "till_entrar");
     // ainda não há conta: cria-se
     OK(type(Act::Email, "Pessoa@Exemplo.com") && type(Act::Password, kPw) && c.stage() == Stage::Login);  // as duas preenchidas: tenta entrar
-    run(300);
+    run(700);
     OK(!k.signedIn() && !c.note().empty() && c.stage() == Stage::Login);  // não há conta com este email
     OK(tap(Act::Join) && c.stage() == Stage::Join && apart(W, H));
     OK(type(Act::Email, "pessoa@exemplo") && tap(Act::Send) && c.stage() == Stage::Join && !c.note().empty());
@@ -238,21 +257,21 @@ int main(int argc, char** argv) {
     OK(tap(Act::Reveal) && h.typing() && !h.typing()->shown && h.typing()->seen().find("curta") == std::string::npos);
     h.endTyping();
     OK(type(Act::Password, kPw));  // já chega: cria a conta
-    run(300);
+    run(700);
     OK(c.stage() == Stage::Check && k.asked() == "pessoa@exemplo.com" && k.waiting() == "signup" && apart(W, H));
     ppm(h, W, H, "till_confirmar");
     OK(tap(Act::Paste) && pasted);
     c.pasted("ola");
     OK(!c.note().empty() && c.stage() == Stage::Check);
     OK(type(Act::Code, "11112222"));
-    run(300);
+    run(700);
     OK(c.stage() == Stage::Check && !k.signedIn() && !c.note().empty());
     ppm(h, W, H, "till_codigo_errado");
-    OK(tap(Act::Confirmed)); run(300);  // "já confirmei": ainda não
+    OK(tap(Act::Confirmed)); run(700);  // "já confirmei": ainda não
     OK(c.stage() == Stage::Check && !k.signedIn() && !c.note().empty());
-    OK(tap(Act::Again)); run(300);  // pede outro
+    OK(tap(Act::Again)); run(700);  // pede outro
     c.pasted("O teu código: 3333 4444");
-    run(600);
+    run(1400);
     OK(k.signedIn() && c.stage() == Stage::Pay && glass.opened == 1 && glass.upright && glass.v.url == kCheckout);
     OK(s.lastBuy.find("\"plan\":\"mensal\"") != std::string::npos && s.lastBuy.find("\"lang\":\"pt-PT\"") != std::string::npos);
     OK(glass.at.x == 0 && glass.at.y == 104 && glass.at.w == W && glass.at.h == H - 104);
@@ -321,9 +340,9 @@ int main(int argc, char** argv) {
     OK(tap(Act::Shut) && c.stage() == Stage::Mine);
 
     // sair: o Pro fecha-se logo, e volta ao entrar outra vez (agora com o Google)
-    OK(tap(Act::SignOut)); run(300);
+    OK(tap(Act::SignOut)); run(700);
     OK(!pro::on() && !k.signedIn() && c.stage() == Stage::Offer && !c.note().empty());
-    OK(tap(Act::Login) && c.stage() == Stage::Login && tap(Act::Google) && outside.find(kBase + "/auth/v1/authorize?provider=google") == 0);
+    OK(tap(Act::Login) && c.stage() == Stage::Start && tap(Act::Google) && outside.find(kBase + "/auth/v1/authorize?provider=google") == 0);
     {
         const size_t at = outside.find("code_challenge=") + 15;
         s.challenge = outside.substr(at, outside.find('&', at) - at);
@@ -334,17 +353,18 @@ int main(int argc, char** argv) {
 
     // apagar a conta: dois toques, para não ser sem querer
     enter();
-    OK(c.stage() == Stage::Mine && tap(Act::Erase));
+    OK(c.stage() == Stage::Mine && tap(Act::Erase));  // um toque não apaga: diz que é para segurar
     run(200);
-    OK(k.signedIn());
-    ppm(h, W, H, "till_apagar");
-    OK(tap(Act::Erase)); run(500);
+    OK(k.signedIn() && !c.note().empty());
+    OK(hold(Act::Erase, 900, "till_apagar")); run(300);
+    OK(k.signedIn());  // largou antes de encher
+    OK(hold(Act::Erase, 1800, nullptr)); run(500);
     OK(!k.signedIn() && !pro::on() && c.stage() == Stage::Offer && !c.note().empty());
     run(4500);
-    OK(tap(Act::Login) && c.stage() == Stage::Login && h.back() && c.stage() == Stage::Offer);
+    OK(tap(Act::Login) && c.stage() == Stage::Start && h.back() && c.stage() == Stage::Offer);
 
     // pagou e fechou antes de o Pro chegar (outra conta nova, confirmada pelo link do email)
-    OK(tap(Act::Buy) && tap(Act::Join) && type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw)); run(300);
+    OK(tap(Act::Buy) && tap(Act::Join) && type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw)); run(700);
     OK(c.stage() == Stage::Check);
     OK(k.back("animationstudio://entrar?code=link-signup")); run(600);
     OK(c.stage() == Stage::Pay);
@@ -353,24 +373,25 @@ int main(int argc, char** argv) {
     s.pro = true;
     for (int i = 0; i < 30 && !pro::on(); ++i) { k.check(true); run(200); }
     OK(pro::on());
+    run(600);
     OK(h.back() && h.page() == home::Page::Projects);
 
     // esqueceu-se da senha: o código do email
-    k.signOut(); run(300);
+    k.signOut(); run(700);
     enter();
-    OK(tap(Act::Login) && tap(Act::Forgot) && c.stage() == Stage::Forgot && apart(W, H));
+    OK(tap(Act::Login) && tap(Act::Mail) && tap(Act::Forgot) && c.stage() == Stage::Forgot && apart(W, H));
     ppm(h, W, H, "till_esqueci");
-    OK(type(Act::Email, "pessoa@exemplo.com")); run(300);
+    OK(type(Act::Email, "pessoa@exemplo.com")); run(700);
     OK(c.stage() == Stage::Reset && k.waiting() == "recovery" && c.boxOf(Act::Code).w > 0 && c.boxOf(Act::Password).w > 0 && apart(W, H));
     ppm(h, W, H, "till_senha_nova");
     OK(type(Act::Code, "4444 5555") && c.stage() == Stage::Reset);  // falta a senha
     OK(type(Act::Password, kPw2)); run(600);
     OK(k.signedIn() && pro::on() && !k.recovering() && c.stage() == Stage::Mine && !c.note().empty() && s.passwords["pessoa@exemplo.com"] == kPw2);
     // e pelo link do email, que volta à app quando ela está nos projetos
-    k.signOut(); run(300);
+    k.signOut(); run(700);
     c.open();
-    OK(c.stage() == Stage::Offer && tap(Act::Login) && tap(Act::Forgot) && type(Act::Email, "pessoa@exemplo.com")); run(300);
-    OK(c.stage() == Stage::Reset && h.back() && c.stage() == Stage::Login && h.back() && h.back() && h.page() == home::Page::Projects);
+    OK(c.stage() == Stage::Offer && tap(Act::Login) && tap(Act::Mail) && tap(Act::Forgot) && type(Act::Email, "pessoa@exemplo.com")); run(700);
+    OK(c.stage() == Stage::Reset && h.back() && c.stage() == Stage::Login && h.back() && c.stage() == Stage::Start && h.back() && h.back() && h.page() == home::Page::Projects);
     OK(k.back("animationstudio://entrar?code=link-recovery")); run(600);
     OK(h.page() == home::Page::Pro && c.stage() == Stage::Reset && k.recovering() && c.boxOf(Act::Code).w <= 0 && c.boxOf(Act::Password).w > 0 && apart(W, H));
     ppm(h, W, H, "till_link");
@@ -380,10 +401,11 @@ int main(int argc, char** argv) {
 
     // a versão para a Google Play: entra-se, mas não há nada para comprar
     c.browser = nullptr;
-    k.signOut(); run(300);
+    k.signOut(); run(700);
     enter();
-    OK(c.stage() == Stage::Login && c.boxOf(Act::Buy).w <= 0 && apart(W, H) && h.back() && h.page() == home::Page::Projects);
+    OK(c.stage() == Stage::Start && c.boxOf(Act::Buy).w <= 0 && apart(W, H) && h.back() && h.page() == home::Page::Projects);
     enter();
+    OK(tap(Act::Mail));
     s.pro = false;
     OK(type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw3)); run(600);
     OK(k.signedIn() && c.stage() == Stage::Offer && c.boxOf(Act::Buy).w <= 0 && c.boxOf(Act::SignOut).w > 0 && apart(W, H));
@@ -399,11 +421,11 @@ int main(int argc, char** argv) {
         h.layout(z.first, z.second);
         c.open();
         OK(c.stage() == Stage::Mine && apart(z.first, z.second));
-        k.signOut(); run(300);
+        k.signOut(); run(700);
         c.open();
         OK(c.stage() == Stage::Offer && apart(z.first, z.second));
         if (z.first == 1280) ppm(h, 1280, 720, "till_pequeno");
-        OK(tap(Act::Login) && c.stage() == Stage::Login && apart(z.first, z.second));
+        OK(tap(Act::Login) && c.stage() == Stage::Start && apart(z.first, z.second) && tap(Act::Mail) && c.stage() == Stage::Login && apart(z.first, z.second));
         for (const Act a : {Act::Join, Act::Forgot}) OK(tap(a) && c.stage() != Stage::Login && apart(z.first, z.second) && h.back() && c.stage() == Stage::Login);
         OK(type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw3)); run(600);
         OK(pro::on());

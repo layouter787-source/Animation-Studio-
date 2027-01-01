@@ -30,7 +30,7 @@ elseif(NOT STUDIO_LOJA STREQUAL "propria")
 endif()
 if(STUDIO_POLAR STREQUAL "producao")
     # os planos e a organização estão no servidor (servidor/conta); a app só precisa da loja para ver se um pagamento já passou
-    target_compile_definitions(animation_engine PRIVATE "STUDIO_PRO_API=\"https://api.polar.sh\"")
+    target_compile_definitions(animation_engine PRIVATE "STUDIO_PRO_API=\"https://api.polar.sh\"" STUDIO_STORE_TRIAL=0)
 elseif(NOT STUDIO_POLAR STREQUAL "teste")
     message(FATAL_ERROR "STUDIO_POLAR: teste ou producao")
 endif()

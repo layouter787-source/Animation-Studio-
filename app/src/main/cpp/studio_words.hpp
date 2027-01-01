@@ -860,8 +860,7 @@ inline constexpr Word kWords[] = {
     {"Cancelas quando quiseres", "Cancel anytime", "Cancelas cuando quieras"},
     {"USD por mês", "USD per month", "USD al mes"},
     {"Continuar", "Continue", "Continuar"},
-    {"Loja de testes da Polar", "Polar test store", "Tienda de pruebas de Polar"},
-    {"Pagamento seguro com a Polar", "Secure payment with Polar", "Pago seguro con Polar"},
+    {"Modo de testes: nada se paga a sério", "Test mode: nothing is really charged", "Modo de pruebas: no se cobra nada de verdad"},
     {"Está tudo desbloqueado neste telemóvel", "Everything is unlocked on this phone", "Todo está desbloqueado en este teléfono"},
     {"GIF e fundo transparente", "GIF and transparent background", "GIF y fondo transparente"},
     {"Leva o desenho sem o papel, em GIF ou PNG", "Take your drawing without the paper, as GIF or PNG", "Lleva el dibujo sin el papel, en GIF o PNG"},
@@ -1594,6 +1593,15 @@ inline constexpr Word kWords[] = {
     {"Vê também a pasta de spam", "Check your spam folder too", "Mira también la carpeta de spam"},
     {"o teu email", "your email", "tu correo"},
     {"ou", "or", "o"},
+    {"Segura o botão até encher para apagar a conta", "Hold the button until it fills to delete the account", "Mantén pulsado el botón hasta que se llene para borrar la cuenta"},
+    {"Continua a segurar…", "Keep holding…", "Sigue pulsando…"},
+    {"Email", "Email", "Correo"},
+    {"Senha", "Password", "Contraseña"},
+    {"Código", "Code", "Código"},
+    {"Entra na tua conta", "Sign in to your account", "Entra en tu cuenta"},
+    {"O Pro fica guardado nela.", "Pro stays saved in it.", "El Pro queda guardado en ella."},
+    {"Continuar com o email", "Continue with email", "Continuar con el correo"},
+    {"Ainda não tens conta?", "No account yet?", "¿Aún no tienes cuenta?"},
 };
 
 }  // namespace studio::lang

@@ -47,14 +47,14 @@ struct Browser {
 };
 
 enum class Act : int { None, Leave, Plan, Buy, Login, Email, Clear, Send, Google, Code, Paste, Enter, Again, Other, SignOut, Erase, Manage, Done, Show,
-                       Shut, Behind, Reload, Retry, Password, Reveal, Join, Forgot, Confirmed };
+                       Shut, Behind, Reload, Retry, Password, Reveal, Join, Forgot, Confirmed, Mail };
 struct Hit { Act a = Act::None; int i = 0; bool operator==(const Hit& o) const { return a == o.a && i == o.i; } };
 struct Zone { Box box; Hit hit; };
 
 class Counter {
 public:
-    enum class Stage : int { Offer, Login, Join, Check, Forgot, Reset, Pay, Mine, Desk };  // Check: confirmar o email; Reset: a senha nova
-    static constexpr int64_t kPop = 420, kBurst = 900, kEnter = 460, kSlow = 25000, kFrame = 33, kSure = 4000;
+    enum class Stage : int { Offer, Login, Join, Check, Forgot, Reset, Pay, Mine, Desk, Start };  // Check: confirmar o email; Reset: a senha nova; Start: Google ou email
+    static constexpr int64_t kPop = 420, kBurst = 900, kEnter = 460, kSlow = 25000, kFrame = 33, kHold = 1600, kDone = 480;
 
     pro::Account* account = nullptr;
     pro::Till till;
@@ -70,7 +70,7 @@ public:
         stage_ = home();
         note_.clear(); bad_ = typing_ = bought_ = buying_ = reveal_ = false;
         forget();
-        ptr_ = -1; down_ = {}; eraseAt_ = -100000;
+        ptr_ = -1; down_ = {}; holdAt_ = -100000; then_ = nullptr;
         enter();
         show_.open(last_, f);
         till.account = account;
@@ -101,7 +101,7 @@ public:
         if (ready()) submit();
     }
     /** O ecrã de entrar está a ser usado (não há montra a mexer por trás). */
-    bool signing() const { return stage_ == Stage::Login || stage_ == Stage::Join || stage_ == Stage::Check || stage_ == Stage::Forgot || stage_ == Stage::Reset; }
+    bool signing() const { return stage_ == Stage::Start || stage_ == Stage::Login || stage_ == Stage::Join || stage_ == Stage::Check || stage_ == Stage::Forgot || stage_ == Stage::Reset; }
     /** O que se passou com a conta. */
     void told(pro::News n) {
         till.told(n);
@@ -109,16 +109,15 @@ public:
         switch (n) {
             case pro::News::On:
                 note_.clear(); forget();
-                if (!browsing()) { stage_ = Stage::Mine; popAt_ = last_; enter(); }
+                if (!browsing()) after([this] { stage_ = Stage::Mine; popAt_ = last_; enter(); });
                 return;
             case pro::News::In:  // entrou, ainda sem o Pro: se ia comprar, segue para o pagamento
                 note_.clear(); forget();
-                if (signing()) { if (buying_ && browser) { buy(); return; } stage_ = Stage::Offer; enter(); }
+                if (signing()) after([this] { if (buying_ && browser) { buy(); return; } stage_ = Stage::Offer; enter(); });
                 return;
             case pro::News::Changed:  // a senha nova ficou
                 forget();
-                if (!browsing()) { stage_ = pro::on() ? Stage::Mine : Stage::Offer; if (stage_ == Stage::Mine) popAt_ = last_; enter(); }
-                say(words(n), false);
+                if (!browsing()) after([this] { stage_ = pro::on() ? Stage::Mine : Stage::Offer; if (stage_ == Stage::Mine) popAt_ = last_; enter(); say(words(pro::News::Changed), false); });
                 return;
             case pro::News::Recover:  // entrou pelo link do email: falta a senha nova
                 forget();
@@ -128,11 +127,15 @@ public:
             case pro::News::Sent:  // foi um email: para confirmar a conta ou para a senha nova
                 if (signing()) {
                     const bool reset = account && account->waiting() == "recovery";
-                    if (reset || stage_ != Stage::Check) code_.clear();
-                    stage_ = reset ? Stage::Reset : Stage::Check;
-                    if (reset) password_.clear();
-                    enter();
-                    say(lang::with(tr("Enviámos um email para %"), {account ? account->asked() : email_}), false);
+                    const Stage to = reset ? Stage::Reset : Stage::Check;
+                    const auto go = [this, reset, to] {
+                        if (reset || stage_ != Stage::Check) code_.clear();
+                        if (reset) password_.clear();
+                        stage_ = to;
+                        enter();
+                        say(lang::with(tr("Enviámos um email para %"), {account ? account->asked() : email_}), false);
+                    };
+                    if (stage_ != to) after(go); else go();  // mudar de ecrã espera pelo visto no botão
                 }
                 return;
             case pro::News::Unconfirmed:  // a conta existe mas o email ainda não foi confirmado
@@ -228,17 +231,26 @@ public:
         if (account && stage_ != Stage::Desk) if (const std::string link = account->takeLink(); !link.empty() && browser && !browsing()) {
             stage_ = Stage::Desk; view_ = {}; till.stop(); browser->open(link, webBox(), theme::kBack, true); redraw = true;
         }
-        if (!signing() && !(browsing() && (view_.ready || failed()))) show_.tick(t);
+        if (!(signing() && (typing_ || !split())) && !(browsing() && (view_.ready || failed()))) show_.tick(t);
         if (alive() && t - drawnAt_ >= kFrame) redraw = true;
         if (redraw) drawnAt_ = t;
         const int step = static_cast<int>(t / 80);
         if ((was || spinning()) && step != step_) { step_ = step; redraw = true; }
-        if (eraseAt_ > 0 && t - eraseAt_ > kSure && t - eraseAt_ < kSure + 100) redraw = true;
+        if (then_ && t - doneAt_ >= kDone) { const std::function<void()> go = std::move(then_); then_ = nullptr; go(); redraw = true; }
+        if (down_.a == Act::Erase && ptr_ >= 0 && t - holdAt_ >= kHold && account) {  // segurou até ao fim: apaga
+            down_ = {};
+            asked_ = true;
+            account->erase();
+            redraw = true;
+        }
         return redraw;
     }
     /** Há movimento no ecrã: trinta imagens por segundo chegam. */
-    bool alive() const { return stage_ == Stage::Offer || stage_ == Stage::Mine || (stage_ == Stage::Pay && !view_.ready && !failed()) || last_ - shakeAt_ < 360 || last_ - enterAt_ < kEnter; }
-    bool waiting() const { return browsing() || spinning() || (eraseAt_ > 0 && last_ - eraseAt_ < kSure + 100); }
+    bool alive() const {
+        return stage_ == Stage::Offer || stage_ == Stage::Mine || (signing() && !typing_ && split()) || (stage_ == Stage::Pay && !view_.ready && !failed()) ||
+               last_ - shakeAt_ < 360 || last_ - enterAt_ < kEnter || then_ || down_.a == Act::Erase;
+    }
+    bool waiting() const { return browsing() || spinning() || then_; }
 
     /** O botão de voltar. false = sai-se daqui. */
     bool back() {
@@ -247,7 +259,8 @@ public:
         if (busy()) return true;
         if (stage_ == Stage::Check) { stage_ = Stage::Join; note_.clear(); enter(); return true; }
         if (stage_ == Stage::Join || stage_ == Stage::Forgot || (stage_ == Stage::Reset && !recovering())) { stage_ = Stage::Login; note_.clear(); code_.clear(); enter(); return true; }
-        if (stage_ == Stage::Login && home() == Stage::Offer) { stage_ = Stage::Offer; buying_ = false; note_.clear(); forget(); enter(); return true; }
+        if (stage_ == Stage::Login && outside) { stage_ = Stage::Start; note_.clear(); enter(); return true; }
+        if ((stage_ == Stage::Login || stage_ == Stage::Start) && home() == Stage::Offer) { stage_ = Stage::Offer; buying_ = false; note_.clear(); forget(); enter(); return true; }
         return false;
     }
 
@@ -257,6 +270,7 @@ public:
             if (ptr_ >= 0) return false;
             ptr_ = id;
             down_ = at(x, y);
+            holdAt_ = last_;
             return false;
         }
         if (id != ptr_ && action != 3) return false;
@@ -292,6 +306,12 @@ public:
                 else if (!field_.text.empty()) add(typing::Field::clearBox(slot(0), density_), Act::Clear);
                 return z;
             }
+            if (stage_ == Stage::Start) {
+                if (split()) for (int i = 0; i < showcase::kFeatures; ++i) add(showcase::Showcase::cell(stripBox(), i, density_), Act::Show, i);
+                add(googleBox(), Act::Google); add(mailBox(), Act::Mail); add(joinBox(), Act::Join);
+                return z;
+            }
+            if (split()) for (int i = 0; i < showcase::kFeatures; ++i) add(showcase::Showcase::cell(stripBox(), i, density_), Act::Show, i);
             const std::vector<Act> f = fields();
             for (size_t i = 0; i < f.size(); ++i) {
                 add(slot(static_cast<int>(i)), f[i]);
@@ -302,7 +322,6 @@ public:
                 add(goBox(), Act::Enter);
             } else add(goBox(), stage_ == Stage::Reset ? Act::Enter : Act::Send);
             for (int i = 0; i < 2; ++i) if (const Act a = linkOf(i); a != Act::None) add(linkBox(i), a);
-            if (outside && (stage_ == Stage::Login || stage_ == Stage::Join)) add(googleBox(), Act::Google);
         } else {
             for (int i = 0; i < showcase::kFeatures; ++i) add(showcase::Showcase::cell(stripBox(), i, density_), Act::Show, i);
             add(doneBox(), Act::Done);
@@ -336,8 +355,12 @@ private:
     float dp(float v) const { return v * density_; }
     bool signedIn() const { return account && account->signedIn(); }
     bool recovering() const { return account && account->recovering(); }
-    Stage home() const { return recovering() ? Stage::Reset : pro::on() ? Stage::Mine : (browser || signedIn()) ? Stage::Offer : Stage::Login; }
-    bool busy() const { return account && account->working() && asked_; }
+    Stage home() const { return recovering() ? Stage::Reset : pro::on() ? Stage::Mine : (browser || signedIn()) ? Stage::Offer : entry(); }
+    /** Por onde se entra: com o Google há uma escolha primeiro, como nas apps que se usam todos os dias; sem ele, o email logo. */
+    Stage entry() const { return outside ? Stage::Start : Stage::Login; }
+    bool busy() const { return (account && account->working() && asked_) || then_ != nullptr; }
+    /** Mostra o visto no botão e só depois muda de ecrã. */
+    void after(std::function<void()> go) { doneAt_ = last_; then_ = std::move(go); }
     bool failed() const { return stage_ == Stage::Pay && (till.stage() == pro::Till::Stage::NoNet || till.stage() == pro::Till::Stage::Later); }
     bool spinning() const { return browsing() ? !failed() && (!view_.ready || till.sure()) : busy(); }
     void say(const std::string& s, bool bad, Act blame = Act::None) { note_ = s; bad_ = bad; blame_ = blame; if (bad) shakeAt_ = last_; }
@@ -433,7 +456,7 @@ private:
     }
     void buy() {
         buying_ = true;
-        if (!signedIn()) { stage_ = Stage::Login; note_ = tr("Entra para o Pro ficar na tua conta"); bad_ = false; enter(); return; }
+        if (!signedIn()) { stage_ = entry(); note_ = tr("Entra para o Pro ficar na tua conta"); bad_ = false; enter(); return; }
         stage_ = Stage::Pay;
         view_ = {};
         sureAt_ = 0;
@@ -464,14 +487,14 @@ private:
     }
     bool tap(const Hit& h) {
         if (typing_ && h.a != which_ && h.a != Act::Clear && h.a != Act::Reveal) { typing_ = false; keep(); }
-        if (h.a != Act::Erase) eraseAt_ = -100000;
         switch (h.a) {
             case Act::Leave: return !back();
             case Act::Done: return true;
             case Act::Plan: if (plan_ != h.i) { plan_ = h.i; planAt_ = last_; } break;
             case Act::Show: show_.pick(h.i); break;
             case Act::Buy: buy(); break;
-            case Act::Login: if (!signing()) buying_ = false; stage_ = Stage::Login; note_.clear(); code_.clear(); enter(); break;
+            case Act::Login: if (!signing()) { buying_ = false; stage_ = entry(); } else stage_ = Stage::Login; note_.clear(); code_.clear(); enter(); break;
+            case Act::Mail: stage_ = Stage::Login; note_.clear(); enter(); break;
             case Act::Join: stage_ = Stage::Join; note_.clear(); password_.clear(); reveal_ = false; enter(); break;  // uma conta nova pede uma senha escolhida agora
             case Act::Forgot: stage_ = Stage::Forgot; note_.clear(); password_.clear(); enter(); break;
             case Act::Email: case Act::Password: case Act::Code: type(h.a); break;
@@ -491,12 +514,7 @@ private:
                 break;
             case Act::Other: stage_ = Stage::Join; code_.clear(); note_.clear(); enter(); break;
             case Act::SignOut: if (account) { account->signOut(); told(account->take()); } break;
-            case Act::Erase:  // duas vezes, para não se apagar sem querer
-                if (last_ - eraseAt_ > kSure) { eraseAt_ = last_; break; }
-                eraseAt_ = -100000;
-                asked_ = true;
-                if (account) account->erase();
-                break;
+            case Act::Erase: say(tr("Segura o botão até encher para apagar a conta"), false); break;  // um toque não apaga
             case Act::Manage: if (account && !account->working()) { asked_ = true; account->receipts(); } break;
             case Act::Shut: leave(); break;
             case Act::Behind: browser->back(); break;
@@ -512,10 +530,12 @@ private:
     Box backBox() const { return Box{dp(10), dp(9), dp(36), dp(36)}; }
     /** O conteúdo: ao meio, com a largura que se lê bem. */
     Box body(float w, float h) const { const float bw = std::min(dp(w), w_ - dp(48)); return Box{std::round((w_ - bw) * 0.5f), std::round(std::max(dp(56), (h_ - dp(h)) * 0.5f + dp(10))), bw, dp(h)}; }
-    Box offer() const { return body(808, 282); }
-    Box right() const { const Box b = offer(); const float w = std::round(b.w * 0.41f); return Box{b.x + b.w - w, b.y, w, b.h}; }
-    Box stageBox() const { const Box b = offer(); return Box{b.x, b.y, right().x - b.x - dp(26), b.h - dp(70)}; }
-    Box stripBox() const { const Box b = stageBox(); return Box{b.x, b.y + b.h + dp(15), b.w, dp(55)}; }
+    Box offer() const { const float bw = std::min(dp(808), w_ - dp(48)), y = dp(56); return Box{std::round((w_ - bw) * 0.5f), y, bw, std::max(dp(282), h_ - y - dp(10))}; }
+    /** A altura da gravação: 2 por 1, o maior que cabe com a frase e a tira por baixo. */
+    float filmH() const { const Box b = offer(); return std::floor(std::max(dp(80), std::min(b.w * 0.28f, b.h - dp(52 + 52 + 12)))); }
+    Box stageBox() const { const Box b = offer(); const float v = filmH(); return Box{b.x, b.y, 2 * v, v + dp(52)}; }
+    Box stripBox() const { const Box s = stageBox(); return Box{s.x, s.y + s.h + dp(8), s.w, dp(52)}; }
+    Box right() const { const Box s = stageBox(), b = offer(); const float x = s.x + s.w + dp(28); return Box{x, b.y, b.x + b.w - x, std::min(b.h, dp(290))}; }
     Box planBox(int i) const { const Box b = right(); return Box{b.x, b.y + dp(78) * static_cast<float>(i), b.w, dp(68)}; }
     Box buyBox() const { const Box b = right(); return browser ? Box{b.x, b.y + dp(164), b.w, dp(52)} : Box{b.x, b.y + dp(150), b.w, dp(52)}; }
     Box haveBox() const { const Box b = right(); return Box{b.x, b.y + dp(246), b.w, dp(36)}; }
@@ -524,9 +544,12 @@ private:
     Box outBox() const { const Box r = whoRow(); return Box{r.x, r.y + dp(22), r.w * 0.4f, dp(34)}; }
     Box eraseBox() const { const Box r = whoRow(); return Box{r.x + r.w * 0.4f, r.y + dp(22), r.w * 0.6f, dp(34)}; }
     Box sheet() const { Box b = body(460, 260); b.y = dp(56); return b; }
+    /** Deitado, os ecrãs da conta ficam como o dos planos: a montra à esquerda, no mesmo sítio, e o formulário no lugar dos planos. */
+    bool split() const { return w_ >= dp(640) && h_ >= dp(300); }
+    Box form() const { if (!split()) return sheet(); const Box r = right(); return Box{r.x, r.y, r.w, std::max(dp(200), h_ - r.y - dp(12))}; }
     /** Há uma frase por cima dos campos (para onde foi o email, o que fazer). */
     bool about() const { return stage_ == Stage::Check || stage_ == Stage::Forgot || stage_ == Stage::Reset; }
-    Box slot(int i) const { const Box b = sheet(); return Box{b.x, b.y + dp(about() ? 28 : 0) + dp(52) * static_cast<float>(i), b.w, dp(42)}; }
+    Box slot(int i) const { const Box b = form(); return Box{b.x, b.y + dp(about() ? 28 : 0) + dp(52) * static_cast<float>(i), b.w, dp(44)}; }
     Box eyeBox(const Box& f) const { return Box{f.x + f.w - dp(44), f.y, dp(44), f.h}; }
     Box goBox() const {
         const Box s = slot(static_cast<int>(std::max<size_t>(1, fields().size())));
@@ -534,10 +557,22 @@ private:
         return s;
     }
     Box pasteBox() const { const Box s = slot(1); return Box{s.x, s.y, std::floor(s.w * 0.34f), s.h}; }
-    Box linkBox(int i) const { const Box g = goBox(), b = sheet(); const float w = b.w / static_cast<float>(std::max(1, links())); return Box{b.x + w * static_cast<float>(i), g.y + g.h + dp(6), w, dp(34)}; }
-    Box googleBox() const { const Box l = linkBox(0); return Box{l.x, l.y + l.h + dp(30), sheet().w, dp(42)}; }
+    Box linkBox(int i) const {
+        const Box g = goBox(), b = form();
+        const int n = std::max(1, links());
+        const float w = b.w / static_cast<float>(n);
+        return n == 3 && split() ? Box{b.x + (i % 2) * b.w * 0.5f, g.y + g.h + dp(4) + dp(30) * static_cast<float>(i / 2), b.w * 0.5f, dp(30)}  // estreito: duas linhas
+                                 : Box{b.x + w * static_cast<float>(i), g.y + g.h + dp(4), w, dp(32)};
+    }
+    /** A primeira escolha: Google, email, ou criar conta. */
+    Box googleBox() const { const Box f = form(); return Box{f.x, f.y + dp(76), f.w, dp(48)}; }
+    Box mailBox() const { const Box f = form(); return Box{f.x, f.y + dp(134), f.w, dp(48)}; }
+    Box joinBox() const { const Box f = form(); return Box{f.x, f.y + dp(192), f.w, dp(34)}; }
     /** Onde vai o aviso. */
-    float noteY() const { return (outside && (stage_ == Stage::Login || stage_ == Stage::Join) ? googleBox().y + googleBox().h : linkBox(0).y + linkBox(0).h) + dp(18); }
+    float noteY() const {
+        const Box l = linkBox(std::max(0, links() - 1));
+        return std::min(h_ - dp(10), (stage_ == Stage::Start ? joinBox().y + joinBox().h : l.y + l.h) + dp(18));
+    }
     Box mine() const { return right(); }
     Box doneBox() const { const Box b = mine(); return Box{b.x, b.y + dp(158), b.w, dp(50)}; }
     Box manageBox() const { const Box b = mine(); return Box{b.x, b.y + dp(214), b.w * 0.5f, dp(36)}; }
@@ -573,6 +608,12 @@ private:
     }
     void main(Painter& g, Box b, const std::string& s, Act a, bool spin = false, bool strong = true) const {
         if (pressed(a)) b = b.inset(dp(1.5f));
+        if (then_ && strong && spin) {  // acabou bem: o botão fica com um visto, que cresce, antes de mudar de ecrã
+            const float u = std::min(1.f, static_cast<float>(last_ - doneAt_) / 220.f), v = u - 1.f, r = dp(11) * (1.f + 2.7f * v * v * v + 1.7f * v * v);
+            g.rrect(b, dp(theme::kKey), theme::kBlue);
+            ui::sign(g, ui::Sign::Check, Box{b.x + b.w * 0.5f - r, b.y + b.h * 0.5f - r, 2 * r, 2 * r}, r * 1.6f, theme::kWhite);
+            return;
+        }
         g.rrect(b, dp(theme::kKey), pressed(a) ? theme::kActive : strong ? theme::kBlue : theme::kCell);
         if (strong && !spin && !signing()) {  // um brilho que passa de vez em quando
             const float u = static_cast<float>(last_ % 3600) / 700.f, x = b.x - dp(40) + (b.w + dp(60)) * u;
@@ -608,7 +649,18 @@ private:
         if (pressed(a)) g.rrect(b, dp(theme::kKey), theme::kPress);
         middle(g, s, Box{b.x + dp(4), b.y, b.w - dp(8), b.h}, dp(12.5f), danger ? theme::kDanger : theme::kInk);
     }
-    std::string eraseWord() const { return last_ - eraseAt_ <= kSure ? tr("Toca outra vez para apagar") : tr("Apagar a conta"); }
+    std::string eraseWord() const { return pressed(Act::Erase) ? tr("Continua a segurar…") : tr("Apagar a conta"); }
+    /** Apagar a conta enche-se enquanto se segura (vermelho, da esquerda para a direita). */
+    void eraseKey(Painter& g, const Box& b) const {
+        if (pressed(Act::Erase)) {
+            const float u = std::min(1.f, static_cast<float>(last_ - holdAt_) / static_cast<float>(kHold));
+            g.rrect(b, dp(theme::kKey), theme::kPress);
+            g.clip(Box{b.x, b.y, b.w * u, b.h});
+            g.rrect(b, dp(theme::kKey), (theme::kDanger & 0xFFFFFFu) | 0x50000000u);
+            g.unclip();
+        }
+        middle(g, eraseWord(), Box{b.x + dp(4), b.y, b.w - dp(8), b.h}, dp(12.5f), theme::kDanger);
+    }
     void drawOffer(Painter& g) const {
         g.text(font_, "Animation Studio Pro", dp(54), dp(34), dp(20), theme::kStrong);
         drawShow(g);
@@ -637,7 +689,7 @@ private:
             }
             main(g, moved(buyBox(), slide(3, dp(60))), tr("Continuar"), Act::Buy);
             if (!signedIn()) {
-                const std::string safe = pro::trial() ? tr("Loja de testes da Polar") : tr("Pagamento seguro com a Polar");
+                const std::string safe = pro::trial() ? tr("Modo de testes: nada se paga a sério") : tr("Pagamento seguro");
                 const Box b = moved(buyBox(), slide(4, dp(60)));
                 const float size = fits(safe, dp(12), b.w - dp(30)), x = b.x + (b.w - font_.width(safe, size) - dp(18)) * 0.5f, y = b.y + b.h + dp(20);
                 g.icon(kLock, Box{x, y - dp(11.5f), dp(14), dp(14)}, dp(14), theme::kSoft);
@@ -654,7 +706,7 @@ private:
             const std::string who = lang::with(tr("Entraste como %"), {account->email()});
             middle(g, who, w, dp(12), theme::kSoft);
             quiet(g, outBox(), busy() ? tr("Um momento…") : tr("Sair"), Act::SignOut);
-            quiet(g, eraseBox(), eraseWord(), Act::Erase, true);
+            eraseKey(g, eraseBox());
         }
         if (!note_.empty()) middle(g, note_, Box{right().x, offer().y + offer().h + dp(4), right().w, dp(20)}, dp(12), bad_ ? theme::kDanger : theme::kInk);
     }
@@ -672,18 +724,31 @@ private:
         if (typing_ && which_ == a) {
             field_.draw(g, font_, f, density_, hintOf(a));
         } else {
+            // fechado: um ícone à esquerda; com alguma coisa escrita, o nome do campo fica pequeno por cima do que se escreveu
             const std::string& value = a == Act::Email ? email_ : a == Act::Password ? password_ : code_;
+            const bool wrong = bad_ && !note_.empty() && (blame_ == Act::None || blame_ == a);
             g.rrect(f, dp(theme::kKey), theme::kDark);
-            if (bad_ && !note_.empty() && (blame_ == Act::None || blame_ == a)) g.border(f, dp(theme::kKey), dp(1.5f), theme::kDanger);
+            if (wrong) g.border(f, dp(theme::kKey), dp(1.5f), theme::kDanger);
+            const float ix = f.x + dp(14), cy = f.y + f.h * 0.5f, tx = f.x + dp(44);
+            const uint32_t mark = wrong ? theme::kDanger : value.empty() ? theme::kSoft : theme::kInk;
+            if (a == Act::Email) g.icon(kMail, Box{ix, cy - dp(9), dp(18), dp(18)}, dp(18), mark);
+            else if (a == Act::Password) g.icon(kLock, Box{ix, cy - dp(9), dp(18), dp(18)}, dp(18), mark);
+            else for (int i = 0; i < 3; ++i) g.circle(ix + dp(3) + dp(6) * static_cast<float>(i), cy, dp(2.2f), mark);
             std::string s = value.empty() ? std::string(hintOf(a)) : value;
             if (secret && !value.empty() && !reveal_) { typing::Field m; m.secret = true; m.text = value; s = m.seen(); }
-            const float size = fits(s, dp(15), f.w - dp(secret ? 60 : 24));
-            g.text(font_, s, f.x + dp(12), f.y + f.h * 0.5f + size * 0.36f, size, value.empty() ? theme::kSoft : theme::kStrong);
+            const float size = fits(s, dp(15), f.x + f.w - tx - dp(secret ? 48 : 12));
+            if (value.empty()) g.text(font_, s, tx, cy + size * 0.36f, size, theme::kSoft);
+            else {
+                const char* name = a == Act::Email ? tr("Email") : a == Act::Password ? tr("Senha") : tr("Código");
+                g.text(font_, name, tx, f.y + dp(16), dp(10.5f), wrong ? theme::kDanger : theme::kSoft);
+                g.text(font_, s, tx, f.y + f.h - dp(10), size, theme::kStrong);
+            }
         }
         if (secret) g.icon(reveal_ ? kEyeOff : kEye, eyeBox(f), dp(20), pressed(Act::Reveal) ? theme::kAccent : theme::kSoft);
     }
     const char* titleOf() const {
         switch (stage_) {
+            case Stage::Start: return "Animation Studio Pro";
             case Stage::Join: return tr("Criar conta");
             case Stage::Check: return tr("Confirma o teu email");
             case Stage::Forgot: return tr("Esqueceste-te da senha?");
@@ -714,9 +779,11 @@ private:
     }
     /** Entrar, criar conta, confirmar o email, esqueci-me da senha e a senha nova: o mesmo ecrã, com outros campos. */
     void drawSign(Painter& g) const {
-        const Box b = sheet();
+        const Box b = form();
         const bool work = busy();
-        g.text(font_, titleOf(), dp(54), dp(33), dp(18), theme::kStrong);
+        if (split() && !typing_) drawShow(g);
+        g.text(font_, titleOf(), dp(54), dp(34), dp(20), theme::kStrong);
+        if (stage_ == Stage::Start) { drawStart(g); return; }
         const std::string to = account && !account->asked().empty() ? account->asked() : email_;
         if (about()) {
             std::string line;
@@ -739,22 +806,6 @@ private:
             const Act a = linkOf(i);
             link(g, linkBox(i), linkWord(a == Act::Login && (stage_ == Stage::Forgot || stage_ == Stage::Reset) ? Act::Leave : a), a);
         }
-        if (outside && (stage_ == Stage::Login || stage_ == Stage::Join)) {
-            const Box o = googleBox();
-            const float y = o.y - dp(12);
-            const std::string orw = tr("ou");
-            const float ow = font_.width(orw, dp(12));
-            g.rect(Box{b.x, y - dp(4), (b.w - ow) * 0.5f - dp(10), dp(1)}, theme::kCell);
-            g.rect(Box{b.x + (b.w + ow) * 0.5f + dp(10), y - dp(4), (b.w - ow) * 0.5f - dp(10), dp(1)}, theme::kCell);
-            g.text(font_, orw, b.x + (b.w - ow) * 0.5f, y, dp(12), theme::kSoft);
-            Box k = o;
-            if (pressed(Act::Google)) k = k.inset(dp(1.5f));
-            g.rrect(k, dp(theme::kKey), pressed(Act::Google) ? theme::kActive : theme::kCell);
-            const std::string s = tr("Continuar com o Google");
-            const float size = fits(s, dp(15), k.w - dp(70)), wide = font_.width(s, size) + dp(30), x = k.x + (k.w - wide) * 0.5f, cy = k.y + k.h * 0.5f;
-            gee(g, x + dp(10), cy, dp(10));
-            g.text(font_, s, x + dp(30), cy + size * 0.36f, size, theme::kStrong);
-        }
         std::string note = note_;
         if (note.empty() || (about() && note_.find('@') != std::string::npos && note_ == lang::with(tr("Enviámos um email para %"), {to}))) {
             note = stage_ == Stage::Check ? tr("Abre o link do email ou escreve o código. Vê também a pasta de spam.")
@@ -763,6 +814,41 @@ private:
             if (!note.empty()) { story(g, note, b.x, noteY(), dp(12), b.w, theme::kSoft); return; }
         }
         if (!note.empty()) story(g, note, b.x, noteY(), dp(12), b.w, bad_ ? theme::kDanger : theme::kSoft);
+    }
+    /** A primeira escolha: entrar com o Google, com o email, ou criar uma conta. */
+    void drawStart(Painter& g) const {
+        const Box f = form();
+        const float in = slide(1, dp(40));
+        const std::string head = tr("Entra na tua conta"), sub = tr("O Pro fica guardado nela.");
+        g.text(font_, head, f.x + in, f.y + dp(26), fits(head, dp(22), f.w), theme::kStrong);
+        g.text(font_, sub, f.x + in, f.y + dp(50), fits(sub, dp(13.5f), f.w), theme::kSoft);
+        if (outside) {  // o botão do Google é branco, com a marca dele, como em todo o lado
+            Box k = moved(googleBox(), slide(2, dp(40)));
+            if (pressed(Act::Google)) k = k.inset(dp(1.5f));
+            g.rrect(k, dp(theme::kKey), pressed(Act::Google) ? 0xFFE6E8EBu : theme::kWhite);
+            const std::string s = busy() ? tr("Um momento…") : tr("Continuar com o Google");
+            const float size = fits(s, dp(15), k.w - dp(70)), wide = font_.width(s, size) + dp(30), x = k.x + (k.w - wide) * 0.5f, cy = k.y + k.h * 0.5f;
+            gee(g, x + dp(10), cy, dp(10));
+            g.text(font_, s, x + dp(30), cy + size * 0.36f, size, theme::kNight);
+        }
+        {
+            Box k = moved(mailBox(), slide(3, dp(40)));
+            if (pressed(Act::Mail)) k = k.inset(dp(1.5f));
+            g.rrect(k, dp(theme::kKey), pressed(Act::Mail) ? theme::kActive : theme::kCell);
+            const std::string s = tr("Continuar com o email");
+            const float size = fits(s, dp(15), k.w - dp(70)), wide = font_.width(s, size) + dp(30), x = k.x + (k.w - wide) * 0.5f, cy = k.y + k.h * 0.5f;
+            g.icon(kMail, Box{x, cy - dp(10), dp(20), dp(20)}, dp(20), theme::kStrong);
+            g.text(font_, s, x + dp(30), cy + size * 0.36f, size, theme::kStrong);
+        }
+        {
+            const Box k = moved(joinBox(), slide(4, dp(40)));
+            if (pressed(Act::Join)) g.rrect(k, dp(theme::kKey), theme::kPress);
+            const std::string a = tr("Ainda não tens conta?"), c = tr("Criar conta");
+            const float size = fits(a + " " + c, dp(13), k.w - dp(12)), wa = font_.width(a + " ", size), x = k.x + (k.w - wa - font_.width(c, size)) * 0.5f, y = k.y + k.h * 0.5f + size * 0.36f;
+            g.text(font_, a + " ", x, y, size, theme::kSoft);
+            g.text(font_, c, x + wa, y, size, theme::kBlue);
+        }
+        if (!note_.empty()) story(g, note_, f.x, noteY(), dp(12), f.w, bad_ ? theme::kDanger : theme::kSoft);
     }
     /** A marca do Google, desenhada aqui: um G com as quatro cores dele. */
     void gee(Painter& g, float x, float y, float r) const {
@@ -806,7 +892,7 @@ private:
         main(g, doneBox(), bought_ ? tr("Começar a criar") : tr("Voltar aos projetos"), Act::Done);
         if (browser) link(g, manageBox(), busy() ? tr("Um momento…") : tr("Recibos e cancelar"), Act::Manage);
         link(g, outMine(), tr("Sair da conta"), Act::SignOut);
-        quiet(g, eraseMine(), eraseWord(), Act::Erase, true);
+        eraseKey(g, eraseMine());
     }
     void drawWeb(Painter& g) const {
         const Box bar{0, 0, w_, dp(kBar)}, web = webBox();
@@ -836,8 +922,8 @@ private:
             main(g, retryBox(), tr("Tentar outra vez"), Act::Retry);
             return;
         }
-        const float pw = std::min(w_ - dp(48), dp(260)), ph = std::min(pw * 0.62f, web.h * 0.5f);
-        show_.alone(g, font_, pay ? showcase::Brushes : showcase::Export, Box{(w_ - pw) * 0.5f, mid - dp(36) - ph, pw, ph}, dp(14));
+        const float pw = std::min(w_ - dp(48), dp(300)), ph = std::min(pw * 0.5f, web.h * 0.5f);
+        show_.alone(g, font_, Box{(w_ - pw) * 0.5f, mid - dp(36) - ph, pw, ph}, dp(14));
         middle(g, pay ? tr("A abrir o pagamento…") : tr("A abrir as tuas compras…"), Box{dp(24), mid - dp(20), w_ - dp(48), dp(28)}, dp(16), theme::kStrong);
         if (pay) middle(g, std::string(plan_ ? tr("Por mês") : tr("Para sempre")) + ": " + kPrice[plan_], Box{dp(24), mid + dp(8), w_ - dp(48), dp(22)}, dp(13), theme::kSoft);
     }
@@ -854,8 +940,9 @@ private:
     typing::Field field_;
     Browser::View view_;
     Hit down_;
-    showcase::Showcase show_;
-    int64_t last_ = 0, popAt_ = -100000, sureAt_ = 0, enterAt_ = -100000, planAt_ = -100000, shakeAt_ = -100000, drawnAt_ = 0, eraseAt_ = -100000;
+    mutable showcase::Showcase show_;  // as gravações leem-se ao desenhar
+    int64_t last_ = 0, popAt_ = -100000, sureAt_ = 0, enterAt_ = -100000, planAt_ = -100000, shakeAt_ = -100000, drawnAt_ = 0, holdAt_ = -100000, doneAt_ = 0;
+    std::function<void()> then_;  // o ecrã seguinte, depois do visto no botão
 };
 
 }  // namespace studio::counter

@@ -36,6 +36,8 @@
 #include "studio_outbox.hpp"
 #include "studio_shopfront.hpp"
 #include "studio_ui.hpp"
+#include "studio_montra.hpp"
+#include <android/asset_manager.h>
 
 #ifndef STUDIO_BUILD
 #define STUDIO_BUILD "local"
@@ -95,6 +97,34 @@ struct State {
 };
 
 // De que lado o utilizador deixou a barra e o painel.
+/** As gravações da montra do Pro vêm no APK (assets/montra): copiam-se uma vez para a pasta da app, onde o descodificador as lê.
+ *  Só se copia o que falta ou mudou de tamanho; cada uma vai para um nome à parte e só depois fica com o dela. */
+void unpackShowcase(ANativeActivity* act) {
+    const std::string dir = std::string(act->internalDataPath) + "/../no_backup/montra";
+    ::mkdir((std::string(act->internalDataPath) + "/../no_backup").c_str(), 0700);
+    ::mkdir(dir.c_str(), 0700);
+    bool all = true;
+    for (const char* name : montra::kNames) {
+        const std::string inside = std::string("montra/") + name + ".mp4", to = dir + "/" + name + ".mp4";
+        AAsset* f = AAssetManager_open(act->assetManager, inside.c_str(), AASSET_MODE_STREAMING);
+        if (!f) { all = false; continue; }
+        struct stat st{};
+        const off64_t n = AAsset_getLength64(f);
+        if (::stat(to.c_str(), &st) == 0 && st.st_size == n) { AAsset_close(f); continue; }
+        const std::string part = to + ".parte";
+        bool ok = false;
+        if (FILE* o = std::fopen(part.c_str(), "wb")) {
+            char buf[65536];
+            int got;
+            ok = true;
+            while ((got = AAsset_read(f, buf, sizeof buf)) > 0) ok = ok && std::fwrite(buf, 1, static_cast<size_t>(got), o) == static_cast<size_t>(got);
+            ok = std::fclose(o) == 0 && ok && got == 0;
+        }
+        AAsset_close(f);
+        if (!ok || std::rename(part.c_str(), to.c_str()) != 0) { std::remove(part.c_str()); all = false; }
+    }
+    if (all) montra::folder() = dir;
+}
 std::string prefsPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/interface.txt"; }
 
 std::string brushesPath(android_app* a) { return std::string(a->activity->internalDataPath) + "/pinceis.txt"; }
@@ -687,6 +717,7 @@ void android_main(android_app* a) {
     s.keyboard.start(a->activity, a->looper);
     sound::others() = &ear::open;
     clip::opener() = &video::Reel::file;
+    unpackShowcase(a->activity);
     video::Reel::folder() = s.session.sound().folder() = a->activity->internalDataPath;
     s.session.sound().speaker(std::make_unique<sound::Phone>());
     s.ui.voice().microphone(std::make_unique<sound::PhoneMic>());

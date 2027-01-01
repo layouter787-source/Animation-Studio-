@@ -16,8 +16,17 @@
 #ifndef STUDIO_SHOP
 #define STUDIO_SHOP 1  // 0 = a versão para a Google Play: nela não há nada para comprar, nem navegador
 #endif
+// A compra passa toda por aqui, para se poder mudar de loja sem mexer nos ecrãs: a página do pagamento vem do nosso servidor, e só se abre
+// se for de um destes sítios; o servidor é que diz se está pago. STUDIO_PRO_API (opcional) é a loja a quem se pergunta diretamente, enquanto a
+// página está aberta, se o pagamento já passou; vazio = pergunta-se ao nosso servidor de poucos em poucos segundos.
 #ifndef STUDIO_PRO_API
-#define STUDIO_PRO_API "https://sandbox-api.polar.sh"  // a loja: só para ver se um pagamento já passou
+#define STUDIO_PRO_API "https://sandbox-api.polar.sh"
+#endif
+#ifndef STUDIO_STORE_PAGES
+#define STUDIO_STORE_PAGES "polar.sh paddle.com paddle.io"  // os sítios (e os subdomínios deles) das páginas de pagamento
+#endif
+#ifndef STUDIO_STORE_TRIAL
+#define STUDIO_STORE_TRIAL 1  // 1 = a loja de testes, onde nada se paga a sério
 #endif
 #ifndef STUDIO_ACCOUNTS
 #define STUDIO_ACCOUNTS "https://okrutfbrtqizigzjszzv.supabase.co"           // as contas
@@ -28,7 +37,21 @@ namespace studio::pro {
 
 constexpr bool kShop = STUDIO_SHOP != 0;
 /** É a loja de testes, onde nada se paga a sério? */
-inline bool trial() { return std::string(STUDIO_PRO_API).find("sandbox") != std::string::npos; }
+inline bool trial() { return STUDIO_STORE_TRIAL != 0; }
+/** Pergunta-se diretamente à loja se o pagamento passou? */
+inline bool storeAsked() { return STUDIO_PRO_API[0] != 0; }
+/** [host] (já em minúsculas) é uma página de pagamento da loja? As do banco e do cartão não são, e nelas não se lê nada. */
+inline bool storePage(const std::string& host) {
+    if (host.empty()) return false;
+    const std::string all = STUDIO_STORE_PAGES;
+    for (size_t a = 0; a < all.size();) {
+        const size_t b = std::min(all.find(' ', a), all.size());
+        const std::string d = all.substr(a, b - a);
+        if (!d.empty() && (host == d || (host.size() > d.size() + 1 && host.compare(host.size() - d.size(), d.size(), d) == 0 && host[host.size() - d.size() - 1] == '.'))) return true;
+        a = b + 1;
+    }
+    return false;
+}
 
 inline std::atomic<bool>& flag() { static std::atomic<bool> f{false}; return f; }
 /** O único sítio que diz se a pessoa tem o Pro. */
