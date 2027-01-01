@@ -929,11 +929,13 @@ private:
             return k;
         };
         if (outside) {  // o botão do Google é branco, com a marca dele, como em todo o lado
-            const Box k = pill(arriving(googleBox(), 1), Act::Google, theme::kWhite, 0xFFE6E8EBu);
+            // o tema claro das regras do Google: fundo branco, contorno #747775 de 1 dp, letra #1F1F1F; o G com 10 dp até ao texto
+            const Box k = pill(arriving(googleBox(), 1), Act::Google, theme::kWhite, 0xFFE8EAEDu);
+            g.border(k, k.h * 0.5f, dp(1), 0xFF747775u);
             const std::string s = busy() ? tr("Um momento…") : tr("Continuar com o Google");
-            const float size = fits(s, dp(15.5f), k.w - dp(70)), wide = font_.width(s, size) + dp(32), x = k.x + (k.w - wide) * 0.5f, cy = k.y + k.h * 0.5f;
-            gee(g, x + dp(10), cy, dp(10));
-            g.text(font_, s, x + dp(32), cy + size * 0.36f, size, theme::kNight);
+            const float logo = dp(20), size = fits(s, dp(15.5f), k.w - dp(24) - logo - dp(10)), wide = logo + dp(10) + font_.width(s, size), x = k.x + (k.w - wide) * 0.5f, cy = k.y + k.h * 0.5f;
+            gee(g, x + logo * 0.5f, cy, logo);
+            g.text(font_, s, x + logo + dp(10), cy + size * 0.36f, size, 0xFF1F1F1Fu);
         }
         {
             const Box k = pill(arriving(mailBox(), 2), Act::Mail, theme::kCell, theme::kActive);
@@ -952,17 +954,17 @@ private:
         }
         if (!note_.empty()) story(g, note_, f.x, noteY(), dp(12.5f), f.w, bad_ ? theme::kDanger : theme::kSoft, true);
     }
-    /** A marca do Google, desenhada aqui: um G com as quatro cores dele. */
-    void gee(Painter& g, float x, float y, float r) const {
-        static constexpr uint32_t c[4] = {0xFF4285F4u, 0xFF34A853u, 0xFFFBBC05u, 0xFFEA4335u};  // azul, verde, amarelo, vermelho
-        static constexpr float from[4] = {-0.25f, 0.95f, 2.15f, 2.95f}, to[4] = {0.75f, 2.15f, 2.95f, 5.25f};
-        const float w = r * 0.42f;
-        for (int k = 0; k < 4; ++k)
-            for (float a = from[k]; a < to[k]; a += 0.12f) {
-                const float b = std::min(to[k], a + 0.14f), rr = r - w * 0.5f;
-                g.capsule(x + std::cos(a) * rr, y + std::sin(a) * rr, x + std::cos(b) * rr, y + std::sin(b) * rr, w * 0.5f, c[k]);
-            }
-        g.capsule(x + r * 0.02f, y, x + r - w * 0.4f, y, w * 0.5f, c[0]);
+    /** A marca do Google: o "G" das regras de marca do Google para o botão de entrar, com as quatro formas e cores dele (em 48 unidades), sem
+     *  mudar nada. [x], [y] é o meio, [size] o lado. */
+    void gee(Painter& g, float x, float y, float size) const {
+        static constexpr const char* kParts[4] = {
+            "M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z",
+            "M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z",
+            "M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z",
+            "M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"};
+        static constexpr uint32_t kInk[4] = {0xFFEA4335u, 0xFF4285F4u, 0xFFFBBC05u, 0xFF34A853u};  // vermelho, azul, amarelo, verde
+        const float half = size * 0.5f;  // icon() lê 24 unidades por [size]; o G tem 48
+        for (int i = 0; i < 4; ++i) g.icon(kParts[i], Box{x - half, y - half, half, half}, half, kInk[i]);
     }
     void drawMine(Painter& g) const {
         g.text(font_, "Animation Studio Pro", dp(54), dp(34), dp(20), theme::kStrong);
