@@ -774,9 +774,13 @@ private:
         if (!calm) {  // a luz: uma faixa larga e suave que atravessa o botão em 3,2 s, e volta
             const float u = static_cast<float>(last_ % 3200) / 3200.f, x = b.x - b.w * 0.5f + b.w * 2.f * u;
             g.clip(b);
-            for (int k = 0; k < 12; ++k) {  // faixas umas dentro das outras: o meio mais claro, as beiras a desaparecer
-                const float w = b.w * (0.36f - 0.027f * static_cast<float>(k));
-                g.fresh({4, x - w * 0.5f, b.y + b.h, x - w * 0.5f + b.h * 0.6f, b.y, x + w * 0.5f + b.h * 0.6f, b.y, x + w * 0.5f, b.y + b.h}, 0x07FFFFFFu);
+            const float w = b.w * 0.42f;  // tiras finas lado a lado, cada uma com a sua luz (uma curva em sino): sem degraus que se vejam
+            constexpr int kStrips = 48;
+            for (int k = 0; k < kStrips; ++k) {
+                const float u0 = static_cast<float>(k) / kStrips, d = (u0 + 0.5f / kStrips - 0.5f) / 0.2f, a = 44.f * std::exp(-d * d);
+                if (a < 1.f) continue;
+                const float x0 = x - w * 0.5f + w * u0, x1 = x0 + w / kStrips + 0.6f;
+                g.fresh({4, x0, b.y + b.h, x0 + b.h * 0.6f, b.y, x1 + b.h * 0.6f, b.y, x1, b.y + b.h}, static_cast<uint32_t>(a) << 24 | 0xFFFFFFu);
             }
             g.unclip();
         }

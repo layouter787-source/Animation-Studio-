@@ -237,7 +237,10 @@ public:
         if (!account) { heading(g, tr("Conta"), tr("Esta versão não tem contas.")); return; }
         const bool work = account->working();
         if (!account->signedIn()) {
-            heading(g, tr("Conta"), tr("Entra para o Pro ficar na tua conta."));
+            {  // sem sessão, tudo ao meio da área à direita da coluna, como nos ecrãs de entrar
+                const std::string head = tr("Entra na tua conta");
+                g.text(font_, head, mid() - font_.width(head, dp(22)) * 0.5f, dp(100), dp(22), theme::kStrong);
+            }
             if (google) pill(g, googleBox(), Btn::Google, theme::kWhite, 0xFFE8EAEDu, tr("Continuar com o Google"), 0xFF1F1F1Fu, true, 0xFF747775u);
             pill(g, mailBox(), Btn::Mail, theme::kCell, theme::kActive, tr("Continuar com o email"), theme::kStrong, false, 0, kMail);
             const Box k = joinBox();
@@ -341,9 +344,11 @@ private:
     float left() const { return dp(16 + kRail + 20); }
     Box partBox(int i) const { return Box{dp(12), dp(62) + static_cast<float>(i) * dp(48), dp(kRail), dp(42)}; }
     float wide() const { return std::min(dp(460), w_ - left() - dp(24)); }
-    Box googleBox() const { return Box{left(), dp(124), wide(), dp(50)}; }
-    Box mailBox() const { return Box{left(), dp(186), wide(), dp(50)}; }
-    Box joinBox() const { return Box{left(), dp(246), wide(), dp(36)}; }
+    /** O meio da área à direita da coluna. */
+    float mid() const { return (left() + w_ - dp(16)) * 0.5f; }
+    Box googleBox() const { return Box{mid() - wide() * 0.5f, dp(132), wide(), dp(50)}; }
+    Box mailBox() const { return Box{mid() - wide() * 0.5f, dp(194), wide(), dp(50)}; }
+    Box joinBox() const { return Box{mid() - wide() * 0.5f, dp(254), wide(), dp(36)}; }
     Box whoBox() const { return Box{left(), dp(112), wide(), dp(72)}; }
     Box proBox() const { return Box{left(), dp(198), (wide() - dp(12)) * 0.5f, dp(46)}; }
     Box outBox() const { const Box p = proBox(); return Box{p.x + p.w + dp(12), p.y, p.w, p.h}; }

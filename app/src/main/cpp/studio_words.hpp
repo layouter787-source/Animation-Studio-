@@ -1605,7 +1605,6 @@ inline constexpr Word kWords[] = {
     {"Os menus e os avisos da app.", "The app's menus and messages.", "Los menús y avisos de la app."},
     {"Guardar os projetos na nuvem, fazer cópias de segurança e ter tudo igual em vários telemóveis vai ficar aqui.", "Saving projects to the cloud, backups and keeping everything in sync across phones will live here.", "Guardar los proyectos en la nube, hacer copias de seguridad y tener todo igual en varios teléfonos estará aquí."},
     {"Esta versão não tem contas.", "This version has no accounts.", "Esta versión no tiene cuentas."},
-    {"Entra para o Pro ficar na tua conta.", "Sign in so Pro stays in your account.", "Entra para que el Pro quede en tu cuenta."},
     {"Pro para sempre", "Pro forever", "Pro para siempre"},
     {"Pro mensal", "Pro monthly", "Pro mensual"},
     {"Sem o Pro", "Without Pro", "Sin el Pro"},
