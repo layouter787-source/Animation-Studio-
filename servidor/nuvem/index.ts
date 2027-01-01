@@ -115,7 +115,7 @@ function card(v: unknown): Ask {
   return out;
 }
 
-interface Piece { id: number; size: number; kept: boolean }
+interface Piece { id: number; size: number; kept: boolean; again?: boolean }
 const LIMIT: Record<string, number> = { estado: 120, faltam: 600, enviar: 900, chegou: 900, guardar: 300, trazer: 300, pecas: 900, versoes: 120, apagar: 300, recuperar: 120, esvaziar: 60 }; // por hora
 
 async function serve(req: Request): Promise<Response> {
@@ -141,7 +141,11 @@ async function serve(req: Request): Promise<Response> {
     const r = await call("cloud_ask", { who, pid: project(q.project), hashes: h, sizes, more: whole(q.more ?? 0, 0, 1e13), puts: PUTS });
     if (r.full) throw new Stop(507, "cheio", { quota: r.quota, used: r.used, need: r.need });
     if (r.slow) throw new Stop(429, "devagar");
-    return answer(200, { pieces: await Promise.all(r.pieces.map(async (p: Piece) => p.kept ? {} : { put: await pass("PUT", where(who, p.id), p.size), size: p.size })) });
+    // o que já se tinha pedido pode ter chegado antes de um corte: nesse caso não se envia outra vez
+    const there = await Promise.all(r.pieces.map(async (p: Piece) => p.kept || (!!p.again && await landed(who, p.id, p.size))));
+    const ids = r.pieces.filter((p: Piece, i: number) => !p.kept && there[i]).map((p: Piece) => p.id);
+    if (ids.length) await call("cloud_arrived", { who, ids });
+    return answer(200, { pieces: await Promise.all(r.pieces.map(async (p: Piece, i: number) => there[i] ? {} : { put: await pass("PUT", where(who, p.id), p.size), size: p.size })) });
   }
   if (what === "chegou") {
     const h = hashes(q.pieces, BATCH);

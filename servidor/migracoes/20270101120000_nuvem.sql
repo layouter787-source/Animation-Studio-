@@ -116,7 +116,7 @@ $$;
 -- Guarda lugar para estes pedaços. [more]: o que ainda falta pedir deste projeto, para se dizer logo que não cabe e não a meio.
 -- Enquanto se envia, a versão que vai ser substituída não conta: senão um projeto grande nunca se podia atualizar.
 create function public.cloud_ask(who uuid, pid text, hashes text[], sizes int[], more bigint, puts int) returns jsonb language plpgsql security invoker set search_path = '' as $$
-declare quota bigint; fresh bigint; old bigint; n int; found jsonb;
+declare quota bigint; fresh bigint; old bigint; n int; found jsonb; before bigint;
 begin
   perform pg_advisory_xact_lock(hashtextextended('nuvem' || who::text, 0));
   quota := public.cloud_quota(who);
@@ -130,9 +130,10 @@ begin
   insert into public.cloud_puts as c (user_id, many) values (who, cardinality(hashes)) on conflict (user_id, day) do update set many = c.many + cardinality(hashes) returning many into n;
   if n > puts then return jsonb_build_object('slow', true); end if;
   delete from public.cloud_puts where user_id = who and day < current_date - 2;
+  select coalesce(max(id), 0) into before from public.cloud_pieces where user_id = who;
   insert into public.cloud_pieces as p (user_id, hash, size) select who, decode(h.hash, 'hex'), min(h.size) from unnest(hashes, sizes) h(hash, size) group by h.hash
     on conflict (user_id, hash) do update set asked = case when p.asked = '-infinity' then p.asked else now() end;
-  select jsonb_agg(jsonb_build_object('id', p.id, 'size', p.size, 'kept', p.kept) order by h.at) into found
+  select jsonb_agg(jsonb_build_object('id', p.id, 'size', p.size, 'kept', p.kept, 'again', p.id <= before) order by h.at) into found
     from unnest(hashes) with ordinality h(hash, at) join public.cloud_pieces p on p.user_id = who and p.hash = decode(h.hash, 'hex');
   return jsonb_build_object('pieces', found);
 end $$;
@@ -186,9 +187,10 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('nuvem' || who::text, 0));
   perform public.cloud_thin(who);
   return jsonb_build_object('quota', public.cloud_quota(who), 'used', public.cloud_used(who), 'projects', (
-    select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'card', p.card, 'version', p.head, 'bytes', v.bytes,
+    select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'card', p.card, 'version', p.head, 'bytes', v.bytes, 'manifest', encode(x.hash, 'hex'),
       'changed', floor(extract(epoch from p.changed))::bigint, 'deleted', floor(extract(epoch from p.deleted))::bigint) order by p.changed desc), '[]'::jsonb)
-    from public.cloud_projects p join public.cloud_versions v on v.user_id = p.user_id and v.project = p.id and v.n = p.head where p.user_id = who));
+    from public.cloud_projects p join public.cloud_versions v on v.user_id = p.user_id and v.project = p.id and v.n = p.head
+      join public.cloud_pieces x on x.id = v.manifest and x.user_id = who where p.user_id = who));
 end $$;
 create function public.cloud_history(who uuid, pid text) returns jsonb language sql stable security invoker set search_path = '' as $$
   select coalesce(jsonb_agg(jsonb_build_object('n', n, 'bytes', bytes, 'made', floor(extract(epoch from made))::bigint) order by n desc), '[]'::jsonb) from public.cloud_versions where user_id = who and project = pid
