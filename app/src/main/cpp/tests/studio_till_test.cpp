@@ -184,9 +184,24 @@ int main(int argc, char** argv) {
         h.touch(app::Up, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t += 30);
         return true;
     };
+    // a Conta, nas Definições: entrar, sair e apagar a conta vivem lá (pedido do dono em 01/01/2027)
+    const auto option = [&](settings::Btn b, int i = 0) {
+        const ui::Box z = h.options().boxOf(b, i);
+        if (h.page() != home::Page::Settings || z.w <= 0) return false;
+        h.touch(app::Down, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t);
+        h.touch(app::Up, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t += 30);
+        return true;
+    };
+    const auto toAccount = [&] {
+        for (int i = 0; i < 6 && h.page() != home::Page::Projects; ++i) h.back();
+        const ui::Box z = h.boxOf(home::Btn::Settings);
+        h.touch(app::Down, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t);
+        h.touch(app::Up, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t += 30);
+        return option(settings::Btn::Part, static_cast<int>(settings::Part::Account));
+    };
     // segurar até encher (apagar a conta): a meio pode desenhar-se o botão a encher
-    const auto hold = [&](Act a, int ms, const char* shot) {
-        const ui::Box z = c.boxOf(a);
+    const auto hold = [&](settings::Btn b, int ms, const char* shot) {
+        const ui::Box z = h.options().boxOf(b);
         if (z.w <= 0) return false;
         h.touch(app::Down, 1, z.x + z.w * 0.5f, z.y + z.h * 0.5f, t);
         run(ms / 2);
@@ -219,7 +234,7 @@ int main(int argc, char** argv) {
 
     enter();
     OK(h.page() == home::Page::Pro && c.stage() == Stage::Offer && c.plan() == 0 && apart(W, H));
-    OK(c.boxOf(Act::Login).w > 0 && c.boxOf(Act::SignOut).w <= 0);
+    OK(c.boxOf(Act::Login).w <= 0 && c.boxOf(Act::SignOut).w <= 0);  // a conta já não está no Pro: lá só os preços e a compra
     run(700);
     ppm(h, W, H, "till_oferta");
     // a montra: anda sozinha, e um toque num frame mostra essa ferramenta
@@ -284,7 +299,7 @@ int main(int argc, char** argv) {
     OK(apart(W, H) && c.boxOf(Act::Behind).w > 0 && h.back() && glass.backs == 1 && c.stage() == Stage::Pay);
     run(200);
     OK(h.back() && c.stage() == Stage::Offer && !glass.v.on);
-    OK(c.boxOf(Act::SignOut).w > 0 && c.boxOf(Act::Login).w <= 0 && apart(W, H));  // já se entrou: o email e "Sair"
+    OK(c.boxOf(Act::SignOut).w <= 0 && c.boxOf(Act::Login).w <= 0 && apart(W, H));  // já se entrou: sair é nas Definições
     ppm(h, W, H, "till_oferta_com_conta");
     // uma conta reembolsada duas vezes já não compra: diz-se, sem página nem "tentar outra vez"
     s.refunded = true;
@@ -294,7 +309,7 @@ int main(int argc, char** argv) {
     s.refunded = false;
     // fechada pelo próprio telemóvel
     OK(tap(Act::Plan, 0) && tap(Act::Buy)); run(400);
-    OK(glass.opened == 2 && s.lastBuy.find("\"plan\":\"vitalicio\"") != std::string::npos);
+    OK(glass.opened == 2 && s.lastBuy.find("\"plan\":\"anual\"") != std::string::npos);
     glass.v = {}; run(200);
     OK(c.stage() == Stage::Offer);
 
@@ -339,29 +354,34 @@ int main(int argc, char** argv) {
     OK(c.stage() == Stage::Desk && glass.v.url.find("https://sandbox.polar.sh/amatch/portal") == 0);
     OK(tap(Act::Shut) && c.stage() == Stage::Mine);
 
-    // sair: o Pro fecha-se logo, e volta ao entrar outra vez (agora com o Google)
-    OK(tap(Act::SignOut)); run(700);
-    OK(!pro::on() && !k.signedIn() && c.stage() == Stage::Offer && !c.note().empty());
-    OK(tap(Act::Login) && c.stage() == Stage::Start && tap(Act::Google) && outside.find(kBase + "/auth/v1/authorize?provider=google") == 0);
+    // sair, na Conta das Definições: o Pro fecha-se logo, e volta ao entrar outra vez (agora com o Google, também a partir da Conta)
+    OK(toAccount() && h.options().boxOf(settings::Btn::SignOut).w > 0 && h.options().boxOf(settings::Btn::Erase).w > 0);
+    ppm(h, W, H, "till_conta");
+    OK(option(settings::Btn::SignOut)); run(700);
+    OK(!pro::on() && !k.signedIn() && h.page() == home::Page::Settings && h.options().boxOf(settings::Btn::Google).w > 0);
+    ppm(h, W, H, "till_conta_fora");
+    OK(option(settings::Btn::Google) && h.page() == home::Page::Pro && outside.find(kBase + "/auth/v1/authorize?provider=google") == 0);
     {
         const size_t at = outside.find("code_challenge=") + 15;
         s.challenge = outside.substr(at, outside.find('&', at) - at);
     }
     OK(k.back("animationstudio://entrar?code=codigo-do-google")); run(600);
-    OK(pro::on() && c.stage() == Stage::Mine && k.email() == "pessoa@gmail.com");
-    OK(tap(Act::Done) && h.page() == home::Page::Projects);
+    OK(pro::on() && h.page() == home::Page::Settings && h.options().part() == settings::Part::Account && k.email() == "pessoa@gmail.com");  // entrou: volta à Conta
 
-    // apagar a conta: dois toques, para não ser sem querer
-    enter();
-    OK(c.stage() == Stage::Mine && tap(Act::Erase));  // um toque não apaga: diz que é para segurar
-    run(200);
-    OK(k.signedIn() && !c.note().empty());
-    OK(hold(Act::Erase, 900, "till_apagar")); run(300);
+    // apagar a conta: à parte de sair, com o que se perde escrito, e só segurando até encher
+    OK(option(settings::Btn::Erase) && h.options().boxOf(settings::Btn::Sure).w > 0 && h.options().boxOf(settings::Btn::Pro).w <= 0);
+    ppm(h, W, H, "till_apagar_pergunta");
+    OK(option(settings::Btn::Sure)); run(200);  // um toque não apaga
+    OK(k.signedIn());
+    OK(hold(settings::Btn::Sure, 900, "till_apagar")); run(300);
     OK(k.signedIn());  // largou antes de encher
-    OK(hold(Act::Erase, 1800, nullptr)); run(500);
-    OK(!k.signedIn() && !pro::on() && c.stage() == Stage::Offer && !c.note().empty());
+    OK(option(settings::Btn::Keep) && h.options().boxOf(settings::Btn::Sure).w <= 0);  // Cancelar fecha a pergunta
+    OK(option(settings::Btn::Erase) && hold(settings::Btn::Sure, 2400, nullptr)); run(500);
+    OK(!k.signedIn() && !pro::on() && h.page() == home::Page::Settings);
     run(4500);
-    OK(tap(Act::Login) && c.stage() == Stage::Start && h.back() && c.stage() == Stage::Offer);
+    OK(h.back() && h.page() == home::Page::Projects);
+    enter();
+    OK(c.stage() == Stage::Offer);
 
     // pagou e fechou antes de o Pro chegar (outra conta nova, confirmada pelo link do email)
     OK(tap(Act::Buy) && tap(Act::Join) && type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw)); run(700);
@@ -379,7 +399,7 @@ int main(int argc, char** argv) {
     // esqueceu-se da senha: o código do email
     k.signOut(); run(700);
     enter();
-    OK(tap(Act::Login) && tap(Act::Mail) && tap(Act::Forgot) && c.stage() == Stage::Forgot && apart(W, H));
+    OK(tap(Act::Buy) && tap(Act::Mail) && tap(Act::Forgot) && c.stage() == Stage::Forgot && apart(W, H));
     ppm(h, W, H, "till_esqueci");
     OK(type(Act::Email, "pessoa@exemplo.com")); run(700);
     OK(c.stage() == Stage::Reset && k.waiting() == "recovery" && c.boxOf(Act::Code).w > 0 && c.boxOf(Act::Password).w > 0 && apart(W, H));
@@ -390,7 +410,7 @@ int main(int argc, char** argv) {
     // e pelo link do email, que volta à app quando ela está nos projetos
     k.signOut(); run(700);
     c.open();
-    OK(c.stage() == Stage::Offer && tap(Act::Login) && tap(Act::Mail) && tap(Act::Forgot) && type(Act::Email, "pessoa@exemplo.com")); run(700);
+    OK(c.stage() == Stage::Offer && tap(Act::Buy) && tap(Act::Mail) && tap(Act::Forgot) && type(Act::Email, "pessoa@exemplo.com")); run(700);
     OK(c.stage() == Stage::Reset && h.back() && c.stage() == Stage::Login && h.back() && c.stage() == Stage::Start && h.back() && h.back() && h.page() == home::Page::Projects);
     OK(k.back("animationstudio://entrar?code=link-recovery")); run(600);
     OK(h.page() == home::Page::Pro && c.stage() == Stage::Reset && k.recovering() && c.boxOf(Act::Code).w <= 0 && c.boxOf(Act::Password).w > 0 && apart(W, H));
@@ -408,7 +428,7 @@ int main(int argc, char** argv) {
     OK(tap(Act::Mail));
     s.pro = false;
     OK(type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw3)); run(600);
-    OK(k.signedIn() && c.stage() == Stage::Offer && c.boxOf(Act::Buy).w <= 0 && c.boxOf(Act::SignOut).w > 0 && apart(W, H));
+    OK(k.signedIn() && c.stage() == Stage::Offer && c.boxOf(Act::Buy).w <= 0 && c.boxOf(Act::SignOut).w <= 0 && apart(W, H));
     ppm(h, W, H, "till_play");
     s.pro = true;
     for (int i = 0; i < 30 && !pro::on(); ++i) { k.check(true); run(200); }
@@ -425,7 +445,7 @@ int main(int argc, char** argv) {
         c.open();
         OK(c.stage() == Stage::Offer && apart(z.first, z.second));
         if (z.first == 1280) ppm(h, 1280, 720, "till_pequeno");
-        OK(tap(Act::Login) && c.stage() == Stage::Start && apart(z.first, z.second) && tap(Act::Mail) && c.stage() == Stage::Login && apart(z.first, z.second));
+        OK(tap(Act::Buy) && c.stage() == Stage::Start && apart(z.first, z.second) && tap(Act::Mail) && c.stage() == Stage::Login && apart(z.first, z.second));
         for (const Act a : {Act::Join, Act::Forgot}) OK(tap(a) && c.stage() != Stage::Login && apart(z.first, z.second) && h.back() && c.stage() == Stage::Login);
         OK(type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw3)); run(600);
         OK(pro::on());

@@ -1,11 +1,16 @@
-// As definições da aplicação, abertas na lista dos projetos: a arrumação da interface (com pré-visualização, onde se arrastam os botões, a
-// timeline e as ferramentas), a transparência, a cor da interface e a de destaque. Vê-se tudo logo, mas só fica quando se confirma; sair é cancelar.
+// As definições da aplicação, abertas na lista dos projetos, por grupos numa coluna à esquerda (pedido do dono em 01/01/2027):
+// - Conta: entrar ou criar conta (os ecrãs são os do studio_counter.hpp), quem entrou, o plano, terminar a sessão e, à parte, apagar a conta;
+// - Interface: a arrumação (com pré-visualização, onde se arrastam os botões, a timeline e as ferramentas), a transparência e as cores;
+// - Língua;
+// - Nuvem e cópias: o lugar fica reservado; ainda não há nada para tocar.
+// A interface e a língua veem-se logo, mas só ficam quando se confirma; sair é cancelar. A conta muda logo, porque fala com o servidor.
 #pragma once
 #include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "studio_account.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_lang.hpp"
 #include "studio_organize.hpp"
@@ -26,42 +31,58 @@ struct Choice {
     bool operator==(const Choice& o) const { return look == o.look && tone == o.tone && tongue == o.tongue; }
 };
 
-enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back, Tongue, Speak };
-enum class End : int { Open, Kept, Left };
+enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back, Speak, Part, Google, Mail, Join, Pro, SignOut, Erase, Sure, Keep };
+/** Open: fica; Kept: confirmou; Left: saiu sem guardar; Asked: pede à app o que want() diz (entrar, criar conta, ver o Pro). */
+enum class End : int { Open, Kept, Left, Asked };
+/** Os grupos da coluna da esquerda, por esta ordem. */
+enum class Part : int { Account, Interface, Tongue, Cloud, kParts };
+/** O que a Conta pede à app. */
+enum class Want : int { None, Google, Mail, Join, Pro };
 
 class Settings {
 public:
     static constexpr int64_t kHoldMs = 420;
 
     Settings(const float& density, const font::Font& f) : density_(density), font_(f) {}
+    pro::Account* account = nullptr;  // nulo: sem contas (a Conta diz só isso)
+    bool google = true;               // há como entrar com o Google
+
+    Part part() const { return part_; }
+    void show(Part p) { part_ = p; sure_ = false; }
+    /** O que a Conta pediu; lê-se uma vez. */
+    Want takeWant() { return std::exchange(want_, Want::None); }
     void layout(int w, int h) { w_ = static_cast<float>(w); h_ = static_cast<float>(h); }
 
     void open(const Choice& now) {
         was_ = now;
         tone_ = now.tone;
-        listed_ = false;
         lang::state().chosen = now.tongue;
         board_.open(now.look);
-        ptr_ = -1; down_ = Zone{}; tried_ = false; told_.clear();
+        ptr_ = -1; down_ = Zone{}; tried_ = false; told_.clear(); sure_ = false;
         tones::wear(tone_);
     }
     /** Sai sem guardar: volta a cor que estava. */
-    void leave() { tones::wear(was_.tone); lang::state().chosen = was_.tongue; listed_ = false; ptr_ = -1; }
+    void leave() { tones::wear(was_.tone); lang::state().chosen = was_.tongue; ptr_ = -1; sure_ = false; }
     Choice choice() const { return Choice{board_.look, tone_, lang::state().chosen}; }
     const organize::Board& board() const { return board_; }
     /** O nome do desenho que se está a segurar; lê-se uma vez. */
     std::string takeTold() { return std::exchange(told_, std::string()); }
-    bool waiting() const { return ptr_ >= 0 && down_.b == Btn::Side; }
+    bool waiting() const { return (ptr_ >= 0 && (down_.b == Btn::Side || down_.b == Btn::Sure)) || erasing_ || (account && account->working()); }
 
     bool tick(int64_t t) {
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, t - last_)));
         last_ = t;
-        if (waiting() && !held_ && t - downT_ >= kHoldMs) {
+        if (ptr_ >= 0 && down_.b == Btn::Side && !held_ && t - downT_ >= kHoldMs) {
             static constexpr const char* kSides[4] = {"Timeline em cima", "Timeline em baixo", "Ferramentas à esquerda", "Ferramentas à direita"};
             held_ = true;
             told_ = tr(kSides[down_.i]);
             return true;
         }
+        if (ptr_ >= 0 && down_.b == Btn::Sure && !held_ && t - downT_ >= kEraseMs) {  // segurou até encher: apaga
+            held_ = true; sure_ = false; erasing_ = true;
+        }
+        if (erasing_ && account && !account->working()) { erasing_ = false; account->erase(); return true; }  // espera que a conta acabe o que estava a fazer
+        if (ptr_ >= 0 && down_.b == Btn::Sure) return true;
         return moving_ = board_.tick(dt);
     }
     bool moving() const { return moving_; }
@@ -89,13 +110,22 @@ public:
         if (d.b == Btn::Board) { board_.up(action == 2 && dragged_); moving_ = true; }
         ptr_ = -1; down_ = Zone{}; dragged_ = false;
         if (!same) return End::Open;
-        if (listed_) {  // a lista das línguas: escolher ou tocar fora fecha
-            listed_ = false;
-            if (d.b == Btn::Speak && d.i >= 0) lang::state().chosen = d.i - 1;
-            return End::Open;
-        }
-        if (d.b == Btn::Tongue) {
-            listed_ = true;
+        if (sure_ && d.b != Btn::Sure && d.b != Btn::Keep) return End::Open;  // com a pergunta aberta só ela responde
+        if (d.b == Btn::Part) {
+            part_ = static_cast<Part>(d.i); sure_ = false;
+        } else if (d.b == Btn::Speak) {
+            lang::state().chosen = d.i - 1;
+        } else if (d.b == Btn::Google || d.b == Btn::Mail || d.b == Btn::Join || d.b == Btn::Pro) {
+            want_ = d.b == Btn::Google ? Want::Google : d.b == Btn::Mail ? Want::Mail : d.b == Btn::Join ? Want::Join : Want::Pro;
+            return End::Asked;
+        } else if (d.b == Btn::SignOut) {
+            if (account && !account->working()) account->signOut();
+        } else if (d.b == Btn::Erase) {
+            sure_ = true;
+        } else if (d.b == Btn::Keep) {
+            sure_ = false;
+        } else if (d.b == Btn::Sure) {
+            told_ = tr("Segura o botão até encher para apagar a conta");
         } else if (d.b == Btn::Side) {
             organize::Look l = board_.look;
             if (d.i < 2) l.bottom = d.i == 1; else l.right = d.i == 3;
@@ -126,15 +156,26 @@ public:
         g.rrect(Box{0, 0, w_, h_}, 0, theme::kBack);
         g.icon("M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z", backBox(), dp(20), down_.b == Btn::Back ? theme::kAccent : theme::kInk);
         g.text(font_, tr("Definições"), dp(54), dp(33), dp(18), theme::kStrong);
-        key(g, resetBox(), tr("Repor"), Sign::Reset, Btn::Reset, theme::kCell);
-        key(g, doneBox(), tr("Confirmar"), Sign::Check, Btn::Done, theme::kBlue);
-
-        {
-            const Box b = tongueBox();
-            g.rrect(b, dp(theme::kKey), down_.b == Btn::Tongue || listed_ ? theme::kActive : theme::kCell);
-            g.icon(kGlobe, Box{b.x + dp(9), b.y, dp(18), b.h}, dp(17), theme::kStrong);
-            g.text(font_, lang::kTongueNames[lang::now()], b.x + dp(33), b.y + b.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), theme::kStrong);
+        if (staged()) {  // a interface e a língua só ficam quando se confirma
+            if (part_ == Part::Interface || part_ == Part::Tongue) key(g, resetBox(), tr("Repor"), Sign::Reset, Btn::Reset, theme::kCell);
+            key(g, doneBox(), tr("Confirmar"), Sign::Check, Btn::Done, theme::kBlue);
         }
+        for (int i = 0; i < static_cast<int>(Part::kParts); ++i) {
+            const Box r = partBox(i);
+            const bool on = static_cast<int>(part_) == i, down = down_.b == Btn::Part && down_.i == i;
+            if (on || down) g.rrect(r, r.h * 0.5f, on ? theme::kCell : theme::kPress);
+            g.icon(kPartIcon[i], Box{r.x + dp(12), r.y, dp(20), r.h}, dp(20), on ? theme::kBlue : theme::kSoft);
+            g.text(font_, tr(kPartName[i]), r.x + dp(42), r.y + r.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), on ? theme::kStrong : theme::kInk);
+        }
+        switch (part_) {
+            case Part::Account: drawAccount(g); break;
+            case Part::Interface: drawInterface(g); break;
+            case Part::Tongue: drawTongue(g); break;
+            default: drawCloud(g); break;
+        }
+        if (sure_) drawSure(g);
+    }
+    void drawInterface(Painter& g) {
         title(g, tr("Posição"), {}, dp(62));
         static constexpr Sign kSides[4] = {Sign::BarTop, Sign::BarBottom, Sign::ToolsLeft, Sign::ToolsRight};
         for (int i = 0; i < 4; ++i) {
@@ -173,19 +214,83 @@ public:
         for (const tones::Accent& a : tones::kAccents) named = named || a.hue == tone_.act;
         hues(g, accentHueBox(), std::max(0, tone_.act), !named, tones::actOf);
         preview(g);
-        if (!listed_) return;
-        const Box m = listBox();
-        g.rrect(m, dp(theme::kPanel), theme::kBar);
+    }
+    void drawTongue(Painter& g) const {
+        heading(g, tr("Língua"), tr("Os menus e os avisos da app."));
         for (int i = 0; i <= lang::kTongues; ++i) {
             const Box b = rowBox(i);
             const bool on = lang::state().chosen == i - 1;
-            if (on || (down_.b == Btn::Speak && down_.i == i)) g.rrect(b, dp(theme::kKey), theme::kTintOn);
+            g.rrect(b, b.h * 0.5f, on ? theme::kCell : down_.b == Btn::Speak && down_.i == i ? theme::kPress : theme::kDark);
             const std::string name = i ? std::string(lang::kTongueNames[i - 1]) : lang::with(tr("Automático (%)"), {lang::kTongueNames[lang::state().device]});
-            g.text(font_, name, b.x + dp(12), b.y + b.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), theme::kInk);
-            if (on) ui::sign(g, Sign::Check, Box{b.x + b.w - dp(28), b.y, dp(20), b.h}, dp(16), theme::kInk);
+            g.text(font_, name, b.x + dp(20), b.y + b.h * 0.5f + dp(theme::kText) * 0.36f, dp(theme::kText), on ? theme::kStrong : theme::kInk);
+            if (on) ui::sign(g, Sign::Check, Box{b.x + b.w - dp(40), b.y, dp(20), b.h}, dp(16), theme::kBlue);
         }
     }
-
+    /** O retângulo da Nuvem e cópias, por baixo do título: é aqui que o painel da nuvem (cloud::Pane) se vai desenhar. */
+    Box cloudBox() const { return Box{left(), dp(112), w_ - left() - dp(16), h_ - dp(112 + 12)}; }
+    void drawCloud(Painter& g) const {
+        heading(g, tr("Nuvem e cópias"), {});
+        story(g, tr("Guardar os projetos na nuvem, fazer cópias de segurança e ter tudo igual em vários telemóveis vai ficar aqui."), left(), dp(128), dp(14), std::min(dp(460), w_ - left() - dp(24)), theme::kInk);
+    }
+    void drawAccount(Painter& g) const {
+        const float x = left(), w = std::min(dp(460), w_ - left() - dp(24));
+        if (!account) { heading(g, tr("Conta"), tr("Esta versão não tem contas.")); return; }
+        const bool work = account->working();
+        if (!account->signedIn()) {
+            heading(g, tr("Conta"), tr("Entra para o Pro ficar na tua conta."));
+            if (google) pill(g, googleBox(), Btn::Google, theme::kWhite, 0xFFE8EAEDu, tr("Continuar com o Google"), 0xFF1F1F1Fu, true, 0xFF747775u);
+            pill(g, mailBox(), Btn::Mail, theme::kCell, theme::kActive, tr("Continuar com o email"), theme::kStrong, false, 0, kMail);
+            const Box k = joinBox();
+            if (down_.b == Btn::Join) g.rrect(k, k.h * 0.5f, theme::kPress);
+            const std::string a = tr("Ainda não tens conta?"), c = tr("Criar conta");
+            const float size = dp(13.5f), wa = font_.width(a + " ", size), tx = k.x + (k.w - wa - font_.width(c, size)) * 0.5f, ty = k.y + k.h * 0.5f + size * 0.36f;
+            g.text(font_, a + " ", tx, ty, size, theme::kSoft);
+            g.text(font_, c, tx + wa, ty, size, theme::kBlue);
+            return;
+        }
+        heading(g, tr("Conta"), {});
+        {  // quem entrou: a inicial numa roda, o email e o plano
+            const Box c = whoBox();
+            g.rrect(c, dp(theme::kPanel), theme::kCell);
+            const float r = dp(22), cx = c.x + dp(18) + r, cy = c.y + c.h * 0.5f;
+            g.circle(cx, cy, r, theme::kBlue);
+            std::string first = account->email().empty() ? std::string("?") : account->email().substr(0, 1);
+            for (char& ch : first) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            g.text(font_, first, cx - font_.width(first, dp(20)) * 0.5f, cy + dp(7), dp(20), theme::kWhite);
+            const float tx = cx + r + dp(14), room = c.x + c.w - tx - dp(14);
+            g.text(font_, account->email(), tx, cy - dp(4), fits(account->email(), dp(15), room), theme::kStrong);
+            const std::string plan = account->kind() == "vitalicio" ? tr("Pro para sempre") : account->kind() == "mensal" ? tr("Pro mensal") : tr("Sem o Pro");
+            g.text(font_, plan, tx, cy + dp(17), dp(12.5f), pro::on() ? theme::kBlue : theme::kSoft);
+        }
+        pill(g, proBox(), Btn::Pro, theme::kBlue, theme::kActive, pro::on() ? tr("O meu Pro") : tr("Ver o Pro"), theme::kWhite, false);
+        pill(g, outBox(), Btn::SignOut, theme::kCell, theme::kActive, work ? tr("Um momento…") : tr("Terminar sessão"), theme::kStrong, false);
+        const Box e = eraseBox();  // à parte, em baixo, a vermelho: apagar não é o mesmo que sair
+        g.line(x, e.y - dp(14), x + w, e.y - dp(14), dp(1), theme::kPress);
+        if (down_.b == Btn::Erase) g.rrect(e, e.h * 0.5f, theme::kPress);
+        g.text(font_, tr("Apagar a conta"), e.x + (e.w - font_.width(tr("Apagar a conta"), dp(13.5f))) * 0.5f, e.y + e.h * 0.5f + dp(13.5f) * 0.36f, dp(13.5f), theme::kDanger);
+    }
+    /** A pergunta antes de apagar a conta: o que se perde, e um botão que tem de se segurar até encher. */
+    void drawSure(Painter& g) const {
+        g.rrect(Box{0, 0, w_, h_}, 0, 0xB0000000u);
+        const Box p = sureBox();
+        g.rrect(p, dp(theme::kPanel), theme::kBar);
+        const float x = p.x + dp(24), w = p.w - dp(48);
+        g.text(font_, tr("Apagar a conta?"), x, p.y + dp(40), dp(20), theme::kStrong);
+        float y = story(g, tr("A conta e o Pro que está nela apagam-se para sempre, e um Pro pago não volta."), x, p.y + dp(72), dp(13.5f), w, theme::kInk);
+        story(g, tr("Os teus projetos ficam na app."), x, y + dp(2), dp(13.5f), w, theme::kSoft);
+        const Box k = keepBox(), s = sureKey();
+        g.rrect(k, k.h * 0.5f, down_.b == Btn::Keep ? theme::kActive : theme::kCell);
+        g.text(font_, tr("Cancelar"), k.x + (k.w - font_.width(tr("Cancelar"), dp(15))) * 0.5f, k.y + k.h * 0.5f + dp(15) * 0.36f, dp(15), theme::kStrong);
+        g.rrect(s, s.h * 0.5f, (theme::kDanger & 0xFFFFFFu) | 0x38000000u);
+        if (ptr_ >= 0 && down_.b == Btn::Sure) {  // enche da esquerda para a direita enquanto se segura
+            const float u = std::min(1.f, static_cast<float>(last_ - downT_) / static_cast<float>(kEraseMs));
+            g.clip(Box{s.x, s.y, s.w * u, s.h});
+            g.rrect(s, s.h * 0.5f, theme::kDanger);
+            g.unclip();
+        }
+        const std::string word = ptr_ >= 0 && down_.b == Btn::Sure ? tr("Continua a segurar…") : tr("Segura para apagar");
+        g.text(font_, word, s.x + (s.w - font_.width(word, dp(15))) * 0.5f, s.y + s.h * 0.5f + dp(15) * 0.36f, dp(15), theme::kWhite);
+    }
     /** Onde está um comando (para os testes). */
     Box boxOf(Btn b, int i = 0) const {
         for (const Zone& z : zones()) if (z.b == b && z.i == i) return z.box;
@@ -216,26 +321,90 @@ private:
     Box doneBox() const { return Box{w_ - dp(16 + 122), dp(10), dp(122), dp(34)}; }
     Box resetBox() const { return Box{doneBox().x - dp(10 + 92), dp(10), dp(92), dp(34)}; }
     Box four(int i, float y, float h) const { const float w = (dp(kSide) - 3 * dp(6)) / 4.f; return Box{column() + static_cast<float>(i) * (w + dp(6)), y, w, h}; }
-    Box tongueBox() const { return Box{resetBox().x - dp(10 + 116), dp(10), dp(116), dp(34)}; }
-    Box listBox() const { const float w = dp(232), h = dp(8) + static_cast<float>(lang::kTongues + 1) * dp(36); return Box{std::round((w_ - w) * 0.5f), std::round((h_ - h) * 0.5f), w, h}; }
-    Box rowBox(int i) const { const Box m = listBox(); return Box{m.x + dp(4), m.y + dp(4) + static_cast<float>(i) * dp(36), m.w - dp(8), dp(36)}; }
+    Box rowBox(int i) const { return Box{left(), dp(124) + static_cast<float>(i) * dp(52), wide(), dp(44)}; }
     Box sideBox(int i) const { return four(i, dp(80), dp(34)); }
     Box opacityBox() const { return Box{column(), dp(134), dp(kSide), dp(28)}; }
     Box toneBox(int i) const { const float w = (dp(kSide) - 4 * dp(6)) / 5.f; return Box{column() + static_cast<float>(i % 5) * (w + dp(6)), dp(184) + static_cast<float>(i / 5) * dp(33), w, dp(28)}; }
     Box hueBox() const { return Box{column(), dp(247), dp(kSide), dp(26)}; }
     Box accentBox(int i) const { const float w = dp(kSide) / (tones::kAccentCount + 1); return Box{column() + static_cast<float>(i) * w, dp(294), w, dp(28)}; }
     Box accentHueBox() const { return Box{column(), dp(324), dp(kSide), dp(28)}; }
-    Box room() const { const float w = column() - dp(16 + 16); return Box{dp(16), dp(66), w, std::min(h_ - dp(66 + 14), w * h_ / std::max(1.f, w_))}; }  // encostada em cima, como a coluna ao lado
+    Box room() const { const float w = column() - left() - dp(16); return Box{left(), dp(66), w, std::min(h_ - dp(66 + 14), w * h_ / std::max(1.f, w_))}; }
+    static constexpr const char* kMail = "M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z";
+    static constexpr float kRail = 156.f;
+    static constexpr int64_t kEraseMs = 2000;
+    static constexpr const char* kPartName[4] = {"Conta", "Interface", "Língua", "Nuvem e cópias"};
+    static constexpr const char* kPartIcon[4] = {
+        "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z",
+        "M3 5v14h18V5H3zm16 12H5V7h14v10zM7 9h4v6H7z",
+        kGlobe,
+        "M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"};
+    float left() const { return dp(16 + kRail + 20); }
+    Box partBox(int i) const { return Box{dp(12), dp(62) + static_cast<float>(i) * dp(48), dp(kRail), dp(42)}; }
+    float wide() const { return std::min(dp(460), w_ - left() - dp(24)); }
+    Box googleBox() const { return Box{left(), dp(124), wide(), dp(50)}; }
+    Box mailBox() const { return Box{left(), dp(186), wide(), dp(50)}; }
+    Box joinBox() const { return Box{left(), dp(246), wide(), dp(36)}; }
+    Box whoBox() const { return Box{left(), dp(112), wide(), dp(72)}; }
+    Box proBox() const { return Box{left(), dp(198), (wide() - dp(12)) * 0.5f, dp(46)}; }
+    Box outBox() const { const Box p = proBox(); return Box{p.x + p.w + dp(12), p.y, p.w, p.h}; }
+    Box eraseBox() const { return Box{left() + (wide() - dp(200)) * 0.5f, dp(284), dp(200), dp(38)}; }
+    Box sureBox() const { const float w = std::min(dp(440), w_ - dp(48)), h = dp(250); return Box{std::round((w_ - w) * 0.5f), std::round((h_ - h) * 0.5f), w, h}; }
+    Box keepBox() const { const Box p = sureBox(); const float w = (p.w - dp(48 + 12)) * 0.5f; return Box{p.x + dp(24), p.y + p.h - dp(24 + 48), w, dp(48)}; }
+    Box sureKey() const { const Box k = keepBox(); return Box{k.x + k.w + dp(12), k.y, k.w, k.h}; }
+    /** Mudou alguma coisa que só fica ao confirmar? */
+    bool staged() const { return !(choice() == was_) || part_ == Part::Interface || part_ == Part::Tongue; }
+    float fits(const std::string& t, float size, float room) const { return size * std::min(1.f, room / std::max(1.f, font_.width(t, size))); }
+    float story(Painter& g, const std::string& t, float x, float y, float size, float room, uint32_t ink) const {
+        std::string line;
+        const auto put = [&] { if (line.empty()) return; g.text(font_, line, x, y, size, ink); y += size * 1.45f; line.clear(); };
+        for (size_t a = 0; a < t.size();) {
+            const size_t b = std::min(t.find(' ', a), t.size());
+            const std::string word = t.substr(a, b - a), next = line.empty() ? word : line + " " + word;
+            if (!line.empty() && font_.width(next, size) > room) { put(); line = word; } else line = next;
+            a = b + 1;
+        }
+        put();
+        return y;
+    }
+    void heading(Painter& g, const char* t, const std::string& sub) const {
+        g.text(font_, t, left(), dp(86), dp(22), theme::kStrong);
+        if (!sub.empty()) g.text(font_, sub, left(), dp(108), fits(sub, dp(13), w_ - left() - dp(24)), theme::kSoft);
+    }
+    /** Um botão em pílula; com [gee], o G do Google à esquerda do texto. */
+    void pill(Painter& g, Box b, Btn k, uint32_t fill, uint32_t down, const std::string& t, uint32_t ink, bool gee, uint32_t edge = 0, const char* icon = nullptr) const {
+        if (down_.b == k) b = b.inset(dp(1.5f));
+        g.rrect(b, b.h * 0.5f, down_.b == k ? down : fill);
+        if (edge) g.border(b, b.h * 0.5f, dp(1), edge);
+        const bool mark = gee || icon;
+        const float size = fits(t, dp(15), b.w - dp(mark ? 60 : 30)), logo = mark ? dp(20) : 0.f, gap = mark ? dp(10) : 0.f, tw = logo + gap + font_.width(t, size), x = b.x + (b.w - tw) * 0.5f, cy = b.y + b.h * 0.5f;
+        if (gee) ui::googleMark(g, x + logo * 0.5f, cy, logo);
+        else if (icon) g.icon(icon, Box{x, cy - logo * 0.5f, logo, logo}, logo, ink);
+        g.text(font_, t, x + logo + gap, cy + size * 0.36f, size, ink);
+    }  // encostada em cima, como a coluna ao lado
     void place() { board_.layout(room(), w_, h_, density_); }
 
     std::vector<Zone> zones() const {
-        std::vector<Zone> z{{room(), Btn::Board}, {backBox(), Btn::Back}, {resetBox(), Btn::Reset}, {doneBox(), Btn::Done}, {opacityBox(), Btn::Opacity}, {hueBox(), Btn::Hue}, {accentHueBox(), Btn::AccentHue}, {tongueBox(), Btn::Tongue}};
-        for (int i = 0; i < 4; ++i) z.push_back({sideBox(i), Btn::Side, i});
-        for (int i = 0; i < tones::kOwn; ++i) z.push_back({toneBox(i), Btn::Tone, i});
-        for (int i = 0; i <= tones::kAccentCount; ++i) z.push_back({accentBox(i), Btn::Accent, i});
-        if (listed_) {
-            z.push_back({Box{0, 0, w_, h_}, Btn::Speak, -1});
+        if (sure_) return {{Box{0, 0, w_, h_}, Btn::None}, {keepBox(), Btn::Keep}, {sureKey(), Btn::Sure}};  // o último que acerta ganha
+        std::vector<Zone> z{{backBox(), Btn::Back}};
+        if (staged()) { if (part_ == Part::Interface || part_ == Part::Tongue) z.push_back({resetBox(), Btn::Reset}); z.push_back({doneBox(), Btn::Done}); }
+        for (int i = 0; i < static_cast<int>(Part::kParts); ++i) z.push_back({partBox(i), Btn::Part, i});
+        if (part_ == Part::Interface) {
+            for (const Zone& q : std::initializer_list<Zone>{{room(), Btn::Board}, {opacityBox(), Btn::Opacity}, {hueBox(), Btn::Hue}, {accentHueBox(), Btn::AccentHue}}) z.push_back(q);
+            for (int i = 0; i < 4; ++i) z.push_back({sideBox(i), Btn::Side, i});
+            for (int i = 0; i < tones::kOwn; ++i) z.push_back({toneBox(i), Btn::Tone, i});
+            for (int i = 0; i <= tones::kAccentCount; ++i) z.push_back({accentBox(i), Btn::Accent, i});
+        } else if (part_ == Part::Tongue) {
             for (int i = 0; i <= lang::kTongues; ++i) z.push_back({rowBox(i), Btn::Speak, i});
+        } else if (part_ == Part::Account && account && !account->working()) {
+            if (!account->signedIn()) {
+                if (google) z.push_back({googleBox(), Btn::Google});
+                z.push_back({mailBox(), Btn::Mail});
+                z.push_back({joinBox(), Btn::Join});
+            } else {
+                z.push_back({proBox(), Btn::Pro});
+                z.push_back({outBox(), Btn::SignOut});
+                z.push_back({eraseBox(), Btn::Erase});
+            }
         }
         return z;
     }
@@ -327,7 +496,10 @@ private:
     int ptr_ = -1;
     float x0_ = 0, y0_ = 0;
     int64_t downT_ = 0, last_ = 0;
-    bool listed_ = false;  // a lista das línguas está aberta
+    Part part_ = Part::Interface;
+    Want want_ = Want::None;
+    bool sure_ = false;    // a pergunta antes de apagar a conta
+    bool erasing_ = false; // segurou até encher: apaga logo que a conta esteja livre
     bool held_ = false, dragged_ = false, tried_ = false, moving_ = false;
     std::string told_;
 };

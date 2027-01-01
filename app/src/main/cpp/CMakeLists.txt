@@ -35,7 +35,7 @@ elseif(NOT STUDIO_POLAR STREQUAL "teste")
     message(FATAL_ERROR "STUDIO_POLAR: teste ou producao")
 endif()
 
-# O ID do cliente Web do Google (não é segredo): com ele, "Continuar com o Google" abre a folha das contas por cima do app; sem ele, o navegador.
+# O ID do cliente Web do Google (não é segredo) já vem em studio_googlesheet.hpp; -DSTUDIO_GOOGLE_CLIENT=… troca-o.
 set(STUDIO_GOOGLE_CLIENT "" CACHE STRING "ID do cliente Web do Google")
 if(NOT STUDIO_GOOGLE_CLIENT STREQUAL "")
     target_compile_definitions(animation_engine PRIVATE "STUDIO_GOOGLE_CLIENT=\"${STUDIO_GOOGLE_CLIENT}\"")
