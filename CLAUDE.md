@@ -534,6 +534,14 @@ Só no ramo do Pro (`pro-testes` e os que saem dele), com a loja de testes da Po
 - Gradle: `-Ploja=play` tira a compra e o navegador (o AAB já sai assim; entrar na conta fica); `-Ppolar=producao` liga à loja a sério (os planos estão no servidor).
 - Testes: `studio_seal_test` (as assinaturas), `studio_pro_test` (a conta e os ataques do lado da app) e `studio_till_test` (entrar, pagar e o ecrã), com um servidor, uma loja e um navegador a fingir. **O navegador, o Google e o colar só se podem ver no telemóvel.**
 
+## Nuvem
+
+Guardar os projetos na conta (Cloudflare R2, 200 MB grátis, 5 GB no Pro; decisão do dono em 01/01/2027). **Ainda não ligada no servidor verdadeiro**: `-Pnuvem=sim` liga-a na app, depois disso. Tudo em `servidor/NUVEM.md`.
+- `cloud::Ferry` trabalha noutro fio e prepara à parte; **quem mexe na estante é só o fio do ecrã** (`Desk::sync` → `Ferry::tick`). Nunca se troca um projeto aberto, nem um que tenha alguma coisa por enviar.
+- Mudou em dois sítios: ficam os dois. Só abrir e fechar não é mudar (`Manifest::core` não conta com a capa).
+- Antes de sair ou de apagar a conta: `Ferry::pending()` (por guardar), `onlyThere()` (só na nuvem) e `bringAll()` (trazer tudo).
+- Um ficheiro novo na pasta do projeto só vai para a nuvem se `cloud::known` o conhecer. Testes: `studio_cloud_test` (CI) e `studio_cloud_live_test` (à mão, com a cópia do servidor).
+
 ## Setor 3D
 
 Um setor à parte do Desenho e do Studio (pedido do dono): modela-se uma cena e leva-se para uma animação. Entra-se pela barra dos setores (ver "Ecrã inicial").

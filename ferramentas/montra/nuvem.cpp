@@ -208,6 +208,17 @@ int main(int argc, char** argv) {
         p.tap(p.pane().boxOf(cloud::Pane::Key::Row, changed)); p.away(); p.frames(60); p.keep("5-versoes");
         caption = "As versões anteriores ficam lá, e podem voltar";
         p.frames(50);
+        // o espaço acaba (na cópia do servidor finge-se que um pedaço é enorme): nada se apaga, e diz-se
+        p.tap(p.pane().boxOf(cloud::Pane::Key::Back)); p.away();
+        caption = "Sem espaço: nada se apaga, e diz como ter mais";
+        const std::string one = "(select min(id) from public.cloud_pieces where user_id = '" + kId + "')";
+        ::wire::post(S0, "/teste/sql", "update public.cloud_pieces set size = size + 199700000 where id = " + one);
+        std::string extra;
+        { shelf::Shelf& sh = p.D->shelf(); extra = sh.reserve(); app::Session s; s.setViewport(W, H); s.create(sh.file(extra), 1280, 720, 12, shelf::Shelf::birth(extra, "Ideia nova")); s.snapShapes = false; Pen q{s}; q.t = 2000000; scene(q, 1, 3); q.ink(ring(640, 360, 240, 240), 0xFFFF9F1Cu, 9); for (int i = 0; i < 150; ++i) q.ink(ring(100.f + 7.3f * i, 80.f + static_cast<float>(i * 37 % 560), 30, 22), 0xFFFFFFFFu, 2); s.save(); cover::Studio covers; covers.shoot(s, sh.cover(extra)); covers.wait(); s.close(); safety::keeper().settle(sh.file(extra)); }
+        p.D->ferry().nudge();
+        p.until(tr("Falta espaço")); p.frames(75); p.keep("5b-sem-espaco");
+        p.D->shelf().discard(extra); p.D->shelf().destroy(extra);
+        ::wire::post(S0, "/teste/sql", "update public.cloud_pieces set size = size - 199700000 where id = " + one);
     }
     {
         gSlow = 1100000;
