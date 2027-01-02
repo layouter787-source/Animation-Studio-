@@ -19,6 +19,7 @@
 #include <memory>
 #include <vector>
 
+#include "studio_glport.hpp"
 #include "studio_cover.hpp"
 #include "studio_app.hpp"
 #include "studio_scene.hpp"
@@ -165,7 +166,7 @@ public:
     /** Só a interface, no ecrã todo (o ecrã dos projetos: não há folha). */
     void drawUi(int w, int h, GLuint out, bool flip) {
         glBindFramebuffer(GL_FRAMEBUFFER, out);
-        glViewport(0, 0, w, h);
+        gl::port(0, 0, w, h);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_BLEND);
@@ -189,7 +190,7 @@ public:
             worlds_.trim();
         }
         glBindFramebuffer(GL_FRAMEBUFFER, out);
-        glViewport(0, 0, w, h);
+        gl::port(0, 0, w, h);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_BLEND);
@@ -302,7 +303,7 @@ private:
     /** O alvo pronto a juntar: branco (o papel) ou, para um pedaço à parte, transparente. */
     void clear(GLuint fbo, float paper, bool wipe = true) {
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glViewport(0, 0, at_.w, at_.h);
+        gl::port(0, 0, at_.w, at_.h);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_BLEND);
@@ -570,7 +571,7 @@ private:
         if (t.empty) return;
         const float none[4] = {0, 0, 0, 0};
         glEnable(GL_SCISSOR_TEST);
-        glScissor(t.x, fh > 0.f ? static_cast<int>(fh) - t.y - t.box[1] : t.y, t.box[0], t.box[1]);
+        gl::cut(t.x, fh > 0.f ? static_cast<int>(fh) - t.y - t.box[1] : t.y, t.box[0], t.box[1]);
         quad(t.tex, 0, t.x, t.y, fh, p.opacity, none);
         glDisable(GL_SCISSOR_TEST);
     }
@@ -763,9 +764,9 @@ private:
             const GLuint t = spare();
             clear(aim(t), 0.f);
             glDisable(GL_BLEND);
-            glViewport(0, 0, c.w, c.h);
+            gl::port(0, 0, c.w, c.h);
             styles_.fold(l.tex, fine, empty_);
-            glViewport(0, 0, w_, h_);
+            gl::port(0, 0, w_, h_);
             l.tex = t;
         }
         if (small) {
@@ -836,14 +837,14 @@ private:
         }
         const GLuint a = light.tex, b = spare();
         const int cells = std::max(1, std::min(6, static_cast<int>(std::ceil(g * base.scale * 0.5f))));
-        const auto onto = [&](GLuint t) { clear(aim(t), 0.f); glDisable(GL_BLEND); glViewport(0, 0, tw, th); };  // só a parte que se usa
+        const auto onto = [&](GLuint t) { clear(aim(t), 0.f); glDisable(GL_BLEND); gl::port(0, 0, tw, th); };  // só a parte que se usa
         onto(a);
         styles_.gather(l.tex, far, away, gl::Affine::of(screenOf), gl::Affine::of([&](float x, float y, float* u, float* v) { paper.view.invert(x, y, u, v); }), paper.w, paper.h, cells, empty_);
         onto(b);
         styles_.blur(a, true, sd / g, empty_);
         onto(a);
         styles_.blur(b, false, sd / g, empty_);
-        glViewport(0, 0, w_, h_);
+        gl::port(0, 0, w_, h_);
         --spared_;  // a do meio já não faz falta
     }
     /** Um brilho guardado (um canal), ou a folha de onde se tira. [ink]: o desenho de que é; [kind]: 0 a folha, 1 o brilho, 2 com o traço em curso. */
@@ -1375,7 +1376,7 @@ private:
         for (size_t i = 0; i < std::max<size_t>(1, list.size()); ++i) {
             if (i < list.size()) whole(c, page_, Looks{list[i].looks, true});
             aim(target);
-            glViewport(0, 0, w_, h_);
+            gl::port(0, 0, w_, h_);
             if (i == 0) clear(plainFbo_, 0.f);
             if (i >= list.size()) break;
             gl::blendFor(canvas::Layer::OVER);
@@ -1450,13 +1451,13 @@ private:
             else {
                 glBindFramebuffer(GL_FRAMEBUFFER, plainFbo_);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, live_, 0);
-                glViewport(0, 0, w_, h_);
+                gl::port(0, 0, w_, h_);
             }
             glDisable(GL_STENCIL_TEST);
             glDisable(GL_BLEND);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             glEnable(GL_SCISSOR_TEST);
-            glScissor(dirty.x0, dirty.y0, dirty.x1 - dirty.x0, dirty.y1 - dirty.y0);
+            gl::cut(dirty.x0, dirty.y0, dirty.x1 - dirty.x0, dirty.y1 - dirty.y0);
             const float none[4] = {0, 0, 0, 0};
             if (base.tex) quad(base.tex, 0, 0, 0, 0.f, 1.f, none);
             else { glClearColor(0.f, 0.f, 0.f, 0.f); glClear(GL_COLOR_BUFFER_BIT); }
@@ -1523,7 +1524,7 @@ private:
                 glClearStencil(gl::Strokes::kFirstMark);
                 glClear(GL_STENCIL_BUFFER_BIT);
                 // o scissor só poupa trabalho; quem decide, por píxel inteiro, é o shader (com várias amostras o scissor pode cortar a meio)
-                glScissor(std::max(0, dirty.x0 - 2), std::max(0, dirty.y0 - 2), dirty.x1 - dirty.x0 + 4, dirty.y1 - dirty.y0 + 4);
+                gl::cut(std::max(0, dirty.x0 - 2), std::max(0, dirty.y0 - 2), dirty.x1 - dirty.x0 + 4, dirty.y1 - dirty.y0 + 4);
                 glEnable(GL_SCISSOR_TEST);
                 glEnable(GL_STENCIL_TEST);
                 glStencilFunc(GL_ALWAYS, 0, 0xFF);
@@ -1725,7 +1726,7 @@ private:
 
     static void within(const gl::Box& b) {
         glEnable(GL_SCISSOR_TEST);
-        glScissor(b.x0, b.y0, std::max(0, b.x1 - b.x0), std::max(0, b.y1 - b.y0));
+        gl::cut(b.x0, b.y0, std::max(0, b.x1 - b.x0), std::max(0, b.y1 - b.y0));
     }
 
     void items(Cel& c, const Looks& V, const std::vector<Step>& steps, size_t from, size_t to, const std::vector<gl::Slot>& slots) {
@@ -1984,7 +1985,7 @@ private:
     void beginTarget(GLuint tex, bool load, GLuint from) {
         glBindFramebuffer(GL_FRAMEBUFFER, msFbo_);
         if (ext_.texture2D) ext_.texture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0, samples_);
-        glViewport(0, 0, w_, h_);
+        gl::port(0, 0, w_, h_);
         glDisable(GL_SCISSOR_TEST);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glStencilMask(0xFF);

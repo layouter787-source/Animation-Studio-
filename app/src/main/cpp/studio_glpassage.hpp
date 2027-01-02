@@ -2,6 +2,7 @@
 #pragma once
 #include <GLES3/gl3.h>
 
+#include "studio_glport.hpp"
 #include "studio_glstroke.hpp"
 #include "studio_passage.hpp"
 
@@ -30,7 +31,7 @@ public:
         if (!ready(w, h)) return;
         const float W = static_cast<float>(w), H = static_cast<float>(h);
         glBindFramebuffer(GL_FRAMEBUFFER, out);
-        glViewport(0, 0, w, h);
+        gl::port(0, 0, w, h);
         glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glUseProgram(program_);

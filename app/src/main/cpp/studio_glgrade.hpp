@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 
+#include "studio_glport.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_glstroke.hpp"
 #include "studio_glstyle.hpp"
@@ -78,7 +79,7 @@ public:
         const int lw = (w + *n - 1) / *n, lh = (h + *n - 1) / *n;
         Small& s = small_[*n];
         if (s.w != lw || s.h != lh) { if (s.t[0]) glDeleteTextures(2, s.t); make(s, lw, lh); }
-        glViewport(0, 0, lw, lh);
+        gl::port(0, 0, lw, lh);
         into(s.t[0]);
         glUseProgram(fold_); bind(tex);
         glUniform1i(u(fold_, "n"), *n); glUniform2i(u(fold_, "size"), w, h);
@@ -101,7 +102,7 @@ public:
             glDisable(GL_BLEND);
             soft = soften(tex, w, h, grade::spread(sharp, side * at.film.scale), &n, vao);
             glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(target));
-            glViewport(0, 0, w, h);
+            gl::port(0, 0, w, h);
             glEnable(GL_BLEND);
         }
         const grade::Colours c(g);

@@ -14,6 +14,7 @@
 #include <tuple>
 #include <vector>
 
+#include "studio_glport.hpp"
 #include "studio_glcinema.hpp"
 #include "studio_glstroke.hpp"
 #include "studio_light.hpp"
@@ -175,7 +176,7 @@ public:
         const world::Vec ahead{-back.m[2], -back.m[6], -back.m[10]};
         const world::Mat sun = shade(*w, h, pose, h.is->length > 0.f ? s.time : 0.f, pins, v.eye + ahead * v.plane, close ? wide : 0.f);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
-        glViewport(0, 0, width, height);
+        gl::port(0, 0, width, height);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
         glEnable(GL_DEPTH_TEST);
@@ -437,7 +438,7 @@ private:
         glActiveTexture(GL_TEXTURE6);
         glBindTexture(GL_TEXTURE_2D, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, darkFbo_);
-        glViewport(0, 0, light::kDark, light::kDark);
+        gl::port(0, 0, light::kDark, light::kDark);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_CULL_FACE);

@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "studio_glport.hpp"
 #include "studio_blocks.hpp"
 #include "studio_dabs.hpp"
 #include "studio_glblocks.hpp"
@@ -412,7 +413,7 @@ public:
         }
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pages_[i], 0);
         if (fresh && glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
-        glViewport(0, 0, w_, h_);
+        gl::port(0, 0, w_, h_);
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_DEPTH_TEST);
@@ -496,7 +497,7 @@ public:
         float m[4];
         X.inverseLinear(m);
         glEnable(GL_SCISSOR_TEST);
-        glScissor(at.box.x0, at.box.y0, at.box.x1 - at.box.x0, at.box.y1 - at.box.y0);
+        gl::cut(at.box.x0, at.box.y0, at.box.x1 - at.box.x0, at.box.y1 - at.box.y0);
         blendFor(op);
         const float wet = S.kind == stroke::DABS_TIP ? S.tip.wet : 0.f;
         const float fleece = S.kind == stroke::DABS_TIP ? S.tip.fleece : 0.f;

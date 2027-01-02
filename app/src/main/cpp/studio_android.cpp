@@ -1,6 +1,7 @@
 // Ligação ao Android, toda em C++: NativeActivity + native_app_glue. Não há Java nem Kotlin na aplicação.
 // Recebe os toques, entrega-os à interface (studio_ui) ou à sessão (studio_app) e mostra a imagem na janela: desenhada pela GPU
 // (studio_gpu) ou, em telemóveis cuja GPU não serve, pela CPU.
+#include <map>
 #include <android/configuration.h>
 #include <android/input.h>
 #include <android/keycodes.h>
@@ -75,6 +76,7 @@ struct State {
     bool turns = false;  // o ecrã pode virar (só no editor de vídeo)
     keyboard::Keyboard keyboard;  // o do telemóvel
     immersive::Bars bars;         // a barra de baixo do Android, escondida
+    immersive::Bars::Safe safe;   // o que a câmara tapa: a app fica ao lado, e [width] x [height] é o que lhe sobra
     float keysHeight = 0;
     bool redraw = true;
     int fingers = 0;
@@ -352,6 +354,65 @@ void arrive(State& s, int w, int h) {
 GLuint stage(State& s, int w, int h) { return s.passage.on() ? s.passages.page(1, w, h) : 0; }
 void show(State& s, int w, int h) { if (s.passage.on()) s.passages.draw(s.passage, s.passing, w, h, 0, true); }
 
+// ---------- a beira da câmara ----------
+/** A cor da beira [x] da interface (ou da linha [y], se x < 0): a que mais se repete entre os píxeis cheios; [other] se quase tudo é transparente. */
+uint32_t edgeColor(const std::vector<uint8_t>& px, int w, int h, int x, int y, uint32_t other) {
+    if (px.size() < static_cast<size_t>(w) * h * 4) return other;
+    std::map<uint32_t, int> seen;
+    const int n = x >= 0 ? h : w;
+    for (int i = 0; i < n; ++i) {
+        const uint8_t* q = &px[(static_cast<size_t>(x >= 0 ? i : y) * w + (x >= 0 ? x : i)) * 4];
+        if (q[3] == 255) ++seen[0xFF000000u | static_cast<uint32_t>(q[0]) << 16 | static_cast<uint32_t>(q[1]) << 8 | q[2]];
+    }
+    auto best = seen.end();
+    for (auto it = seen.begin(); it != seen.end(); ++it) if (best == seen.end() || it->second > best->second) best = it;
+    return best != seen.end() && best->second * 2 > n ? best->first : other;
+}
+/** As faixas ao lado da app (onde está a câmara) levam a cor da beira dela, para a app ir até ao fim do ecrã. Com a GPU, na janela. */
+void margins(State& s, uint32_t other) {
+    const immersive::Bars::Safe& m = s.safe;
+    if (!m.left && !m.right && !m.top && !m.bottom) return;
+    const int w = s.width, h = s.height, W = w + m.left + m.right, H = h + m.top + m.bottom;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glEnable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    const auto paint = [&](int x, int y, int bw, int bh, uint32_t c) {  // y de baixo para cima, como o GL
+        if (bw <= 0 || bh <= 0) return;
+        glScissor(x, y, bw, bh);
+        glClearColor(static_cast<float>(c >> 16 & 255) / 255.f, static_cast<float>(c >> 8 & 255) / 255.f, static_cast<float>(c & 255) / 255.f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    };
+    paint(0, 0, m.left, H, edgeColor(s.overlay, w, h, 0, 0, other));
+    paint(W - m.right, 0, m.right, H, edgeColor(s.overlay, w, h, w - 1, 0, other));
+    paint(m.left, H - m.top, w, m.top, edgeColor(s.overlay, w, h, -1, 0, other));
+    paint(m.left, 0, w, m.bottom, edgeColor(s.overlay, w, h, -1, h - 1, other));
+    glDisable(GL_SCISSOR_TEST);
+}
+/** O mesmo na CPU: [bits] é a janela inteira e a app já está pintada no seu lugar. */
+void margins(State& s, uint8_t* bits, int stride, uint32_t other) {
+    const immersive::Bars::Safe& m = s.safe;
+    if (!m.left && !m.right && !m.top && !m.bottom) return;
+    const int w = s.width, h = s.height, W = w + m.left + m.right, H = h + m.top + m.bottom;
+    const auto at = [&](int x, int y) { return bits + (static_cast<size_t>(y) * stride + x) * 4; };
+    const auto pick = [&](int x, int y) {  // a cor da beira, lida da própria imagem
+        std::vector<uint8_t> line;
+        const int n = x >= 0 ? h : w;
+        for (int i = 0; i < n; ++i) { const uint8_t* q = x >= 0 ? at(m.left + x, m.top + i) : at(m.left + i, m.top + y); line.insert(line.end(), {q[0], q[1], q[2], 255}); }
+        return x >= 0 ? edgeColor(line, 1, n, 0, 0, other) : edgeColor(line, n, 1, -1, 0, other);
+    };
+    const auto paint = [&](int x0, int y0, int bw, int bh, uint32_t c) {
+        for (int y = y0; y < y0 + bh; ++y) for (int x = x0; x < x0 + bw; ++x) { uint8_t* q = at(x, y); q[0] = c >> 16 & 255; q[1] = c >> 8 & 255; q[2] = c & 255; q[3] = 255; }
+    };
+    paint(0, 0, m.left, H, pick(0, 0));
+    paint(W - m.right, 0, m.right, H, pick(w - 1, 0));
+    paint(m.left, 0, w, m.top, pick(-1, 0));
+    paint(m.left, H - m.bottom, w, m.bottom, pick(-1, h - 1));
+}
+uint32_t aroundSheet(const State& s) { return 0xFF000000u | static_cast<uint32_t>(s.session.outside[0]) << 16 | static_cast<uint32_t>(s.session.outside[1]) << 8 | s.session.outside[2]; }
+/** A janela da CPU, já com o lugar da app: onde começa e quanto anda cada linha. */
+uint8_t* inside(State& s, const ANativeWindow_Buffer& buf) { return static_cast<uint8_t*>(buf.bits) + (static_cast<size_t>(s.safe.top) * buf.stride + s.safe.left) * 4; }
+bool whole(const State& s, const ANativeWindow_Buffer& buf) { return buf.width == s.width + s.safe.left + s.safe.right && buf.height == s.height + s.safe.top + s.safe.bottom; }
+
 /** O ecrã dos projetos: uma imagem só, feita quando muda alguma coisa. */
 void presentHome(android_app* a, State& s, int w, int h) {
     if (!s.redraw && !s.passage.on()) return;
@@ -362,6 +423,7 @@ void presentHome(android_app* a, State& s, int w, int h) {
         const GLuint out = stage(s, w, h);
         if (s.redraw) paintHome(s, w, h, out, !out);
         show(s, w, h);
+        margins(s, ui::theme::kBack);
         if (gpu::Renderer::failed() || !s.egl.swap()) { gpuBroke(a, s); return; }
         if (++s.gpuFrames == 3) writeGpuFlag(a, "ok");
         s.redraw = false;
@@ -369,8 +431,9 @@ void presentHome(android_app* a, State& s, int w, int h) {
     }
     ANativeWindow_Buffer buf{};
     if (ANativeWindow_lock(a->window, &buf, nullptr) != 0) return;
-    if (buf.width == w && buf.height == h) {
-        home.draw(static_cast<uint8_t*>(buf.bits), buf.stride * 4);
+    if (whole(s, buf)) {
+        home.draw(inside(s, buf), buf.stride * 4);
+        margins(s, static_cast<uint8_t*>(buf.bits), buf.stride, ui::theme::kBack);
         s.redraw = false;
     }
     ANativeWindow_unlockAndPost(a->window);
@@ -386,15 +449,17 @@ void presentWorkshop(android_app* a, State& s, int w, int h) {
         const GLuint out = stage(s, w, h);
         if (s.redraw) paintBench(s, w, h, out, !out);
         show(s, w, h);
+        margins(s, ui::theme::kBack);
         if (gpu::Renderer::failed() || !s.egl.swap()) { gpuBroke(a, s); return; }
         s.redraw = false;
         return;
     }
     ANativeWindow_Buffer buf{};
     if (ANativeWindow_lock(a->window, &buf, nullptr) != 0) return;
-    if (buf.width == w && buf.height == h) {
-        shop.drawPlain(static_cast<uint8_t*>(buf.bits), buf.stride * 4);
-        shop.draw(static_cast<uint8_t*>(buf.bits), buf.stride * 4);
+    if (whole(s, buf)) {
+        shop.drawPlain(inside(s, buf), buf.stride * 4);
+        shop.draw(inside(s, buf), buf.stride * 4);
+        margins(s, static_cast<uint8_t*>(buf.bits), buf.stride, ui::theme::kBack);
         s.redraw = false;
     }
     ANativeWindow_unlockAndPost(a->window);
@@ -420,6 +485,7 @@ void presentGpu(android_app* a, State& s, int w, int h) {
     const GLuint out = stage(s, w, h);
     if (fresh) paintSheet(s, out, !out);
     show(s, w, h);
+    margins(s, aroundSheet(s));
     // para o medidor: de vez em quando, durante o zoom, espera-se pela GPU para saber quanto ela demora
     const bool zooming = s.session.navigating();
     const double drawn = preciseMs();
@@ -452,8 +518,19 @@ void turnScreen(android_app* a, State& s) {
 
 void present(android_app* a, State& s) {
     if (!a->window || !s.desk) return;
-    const int w = ANativeWindow_getWidth(a->window), h = ANativeWindow_getHeight(a->window);
-    if (w < 1 || h < 1) return;
+    const int W = ANativeWindow_getWidth(a->window), H = ANativeWindow_getHeight(a->window);
+    if (W < 1 || H < 1) return;
+    immersive::Bars::Safe m = s.bars.safe();  // a câmara: a app fica ao lado dela
+    if (m.left + m.right > W / 4) m.left = m.right = 0;
+    if (m.top + m.bottom > H / 4) m.top = m.bottom = 0;
+    if (!(m == s.safe)) {
+        s.safe = m;
+        gl::origin() = {m.left, m.bottom};
+        s.front.dx = m.left;
+        s.front.dy = m.top;
+        s.width = 0;  // volta tudo a arrumar-se
+    }
+    const int w = W - m.left - m.right, h = H - m.top - m.bottom;
     if (w != s.width || h != s.height) {
         s.width = w;
         s.height = h;
@@ -485,12 +562,13 @@ void present(android_app* a, State& s) {
     const double drawn = preciseMs();
     ANativeWindow_Buffer buf{};
     if (ANativeWindow_lock(a->window, &buf, nullptr) != 0) return;
-    if (buf.width == w && buf.height == h) {
-        uint8_t* dst = static_cast<uint8_t*>(buf.bits);
+    if (whole(s, buf)) {
+        uint8_t* dst = inside(s, buf);
         const uint8_t* src = s.session.screen().data();
         for (int y = 0; y < h; ++y)
             std::memcpy(dst + static_cast<size_t>(y) * buf.stride * 4, src + static_cast<size_t>(y) * w * 4, static_cast<size_t>(w) * 4);
         s.ui.draw(dst, buf.stride * 4, s.session);
+        margins(s, static_cast<uint8_t*>(buf.bits), buf.stride, aroundSheet(s));
         s.redraw = false;
         s.shownFrame = s.session.frame();
         s.shownPlaying = s.session.playing();
@@ -518,6 +596,8 @@ void reportZoom(State& s) {
 }
 
 void feed(State& s, int action, int id, float x, float y, float p, int64_t t) {
+    x -= static_cast<float>(s.safe.left);  // a app começa ao lado da câmara
+    y -= static_cast<float>(s.safe.top);
     if (s.desk->making()) {
         s.desk->workshop().touch(action, id, x, y, t);
         s.redraw = true;
