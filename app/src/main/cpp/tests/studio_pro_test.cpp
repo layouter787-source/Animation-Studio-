@@ -161,7 +161,15 @@ void make(pro::Account& a, const std::string& file, const char* phone = cases::k
 News wait(pro::Account& a) {
     for (int i = 0; i < 4000 && a.pending(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     a.tick();
-    return a.take();
+    News n = a.take();
+    // ao entrar a sessão chega primeiro e o plano a seguir, noutro pedido: o que fica é o que o plano disser (se disser alguma coisa)
+    for (int k = 0; k < 3 && a.settling(); ++k) {
+        a.tick();
+        for (int i = 0; i < 4000 && a.pending(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        a.tick();
+        if (const News m = a.take(); m != News::None) n = m;
+    }
+    return n;
 }
 std::string read(const std::string& f) { std::ifstream in(f); std::stringstream s; s << in.rdbuf(); return s.str(); }
 void write(const std::string& f, const std::string& s) { std::ofstream(f) << s; }
@@ -561,6 +569,26 @@ int main() {
         wait(b);
         OK(b.signUp(kMail, kPw) && wait(b) == News::Taken && !b.signedIn());
         server.confirm = true;
+    }
+    // entrar não espera pelo plano: a sessão mostra-se logo que é válida, e o plano pergunta-se a seguir; com a função da conta em baixo
+    // entra-se na mesma, e a foto ou o plano a correr por trás não fazem falhar o que a pessoa pede
+    {
+        pro::Account b;
+        make(b, file + ".depressa");
+        server.plan = "500";
+        OK(b.signIn("sem-confirmar@exemplo.com", kPw));  // uma conta de cima, já confirmada
+        for (int i = 0; i < 4000 && b.pending(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        b.tick();
+        OK(b.take() == News::In && b.signedIn() && b.settling() && !pro::on());  // já entrou, antes de o plano chegar
+        b.tick();  // o plano começa, de fundo
+        OK(b.settling() && b.working() && !b.busy());
+        OK(b.check(true));  // o que a pessoa pede espera por ele em vez de falhar
+        for (int k = 0; k < 4 && b.working(); ++k) { for (int i = 0; i < 4000 && b.pending(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1)); b.tick(); }
+        OK(b.signedIn() && !b.settling() && !pro::on());  // o plano não veio: continua dentro
+        server.plan = "pro";
+        OK(b.check(true) && wait(b) == News::On && pro::on());
+        b.signOut();
+        wait(b);
     }
     std::printf("conta: tudo certo\n");
     return 0;

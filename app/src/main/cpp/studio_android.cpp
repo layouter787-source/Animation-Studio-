@@ -715,7 +715,7 @@ void onCommand(android_app* a, int32_t cmd) {
             break;
         case APP_CMD_RESUME:
             s.gallery.uncovered(); s.lookBack = true;
-            if (s.desk) s.desk->home().pro().calm = door::still(a->activity);  // pode ter mudado nas definições
+            if (s.desk) s.desk->home().pro().calm = s.desk->home().options().calm = door::still(a->activity);  // pode ter mudado nas definições
             break;
         case APP_CMD_PAUSE:
         case APP_CMD_SAVE_STATE:
@@ -824,7 +824,7 @@ void android_main(android_app* a) {
     }
     s.desk->home().pro().paste = [&s] { s.front.paste(); };
     s.desk->home().pro().outside = [act = a->activity](const std::string& url) { door::outside(act, url); };
-    s.desk->home().pro().calm = door::still(a->activity);
+    s.desk->home().pro().calm = s.desk->home().options().calm = door::still(a->activity);
     googlesheet::bind(a->activity);
     if (googlesheet::ready()) s.desk->home().pro().googleSheet = [act = a->activity](const std::string& nonce) { return googlesheet::open(act, nonce); };
 #if STUDIO_SHOP

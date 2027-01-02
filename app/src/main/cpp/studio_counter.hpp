@@ -124,12 +124,13 @@ public:
         switch (n) {
             case pro::News::On:
                 note_.clear(); forget();
-                if (forAccount_) { after([this] { accountDone_ = true; }); return; }
+                if (forAccount_) { if (!then_) after([this] { accountDone_ = true; }); return; }  // já a voltar à Conta (entrou antes de o plano chegar): não se recomeça o visto
                 if (!browsing()) after([this] { stage_ = Stage::Mine; popAt_ = last_; enter(); });
                 return;
             case pro::News::In:  // entrou, ainda sem o Pro: se ia comprar, segue para o pagamento
                 note_.clear(); forget();
-                if (signing()) after([this] { if (forAccount_) { accountDone_ = true; return; } if (buying_ && browser) { buy(); return; } stage_ = Stage::Offer; enter(); });
+                if (signing() && !forAccount_ && !buying_ && account && account->settling()) return;  // aqui o ecrã seguinte depende do plano: a roda continua até ele chegar
+                if (signing() && !then_) after([this] { if (forAccount_) { accountDone_ = true; return; } if (buying_ && browser) { buy(); return; } stage_ = Stage::Offer; enter(); });
                 return;
             case pro::News::Changed:  // a senha nova ficou
                 forget();
@@ -160,7 +161,7 @@ public:
                 return;
             case pro::News::Confirmed:  // o link do email confirmou a conta: falta entrar com a senha
                 if (!browsing() && !signedIn()) { stage_ = password_.empty() ? Stage::Login : Stage::Check; enter(); }
-                if (!password_.empty() && account && !account->working()) { submitAs(Stage::Login); return; }
+                if (!password_.empty() && account && !account->busy()) { submitAs(Stage::Login); return; }
                 say(words(n), false);
                 return;
             case pro::News::Refunded:  // a loja não vende a esta conta: não há página de pagamento nem "tentar outra vez"
@@ -408,7 +409,7 @@ private:
     Stage entry() const { return outside ? Stage::Start : Stage::Login; }
     /** O Google pelo navegador do telemóvel (sem folha, ou quando ela não pôde). */
     void viaBrowser() { if (account && outside) { const std::string link = account->google(); if (!link.empty()) { note_.clear(); outside(link); } } }
-    bool busy() const { return (account && account->working() && asked_) || then_ != nullptr; }
+    bool busy() const { return (account && (account->busy() || account->settling()) && asked_) || then_ != nullptr; }
     /** Mostra o visto no botão e só depois muda de ecrã. */
     void after(std::function<void()> go) { doneAt_ = last_; then_ = std::move(go); }
     bool failed() const { return stage_ == Stage::Pay && (till.stage() == pro::Till::Stage::NoNet || till.stage() == pro::Till::Stage::Later); }
@@ -569,7 +570,7 @@ private:
             case Act::Other: stage_ = Stage::Join; code_.clear(); note_.clear(); enter(); break;
             case Act::SignOut: if (account) { account->signOut(); told(account->take()); } break;
             case Act::Erase: say(tr("Segura o botão até encher para apagar a conta"), false); break;  // um toque não apaga
-            case Act::Manage: if (account && !account->working()) { asked_ = true; managing_ = false; account->receipts(); } break;  // recibos e cancelar estão na página da loja
+            case Act::Manage: if (account && !account->busy()) { asked_ = true; managing_ = false; account->receipts(); } break;  // recibos e cancelar estão na página da loja
             case Act::Handle: managing_ = true; manageAt_ = last_; break;
             case Act::Close: managing_ = false; break;
             case Act::Shut: leave(); break;

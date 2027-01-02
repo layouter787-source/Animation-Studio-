@@ -1644,6 +1644,8 @@ inline constexpr Word kWords[] = {
     {"Não foi possível abrir a imagem", "The image couldn't be opened", "No se pudo abrir la imagen"},
     {"Todas as ferramentas do Pro estão abertas", "Every Pro tool is unlocked", "Todas las herramientas Pro están abiertas"},
     {"O teu plano", "Your plan", "Tu plan"},
+    {"Mudar", "Change", "Cambiar"},
+    {"Escolher", "Choose", "Elegir"},
     {"Gerir plano", "Manage plan", "Gestionar plan"},
     {"Cancelar a renovação", "Cancel renewal", "Cancelar la renovación"},
     {"Recibos e faturas", "Receipts and invoices", "Recibos y facturas"},

@@ -505,7 +505,7 @@ int main(int argc, char** argv) {
     enter();
     OK(tap(Act::Mail));
     s.pro = false;
-    OK(type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw3)); run(600);
+    OK(type(Act::Email, "pessoa@exemplo.com") && type(Act::Password, kPw3)); run(1000);  // entra, e o ecrã espera pelo plano, que vem num segundo pedido
     OK(k.signedIn() && c.stage() == Stage::Offer && c.boxOf(Act::Buy).w <= 0 && c.boxOf(Act::SignOut).w <= 0 && apart(W, H));
     ppm(h, W, H, "till_play");
     s.pro = true;

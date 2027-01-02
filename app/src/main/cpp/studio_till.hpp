@@ -74,7 +74,7 @@ public:
     bool tick(int64_t tMs) {
         if (stage_ == Stage::Asking) {
             if (!account) { stage_ = Stage::NoNet; return true; }
-            if (!asked_) { if (!account->working()) { asked_ = account->buy(plan_, lang_, dark_); if (!asked_) { stage_ = Stage::NoNet; return true; } } return false; }
+            if (!asked_) { if (!account->busy()) { asked_ = account->buy(plan_, lang_, dark_); if (!asked_) { stage_ = Stage::NoNet; return true; } } return false; }
             const Account::Checkout k = account->takeCheckout();
             if (k.already) { paid_ = true; next_ = 0; stage_ = Stage::Open; return true; }  // já era seu: basta trazer o Pro
             if (k.url.empty() || !ours(hostOf(k.url))) return false;
@@ -91,11 +91,11 @@ public:
         }
         if (tMs < next_) return false;
         if (paid_) {  // pago: a conta pergunta ao servidor, que pergunta à loja e assina
-            if (account && !account->working() && !on()) { account->check(true); next_ = tMs + kFetch; }
+            if (account && !account->busy() && !on()) { account->check(true); next_ = tMs + kFetch; }
             return false;
         }
         if (!storeAsked()) {  // a loja não responde à app: o servidor pergunta-lhe e traz o Pro quando estiver pago
-            if (account && !account->working() && !on()) account->check(true);
+            if (account && !account->busy() && !on()) account->check(true);
             next_ = tMs + kLook;
             return false;
         }

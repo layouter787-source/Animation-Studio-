@@ -50,7 +50,8 @@ public:
     bool google = true;               // há como entrar com o Google
 
     Part part() const { return part_; }
-    void show(Part p) { part_ = p; sure_ = false; faceMenu_ = false; crop_.stop(); }
+    void show(Part p) { part_ = p; sure_ = false; faceMenu_ = false; crop_.stop(); shownAt_ = last_; }
+    bool calm = false;  // o Android pede para reduzir as animações: tudo aparece já no sítio
     /** A imagem que se escolheu na galeria para a foto do perfil: abre o recorte em círculo. */
     void crop(png::Image img) { faceMenu_ = false; if (img.w > 0 && img.h > 0) crop_.start(std::move(img)); }
     bool cropping() const { return crop_.on(); }
@@ -74,7 +75,7 @@ public:
     const organize::Board& board() const { return board_; }
     /** O nome do desenho que se está a segurar; lê-se uma vez. */
     std::string takeTold() { return std::exchange(told_, std::string()); }
-    bool waiting() const { return (ptr_ >= 0 && (down_.b == Btn::Side || down_.b == Btn::Sure)) || erasing_ || (account && account->working()); }
+    bool waiting() const { return (ptr_ >= 0 && (down_.b == Btn::Side || down_.b == Btn::Sure)) || erasing_ || (account && account->busy()); }
 
     bool tick(int64_t t) {
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, t - last_)));
@@ -88,9 +89,10 @@ public:
         if (ptr_ >= 0 && down_.b == Btn::Sure && !held_ && t - downT_ >= kEraseMs) {  // segurou até encher: apaga
             held_ = true; sure_ = false; erasing_ = true;
         }
-        if (erasing_ && account && !account->working()) { erasing_ = false; account->erase(); return true; }  // espera que a conta acabe o que estava a fazer
+        if (erasing_ && account && !account->busy()) { erasing_ = false; account->erase(); return true; }  // espera que a conta acabe o que estava a fazer
         if (ptr_ >= 0 && down_.b == Btn::Sure) return true;
-        return moving_ = board_.tick(dt);
+        const bool rising = !calm && part_ == Part::Account && t - shownAt_ < 1800;  // os blocos da Conta a entrar
+        return moving_ = board_.tick(dt) || rising;
     }
     bool moving() const { return moving_; }
 
@@ -104,7 +106,7 @@ public:
                 ptr_ = -1; down_ = Zone{};
                 if (action == 2 && d.box.has(x, y)) {
                     if (d.b == Btn::Shut) crop_.stop();
-                    else if (d.b == Btn::UseFace && account && !account->working()) {
+                    else if (d.b == Btn::UseFace && account && !account->busy()) {
                         const std::string jpeg = crop_.jpeg();
                         if (!jpeg.empty() && account->setFace(jpeg)) { crop_.stop(); told_ = tr("A guardar a foto…"); }
                         else told_ = tr("Não foi possível guardar a foto");
@@ -140,10 +142,11 @@ public:
         if (faceMenu_) {  // a foto: escolher outra, tirá-la, ou nada
             faceMenu_ = false;
             if (d.b == Btn::Gallery) { want_ = Want::Photo; return End::Asked; }
-            if (d.b == Btn::Unface && account && !account->working()) { account->dropFace(); told_ = tr("A tirar a foto…"); }
+            if (d.b == Btn::Unface && account && !account->busy()) { account->dropFace(); told_ = tr("A tirar a foto…"); }
             return End::Open;
         }
         if (d.b == Btn::Part) {
+            if (part_ != static_cast<Part>(d.i)) shownAt_ = t;
             part_ = static_cast<Part>(d.i); sure_ = false;
         } else if (d.b == Btn::Speak) {
             lang::state().chosen = d.i - 1;
@@ -154,7 +157,7 @@ public:
             if (account && account->hasFace()) faceMenu_ = true;
             else { want_ = Want::Photo; return End::Asked; }  // sem foto, vai logo à galeria
         } else if (d.b == Btn::SignOut) {
-            if (account && !account->working()) account->signOut();
+            if (account && !account->busy()) account->signOut();
         } else if (d.b == Btn::Erase) {
             sure_ = true;
         } else if (d.b == Btn::Keep) {
@@ -310,9 +313,8 @@ public:
         story(g, tr("Guardar os projetos na nuvem, fazer cópias de segurança e ter tudo igual em vários telemóveis vai ficar aqui."), left(), dp(128), dp(14), std::min(dp(460), w_ - left() - dp(24)), theme::kInk);
     }
     void drawAccount(Painter& g) const {
-        const float x = left(), w = std::min(dp(460), w_ - left() - dp(24));
         if (!account) { heading(g, tr("Conta"), tr("Esta versão não tem contas.")); return; }
-        const bool work = account->working();
+        const bool work = account->busy();
         if (!account->signedIn()) {
             {  // sem sessão, tudo ao meio da área à direita da coluna, como nos ecrãs de entrar
                 const std::string head = tr("Entra na tua conta");
@@ -328,38 +330,67 @@ public:
             g.text(font_, c, tx + wa, ty, size, theme::kBlue);
             return;
         }
-        heading(g, tr("Conta"), {});
-        {  // quem entrou: a inicial numa roda, o nome (toca-se para o mudar), o email e o plano
-            const Box c = whoBox();
-            g.rrect(c, dp(theme::kPanel), down_.b == Btn::Name ? theme::kActive : theme::kCell);
-            const float r = dp(24), cx = c.x + dp(18) + r, cy = c.y + c.h * 0.5f;
-            if (!drawFace(g, Box{cx - r, cy - r, 2 * r, 2 * r})) {  // sem foto, a inicial
+        // à esquerda quem é (a foto grande, o nome, o email e o plano); à direita o que se faz, por grupos: perfil, plano, sessão; apagar à parte
+        const Box m = arriving(meBox(), 0);
+        g.rrect(m, dp(theme::kPanel), theme::kCell);
+        const Box f = arriving(faceAt(), 0);
+        {
+            const float r = f.w * 0.5f, cx = f.x + r, cy = f.y + r;
+            if (down_.b == Btn::Face) g.circle(cx, cy, r + dp(4), theme::kActive);
+            if (!drawFace(g, f)) {  // sem foto, a inicial
                 g.circle(cx, cy, r, theme::kBlue);
                 const std::string& who = account->person().empty() ? account->email() : account->person();
                 std::string first = who.empty() ? std::string("?") : who.substr(0, (static_cast<unsigned char>(who[0]) >> 5) == 6 ? 2 : (static_cast<unsigned char>(who[0]) >> 4) == 14 ? 3 : 1);
                 if (first.size() == 1) first[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(first[0])));
-                g.text(font_, first, cx - font_.width(first, dp(21)) * 0.5f, cy + dp(7.5f), dp(21), theme::kWhite);
+                g.text(font_, first, cx - font_.width(first, dp(46)) * 0.5f, cy + dp(46) * 0.36f, dp(46), theme::kWhite);
             }
-            {  // a máquina pequena no canto: a foto muda-se aqui
-                const float kx = cx + r * 0.72f, ky = cy + r * 0.72f;
-                g.circle(kx, ky, dp(10), theme::kCell);
-                g.circle(kx, ky, dp(8.5f), down_.b == Btn::Face ? theme::kAccent : theme::kBlue);
-                g.icon(kCamera, Box{kx - dp(6), ky - dp(6), dp(12), dp(12)}, dp(11), theme::kWhite);
-            }
-            const float tx = cx + r + dp(14), room = c.x + c.w - tx - dp(40);
-            if (account->person().empty()) g.text(font_, tr("Pôr o teu nome"), tx, cy - dp(12), dp(15), theme::kBlue);
-            else g.text(font_, account->person(), tx, cy - dp(12), fits(account->person(), dp(16), room), theme::kStrong);
-            g.text(font_, account->email(), tx, cy + dp(6), fits(account->email(), dp(12.5f), room), theme::kSoft);
-            const std::string plan = account->kind() == "vitalicio" ? tr("Pro para sempre") : account->kind() == "anual" ? tr("Pro anual") : account->kind() == "mensal" ? tr("Pro mensal") : tr("Sem o Pro");
-            g.text(font_, plan, tx, cy + dp(24), dp(12.5f), pro::on() ? theme::kBlue : theme::kSoft);
-            g.icon(kPencil, Box{c.x + c.w - dp(38), cy - dp(10), dp(20), dp(20)}, dp(20), theme::kSoft);  // o nome muda-se aqui
+            const float kx = cx + r * 0.71f, ky = cy + r * 0.71f;  // a máquina: a foto muda-se aqui
+            g.circle(kx, ky, dp(16), theme::kCell);
+            g.circle(kx, ky, dp(13.5f), theme::kBlue);
+            g.icon(kCamera, Box{kx - dp(8), ky - dp(8), dp(16), dp(16)}, dp(15), theme::kWhite);
         }
-        pill(g, proBox(), Btn::Pro, theme::kBlue, theme::kActive, pro::on() ? tr("O meu Pro") : tr("Ver o Pro"), theme::kWhite, false);
-        pill(g, outBox(), Btn::SignOut, theme::kCell, theme::kActive, work ? tr("Um momento…") : tr("Terminar sessão"), theme::kStrong, false);
-        const Box e = eraseBox();  // à parte, em baixo, a vermelho: apagar não é o mesmo que sair
-        g.line(x, e.y - dp(14), x + w, e.y - dp(14), dp(1), theme::kPress);
+        {
+            const float room = m.w - dp(28), cx = m.x + m.w * 0.5f;
+            float y = f.y + f.h + dp(32);
+            const bool named = !account->person().empty();
+            const std::string name = named ? account->person() : tr("Pôr o teu nome");
+            const float ns = fits(name, dp(named ? 19.f : 16.f), room);
+            g.text(font_, name, cx - font_.width(name, ns) * 0.5f, y, ns, named ? theme::kStrong : theme::kBlue);
+            y += dp(21);
+            const float es = fits(account->email(), dp(12.5f), room);
+            g.text(font_, account->email(), cx - font_.width(account->email(), es) * 0.5f, y, es, theme::kSoft);
+            const std::string plan = planName();
+            const float ps = dp(12), pw = font_.width(plan, ps) + dp(24);
+            const Box chip{cx - pw * 0.5f, y + dp(14), pw, dp(24)};
+            g.rrect(chip, chip.h * 0.5f, pro::on() ? ((theme::kBlue & 0xFFFFFFu) | 0x38000000u) : theme::kPress);
+            g.text(font_, plan, chip.x + dp(12), chip.y + chip.h * 0.5f + ps * 0.36f, ps, pro::on() ? theme::kBlue : theme::kSoft);
+        }
+        // os grupos: cada um um bloco; dentro, linhas com uma risca entre elas
+        for (int k = 0; k < 3; ++k) {
+            const Box b = arriving(groupBox(k), 1 + k);
+            g.rrect(b, dp(theme::kPanel), theme::kCell);
+        }
+        for (int i = 0; i < kRows; ++i) {  // uma linha por grupo: o nome, o plano, sair
+            const Box r = arriving(rowAt(i), 1 + kGroupOf[i]);
+            const Btn k = kRowBtn[i];
+            if (down_.b == k) g.rrect(r, dp(theme::kPanel), theme::kActive);
+            const char* icon = i == 0 ? kPartIcon[0] : i == 1 ? kCrown : kLeave;
+            const float cy = r.y + r.h * 0.5f;
+            g.icon(icon, Box{r.x + dp(16), cy - dp(11), dp(22), dp(22)}, dp(21), i == 2 ? theme::kSoft : theme::kInk);
+            const std::string label = i == 0 ? tr("Nome") : i == 1 ? tr("O teu plano") : work ? tr("Um momento…") : tr("Terminar sessão");
+            const float ls = dp(theme::kText);
+            g.text(font_, label, r.x + dp(52), cy + ls * 0.36f, ls, theme::kStrong);
+            if (i == 2) continue;
+            const std::string value = i == 0 ? (account->person().empty() ? tr("Pôr o teu nome") : account->person()) : planName();
+            const float right = r.x + r.w - dp(36), room = right - (r.x + dp(52) + font_.width(label, ls) + dp(16));
+            const float vs = fits(value, dp(13.5f), room);
+            const bool blue = (i == 0 && account->person().empty()) || (i == 1 && pro::on());
+            g.text(font_, value, right - font_.width(value, vs), cy + vs * 0.36f, vs, blue ? theme::kBlue : theme::kSoft);
+            g.icon(kMore, Box{r.x + r.w - dp(32), cy - dp(10), dp(20), dp(20)}, dp(18), theme::kDim);
+        }
+        const Box e = arriving(eraseBox(), 3);  // à parte, em baixo, a vermelho e pequeno: apagar não é o mesmo que sair
         if (down_.b == Btn::Erase) g.rrect(e, e.h * 0.5f, theme::kPress);
-        g.text(font_, tr("Apagar a conta"), e.x + (e.w - font_.width(tr("Apagar a conta"), dp(13.5f))) * 0.5f, e.y + e.h * 0.5f + dp(13.5f) * 0.36f, dp(13.5f), theme::kDanger);
+        g.text(font_, tr("Apagar a conta"), e.x + dp(16), e.y + e.h * 0.5f + dp(13) * 0.36f, dp(13), theme::kDanger);
     }
     /** A pergunta antes de apagar a conta: o que se perde, e um botão que tem de se segurar até encher. */
     void drawSure(Painter& g) const {
@@ -424,6 +455,13 @@ private:
     static constexpr const char* kCamera = "M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4zM9 2 7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z";
     static constexpr const char* kPhotos = "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z";
     static constexpr const char* kTrash = "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+public:
+    // o ícone do plano (escolhido pelo dono): uma coroa com uma barra por baixo, dentro de um círculo; traços de 1,6 a 1,85 para se ler a 21 dp
+    static constexpr const char* kCrown = "M1 12A11 11 0 1 1 23 12A11 11 0 1 1 1 12Z M2.85 12A9.15 9.15 0 1 0 21.15 12A9.15 9.15 0 1 0 2.85 12Z M6.4 15.4 5.9 7.8 9.4 10.2 12 5.6 14.6 10.2 18.1 7.8 17.6 15.4Z M16.1 13.8 16.29 10.98 14.07 12.51 12 8.85 9.93 12.51 7.71 10.98 7.9 13.8Z M7.4 17H16.6A0.9 0.9 0 0 1 16.6 18.8H7.4A0.9 0.9 0 0 1 7.4 17Z";
+private:
+private:
+    static constexpr const char* kLeave = "M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z";
+    static constexpr const char* kMore = "M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z";
     static constexpr const char* kPencil = "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z";
     static constexpr const char* kMail = "M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z";
     static constexpr float kRail = 156.f;
@@ -442,11 +480,31 @@ private:
     Box googleBox() const { return Box{mid() - wide() * 0.5f, dp(132), wide(), dp(50)}; }
     Box mailBox() const { return Box{mid() - wide() * 0.5f, dp(194), wide(), dp(50)}; }
     Box joinBox() const { return Box{mid() - wide() * 0.5f, dp(254), wide(), dp(36)}; }
-    Box whoBox() const { return Box{left(), dp(104), wide(), dp(84)}; }
-    Box avatarBox() const { const Box c = whoBox(); return Box{c.x + dp(8), c.y + dp(8), dp(68), c.h - dp(16)}; }
-    Box proBox() const { return Box{left(), dp(198), (wide() - dp(12)) * 0.5f, dp(46)}; }
-    Box outBox() const { const Box p = proBox(); return Box{p.x + p.w + dp(12), p.y, p.w, p.h}; }
-    Box eraseBox() const { return Box{left() + (wide() - dp(200)) * 0.5f, dp(284), dp(200), dp(38)}; }
+    // a Conta com sessão: o perfil à esquerda, os grupos à direita
+    // a foto muda-se tocando nela (à esquerda): não tem linha sua
+    static constexpr int kRows = 3;
+    static constexpr int kGroupOf[kRows] = {0, 1, 2};
+    static constexpr Btn kRowBtn[kRows] = {Btn::Name, Btn::Pro, Btn::SignOut};
+    static constexpr float kRowH = 56.f, kGap = 12.f;
+    float top() const { return dp(62); }
+    Box meBox() const { return Box{left(), top(), std::min(dp(236), (w_ - left() - dp(16 + 16)) * 0.42f), dp(kRows * kRowH + 2 * kGap + 18 + 36)}; }
+    Box faceAt() const { const Box m = meBox(); const float d = std::round(std::min(dp(104), m.w - dp(48))); return Box{std::round(m.x + (m.w - d) * 0.5f), std::round(m.y + dp(22)), d, d}; }
+    float listX() const { const Box m = meBox(); return m.x + m.w + dp(16); }
+    float listW() const { return std::min(dp(400), w_ - dp(16) - listX()); }
+    Box rowAt(int i) const { return Box{listX(), top() + dp(kRowH) * static_cast<float>(i) + dp(kGap) * static_cast<float>(kGroupOf[i]), listW(), dp(kRowH)}; }
+    Box groupBox(int k) const { Box b{}; for (int i = 0; i < kRows; ++i) if (kGroupOf[i] == k) { const Box r = rowAt(i); b = b.w > 0 ? Box{b.x, b.y, b.w, r.y + r.h - b.y} : r; } return b; }
+    Box eraseBox() const { const Box r = rowAt(kRows - 1); return Box{listX(), r.y + r.h + dp(18), std::min(listW(), dp(180)), dp(36)}; }
+    std::string planName() const { return !account ? std::string() : account->kind() == "vitalicio" ? tr("Pro para sempre") : account->kind() == "anual" ? tr("Pro anual") : account->kind() == "mensal" ? tr("Pro mensal") : tr("Sem o Pro"); }
+    /** Ao abrir a Conta, os blocos sobem um a um, em mola (como no Pro). */
+    Box arriving(Box b, int order) const {
+        if (calm) return b;
+        const float ms = static_cast<float>(last_ - shownAt_) - 60.f * static_cast<float>(order);
+        if (ms >= 1500.f) return b;
+        const float t = std::max(0.f, ms) / 1000.f, w = 6.2831853f / 0.5f, z = 0.62f, wd = w * std::sqrt(1.f - z * z);
+        const float k = 1.f - std::exp(-z * w * t) * (std::cos(wd * t) + z * w / wd * std::sin(wd * t));
+        b.y += dp(26) * (1.f - k);
+        return b;
+    }
     Box sureBox() const { const float w = std::min(dp(440), w_ - dp(48)), h = dp(250); return Box{std::round((w_ - w) * 0.5f), std::round((h_ - h) * 0.5f), w, h}; }
     Box keepBox() const { const Box p = sureBox(); const float w = (p.w - dp(48 + 12)) * 0.5f; return Box{p.x + dp(24), p.y + p.h - dp(24 + 48), w, dp(48)}; }
     Box sureKey() const { const Box k = keepBox(); return Box{k.x + k.w + dp(12), k.y, k.w, k.h}; }
@@ -500,16 +558,15 @@ private:
             for (int i = 0; i <= tones::kAccentCount; ++i) z.push_back({accentBox(i), Btn::Accent, i});
         } else if (part_ == Part::Tongue) {
             for (int i = 0; i <= lang::kTongues; ++i) z.push_back({rowBox(i), Btn::Speak, i});
-        } else if (part_ == Part::Account && account && !account->working()) {
+        } else if (part_ == Part::Account && account && !account->busy()) {
             if (!account->signedIn()) {
                 if (google) z.push_back({googleBox(), Btn::Google});
                 z.push_back({mailBox(), Btn::Mail});
                 z.push_back({joinBox(), Btn::Join});
             } else {
-                z.push_back({whoBox(), Btn::Name});
-                z.push_back({avatarBox(), Btn::Face});
-                z.push_back({proBox(), Btn::Pro});
-                z.push_back({outBox(), Btn::SignOut});
+                const Box f = faceAt();
+                z.push_back({Box{f.x - dp(8), f.y - dp(8), f.w + dp(16), f.h + dp(16)}, Btn::Face, 0});
+                for (int i = 0; i < kRows; ++i) z.push_back({rowAt(i), kRowBtn[i]});
                 z.push_back({eraseBox(), Btn::Erase});
             }
         }
@@ -602,7 +659,7 @@ private:
     Zone down_;
     int ptr_ = -1;
     float x0_ = 0, y0_ = 0;
-    int64_t downT_ = 0, last_ = 0;
+    int64_t downT_ = 0, last_ = 0, shownAt_ = 0;
     Part part_ = Part::Interface;
     Want want_ = Want::None;
     bool sure_ = false;    // a pergunta antes de apagar a conta

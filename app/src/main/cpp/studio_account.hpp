@@ -235,6 +235,10 @@ public:
     /** Quando acaba o mensal que se cancelou; 0 = continua. */
     int64_t ends() const { return on() ? me_.ends : 0; }
     bool working() const { return job_.valid(); }
+    /** A fazer uma coisa que a pessoa pediu (e não só de fundo, como a foto ou o plano): o que ela pedir agora tem de esperar. */
+    bool busy() const { return working() && !quiet_; }
+    /** Acabou de entrar e o plano ainda vem a caminho. */
+    bool settling() const { return planNext_ || settling_; }
     /** O pedido ainda vai a caminho? (Os testes esperam por ele em vez de contarem o tempo.) */
     bool pending() const { return job_.valid() && job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready; }
     /** O que se passou; lê-se uma vez. */
@@ -250,7 +254,7 @@ public:
         return start(Kind::Enter, [e, b = "{\"email\":\"" + e + "\",\"password\":" + quoted(password) + "}"](Ctx& c) {
             Out o;
             const Reply r = c.call(c.base + "/auth/v1/token?grant_type=password", b, {});
-            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); plan(c, &o, true); return o; }
+            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); return o; }  // o plano vem a seguir (settle): entrar não espera por ele
             const std::string why = trouble(r);
             o.text = e;
             o.news = r.code == 429 ? News::Slow : why == "email_not_confirmed" ? News::Unconfirmed : r.code >= 400 && r.code < 500 ? News::Denied : lost(r);
@@ -267,7 +271,7 @@ public:
             Out o;
             o.text = e;
             const Reply r = c.call(c.base + "/auth/v1/signup?redirect_to=" + kBackTo, b, {});
-            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); plan(c, &o, true); return o; }
+            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); return o; }  // o plano vem a seguir (settle): entrar não espera por ele
             json::Value v;
             if (r.code == 200 && json::Parser(r.body.data(), r.body.size()).parse(&v) && v.kind == json::Value::Object) { o.news = News::Sent; return o; }
             const std::string why = trouble(r);
@@ -325,13 +329,13 @@ public:
     bool recovering() const { return signedIn() && me_.recover; }
     /** A página do Google, para abrir fora da app. Vazio = agora não. */
     std::string google() {
-        if (working()) return {};
+        if (busy()) return {};
         return base + "/auth/v1/authorize?provider=google&redirect_to=" + kBackTo + "&code_challenge=" + challenge("google") + "&code_challenge_method=s256";
     }
     /** Para a folha das contas do Google (studio_googlesheet.hpp): um segredo novo, guardado só em memória; devolve o sha256 dele em hex, que vai
      *  ao Google e volta dentro do token. Vazio = agora não. */
     std::string sheetNonce() {
-        if (working()) return {};
+        if (busy()) return {};
         std::array<uint8_t, 32> r{};
         if (std::FILE* f = std::fopen("/dev/urandom", "rb")) { if (std::fread(r.data(), 1, r.size(), f) != r.size()) r = {}; std::fclose(f); }
         if (r == std::array<uint8_t, 32>{}) { std::random_device dev; for (auto& b : r) b = static_cast<uint8_t>(dev()); }
@@ -346,7 +350,7 @@ public:
         return start(Kind::Enter, [b](Ctx& c) {
             Out o;
             const Reply r = c.call(c.base + "/auth/v1/token?grant_type=id_token", b, {});
-            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); o.text = "google"; plan(c, &o, true); return o; }
+            if (r.code == 200 && session(r, &c.me, c.now)) { o.fresh = true; c.keep(); o.text = "google"; return o; }
             o.news = r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::Google : lost(r);
             return o;
         });
@@ -376,7 +380,6 @@ public:
                     o.fresh = true; c.keep();
                     o.text = k->first;  // de que foi: google, signup ou recovery
                     o.recover = k->first == "recovery";  // entrou para escolher uma senha nova
-                    plan(c, &o, true);
                     return o;
                 }
                 if (r.code == 0 || r.code >= 500 || r.code == 429) break;
@@ -395,6 +398,7 @@ public:
         if (!signedIn() || working() || !send) return false;
         const bool ok = check(false);
         asked_ = false;
+        quiet_ = ok;
         return ok;
     }
     /** Pede a página do pagamento ([plan]: "mensal" ou "anual"); chega por takeCheckout(). */
@@ -514,16 +518,21 @@ public:
         judge();
         if (job_.valid()) {
             if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return was != on();
+            quiet_ = false;
             settle(job_.get());
+            if (queued_) { auto q = std::move(queued_); queued_ = nullptr; q(); }  // o que a pessoa pediu enquanto se fazia uma coisa de fundo
             return true;
+        }
+        if (std::exchange(planNext_, false) && send && signedIn()) {  // acabou de entrar: agora o plano
+            if (start(Kind::Plan, [](Ctx& c) { Out o; plan(c, &o, true); return o; })) { settling_ = true; quiet_ = true; if (!planLoud_) asked_ = false; return was != on(); }
         }
         if (send && signedIn() && !job_.valid() && wantedFace() != me_.faceTag && now >= faceNext_) {  // a foto mudou (aqui, no site ou no Google): vai buscá-la
             faceNext_ = now + 60;
-            if (fetchFace()) return was != on();
+            if (fetchFace()) { quiet_ = true; return was != on(); }
         }
         if (send && signedIn() && now >= next_) {
             const bool old = now - me_.checked >= kRenew || now < me_.checked - kSlack || (!pass_.user.empty() && pass_.e - now < 2 * 86400) || (!on() && !me_.pass.empty());
-            if (old) { next_ = now + kAgain; asked_ = false; check(false); asked_ = false; }
+            if (old) { next_ = now + kAgain; asked_ = false; if (check(false)) quiet_ = true; asked_ = false; }
         }
         return was != on();
     }
@@ -642,7 +651,6 @@ private:
             if (r.code == 200 && session(r, &c.me, c.now)) {
                 o.fresh = true; c.keep();
                 if (!pw.empty()) { change(c, &o, pw); if (!o.changed) o.recover = true; }  // a senha não mudou: entrou, e escolhe outra
-                plan(c, &o, true);
                 return o;
             }
             o.news = r.code == 429 ? News::Slow : r.code >= 400 && r.code < 500 ? News::Wrong : lost(r);
@@ -739,6 +747,10 @@ private:
     static void plan_(Ctx& c, Out* o) { plan(c, o, true); }
 
     template <class F> bool start(Kind k, F work) {
+        if (working() && quiet_ && !queued_ && send) {  // o que está a correr é de fundo (a foto, o plano): o pedido da pessoa vai logo a seguir
+            queued_ = [this, k, work]() mutable { start(k, std::move(work)); };
+            return true;
+        }
         if (working() || !send) { if (!working()) news_ = News::NoNet; return false; }
         asked_ = true;
         Ctx c{send, base, apikey, here(), nameSafe(), me_, clock(), disk_, epoch_};
@@ -807,6 +819,7 @@ private:
         if (!path_.empty()) std::remove((path_ + ".foto").c_str());
         me_.seen = seen;
         ++epoch_;
+        queued_ = nullptr; planNext_ = settling_ = false;
         {
             std::lock_guard<std::mutex> g(disk_->m);
             disk_->epoch = epoch_;
@@ -852,6 +865,12 @@ private:
             if (n == News::On && was && !asked) n = News::None;
             if (n == News::In && !asked) n = News::None;
         }
+        if (o.fresh && !o.planned && (o.kind == Kind::Enter || o.kind == Kind::Join || o.kind == Kind::Verify)) {  // acabou de entrar: mostra-se logo, e o plano pergunta-se a seguir, sem prender o ecrã
+            planNext_ = true;
+            planLoud_ = !o.recover && !o.changed;  // a escolher a senha nova, o plano chega calado: o ecrã é o da senha
+            if (n == News::None) n = News::In;
+        }
+        if (o.kind == Kind::Plan && std::exchange(settling_, false) && !o.planned && asked) n = News::In;  // o plano não veio agora (rede, servidor): entrou na mesma, e volta-se a perguntar mais tarde
         if (o.changed) n = News::Changed;  // a senha mudou: diz-se isso e não "entraste"
         else if (o.recover) n = o.news == News::Weak || o.news == News::Same ? o.news : News::Recover;  // entrou para escolher a senha nova
         save();
@@ -892,6 +911,11 @@ private:
     std::string face_;  // a foto que se mostra (o ficheiro)
     int faceSerial_ = 0;
     int64_t faceNext_ = 0;
+    bool quiet_ = false;       // o que está a correr é de fundo: um pedido da pessoa espera por ele em vez de falhar
+    bool planNext_ = false;    // acabou de entrar: falta perguntar o plano
+    bool planLoud_ = true;     // e diz-se o que ele trouxer
+    bool settling_ = false;    // esse plano está a caminho
+    std::function<void()> queued_;
     Me me_;
     Pass pass_;
     News news_ = News::None;
