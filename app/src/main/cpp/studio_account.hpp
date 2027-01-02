@@ -95,7 +95,45 @@ inline bool goodPassword(const std::string& p) {
 }
 
 enum class News : int { None, On, Off, In, Sent, Wrong, BadEmail, NoNet, Later, Slow, Shared, Out, Ended, Gone, Google, Nothing,
-                        Denied, Unconfirmed, Confirmed, Taken, Weak, Same, Changed, Recover, Link, Refunded };
+                        Denied, Unconfirmed, Confirmed, Taken, Weak, Same, Changed, Recover, Link, Refunded, Named };
+
+/** Quantas letras pode ter o nome da pessoa. */
+inline constexpr int kNameLetters = 40;
+/** O nome tal como se mostra: sem letras de controlo nem espaços a mais, e no máximo kNameLetters letras (UTF-8 inteiro). */
+inline std::string cleanName(const std::string& s) {
+    std::string o;
+    int letters = 0;
+    bool space = false;
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char u = static_cast<unsigned char>(s[i]);
+        const size_t n = u < 0x80 ? 1 : (u >> 5) == 6 ? 2 : (u >> 4) == 14 ? 3 : (u >> 3) == 30 ? 4 : 0;
+        if (n == 0 || i + n > s.size()) { ++i; continue; }  // bocado partido: fora
+        bool ok = true;
+        for (size_t k = 1; k < n; ++k) ok = ok && (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80;
+        if (!ok) { ++i; continue; }
+        if (n == 1 && (u < 0x20 || u == 0x7F)) { i += 1; continue; }
+        if (n == 1 && u == ' ') { space = !o.empty(); i += 1; continue; }
+        if (letters >= kNameLetters) break;
+        if (space) { o += ' '; ++letters; space = false; if (letters >= kNameLetters) break; }
+        o.append(s, i, n);
+        ++letters;
+        i += n;
+    }
+    return o;
+}
+/** O nome no ficheiro da conta, que só leva letras simples: em hexadecimal. */
+inline std::string hexName(const std::string& s) {
+    static const char* d = "0123456789abcdef";
+    std::string o;
+    for (const char c : s) { o += d[static_cast<unsigned char>(c) >> 4]; o += d[static_cast<unsigned char>(c) & 15]; }
+    return o;
+}
+inline std::string unhexName(const std::string& h) {
+    std::string o;
+    const auto v = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+    for (size_t i = 0; i + 1 < h.size(); i += 2) { const int a = v(h[i]), b = v(h[i + 1]); if (a < 0 || b < 0) return {}; o += static_cast<char>(a * 16 + b); }
+    return cleanName(o);
+}
 
 class Account {
 public:
@@ -138,6 +176,7 @@ public:
                 else if (n == "key") { const size_t c = v.find(':'); if (c != std::string::npos && me_.keys.size() < kKeys) me_.keys.emplace_back(v.substr(0, c), v.substr(c + 1)); }
                 else if (n == "until") me_.until = std::atoll(v.c_str()); else if (n == "seen") me_.seen = std::atoll(v.c_str());
                 else if (n == "checked") me_.checked = std::atoll(v.c_str()); else if (n == "ends") me_.ends = std::atoll(v.c_str());
+                else if (n == "nome") me_.name = unhexName(v);
             }
             std::fclose(f);
         }
@@ -151,10 +190,10 @@ public:
                 if (sp == std::string::npos || !plain(l.substr(sp + 1))) continue;
                 const std::string n = l.substr(0, sp), v = l.substr(sp + 1);
                 if (n == "user") s.user = v; else if (n == "email") s.email = v; else if (n == "access") s.access = v; else if (n == "refresh") s.refresh = v;
-                else if (n == "until") s.until = std::atoll(v.c_str());
+                else if (n == "until") s.until = std::atoll(v.c_str()); else if (n == "nome") s.name = unhexName(v);
             }
             std::fclose(f);
-            if (!s.refresh.empty() && !s.user.empty()) { me_.user = s.user; me_.email = s.email.empty() ? me_.email : s.email; me_.access = s.access; me_.refresh = s.refresh; me_.until = s.until; }
+            if (!s.refresh.empty() && !s.user.empty()) { me_.user = s.user; me_.email = s.email.empty() ? me_.email : s.email; me_.access = s.access; me_.refresh = s.refresh; me_.until = s.until; if (!s.name.empty()) me_.name = s.name; }
         }
         reread();
         judge();
@@ -162,6 +201,8 @@ public:
 
     bool signedIn() const { return !me_.refresh.empty() && !me_.user.empty(); }
     const std::string& email() const { return me_.email; }
+    /** O nome que a pessoa escolheu; sem ele, o que o Google deu; pode estar vazio. Vale também no site (user_metadata.nome). */
+    const std::string& person() const { return me_.name; }
     /** Quem entrou (o id da conta no servidor); vazio sem sessão. Para a nuvem. No fio do ecrã. */
     const std::string& user() const { return me_.user; }
     /** A chave de acesso para pedir ao servidor em nome da conta, se ainda valer mais de um minuto; senão pede a renovação (como check())
@@ -370,6 +411,22 @@ public:
             return o;
         });
     }
+    /** Muda o nome da conta. Fica nos dados da pessoa no servidor de contas (user_metadata.nome), onde o site também o lê; só ela o pode mudar. */
+    bool rename(const std::string& wanted) {
+        const std::string n = cleanName(wanted);
+        if (!signedIn() || n.empty()) return false;
+        return start(Kind::Name, [n](Ctx& c) {
+            Out o;
+            if (c.me.until - c.now < 60 && c.renew(&o) <= 0) return o;
+            Heads h{{":method", "PUT"}, {"apikey", c.apikey}, {"Authorization", "Bearer " + c.me.access}};
+            const std::string body = "{\"data\":{\"nome\":" + quoted(n) + "}}";
+            const Reply r = c.send(c.base + "/auth/v1/user", &body, h);
+            if (r.code == 200) { c.me.name = n; o.news = News::Named; c.keep(); }
+            else if (r.code == 401 || r.code == 403) { if (c.renew(&o) > 0) { h[2].second = "Bearer " + c.me.access; const Reply a = c.send(c.base + "/auth/v1/user", &body, h); if (a.code == 200) { c.me.name = n; o.news = News::Named; c.keep(); } else o.news = lost(a); } }
+            else o.news = r.code == 429 ? News::Slow : lost(r);
+            return o;
+        });
+    }
     /** Sai da conta aqui. O Pro fecha-se logo; volta ao entrar outra vez. */
     void signOut() {
         const std::string access = me_.access;
@@ -415,9 +472,10 @@ public:
     }
 
 private:
-    enum class Kind : int { None, Enter, Join, Again, Forgot, Verify, Change, Plan, Buy, Receipts, Erase, Logout };
+    enum class Kind : int { None, Enter, Join, Again, Forgot, Verify, Change, Plan, Buy, Receipts, Erase, Logout, Name };
     struct Me {
         std::string user, email, access, refresh, pass, asked, waiting;
+        std::string name;  // o nome da pessoa (user_metadata.nome, ou o do Google)
         std::vector<std::pair<std::string, std::string>> keys;  // os segredos dos links pedidos (para quê, segredo), o mais novo no fim
         bool recover = false;
         int64_t until = 0, seen = 0, checked = 0, ends = 0;
@@ -547,7 +605,7 @@ private:
         bool ok = true;
         const auto put = [&](const char* n, const std::string& v) { if (!v.empty() && plain(v)) ok = std::fprintf(f, "%s %s\n", n, v.c_str()) > 0 && ok; };
         put("user", me.user); put("email", me.email); put("access", me.access); put("refresh", me.refresh);
-        put("until", std::to_string(static_cast<long long>(me.until)));
+        put("until", std::to_string(static_cast<long long>(me.until))); put("nome", hexName(me.name));
         ok = std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0 && ok;
         if (std::fclose(f) == 0 && ok) std::rename(part.c_str(), path.c_str()); else std::remove(part.c_str());
     }
@@ -584,6 +642,8 @@ private:
         std::string low;
         for (const char c : e) low += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         m->email = plain(low) ? low : std::string();
+        const json::Value& data = v["user"]["user_metadata"];  // o que a pessoa escolheu; sem isso, o nome que o Google deu
+        for (const char* k : {"nome", "full_name", "name"}) if (const std::string n = cleanName(data[k].str()); !n.empty()) { m->name = n; break; }
         return true;
     }
     static News lost(const Reply& r) { return r.code == 0 ? News::NoNet : News::Later; }
@@ -645,10 +705,12 @@ private:
         if (o.fresh) {
             const int64_t seen = me_.seen;
             me_.user = o.me.user; me_.email = o.me.email; me_.access = o.me.access; me_.refresh = o.me.refresh; me_.until = o.me.until; me_.seen = seen;
+            if (!o.me.name.empty()) me_.name = o.me.name;
             me_.asked.clear(); me_.waiting.clear(); me_.keys.clear();  // entrou: os links que ainda andem por aí já não servem para nada
             me_.recover = o.recover;
         }
         if (o.changed) me_.recover = false;
+        if (o.news == News::Named) me_.name = o.me.name;
         if (o.news == News::Sent) { me_.asked = o.text; me_.waiting = o.kind == Kind::Forgot ? "recovery" : "signup"; }
         if (o.news == News::Unconfirmed && !o.text.empty()) { me_.asked = o.text; me_.waiting = "signup"; }
         if (o.kind == Kind::Receipts && !o.text.empty()) link_ = o.text;
@@ -696,7 +758,7 @@ private:
         bool ok = true;
         const auto put = [&](const char* n, const std::string& v) { if (!v.empty() && plain(v)) ok = std::fprintf(f, "%s %s\n", n, v.c_str()) > 0 && ok; };
         put("user", me_.user); put("email", me_.email); put("access", me_.access); put("refresh", me_.refresh); put("pass", me_.pass);
-        put("asked", me_.asked); put("waiting", me_.waiting);
+        put("asked", me_.asked); put("waiting", me_.waiting); put("nome", hexName(me_.name));
         if (me_.recover) put("recover", "1");
         for (const auto& [why, v] : me_.keys) put("key", why + ":" + v);
         for (const auto& [n, v] : {std::pair<const char*, int64_t>{"until", me_.until}, {"seen", me_.seen}, {"checked", me_.checked}, {"ends", me_.ends}})
