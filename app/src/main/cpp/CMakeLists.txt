@@ -20,6 +20,10 @@ if(DEFINED ENV{GITHUB_SHA})
 endif()
 target_compile_definitions(animation_engine PRIVATE "STUDIO_BUILD=\"${STUDIO_BUILD}\"")
 
+# A nuvem só se liga com -Pnuvem=sim, depois de estar a funcionar no servidor verdadeiro; sem isso a app diz que ainda não está ligada.
+if(STUDIO_NUVEM STREQUAL "sim")
+    target_compile_definitions(animation_engine PRIVATE STUDIO_CLOUD=1)
+endif()
 # O Pro. STUDIO_LOJA=play: a versão para a Google Play, sem nada para comprar nem navegador. STUDIO_POLAR=producao: a loja a sério.
 set(STUDIO_LOJA "propria" CACHE STRING "propria ou play")
 set(STUDIO_POLAR "teste" CACHE STRING "teste ou producao")

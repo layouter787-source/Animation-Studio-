@@ -33,6 +33,7 @@
 #include "studio_egl.hpp"
 #include "studio_gpu.hpp"
 #include "studio_meter.hpp"
+#include "studio_cloudlink.hpp"
 #include "studio_courier.hpp"
 #include "studio_door.hpp"
 #include "studio_googlesheet.hpp"
@@ -42,6 +43,9 @@
 #include "studio_montra.hpp"
 #include <android/asset_manager.h>
 
+#ifndef STUDIO_CLOUD
+#define STUDIO_CLOUD 0  // a nuvem ainda não está ligada no servidor verdadeiro (-Pnuvem=sim)
+#endif
 #ifndef STUDIO_BUILD
 #define STUDIO_BUILD "local"
 #endif
@@ -715,7 +719,7 @@ void onCommand(android_app* a, int32_t cmd) {
             break;
         case APP_CMD_RESUME:
             s.gallery.uncovered(); s.lookBack = true;
-            if (s.desk) s.desk->home().pro().calm = s.desk->home().options().calm = door::still(a->activity);  // pode ter mudado nas definições
+            if (s.desk) { s.desk->home().options().cloud.calm = s.desk->home().options().calm = s.desk->home().pro().calm = door::still(a->activity); s.desk->ferry().nudge(); }  // pode ter mudado nas definições; e vê-se já o que há de novo na nuvem
             break;
         case APP_CMD_PAUSE:
         case APP_CMD_SAVE_STATE:
@@ -822,9 +826,11 @@ void android_main(android_app* a) {
         std::remove((keep + "/pro.txt").c_str());  // o das chaves, que já não existem
         s.comeBack = keep + "/entrar.txt";
     }
+    if (STUDIO_CLOUD) s.desk->ferry().wire(cloudlink::carry, [act = a->activity] { return cloudlink::net(act); });
+    else s.desk->home().options().cloud.ferry = nullptr;  // o painel diz que ainda não está ligada, e não se envia nada
     s.desk->home().pro().paste = [&s] { s.front.paste(); };
     s.desk->home().pro().outside = [act = a->activity](const std::string& url) { door::outside(act, url); };
-    s.desk->home().pro().calm = s.desk->home().options().calm = door::still(a->activity);
+    s.desk->home().options().cloud.calm = s.desk->home().pro().calm = s.desk->home().options().calm = door::still(a->activity);
     googlesheet::bind(a->activity);
     if (googlesheet::ready()) s.desk->home().pro().googleSheet = [act = a->activity](const std::string& nonce) { return googlesheet::open(act, nonce); };
 #if STUDIO_SHOP
