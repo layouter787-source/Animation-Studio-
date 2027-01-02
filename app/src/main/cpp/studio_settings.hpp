@@ -31,13 +31,13 @@ struct Choice {
     bool operator==(const Choice& o) const { return look == o.look && tone == o.tone && tongue == o.tongue; }
 };
 
-enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back, Speak, Part, Google, Mail, Join, Pro, SignOut, Erase, Sure, Keep };
+enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back, Speak, Part, Google, Mail, Join, Pro, SignOut, Erase, Sure, Keep, Name };
 /** Open: fica; Kept: confirmou; Left: saiu sem guardar; Asked: pede à app o que want() diz (entrar, criar conta, ver o Pro). */
 enum class End : int { Open, Kept, Left, Asked };
 /** Os grupos da coluna da esquerda, por esta ordem. */
 enum class Part : int { Account, Interface, Tongue, Cloud, kParts };
 /** O que a Conta pede à app. */
-enum class Want : int { None, Google, Mail, Join, Pro };
+enum class Want : int { None, Google, Mail, Join, Pro, Name };
 
 class Settings {
 public:
@@ -115,8 +115,8 @@ public:
             part_ = static_cast<Part>(d.i); sure_ = false;
         } else if (d.b == Btn::Speak) {
             lang::state().chosen = d.i - 1;
-        } else if (d.b == Btn::Google || d.b == Btn::Mail || d.b == Btn::Join || d.b == Btn::Pro) {
-            want_ = d.b == Btn::Google ? Want::Google : d.b == Btn::Mail ? Want::Mail : d.b == Btn::Join ? Want::Join : Want::Pro;
+        } else if (d.b == Btn::Google || d.b == Btn::Mail || d.b == Btn::Join || d.b == Btn::Pro || d.b == Btn::Name) {
+            want_ = d.b == Btn::Google ? Want::Google : d.b == Btn::Mail ? Want::Mail : d.b == Btn::Join ? Want::Join : d.b == Btn::Name ? Want::Name : Want::Pro;
             return End::Asked;
         } else if (d.b == Btn::SignOut) {
             if (account && !account->working()) account->signOut();
@@ -252,18 +252,22 @@ public:
             return;
         }
         heading(g, tr("Conta"), {});
-        {  // quem entrou: a inicial numa roda, o email e o plano
+        {  // quem entrou: a inicial numa roda, o nome (toca-se para o mudar), o email e o plano
             const Box c = whoBox();
-            g.rrect(c, dp(theme::kPanel), theme::kCell);
-            const float r = dp(22), cx = c.x + dp(18) + r, cy = c.y + c.h * 0.5f;
+            g.rrect(c, dp(theme::kPanel), down_.b == Btn::Name ? theme::kActive : theme::kCell);
+            const float r = dp(24), cx = c.x + dp(18) + r, cy = c.y + c.h * 0.5f;
             g.circle(cx, cy, r, theme::kBlue);
-            std::string first = account->email().empty() ? std::string("?") : account->email().substr(0, 1);
-            for (char& ch : first) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-            g.text(font_, first, cx - font_.width(first, dp(20)) * 0.5f, cy + dp(7), dp(20), theme::kWhite);
-            const float tx = cx + r + dp(14), room = c.x + c.w - tx - dp(14);
-            g.text(font_, account->email(), tx, cy - dp(4), fits(account->email(), dp(15), room), theme::kStrong);
-            const std::string plan = account->kind() == "vitalicio" ? tr("Pro para sempre") : account->kind() == "mensal" ? tr("Pro mensal") : tr("Sem o Pro");
-            g.text(font_, plan, tx, cy + dp(17), dp(12.5f), pro::on() ? theme::kBlue : theme::kSoft);
+            const std::string& who = account->person().empty() ? account->email() : account->person();
+            std::string first = who.empty() ? std::string("?") : who.substr(0, (static_cast<unsigned char>(who[0]) >> 5) == 6 ? 2 : (static_cast<unsigned char>(who[0]) >> 4) == 14 ? 3 : 1);
+            if (first.size() == 1) first[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(first[0])));
+            g.text(font_, first, cx - font_.width(first, dp(21)) * 0.5f, cy + dp(7.5f), dp(21), theme::kWhite);
+            const float tx = cx + r + dp(14), room = c.x + c.w - tx - dp(40);
+            if (account->person().empty()) g.text(font_, tr("Pôr o teu nome"), tx, cy - dp(12), dp(15), theme::kBlue);
+            else g.text(font_, account->person(), tx, cy - dp(12), fits(account->person(), dp(16), room), theme::kStrong);
+            g.text(font_, account->email(), tx, cy + dp(6), fits(account->email(), dp(12.5f), room), theme::kSoft);
+            const std::string plan = account->kind() == "vitalicio" ? tr("Pro para sempre") : account->kind() == "anual" ? tr("Pro anual") : account->kind() == "mensal" ? tr("Pro mensal") : tr("Sem o Pro");
+            g.text(font_, plan, tx, cy + dp(24), dp(12.5f), pro::on() ? theme::kBlue : theme::kSoft);
+            g.icon(kPencil, Box{c.x + c.w - dp(38), cy - dp(10), dp(20), dp(20)}, dp(20), theme::kSoft);  // o nome muda-se aqui
         }
         pill(g, proBox(), Btn::Pro, theme::kBlue, theme::kActive, pro::on() ? tr("O meu Pro") : tr("Ver o Pro"), theme::kWhite, false);
         pill(g, outBox(), Btn::SignOut, theme::kCell, theme::kActive, work ? tr("Um momento…") : tr("Terminar sessão"), theme::kStrong, false);
@@ -332,6 +336,7 @@ private:
     Box accentBox(int i) const { const float w = dp(kSide) / (tones::kAccentCount + 1); return Box{column() + static_cast<float>(i) * w, dp(294), w, dp(28)}; }
     Box accentHueBox() const { return Box{column(), dp(324), dp(kSide), dp(28)}; }
     Box room() const { const float w = column() - left() - dp(16); return Box{left(), dp(66), w, std::min(h_ - dp(66 + 14), w * h_ / std::max(1.f, w_))}; }
+    static constexpr const char* kPencil = "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z";
     static constexpr const char* kMail = "M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z";
     static constexpr float kRail = 156.f;
     static constexpr int64_t kEraseMs = 2000;
@@ -349,7 +354,7 @@ private:
     Box googleBox() const { return Box{mid() - wide() * 0.5f, dp(132), wide(), dp(50)}; }
     Box mailBox() const { return Box{mid() - wide() * 0.5f, dp(194), wide(), dp(50)}; }
     Box joinBox() const { return Box{mid() - wide() * 0.5f, dp(254), wide(), dp(36)}; }
-    Box whoBox() const { return Box{left(), dp(112), wide(), dp(72)}; }
+    Box whoBox() const { return Box{left(), dp(104), wide(), dp(84)}; }
     Box proBox() const { return Box{left(), dp(198), (wide() - dp(12)) * 0.5f, dp(46)}; }
     Box outBox() const { const Box p = proBox(); return Box{p.x + p.w + dp(12), p.y, p.w, p.h}; }
     Box eraseBox() const { return Box{left() + (wide() - dp(200)) * 0.5f, dp(284), dp(200), dp(38)}; }
@@ -406,6 +411,7 @@ private:
                 z.push_back({mailBox(), Btn::Mail});
                 z.push_back({joinBox(), Btn::Join});
             } else {
+                z.push_back({whoBox(), Btn::Name});
                 z.push_back({proBox(), Btn::Pro});
                 z.push_back({outBox(), Btn::SignOut});
                 z.push_back({eraseBox(), Btn::Erase});

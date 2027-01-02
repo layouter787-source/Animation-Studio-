@@ -350,6 +350,10 @@ int main(int argc, char** argv) {
     ppm(h, W, H, "till_tens");
 
     // os recibos, dentro da app
+    // o cartão do plano abre "Gerir plano": o vitalício só tem os recibos; voltar fecha o painel sem sair do Pro
+    OK(c.boxOf(Act::Manage).w <= 0 && tap(Act::Handle) && c.boxOf(Act::Manage).w > 0 && c.boxOf(Act::Manage, 1).w <= 0);
+    run(600); ppm(h, W, H, "till_gerir");
+    OK(c.back() && c.stage() == Stage::Mine && c.boxOf(Act::Manage).w <= 0 && tap(Act::Handle));
     OK(tap(Act::Manage)); run(400);
     OK(c.stage() == Stage::Desk && glass.v.url.find("https://sandbox.polar.sh/amatch/portal") == 0);
     OK(tap(Act::Shut) && c.stage() == Stage::Mine);
@@ -433,7 +437,7 @@ int main(int argc, char** argv) {
     s.pro = true;
     for (int i = 0; i < 30 && !pro::on(); ++i) { k.check(true); run(200); }
     c.open();
-    OK(pro::on() && c.stage() == Stage::Mine && c.boxOf(Act::Manage).w <= 0 && apart(W, H));
+    OK(pro::on() && c.stage() == Stage::Mine && c.boxOf(Act::Handle).w <= 0 && apart(W, H));
     // outros ecrãs: pequeno e tablet
     c.browser = &glass;
     for (const auto& z : {std::make_pair(1280, 720), std::make_pair(2560, 1600), std::make_pair(2400, 1080), std::make_pair(720, 1640)}) {

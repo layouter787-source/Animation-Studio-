@@ -305,6 +305,7 @@ public:
             else if (end == settings::End::Asked) {  // a Conta pede para entrar, criar conta ou ver o Pro: ao sair dali volta-se às Definições
                 const settings::Want w = settings_.takeWant();
                 if (w == settings::Want::Pro) offer(0);
+                else if (w == settings::Want::Name && pro_.account) { write(Btn::Settings, pro_.account->person()); field_.limit = pro::kNameLetters; }
                 else if (w != settings::Want::None) {
                     behind_ = Page::Settings; then_ = {};
                     pro_.openAccount(w == settings::Want::Google ? counter::Act::Google : w == settings::Want::Join ? counter::Act::Join : counter::Act::Mail);
@@ -729,6 +730,8 @@ private:
         } else if (digits()) {
             const int n = std::max(shelf::kMinSide, std::min(shelf::kMaxSide, std::atoi(v.c_str())));
             if (!v.empty()) (writing_ == Btn::Width ? customW_ : customH_) = n;
+        } else if (writing_ == Btn::Settings) {  // o nome da conta, nas Definições
+            if (pro_.account && !v.empty() && v != pro_.account->person()) { if (!pro_.account->rename(v)) say(counter::Counter::words(pro_.account->take()), last_); }
         } else if (page_ == Page::New) {
             if (!v.empty()) name_ = v;
         } else if (writing_ == Btn::NewFolder) {
@@ -1310,7 +1313,7 @@ private:
         if (sheet_ == Sheet::Write) {
             const Box m = writeBox();
             panel(g, m);
-            const char* what = writing_ == Btn::Width ? tr("Largura (64 a 4096)") : writing_ == Btn::OwnRate ? tr("Frames por segundo (1 a 60)") : writing_ == Btn::Height ? tr("Altura (64 a 4096)") : writing_ == Btn::NewFolder || writing_ == Btn::Folder ? tr("Nome da pasta") : tr("Nome do projeto");
+            const char* what = writing_ == Btn::Settings ? tr("O teu nome") : writing_ == Btn::Width ? tr("Largura (64 a 4096)") : writing_ == Btn::OwnRate ? tr("Frames por segundo (1 a 60)") : writing_ == Btn::Height ? tr("Altura (64 a 4096)") : writing_ == Btn::NewFolder || writing_ == Btn::Folder ? tr("Nome da pasta") : tr("Nome do projeto");
             title(g, what, m.x + dp(12), m.y + dp(19));
             field_.draw(g, font_, fieldBox(), density, writing_ == Btn::OwnRate ? "18" : digits() ? "1080" : what);
             button(g, dropBox(), tr("Cancelar"), Btn::No, theme::kCell);
