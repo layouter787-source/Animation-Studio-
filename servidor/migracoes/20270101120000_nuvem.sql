@@ -179,14 +179,14 @@ begin
     -- nem sem versões anteriores cabe: só passa se a pessoa ficar com menos do que tinha (deixou o Pro e está a aliviar)
     if public.cloud_current(who) >= had then raise exception 'cheio' using errcode = 'P0001'; end if;
   end if;
-  return jsonb_build_object('version', next);
+  return jsonb_build_object('version', next, 'used', public.cloud_current(who));
 end $$;
 
 create function public.cloud_state(who uuid) returns jsonb language plpgsql security invoker set search_path = '' as $$
 begin
   perform pg_advisory_xact_lock(hashtextextended('nuvem' || who::text, 0));
   perform public.cloud_thin(who);
-  return jsonb_build_object('quota', public.cloud_quota(who), 'used', public.cloud_used(who), 'projects', (
+  return jsonb_build_object('quota', public.cloud_quota(who), 'used', public.cloud_current(who), 'projects', (
     select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'card', p.card, 'version', p.head, 'bytes', v.bytes, 'manifest', encode(x.hash, 'hex'),
       'changed', floor(extract(epoch from p.changed))::bigint, 'deleted', floor(extract(epoch from p.deleted))::bigint) order by p.changed desc), '[]'::jsonb)
     from public.cloud_projects p join public.cloud_versions v on v.user_id = p.user_id and v.project = p.id and v.n = p.head

@@ -2,7 +2,7 @@
 // - Conta: entrar ou criar conta (os ecrãs são os do studio_counter.hpp), quem entrou, o plano, terminar a sessão e, à parte, apagar a conta;
 // - Interface: a arrumação (com pré-visualização, onde se arrastam os botões, a timeline e as ferramentas), a transparência e as cores;
 // - Língua;
-// - Nuvem e cópias: o lugar fica reservado; ainda não há nada para tocar.
+// - Nuvem e cópias: o painel da nuvem (studio_cloudpane.hpp), que tem os toques e o desenho dele; daqui só recebe o sítio.
 // A interface e a língua veem-se logo, mas só ficam quando se confirma; sair é cancelar. A conta muda logo, porque fala com o servidor.
 #pragma once
 #include <cmath>
@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "studio_account.hpp"
+#include "studio_cloudpane.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_lang.hpp"
 #include "studio_organize.hpp"
@@ -43,15 +44,17 @@ class Settings {
 public:
     static constexpr int64_t kHoldMs = 420;
 
-    Settings(const float& density, const font::Font& f) : density_(density), font_(f) {}
+    Settings(const float& density, const font::Font& f) : cloud(density, f), density_(density), font_(f) {}
     pro::Account* account = nullptr;  // nulo: sem contas (a Conta diz só isso)
     bool google = true;               // há como entrar com o Google
 
+    cloud::Pane cloud;  // a Nuvem e cópias
+
     Part part() const { return part_; }
-    void show(Part p) { part_ = p; sure_ = false; }
+    void show(Part p) { part_ = p; sure_ = false; if (p == Part::Cloud) cloud.open(); }
     /** O que a Conta pediu; lê-se uma vez. */
     Want takeWant() { return std::exchange(want_, Want::None); }
-    void layout(int w, int h) { w_ = static_cast<float>(w); h_ = static_cast<float>(h); }
+    void layout(int w, int h) { w_ = static_cast<float>(w); h_ = static_cast<float>(h); cloud.layout(cloudBox()); }
 
     void open(const Choice& now) {
         was_ = now;
@@ -59,6 +62,8 @@ public:
         lang::state().chosen = now.tongue;
         board_.open(now.look);
         ptr_ = -1; down_ = Zone{}; tried_ = false; told_.clear(); sure_ = false;
+        cloud.account = account;
+        cloud.open();
         tones::wear(tone_);
     }
     /** Sai sem guardar: volta a cor que estava. */
@@ -67,7 +72,7 @@ public:
     const organize::Board& board() const { return board_; }
     /** O nome do desenho que se está a segurar; lê-se uma vez. */
     std::string takeTold() { return std::exchange(told_, std::string()); }
-    bool waiting() const { return (ptr_ >= 0 && (down_.b == Btn::Side || down_.b == Btn::Sure)) || erasing_ || (account && account->working()); }
+    bool waiting() const { return (part_ == Part::Cloud && cloud.waiting()) || (ptr_ >= 0 && (down_.b == Btn::Side || down_.b == Btn::Sure)) || erasing_ || (account && account->working()); }
 
     bool tick(int64_t t) {
         const float dt = static_cast<float>(std::max<int64_t>(0, std::min<int64_t>(50, t - last_)));
@@ -83,9 +88,16 @@ public:
         }
         if (erasing_ && account && !account->working()) { erasing_ = false; account->erase(); return true; }  // espera que a conta acabe o que estava a fazer
         if (ptr_ >= 0 && down_.b == Btn::Sure) return true;
+        if (part_ == Part::Cloud) {
+            const bool again = cloud.tick(t);
+            if (std::string s = cloud.takeTold(); !s.empty()) told_ = std::move(s);
+            return again;
+        }
         return moving_ = board_.tick(dt);
     }
-    bool moving() const { return moving_; }
+    bool moving() const { return part_ == Part::Cloud ? cloud.moving() : moving_; }
+    /** O botão de voltar: true = fechou alguma coisa cá dentro, e fica-se. */
+    bool back() { return part_ == Part::Cloud && cloud.back(); }
 
     /** Um toque; diz como ficou. [action]: 0 desce, 1 move, 2 sobe, 3 cancela. */
     End touch(int action, int id, float x, float y, int64_t t) {
@@ -96,10 +108,20 @@ public:
             for (const Zone& z : zones()) if (z.box.has(x, y)) down_ = z;
             place();
             if (down_.b == Btn::Board) { board_.down(x, y); tried_ = tried_ || board_.holding(); }
+            if (ours()) cloud.touch(0, id, x, y, t);
             slide(x);
             return End::Open;
         }
         if (id != ptr_ && action != 3) return End::Open;
+        if (ours()) {  // o toque começou no painel da nuvem: é dele até levantar
+            cloud.touch(action, id, x, y, t);
+            if (action == 1) return End::Open;
+            ptr_ = -1; down_ = Zone{};
+            const cloud::Pane::Want w = cloud.take();
+            if (w == cloud::Pane::Want::Account) show(Part::Account);
+            if (w == cloud::Pane::Want::Pro) { want_ = Want::Pro; return End::Asked; }
+            return End::Open;
+        }
         if (action == 1) {
             if (down_.b == Btn::Board && (dragged_ || std::hypot(x - x0_, y - y0_) > dp(6))) { dragged_ = moving_ = true; board_.drag(x, y); }
             slide(x);
@@ -112,7 +134,7 @@ public:
         if (!same) return End::Open;
         if (sure_ && d.b != Btn::Sure && d.b != Btn::Keep) return End::Open;  // com a pergunta aberta só ela responde
         if (d.b == Btn::Part) {
-            part_ = static_cast<Part>(d.i); sure_ = false;
+            show(static_cast<Part>(d.i));
         } else if (d.b == Btn::Speak) {
             lang::state().chosen = d.i - 1;
         } else if (d.b == Btn::Google || d.b == Btn::Mail || d.b == Btn::Join || d.b == Btn::Pro) {
@@ -226,11 +248,11 @@ public:
             if (on) ui::sign(g, Sign::Check, Box{b.x + b.w - dp(40), b.y, dp(20), b.h}, dp(16), theme::kBlue);
         }
     }
-    /** O retângulo da Nuvem e cópias, por baixo do título: é aqui que o painel da nuvem (cloud::Pane) se vai desenhar. */
+    /** O retângulo da Nuvem e cópias, por baixo do título: é aqui que o painel da nuvem se desenha. */
     Box cloudBox() const { return Box{left(), dp(112), w_ - left() - dp(16), h_ - dp(112 + 12)}; }
-    void drawCloud(Painter& g) const {
+    void drawCloud(Painter& g) {
         heading(g, tr("Nuvem e cópias"), {});
-        story(g, tr("Guardar os projetos na nuvem, fazer cópias de segurança e ter tudo igual em vários telemóveis vai ficar aqui."), left(), dp(128), dp(14), std::min(dp(460), w_ - left() - dp(24)), theme::kInk);
+        cloud.draw(g);
     }
     void drawAccount(Painter& g) const {
         const float x = left(), w = std::min(dp(460), w_ - left() - dp(24));
@@ -316,6 +338,8 @@ private:
         g.circle(hx, hy, dp(on ? 8 : 6.5f), color(static_cast<float>(hue)));
     }
 
+    /** O dedo está no painel da nuvem? */
+    bool ours() const { return part_ == Part::Cloud && ptr_ >= 0 && down_.b == Btn::None; }
     float dp(float v) const { return v * density_; }
     static constexpr const char* kGlobe = "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95c-.32-1.25-.78-2.45-1.38-3.56 1.84.63 3.37 1.91 4.33 3.56zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56-1.84-.63-3.37-1.9-4.33-3.56zm2.95-8H5.08c.96-1.66 2.49-2.93 4.33-3.56C8.81 5.55 8.35 6.75 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95c-.96 1.65-2.49 2.93-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z";
     static constexpr float kSide = 196.f;

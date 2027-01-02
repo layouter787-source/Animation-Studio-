@@ -400,6 +400,7 @@ int main(int argc, char** argv) {
                 if (!l.empty()) { made.push_back(0xFF000000u | (r() & 0xFFFFFF)); b.draw(l[r() % l.size()].id, made.back()); }
             }
         }
+        sql("delete from public.hits");  // trinta arranques seguidos passam do limite de pedidos por hora: aqui o que se mede é se falta alguma coisa
         Phone a("a9");
         a.who = u;
         CHECK(both({&b, &a}));

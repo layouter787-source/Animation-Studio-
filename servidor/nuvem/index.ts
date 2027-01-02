@@ -111,12 +111,13 @@ function card(v: unknown): Ask {
   }
   if (c.kind !== undefined) { if (!["2d", "3d", "video", "photo"].includes(c.kind as string)) throw bad(); out.kind = c.kind; }
   for (const k of ["w", "h", "fps", "frames"]) if (c[k] !== undefined) out[k] = whole(c[k], 0, 1 << 30);
+  if (c.edited !== undefined) out.edited = whole(c.edited, 0, 4102444800); // quando a pessoa o mexeu, para a lista ficar pela mesma ordem
   if (c.cover !== undefined) out.cover = hashes([c.cover], 1)[0];
   return out;
 }
 
 interface Piece { id: number; size: number; kept: boolean; again?: boolean }
-const LIMIT: Record<string, number> = { estado: 120, faltam: 600, enviar: 900, chegou: 900, guardar: 300, trazer: 300, pecas: 900, versoes: 120, apagar: 300, recuperar: 120, esvaziar: 60 }; // por hora
+const LIMIT: Record<string, number> = { estado: 300, faltam: 600, enviar: 900, chegou: 900, guardar: 300, trazer: 300, pecas: 900, versoes: 120, apagar: 300, recuperar: 120, esvaziar: 60 }; // por hora
 
 async function serve(req: Request): Promise<Response> {
   if (req.method !== "POST") throw new Stop(405, "pedido");

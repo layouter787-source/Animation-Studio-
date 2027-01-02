@@ -134,7 +134,7 @@ ok((await sql("select count(*)::int n from public.cloud_gone"))[0].n === 0 && (a
 const lost = (await (await fetch(S + "/teste/contas")).json()).files, rows = (await sql("select count(*)::int n from public.cloud_pieces where kept"))[0].n; ok(lost >= rows, "nenhum pedaço em uso se apagou");
 
 // ---- pedidos a mais
-await sql("delete from public.hits"); let slow = 0; for (let i = 0; i < 125; ++i) if ((await ask(B, { do: "estado" })).code === 429) ++slow; ok(slow === 5, "120 por hora " + slow);
+await sql("delete from public.hits"); let slow = 0; for (let i = 0; i < 305; ++i) if ((await ask(B, { do: "estado" })).code === 429) ++slow; ok(slow === 5, "300 por hora " + slow);
 ok((await ask(A, { do: "estado" })).code === 200, "e só trava quem exagera");
 await sql(`insert into public.cloud_puts (user_id, many) values ('${B.id}', 30000)`); ok((await ask(B, { do: "enviar", project: pid(), pieces: [piece().h], sizes: [1000] })).code === 429, "limite de envios por dia");
 console.log(`${good} passaram, ${bad} falharam`); process.exit(bad ? 1 : 0);

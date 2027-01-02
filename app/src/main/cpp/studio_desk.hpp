@@ -12,6 +12,7 @@
 #include "studio_cover.hpp"
 #include "studio_export.hpp"
 #include "studio_account.hpp"
+#include "studio_cloud.hpp"
 #include "studio_home.hpp"
 #include "studio_safety.hpp"
 #include "studio_shelf.hpp"
@@ -26,7 +27,7 @@ namespace studio::desk {
 class Desk {
 public:
     /** [root]: a pasta da aplicação. A [ui] já tem as letras e a densidade. */
-    Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()), workshop_(u.density, u.letters()) {
+    Desk(const std::string& root, app::Session& s, ui::Ui& u) : session_(s), ui_(u), shelf_(root), home_(shelf_, u.letters()), workshop_(u.density, u.letters()), ferry_(root) {
         home_.density = u.density;
         u.room = [this] { return shelf_.room(); };
         u.scenes = [this] {
@@ -39,6 +40,8 @@ public:
         home_.readSector(root + "/setor.txt");
         account_.open(root + "/conta.txt");
         home_.pro().account = &account_;
+        home_.options().cloud.ferry = &ferry_;
+        home_.options().cloud.shelf = &shelf_;
         welcomed_ = root + "/bemvindo.txt";
         practices_ = root + "/treinos";
         ::mkdir(practices_.c_str(), 0700);
@@ -76,6 +79,7 @@ public:
     }
     home::Home& home() { return home_; }
     pro::Account& account() { return account_; }
+    cloud::Ferry& ferry() { return ferry_; }
     shelf::Shelf& shelf() { return shelf_; }
     const std::string& current() const { return id_; }
 
@@ -93,6 +97,7 @@ public:
     /** Uma vez por volta. true = é preciso voltar a desenhar. */
     bool tick(int64_t t) {
         bool redraw = account_.tick() && atHome();
+        redraw = sync(t) || redraw;
         if (atHome()) if (const pro::News n = account_.take(); n != pro::News::None) { home_.told(n, t); redraw = true; }
         if (covering_.valid() && covering_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) { covering_.get(); home_.recover(); redraw = true; }
         if (sending_.valid() && sending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -151,7 +156,7 @@ public:
     }
     /** Falta fazer algo já na próxima volta? */
     bool pressing() const { return exporting() || (atHome() && (job_.kind != home::Want::None || home_.moving())); }
-    bool waiting() const { return account_.working() || finder_.busy() || covers_.working() || covering_.valid() || sending_.valid() || (making() && (workshop_.waiting() || saving_.valid() || stale())) || (atHome() && home_.waiting()); }
+    bool waiting() const { return ferry_.working() || account_.working() || finder_.busy() || covers_.working() || covering_.valid() || sending_.valid() || (making() && (workshop_.waiting() || saving_.valid() || stale())) || (atHome() && home_.waiting()); }
 
     // ---------- escrever ----------
     /** O campo onde se está a escrever, ou nulo. */
@@ -189,6 +194,7 @@ public:
         ui_.part(session_);
         session_.close();
         id_.clear();
+        ferry_.hint();
         home_.show();
         return true;
     }
@@ -204,6 +210,7 @@ public:
         session_.save();
         if (changed) cover();
         shot_ = session_.revision();
+        ferry_.hint();
     }
     /** O botão de voltar. false = sai-se da app. */
     bool back(int64_t t) {
@@ -219,6 +226,24 @@ public:
     void finish() { covers_.wait(); if (covering_.valid()) covering_.wait(); if (sending_.valid()) sending_.wait(); }
 
 private:
+    /** A nuvem: diz-lhe quem está e que projeto está aberto, arruma o que chegou e conta o que se passou. true = é preciso voltar a desenhar. */
+    bool sync(int64_t t) {
+        const bool in = account_.signedIn();
+        bool again = false;
+        if (ferry_.tick(shelf_, in ? account_.user() : std::string(), in ? account_.bearer() : std::string(), id_)) { home_.stirred(); again = atHome(); }
+        for (cloud::Ferry::News n; ferry_.take(&n);) {
+            if (n.kind == cloud::Ferry::News::Arrived) {
+                if (t - cameAt_ > 6000) came_ = 0;  // os que chegam de seguida contam-se juntos
+                cameAt_ = t;
+                ++came_;
+                if (!home_.cloudy()) cloudSaid_ = came_ == 1 ? lang::with(tr("Chegou da nuvem: %"), {n.name}) : lang::with(tr("Chegaram da nuvem % projetos"), came_);
+            }
+            else if (n.kind == cloud::Ferry::News::Forked) cloudSaid_ = lang::with(tr("“%” mudou em dois sítios: ficaram as duas versões"), {n.name});
+            else cloudSaid_ = lang::with(tr("“%” foi apagado noutro sítio e está nos apagados"), {n.name});
+        }
+        if (!cloudSaid_.empty() && atHome()) { home_.say(std::exchange(cloudSaid_, std::string()), t, 5000); again = true; }  // a meio de um desenho não se interrompe: diz-se ao voltar
+        return again;
+    }
     bool twice(int64_t t) {
         if (!askTwice || (warned_ >= 0 && t - warned_ <= kTwiceMs)) { warned_ = -1; return true; }
         warned_ = t;
@@ -563,6 +588,10 @@ private:
     Spot spot_;  // onde se estava no projeto que se deixou para ver o Pro
     bool shown_ = false;
     std::string id_;
+    cloud::Ferry ferry_;
+    int came_ = 0;
+    int64_t cameAt_ = -100000;
+    std::string cloudSaid_;  // o que a nuvem fez a meio de um desenho, para dizer ao voltar
     uint64_t shot_ = 0;
     int64_t warnAt_ = 0;
     std::string practices_, practice_;  // a pasta das folhas de treino e a que está aberta

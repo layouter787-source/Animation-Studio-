@@ -130,6 +130,10 @@ public:
         binned_ = page_ == Page::Bin ? list_.size() : shelf_.trash().size();
         clampScroll();
     }
+    /** A estante mudou sem ser por aqui (a nuvem trouxe ou levou alguma coisa): a lista lê-se outra vez, logo que não haja nenhum projeto na mão nem menu aberto. */
+    void stirred() { stirred_ = true; }
+    /** Está-se a ver o painel da nuvem? Lá já se vê tudo o que chega. */
+    bool cloudy() const { return page_ == Page::Settings && settings_.part() == settings::Part::Cloud; }
     /** As capas mudaram. */
     void recover() { cards_.clear(); }
     /** Sai das definições sem guardar, se lá se está. */
@@ -226,7 +230,7 @@ public:
         if (!busy_.empty()) return true;
         if (sheet_ != Sheet::None) { sheet_ = sheet_ == Sheet::Zip ? Sheet::From : Sheet::None; return true; }
         if (lifting_) { release(); return true; }
-        if (page_ == Page::Settings) { settle(); return true; }
+        if (page_ == Page::Settings) { if (!settings_.back()) settle(); return true; }
         if (page_ == Page::Pro) { if (!pro_.back()) leavePro(); return true; }
         if (page_ != Page::Projects) { turn(Page::Projects); return true; }
         if (!folder_.empty()) { enter({}); return true; }
@@ -244,6 +248,7 @@ public:
             if (slideU_ >= 1 || slideU_ < 0) settleSlide();
             redraw = true;
         }
+        if (stirred_ && sheet_ == Sheet::None && ptr_ < 0 && !lifting_ && busy_.empty()) { stirred_ = false; cards_.clear(); refresh(); redraw = true; }
         if (sheet_ == Sheet::Album || album_.waiting()) {
             const album::Step s = album_.tick(photos, sheet_ == Sheet::Album);
             if (s == album::Step::Close) sheet_ = Sheet::None;
@@ -1355,6 +1360,7 @@ private:
     int format_ = 0, customW_ = 1280, customH_ = 720, rate_ = 12, paper_ = field::Plain;
     album::Album album_{density, font_};  // a galeria, para importar
     settings::Settings settings_{density, font_};
+    bool stirred_ = false;
     counter::Counter pro_{density, font_};
     media::Finder::Open seek_;
     Page behind_ = Page::Projects;  // de onde se foi ver o Pro, e o que se faz ao voltar

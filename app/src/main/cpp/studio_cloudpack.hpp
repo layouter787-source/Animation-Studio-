@@ -71,6 +71,15 @@ struct Manifest {
         }
         return s;
     }
+    /** O nome do que a pessoa fez, sem contar com a capa: abrir um projeto e sair volta a pintá-la, e isso não é mudá-lo. */
+    std::string core() const {
+        Manifest m;
+        m.info = info;
+        for (const File& f : files) if (f.name != "capa.img") m.files.push_back(f);
+        const std::string s = m.text();
+        const auto h = seal::sha256(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+        return seal::hex(h.data(), h.size());
+    }
     /** Lê um manifesto que veio de fora. false = há nele alguma coisa que não devia haver. */
     bool read(const std::string& s) {
         info.clear(); files.clear();
@@ -366,7 +375,7 @@ inline bool rebuild(const Manifest& m, const std::string& pieces, const std::str
         if (!out) { *err = "disco"; return false; }
         bool ok = true;
         for (const Piece& p : f.parts) {
-            if (!detail::read(pieces + "/" + p.hash, &b, kSize) || b.size() != p.size || nameOf(b) != p.hash || !unwrap(b, p.raw, &raw)) { ok = false; *err = "pedaço"; ::unlink((pieces + "/" + p.hash).c_str()); break; }
+            if (!detail::read(pieces + "/" + p.hash, &b, kSize) || b.size() != p.size || nameOf(b) != p.hash || !unwrap(b, p.raw, &raw)) { ok = false; *err = "parte"; ::unlink((pieces + "/" + p.hash).c_str()); break; }
             if (std::fwrite(raw.data(), 1, raw.size(), out) != raw.size()) { ok = false; *err = "disco"; break; }
         }
         if (ok && (std::fflush(out) != 0 || ::fsync(::fileno(out)) != 0)) { ok = false; *err = "disco"; }

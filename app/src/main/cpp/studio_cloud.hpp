@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -124,7 +125,7 @@ public:
         {
             std::lock_guard<std::mutex> g(c_->m);
             if (!c_->trusted) { c_->trusted = trusted; c_->clock = clock; }
-            if (c_->user != user) { c_->user = user; c_->cloud.clear(); c_->seen = false; c_->soon = true; c_->status.items.clear(); c_->status.quota = c_->status.used = 0; c_->status.last = 0; c_->trouble.clear(); c_->landings.clear(); ++c_->turn; ++c_->look; c_->wake.notify_all(); }
+            if (c_->user != user) { c_->user = user; c_->cloud.clear(); c_->seen = false; c_->soon = true; c_->status.items.clear(); c_->status.quota = c_->status.used = 0; c_->status.last = 0; c_->trouble.clear(); c_->landings.clear(); c_->history.clear(); c_->now.clear(); ++c_->turn; c_->show(); c_->wake.notify_all(); }
             if (c_->token != token) { c_->token = token; c_->wake.notify_all(); }
             if (c_->open != open) { c_->open = open; c_->held.clear(); c_->soon = true; c_->wake.notify_all(); }
             land = std::exchange(c_->landings, {});
@@ -141,6 +142,10 @@ public:
     Status status() const { std::lock_guard<std::mutex> g(c_->m); return c_->status; }
     bool take(News* out) { std::lock_guard<std::mutex> g(c_->m); if (c_->news.empty()) return false; *out = c_->news.front(); c_->news.erase(c_->news.begin()); return true; }
 
+    /** Está a enviar ou a trazer? */
+    bool working() const { std::lock_guard<std::mutex> g(c_->m); return c_->status.phase == Phase::Working || !c_->landings.empty(); }
+    /** Guardou-se um projeto: que vá ver já, em vez de esperar pela volta seguinte. */
+    void hint() { c_->wake.notify_all(); }
     /** A app voltou à frente, acabou-se de entrar na conta, ou a pessoa puxou para atualizar. */
     void nudge() { poke([&] { c_->soon = true; c_->trouble.clear(); c_->wait = 0; }); }
     /** Enviar já, mesmo com dados móveis, desta vez. */
@@ -174,9 +179,9 @@ public:
     bool calm() const { std::lock_guard<std::mutex> g(c_->m); return !c_->busy && !c_->soon && (!c_->retry || c_->wait > 0) && c_->seen && !c_->settling && c_->landings.empty() && c_->errands.empty() && c_->olds.empty() && (c_->settled || c_->wait > 0); }
 
 private:
-    struct Entry { int version = 0; std::string stamp, hash; bool trashed = false; };  // o que se sabe de um projeto já enviado: a versão, como estava a pasta e o manifesto
-    struct Far { std::string name, folder, kind, cover, hash; int version = 0; uint64_t bytes = 0; int64_t changed = 0, deleted = 0; };
-    struct Landing { enum Kind : int { Place, Replace, Fork, Trash, Back } kind; std::string id, user, hash, stamp; int version = 0; std::string name; };
+    struct Entry { int version = 0; std::string stamp, hash, core; bool trashed = false; };  // o que se sabe de um projeto já enviado: a versão, como estava a pasta, o manifesto, e ele sem a capa
+    struct Far { std::string name, folder, kind, cover, hash; int version = 0; uint64_t bytes = 0; int64_t changed = 0, deleted = 0; };  // [changed]: quando a pessoa o mexeu pela última vez
+    struct Landing { enum Kind : int { Place, Replace, Fork, Trash, Back } kind; std::string id, user, hash, stamp; int version = 0; std::string name; int64_t edited = 0; std::string core{}; };
     struct Errand { enum Kind : int { Remove, Revive, Empty, History } kind; std::string id; };
     using Key = std::pair<std::string, std::string>;  // (conta, projeto)
     enum class Went : int { Ok, Again, NoNet, Out, Slow, Changed, Full, Bad, Halt };
@@ -226,9 +231,9 @@ private:
         }
         void load() {
             if (std::FILE* f = std::fopen((home + "/lista.txt").c_str(), "r")) {
-                char u[80], id[40], stamp[80], hash[80];
+                char u[80], id[40], stamp[80], hash[80], core[80];
                 int v = 0, t = 0;
-                while (std::fscanf(f, "%79s %39s %d %79s %79s %d", u, id, &v, stamp, hash, &t) == 6) if (isId(id) && isHash(hash) && v > 0) list[{u, id}] = {v, stamp, hash, t != 0};
+                while (std::fscanf(f, "%79s %39s %d %79s %79s %79s %d", u, id, &v, stamp, hash, core, &t) == 7) if (isId(id) && isHash(hash) && v > 0) list[{u, id}] = {v, stamp, hash, core, t != 0};
                 std::fclose(f);
             }
             Bytes b;
@@ -237,7 +242,7 @@ private:
         }
         void keepList() const {
             std::string s;
-            for (const auto& [k, e] : list) s += k.first + " " + k.second + " " + std::to_string(e.version) + " " + (e.stamp.empty() ? "-" : e.stamp) + " " + e.hash + " " + (e.trashed ? "1" : "0") + "\n";
+            for (const auto& [k, e] : list) s += k.first + " " + k.second + " " + std::to_string(e.version) + " " + (e.stamp.empty() ? "-" : e.stamp) + " " + e.hash + " " + (e.core.empty() ? "-" : e.core) + " " + (e.trashed ? "1" : "0") + "\n";
             detail::write(home + "/lista.txt", s.data(), s.size());
         }
         void keepChoices() const { const std::string s = std::string("ligada ") + (on ? "1" : "0") + "\nmoveis " + (mobile ? "1" : "0") + "\n"; detail::write(home + "/escolhas.txt", s.data(), s.size()); }
@@ -260,7 +265,11 @@ private:
                 shelf.rename(l.id, l.name);
                 shelf.put(l.id, folderOf(detail::line(at + "/nuvem-pasta")));
                 ::unlink((at + "/nuvem-pasta").c_str());
-                if (!l.hash.empty()) list[key] = {l.version, stampOf(at), l.hash, false};
+                if (l.edited > 0) for (const char* n : {"/projeto.studio", "/cena.3d"}) {  // a hora em que se mexeu nele, e não a de agora: a lista fica pela mesma ordem
+                    const struct timespec when[2] = {{static_cast<time_t>(l.edited), 0}, {static_cast<time_t>(l.edited), 0}};
+                    ::utimensat(AT_FDCWD, (at + n).c_str(), when, 0);
+                }
+                if (!l.hash.empty()) list[key] = {l.version, stampOf(at), l.hash, l.core, false};
                 keepList();
                 safety::keeper().discard(home + "/chegar/" + l.id);
             };
@@ -616,7 +625,7 @@ private:
                 Far f;
                 const std::string id = x["id"].str();
                 f.name = x["card"]["name"].str(); f.folder = x["card"]["folder"].str(); f.kind = x["card"]["kind"].str(); f.cover = x["card"]["cover"].str(); f.hash = x["manifest"].str();
-                f.version = static_cast<int>(x["version"].index()); f.bytes = static_cast<uint64_t>(std::max<int64_t>(0, x["bytes"].index())); f.changed = x["changed"].index(); f.deleted = std::max<int64_t>(0, x["deleted"].index());
+                f.version = static_cast<int>(x["version"].index()); f.bytes = static_cast<uint64_t>(std::max<int64_t>(0, x["bytes"].index())); f.changed = x["card"]["edited"].index(); if (f.changed <= 0 || f.changed > clock()) f.changed = x["changed"].index(); f.deleted = std::max<int64_t>(0, x["deleted"].index());
                 if (isId(id) && f.version > 0) all[id] = std::move(f);
             }
             std::lock_guard<std::mutex> g(m);
@@ -644,9 +653,16 @@ private:
                 return Went::Changed;
             }
             struct Clear { const std::string& at; ~Clear() { safety::clear(at); } } clear{room};
-            const auto keep = [&](int version) { std::lock_guard<std::mutex> g(m); if (turn != s.turn) return; list[{s.user, id}] = {version, stamp, p.self().hash, false}; trouble.erase(id); keepList(); };
+            const std::string core = p.manifest.core();
+            const auto keep = [&](int version) { std::lock_guard<std::mutex> g(m); if (turn != s.turn) return; list[{s.user, id}] = {version, stamp, p.self().hash, core, false}; trouble.erase(id); keepList(); };
             if (far && !far->deleted && far->hash == p.self().hash) { keep(far->version); return Went::Ok; }  // é igual ao que lá está
             if (!had.hash.empty() && far && had.hash == p.self().hash && far->version == had.version && !far->deleted) { keep(had.version); return Went::Ok; }  // mexeu-se e ficou na mesma
+            if (!had.core.empty() && far && had.core == core && (far->version != had.version || far->deleted)) {  // aqui só se abriu e fechou: vale o que lá está, e não fica "outra versão"
+                keep(had.version);
+                std::lock_guard<std::mutex> g(m);
+                soon = true;
+                return Went::Ok;
+            }
             if (far && far->version != had.version) { land({Landing::Fork, id, s.user, {}, {}, 0, called(id)}); return Went::Changed; }
             const std::vector<Piece> all = p.all();
             json::Value v;
@@ -697,6 +713,9 @@ private:
             std::string card = "{\"name\":" + quoted(get("name").substr(0, 120)) + ",\"kind\":\"" + (p.manifest.find("cena.3d") ? "3d" : sector == "video" ? "video" : sector == "photo" ? "photo" : "2d") + "\",\"w\":" + num("w") + ",\"h\":" + num("h") + ",\"fps\":" + num("fps") + ",\"frames\":" + num("frames");
             if (!get("folder").empty()) card += ",\"folder\":" + quoted(get("folder").substr(0, 120));
             if (cover && cover->parts.size() == 1) card += ",\"cover\":\"" + cover->parts[0].hash + "\"";
+            struct stat st{};
+            const int64_t edited = ::stat((shelfAt(id) + "/projeto.studio").c_str(), &st) == 0 || ::stat((shelfAt(id) + "/cena.3d").c_str(), &st) == 0 ? static_cast<int64_t>(st.st_mtime) : 0;
+            if (edited > 0) card += ",\"edited\":" + std::to_string(edited);
             card += "}";
             std::vector<Piece> body(all.begin(), all.end() - 1);
             if (halted(s)) return Went::Halt;
@@ -706,10 +725,10 @@ private:
             keep(static_cast<int>(v["version"].index()));
             std::lock_guard<std::mutex> g(m);
             Far& f = cloud[id];
-            f.version = static_cast<int>(v["version"].index()); f.name = get("name"); f.hash = p.self().hash; f.deleted = 0; f.changed = clock();
+            f.version = static_cast<int>(v["version"].index()); f.name = get("name"); f.hash = p.self().hash; f.deleted = 0; f.changed = edited > 0 ? edited : clock();
             f.bytes = 0;
             for (const Piece& q : all) f.bytes += q.size;
-            status.used += whole;
+            if (v["used"].index() >= 0) status.used = static_cast<uint64_t>(v["used"].index());
             history.erase(id);
             return Went::Ok;
         }
@@ -795,7 +814,9 @@ private:
             if (!pstore::Project::saveInfo(ready + "/projeto.studio", info)) return Went::Bad;
             if (!group.empty()) detail::write(ready + "/nuvem-pasta", group.data(), group.size());
             safety::clear(pieces);
-            land({old == 0 && detail::there(shelfAt(id)) ? Landing::Replace : Landing::Place, to, s.user, old > 0 ? std::string() : hash, {}, version, name});
+            int64_t edited = 0;
+            if (old == 0) { std::lock_guard<std::mutex> g(m); if (const auto f = cloud.find(id); f != cloud.end()) edited = f->second.changed; }
+            land({old == 0 && detail::there(shelfAt(id)) ? Landing::Replace : Landing::Place, to, s.user, old > 0 ? std::string() : hash, {}, version, name, edited, man.core()});
             return Went::Ok;
         }
         /** Um manifesto: não se sabe de antemão o tamanho por comprimir, só que não passa do de um pedaço. */
