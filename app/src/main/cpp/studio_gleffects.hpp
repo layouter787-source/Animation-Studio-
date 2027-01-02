@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 
+#include "studio_glport.hpp"
 #include "studio_effects.hpp"
 #include "studio_glblocks.hpp"
 #include "studio_glgrade.hpp"
@@ -48,12 +49,12 @@ public:
                 room(w, h);
                 glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, spare_, 0);
-                glViewport(0, 0, w, h);
+                gl::port(0, 0, w, h);
                 run(of(*e.pre), s, tex, tex, 1, 0.f, false, vao);
             }
             soft = grades.soften(e.pre ? spare_ : tex, w, h, s.spread, &n, vao);
             glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(target));
-            glViewport(0, 0, w, h);
+            gl::port(0, 0, w, h);
             glEnable(GL_BLEND);
         }
         run(last, s, tex, soft, n, flipH, s.rows.bound, vao);

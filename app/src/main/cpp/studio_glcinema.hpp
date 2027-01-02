@@ -7,6 +7,7 @@
 #include <array>
 #include <cstring>
 
+#include "studio_glport.hpp"
 #include "studio_glstroke.hpp"
 #include "studio_world.hpp"
 
@@ -166,7 +167,7 @@ private:
     }
     GLuint aim(GLuint out) { glBindFramebuffer(GL_FRAMEBUFFER, aim_); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, out, 0); return aim_; }
     void image(GLuint t) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t); for (const GLenum q : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glTexParameteri(GL_TEXTURE_2D, q, GL_CLAMP_TO_EDGE); }
-    static void to(GLuint fbo, int w, int h) { glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, w, h); glDrawArrays(GL_TRIANGLES, 0, 3); }
+    static void to(GLuint fbo, int w, int h) { glBindFramebuffer(GL_FRAMEBUFFER, fbo); gl::port(0, 0, w, h); glDrawArrays(GL_TRIANGLES, 0, 3); }
     void start() { glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_SCISSOR_TEST); glBindVertexArray(none_); }
     static void end() { glBindVertexArray(0); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, 0); glBindFramebuffer(GL_FRAMEBUFFER, 0); }
     GLuint near_ = 0, lay_ = 0, down_ = 0, same_ = 0, none_ = 0, aim_ = 0;

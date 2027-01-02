@@ -4,6 +4,7 @@
 // do navegador: pergunta-se-lhe, enquanto está aberto, como está.
 // Na versão para a Google Play (STUDIO_SHOP 0) só existe o colar.
 #pragma once
+#include <atomic>
 #include <android/looper.h>
 #include <android/native_activity.h>
 #include <sys/eventfd.h>
@@ -45,6 +46,8 @@ public:
 #endif
     }
     void paste() { std::lock_guard<std::mutex> g(m_); paste_ = true; ring(); }
+    /** Onde começa a app dentro da janela (ao lado da câmara): as caixas que a app dá contam-se a partir daí. */
+    std::atomic<int> dx{0}, dy{0};
     /** O texto colado. false = nada de novo. */
     bool take(std::string* text) {
         std::lock_guard<std::mutex> g(m_);
@@ -57,14 +60,15 @@ public:
 #if STUDIO_SHOP
     void open(const std::string& url, const Box& at, uint32_t back, bool upright) override {
         std::lock_guard<std::mutex> g(m_);
-        url_ = url; at_ = at; ground_ = back; upright_ = upright;
+        url_ = url; at_ = shifted(at); ground_ = back; upright_ = upright;
         shut_ = back_ = again_ = false;
         view_ = {};
         view_.on = true;
         view_.url = url;
         ring();
     }
-    void place(const Box& at) override { std::lock_guard<std::mutex> g(m_); at_ = at; if (view_.on) ring(); }
+    void place(const Box& at) override { std::lock_guard<std::mutex> g(m_); at_ = shifted(at); if (view_.on) ring(); }
+    Box shifted(Box b) const { b.x += static_cast<float>(dx.load()); b.y += static_cast<float>(dy.load()); return b; }
     void shut() override { std::lock_guard<std::mutex> g(m_); url_.clear(); view_ = {}; shut_ = true; ring(); }
     void back() override { std::lock_guard<std::mutex> g(m_); back_ = true; ring(); }
     void reload() override { std::lock_guard<std::mutex> g(m_); again_ = true; ring(); }

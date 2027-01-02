@@ -3,7 +3,8 @@
 // Volta a esconder-se sempre que a janela recupera o foco (depois do teclado, da galeria, da folha do Google ou do navegador) e quando muda o
 // tamanho. Android 11 ou mais: WindowInsetsController; 9 e 10: as bandeiras antigas do decorView. Tudo no fio da interface, por JNI.
 // Android 10 ou mais com gestos: o meio das duas beiras (200 dp, o máximo que o Android deixa) fica para a app, para um traço que começa na beira
-// não voltar para trás. O recorte da câmara não se usa (o modo do manifesto fica o de origem), por isso nenhum botão fica lá por baixo. Sem teste no computador.
+// não voltar para trás. O recorte da câmara: a janela vai até à beira (shortEdges, no tema; antes o Android deixava lá uma faixa preta) e aqui lê-se
+// quanto fica tapado de cada lado (safe). A app pinta-se ao lado (gl::origin) e nenhum botão fica por baixo da câmara. Sem teste no computador.
 #pragma once
 #include <android/looper.h>
 #include <android/native_activity.h>
@@ -11,6 +12,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 #include "studio_java.hpp"
@@ -38,6 +40,10 @@ public:
     /** Pede ao fio da interface que esconda as barras (pode chamar-se de qualquer fio, as vezes que for preciso). */
     void hide() { if (fd_ >= 0) { const uint64_t one = 1; [[maybe_unused]] const ssize_t n = write(fd_, &one, sizeof one); } }
 
+    /** O que a câmara tapa em cada beira da janela, em píxeis (esquerda, cima, direita, baixo). Lê-se de qualquer fio. */
+    struct Safe { int left = 0, top = 0, right = 0, bottom = 0; bool operator==(const Safe& o) const { return left == o.left && top == o.top && right == o.right && bottom == o.bottom; } };
+    Safe safe() const { return Safe{left_.load(), top_.load(), right_.load(), bottom_.load()}; }
+
 private:
     static int called(int fd, int, void* data) {
         uint64_t n = 0;
@@ -45,7 +51,7 @@ private:
         static_cast<Bars*>(data)->apply();
         return 1;
     }
-    void apply() const {
+    void apply() {
         JNIEnv* e = java::here();
         java::Frame frame(e, 16);
         if (!frame.ok) return;
@@ -63,6 +69,7 @@ private:
         jobject decor = j.get(window, "getDecorView", "()Landroid/view/View;");
         if (!decor) return;
         if (activity_->sdkVersion >= 29) keepEdges(e, decor);
+        cutout(e, decor);
         if (activity_->sdkVersion >= 30) return;
         // IMMERSIVE_STICKY | FULLSCREEN | HIDE_NAVIGATION | LAYOUT_FULLSCREEN | LAYOUT_HIDE_NAVIGATION | LAYOUT_STABLE
         constexpr jint kFlags = 0x1000 | 0x4 | 0x2 | 0x400 | 0x200 | 0x100;
@@ -86,6 +93,16 @@ private:
         j.run(decor, "setSystemGestureExclusionRects", "(Ljava/util/List;)V", rects);
     }
 
+    /** Quanto tapa a câmara de cada lado (DisplayCutout, Android 9 ou mais). Sem recorte, ou antes de a janela estar posta, fica zero. */
+    void cutout(JNIEnv* e, jobject decor) {
+        java::Java j{e};
+        jobject insets = j.get(decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
+        jobject cut = insets ? j.get(insets, "getDisplayCutout", "()Landroid/view/DisplayCutout;") : nullptr;
+        const auto side = [&](const char* name) { const int v = cut ? j.num(cut, name, "()I") : 0; return std::clamp(v, 0, 400); };
+        left_ = side("getSafeInsetLeft"); top_ = side("getSafeInsetTop"); right_ = side("getSafeInsetRight"); bottom_ = side("getSafeInsetBottom");
+    }
+
+    std::atomic<int> left_{0}, top_{0}, right_{0}, bottom_{0};
     float density_ = 2.5f;
     ANativeActivity* activity_ = nullptr;
     int fd_ = -1;

@@ -189,6 +189,9 @@ public:
         switch (n) {
             case pro::News::On: return tr("O Pro está ativo na tua conta");
             case pro::News::Named: return tr("Nome mudado");
+            case pro::News::Pictured: return tr("Foto guardada");
+            case pro::News::Unpictured: return tr("Foto tirada");
+            case pro::News::BigPicture: return tr("Esta foto não se pode guardar: escolhe outra");
             case pro::News::Off: return tr("O Pro desta conta acabou");
             case pro::News::In: return tr("Entraste na tua conta");
             case pro::News::Wrong: return tr("Este código não está certo ou já passou do prazo");

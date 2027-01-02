@@ -3,5 +3,7 @@
     <style name="Studio" parent="@android:style/Theme.NoTitleBar.Fullscreen">
         <!-- Android 15: sem isto a janela passa por baixo da barra de navegação e tapa a linha do tempo. -->
         <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+        <!-- A câmara num recorte do ecrã: a janela vai até à beira (sem a faixa preta) e a app põe-se ao lado dela (studio_immersive.hpp). -->
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>
