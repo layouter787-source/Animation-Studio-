@@ -112,6 +112,7 @@ public:
         std::lock_guard<std::mutex> g(c_->m);
         c_->carry = std::move(carry); c_->net = std::move(net); c_->door = std::move(door);
     }
+    bool wired() const { std::lock_guard<std::mutex> g(c_->m); return static_cast<bool>(c_->carry) && c_->on; }
     std::function<bool(const std::string&)> trusted = storeUrl;  // os testes põem o deles
     std::function<int64_t()> clock = [] { return static_cast<int64_t>(std::time(nullptr)); };
     bool patient = false;  // ao fechar espera pelo fio (os testes)

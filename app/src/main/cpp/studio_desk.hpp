@@ -226,11 +226,21 @@ public:
     void finish() { covers_.wait(); if (covering_.valid()) covering_.wait(); if (sending_.valid()) sending_.wait(); }
 
 private:
+    /** A sessão para a nuvem. Se acabou o prazo, pedi-la põe a conta a renová-la: pergunta-se outra vez daí a 2 segundos e, se não houver rede, cada vez com mais espaço. */
+    std::string pass(int64_t t) {
+        if (!ferry_.wired()) return {};
+        if (t < passAt_ && t > passAt_ - 70000) return {};
+        std::string s = account_.bearer();
+        passAt_ = 0;
+        if (s.empty()) passAt_ = t + std::min<int64_t>(60000, int64_t{2000} << std::min(passes_++, 5)); else passes_ = 0;
+        return s;
+    }
     /** A nuvem: diz-lhe quem está e que projeto está aberto, arruma o que chegou e conta o que se passou. true = é preciso voltar a desenhar. */
     bool sync(int64_t t) {
         const bool in = account_.signedIn();
+        if (!in) { passAt_ = 0; passes_ = 0; }
         bool again = false;
-        if (ferry_.tick(shelf_, in ? account_.user() : std::string(), in ? account_.bearer() : std::string(), id_)) { home_.stirred(); again = atHome(); }
+        if (ferry_.tick(shelf_, in ? account_.user() : std::string(), in ? pass(t) : std::string(), id_)) { home_.stirred(); again = atHome(); }
         for (cloud::Ferry::News n; ferry_.take(&n);) {
             if (n.kind == cloud::Ferry::News::Arrived) {
                 if (t - cameAt_ > 6000) came_ = 0;  // os que chegam de seguida contam-se juntos
@@ -589,7 +599,8 @@ private:
     bool shown_ = false;
     std::string id_;
     cloud::Ferry ferry_;
-    int came_ = 0;
+    int came_ = 0, passes_ = 0;
+    int64_t passAt_ = 0;  // não se volta a pedir a sessão antes de
     int64_t cameAt_ = -100000;
     std::string cloudSaid_;  // o que a nuvem fez a meio de um desenho, para dizer ao voltar
     uint64_t shot_ = 0;

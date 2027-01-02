@@ -118,15 +118,18 @@ struct Phone {
     app::Session S;
     std::unique_ptr<desk::Desk> D;
     std::string root;
-    std::atomic<int> net{static_cast<int>(cloud::Net::Free)};
+    std::atomic<int> net{static_cast<int>(cloud::Net::Free)}, asked{0}, lasts{3600};  // [asked]: quantas vezes se falou com as contas; [lasts]: quanto dura a sessão
+    std::atomic<bool> lost{false};
     explicit Phone(const std::string& name) : root(kBase + "/" + name) {
         ::mkdir(root.c_str(), 0700);
         S.setViewport(1640, 720);
         D = std::make_unique<desk::Desk>(root, S, U);
         pro::Account& k = D->account();
         k.device = cases::kPhone; k.key = cases::kTestKey; k.base = "https://contas.teste";
-        k.send = [](const std::string& url, const std::string*, const pro::Heads&) -> pro::Reply {
-            if (url.find("/auth/v1/token") != std::string::npos) return {200, "{\"access_token\":\"A\",\"refresh_token\":\"R\",\"expires_in\":3600,\"user\":{\"id\":\"" + std::string(cases::kUser) + "\",\"email\":\"ana@exemplo.com\"}}", ""};
+        k.send = [this](const std::string& url, const std::string*, const pro::Heads&) -> pro::Reply {
+            ++asked;
+            if (lost) return {};
+            if (url.find("/auth/v1/token") != std::string::npos) return {200, "{\"access_token\":\"A\",\"refresh_token\":\"R\",\"expires_in\":" + std::to_string(lasts.load()) + ",\"user\":{\"id\":\"" + std::string(cases::kUser) + "\",\"email\":\"ana@exemplo.com\"}}", ""};
             return {url.find("/functions/v1/conta") != std::string::npos ? 200 : 404, "{\"pro\":false}", ""};
         };
         k.open(root + "/conta.txt");
@@ -354,6 +357,20 @@ int main(int argc, char** argv) {
         a.look();
         CHECK(cloudy.calls == was);
         CHECK(a.D->shelf().list().size() == n - 1);
+    }
+    {   // a sessão acabou o prazo e não há rede: tenta-se de vez em quando, não sem parar
+        Phone c("prazo");
+        c.lasts = 1;
+        c.press(c.h().boxOf(home::Btn::Settings));
+        c.part(settings::Part::Cloud);
+        c.enter();
+        c.lost = true;
+        ::sleep(2);
+        const int was = c.asked;
+        for (int i = 0; i < 700; ++i) { c.tick(); ::usleep(1000); }  // uns 11 segundos da app
+        CHECK(c.asked - was <= 5);
+        c.lost = false; c.lasts = 3600;
+        CHECK(c.calm(4000) && c.has(um));
     }
     std::printf(fails ? "%d falhas\n" : "studio_cloud_test OK\n", fails);
     return fails ? 1 : 0;

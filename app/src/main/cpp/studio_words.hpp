@@ -1700,6 +1700,7 @@ inline constexpr Word kWords[] = {
     {"À espera de Wi-Fi", "Waiting for Wi-Fi", "Esperando Wi-Fi"},
     {"“%” foi apagado noutro sítio e está nos apagados", "“%” was deleted elsewhere and is in deleted projects", "“%” se borró en otro sitio y está en los borrados"},
     {"“%” mudou em dois sítios: ficaram as duas versões", "“%” changed in two places: both versions were kept", "“%” cambió en dos sitios: quedaron las dos versiones"},
+    {"Está guardado aqui, mas não cabe na nuvem. Para ganhar espaço, apaga projetos que já não queres e esvazia os apagados.", "It is saved here, but it doesn't fit in the cloud. To free up space, delete projects you no longer want and empty deleted projects.", "Está guardado aquí, pero no cabe en la nube. Para ganar espacio, borra proyectos que ya no quieras y vacía los borrados."},
 };
 
 }  // namespace studio::lang

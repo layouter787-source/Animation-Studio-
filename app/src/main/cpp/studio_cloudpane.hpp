@@ -346,7 +346,9 @@ private:
                 if (z.k == Key::Bring) pill(g, z.box, held(Key::Bring, z.id), held(Key::Bring, z.id) ? theme::kActive : theme::kBlue, tr("Trazer"), theme::kWhite, dp(14.5f));
                 if (z.k == Key::Remove) pill(g, z.box, held(Key::Remove, z.id), held(Key::Remove, z.id) ? theme::kActive : theme::kCell, tr("Apagar da nuvem"), theme::kDanger, dp(14.5f));
             }
-            if (old_.empty()) story(g, tr("Quando o mudares, as versões anteriores ficam aqui para as poderes trazer de volta."), l.x + dp(16), l.y + dp(away() ? 74 : 18) - scroll_, dp(13.5f), l.w - dp(32), theme::kSoft);
+            const Item* one = item();
+            if (one && one->mark == Mark::Full && old_.empty()) story(g, tr("Está guardado aqui, mas não cabe na nuvem. Para ganhar espaço, apaga projetos que já não queres e esvazia os apagados."), l.x + dp(16), l.y + dp(18) - scroll_, dp(13.5f), l.w - dp(32), theme::kInk);
+            else if (old_.empty()) story(g, tr("Quando o mudares, as versões anteriores ficam aqui para as poderes trazer de volta."), l.x + dp(16), l.y + dp(away() ? 74 : 18) - scroll_, dp(13.5f), l.w - dp(32), theme::kSoft);
         }
         rows([&](const Box& r, const Item* i, int k) {
             if (r.y > l.y + l.h || r.y + r.h < l.y) return;
