@@ -34,7 +34,7 @@ struct Choice {
     bool operator==(const Choice& o) const { return look == o.look && tone == o.tone && tongue == o.tongue; }
 };
 
-enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back, Speak, Part, Google, Mail, Join, Pro, SignOut, Erase, Sure, Keep, Name, Face, Gallery, Unface, Shut, UseFace };
+enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back, Speak, Part, Google, Mail, Join, Pro, SignOut, Erase, Sure, Keep, Name, Face, Gallery, Unface, Shut, UseFace, Leave, Bring };
 /** Open: fica; Kept: confirmou; Left: saiu sem guardar; Asked: pede à app o que want() diz (entrar, criar conta, ver o Pro). */
 enum class End : int { Open, Kept, Left, Asked };
 /** Os grupos da coluna da esquerda, por esta ordem. */
@@ -53,7 +53,7 @@ public:
     cloud::Pane cloud;  // a Nuvem e cópias
 
     Part part() const { return part_; }
-    void show(Part p) { part_ = p; sure_ = false; faceMenu_ = false; crop_.stop(); shownAt_ = last_; if (p == Part::Cloud) cloud.open(); }
+    void show(Part p) { part_ = p; sure_ = leaving_ = false; faceMenu_ = false; crop_.stop(); shownAt_ = last_; if (p == Part::Cloud) cloud.open(); }
     bool calm = false;  // o Android pede para reduzir as animações: tudo aparece já no sítio
     /** A imagem que se escolheu na galeria para a foto do perfil: abre o recorte em círculo. */
     void crop(png::Image img) { faceMenu_ = false; if (img.w > 0 && img.h > 0) crop_.start(std::move(img)); }
@@ -69,13 +69,13 @@ public:
         tone_ = now.tone;
         lang::state().chosen = now.tongue;
         board_.open(now.look);
-        ptr_ = -1; down_ = Zone{}; tried_ = false; told_.clear(); sure_ = false;
+        ptr_ = -1; down_ = Zone{}; tried_ = false; told_.clear(); sure_ = leaving_ = false;
         cloud.account = account;
         cloud.open();
         tones::wear(tone_);
     }
     /** Sai sem guardar: volta a cor que estava. */
-    void leave() { tones::wear(was_.tone); lang::state().chosen = was_.tongue; ptr_ = -1; sure_ = false; faceMenu_ = false; crop_.stop(); }
+    void leave() { tones::wear(was_.tone); lang::state().chosen = was_.tongue; ptr_ = -1; sure_ = leaving_ = false; faceMenu_ = false; crop_.stop(); }
     Choice choice() const { return Choice{board_.look, tone_, lang::state().chosen}; }
     const organize::Board& board() const { return board_; }
     /** O nome do desenho que se está a segurar; lê-se uma vez. */
@@ -160,7 +160,7 @@ public:
         if (d.b == Btn::Board) { board_.up(action == 2 && dragged_); moving_ = true; }
         ptr_ = -1; down_ = Zone{}; dragged_ = false;
         if (!same) return End::Open;
-        if (sure_ && d.b != Btn::Sure && d.b != Btn::Keep) return End::Open;  // com a pergunta aberta só ela responde
+        if ((sure_ || leaving_) && d.b != Btn::Sure && d.b != Btn::Keep && d.b != Btn::Leave && d.b != Btn::Bring) return End::Open;  // com a pergunta aberta só ela responde
         if (faceMenu_) {  // a foto: escolher outra, tirá-la, ou nada
             faceMenu_ = false;
             if (d.b == Btn::Gallery) { want_ = Want::Photo; return End::Asked; }
@@ -179,11 +179,17 @@ public:
             if (account && account->hasFace()) faceMenu_ = true;
             else { want_ = Want::Photo; return End::Asked; }  // sem foto, vai logo à galeria
         } else if (d.b == Btn::SignOut) {
+            if (account && !account->busy()) { if (unsynced().any()) leaving_ = true; else account->signOut(); }  // com coisas só de um lado da nuvem, pergunta-se antes
+        } else if (d.b == Btn::Leave) {
+            leaving_ = false;
             if (account && !account->busy()) account->signOut();
+        } else if (d.b == Btn::Bring) {
+            if (cloud.ferry) { cloud.ferry->bringAll(); told_ = tr("A trazer tudo da nuvem…"); }
+            leaving_ = sure_ = false;
         } else if (d.b == Btn::Erase) {
             sure_ = true;
         } else if (d.b == Btn::Keep) {
-            sure_ = false;
+            sure_ = leaving_ = false;
         } else if (d.b == Btn::Sure) {
             told_ = tr("Segura o botão até encher para apagar a conta");
         } else if (d.b == Btn::Side) {
@@ -233,7 +239,7 @@ public:
             case Part::Tongue: drawTongue(g); break;
             default: drawCloud(g); break;
         }
-        if (sure_) drawSure(g);
+        if (sure_ || leaving_) drawSure(g);
         if (faceMenu_) drawFaceMenu(g);
         if (crop_.on()) drawCrop(g);
     }
@@ -420,12 +426,26 @@ public:
         const Box p = sureBox();
         g.rrect(p, dp(theme::kPanel), theme::kBar);
         const float x = p.x + dp(24), w = p.w - dp(48);
-        g.text(font_, tr("Apagar a conta?"), x, p.y + dp(40), dp(20), theme::kStrong);
-        float y = story(g, tr("A conta e o Pro que está nela apagam-se para sempre, e um Pro pago não volta."), x, p.y + dp(72), dp(13.5f), w, theme::kInk);
-        story(g, tr("Os teus projetos ficam na app."), x, y + dp(2), dp(13.5f), w, theme::kSoft);
+        g.text(font_, leaving_ ? tr("Terminar sessão?") : tr("Apagar a conta?"), x, p.y + dp(40), dp(20), theme::kStrong);
+        float y = p.y + dp(72);
+        if (sure_) {
+            y = story(g, tr("A conta e o Pro que está nela apagam-se para sempre, e um Pro pago não volta."), x, y, dp(13.5f), w, theme::kInk);
+            y = story(g, tr("Os teus projetos ficam na app."), x, y + dp(2), dp(13.5f), w, theme::kSoft);
+        }
+        for (const std::string& line : cloudLines()) y = story(g, line, x, y + dp(2), dp(13.5f), w, theme::kInk);  // o que a nuvem ainda não tem, e o que só ela tem
+        if (const Box b = bringBox(); b.w > 0) {
+            if (down_.b == Btn::Bring) g.rrect(b, b.h * 0.5f, theme::kPress);
+            g.text(font_, tr("Trazer tudo primeiro"), b.x + dp(12), b.y + b.h * 0.5f + dp(14) * 0.36f, dp(14), theme::kBlue);
+        }
         const Box k = keepBox(), s = sureKey();
         g.rrect(k, k.h * 0.5f, down_.b == Btn::Keep ? theme::kActive : theme::kCell);
         g.text(font_, tr("Cancelar"), k.x + (k.w - font_.width(tr("Cancelar"), dp(15))) * 0.5f, k.y + k.h * 0.5f + dp(15) * 0.36f, dp(15), theme::kStrong);
+        if (leaving_) {
+            g.rrect(s, s.h * 0.5f, down_.b == Btn::Leave ? theme::kActive : theme::kBlue);
+            const std::string word = tr("Terminar sessão");
+            g.text(font_, word, s.x + (s.w - font_.width(word, dp(15))) * 0.5f, s.y + s.h * 0.5f + dp(15) * 0.36f, dp(15), theme::kWhite);
+            return;
+        }
         g.rrect(s, s.h * 0.5f, (theme::kDanger & 0xFFFFFFu) | 0x38000000u);
         if (ptr_ >= 0 && down_.b == Btn::Sure) {  // enche da esquerda para a direita enquanto se segura
             const float u = std::min(1.f, static_cast<float>(last_ - downT_) / static_cast<float>(kEraseMs));
@@ -529,7 +549,30 @@ private:
         b.y += dp(26) * (1.f - k);
         return b;
     }
-    Box sureBox() const { const float w = std::min(dp(440), w_ - dp(48)), h = dp(250); return Box{std::round((w_ - w) * 0.5f), std::round((h_ - h) * 0.5f), w, h}; }
+    /** O que a nuvem ainda não tem, e o que só ela tem (para avisar antes de sair ou de apagar a conta). */
+    struct Unsynced { int pending = 0, there = 0; bool any() const { return pending > 0 || there > 0; } };
+    Unsynced unsynced() const { return cloud.ferry && account && account->signedIn() ? Unsynced{cloud.ferry->pending(), cloud.ferry->onlyThere()} : Unsynced{}; }
+    std::vector<std::string> cloudLines() const {
+        const Unsynced u = unsynced();
+        std::vector<std::string> l;
+        if (u.pending == 1) l.push_back(tr("1 projeto ainda não está guardado na nuvem."));
+        else if (u.pending > 1) l.push_back(lang::with(tr("% projetos ainda não estão guardados na nuvem."), {std::to_string(u.pending)}));
+        if (u.there == 1) l.push_back(tr("1 projeto está só na nuvem."));
+        else if (u.there > 1) l.push_back(lang::with(tr("% projetos estão só na nuvem."), {std::to_string(u.there)}));
+        return l;
+    }
+    Box sureBox() const {
+        const Unsynced u = unsynced();
+        const float w = std::min(dp(440), w_ - dp(48)), lines = static_cast<float>((u.pending > 0) + (u.there > 0));
+        const float h = std::min(h_ - dp(24), dp(leaving_ ? 150 : 250) + lines * dp(22) + (u.there > 0 ? dp(40) : 0.f));
+        return Box{std::round((w_ - w) * 0.5f), std::round((h_ - h) * 0.5f), w, h};
+    }
+    /** Trazer o que só está na nuvem antes de sair ou de apagar. */
+    Box bringBox() const {
+        if (unsynced().there <= 0) return {};
+        const Box k = keepBox();
+        return Box{k.x - dp(12), k.y - dp(48), dp(220), dp(36)};
+    }
     Box keepBox() const { const Box p = sureBox(); const float w = (p.w - dp(48 + 12)) * 0.5f; return Box{p.x + dp(24), p.y + p.h - dp(24 + 48), w, dp(48)}; }
     Box sureKey() const { const Box k = keepBox(); return Box{k.x + k.w + dp(12), k.y, k.w, k.h}; }
     /** Mudou alguma coisa que só fica ao confirmar? */
@@ -565,7 +608,11 @@ private:
     void place() { board_.layout(room(), w_, h_, density_); }
 
     std::vector<Zone> zones() const {
-        if (sure_) return {{Box{0, 0, w_, h_}, Btn::None}, {keepBox(), Btn::Keep}, {sureKey(), Btn::Sure}};  // o último que acerta ganha
+        if (sure_ || leaving_) {  // o último que acerta ganha
+            std::vector<Zone> q{{Box{0, 0, w_, h_}, Btn::None}, {keepBox(), Btn::Keep}, {sureKey(), leaving_ ? Btn::Leave : Btn::Sure}};
+            if (const Box b = bringBox(); b.w > 0) q.push_back({b, Btn::Bring});
+            return q;
+        }
         if (crop_.on()) return {{cropShut(), Btn::Shut}, {cropUse(), Btn::UseFace}};
         if (faceMenu_) {
             std::vector<Zone> f{{Box{0, 0, w_, h_}, Btn::Keep}, {faceBox(), Btn::None}, {faceRow(0), Btn::Gallery}};
@@ -687,6 +734,7 @@ private:
     Part part_ = Part::Interface;
     Want want_ = Want::None;
     bool sure_ = false;    // a pergunta antes de apagar a conta
+    bool leaving_ = false; // a pergunta antes de sair, quando a nuvem e a app não estão iguais
     bool faceMenu_ = false;  // a foto: escolher outra ou tirá-la
     avatar::Cropper crop_;   // a foto escolhida, a recortar
     mutable int faceSerial_ = -1, faceSide_ = 0;  // a foto pronta para a roda (só se refaz quando muda)

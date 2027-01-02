@@ -238,6 +238,19 @@ int main(int argc, char** argv) {
         a.net = static_cast<int>(cloud::Net::Metered);
         a.change(um);
         CHECK(a.until([&] { return a.pane().headline() == "À espera de Wi-Fi"; }) && a.f().pending() == 1);
+        {   // sair com um projeto por guardar na nuvem: pergunta antes, e Cancelar fica dentro
+            a.part(settings::Part::Account);
+            a.press(a.h().options().boxOf(settings::Btn::SignOut));
+            CHECK(a.D->account().signedIn() && a.h().options().boxOf(settings::Btn::Leave).w > 0 && a.h().options().boxOf(settings::Btn::Bring).w <= 0);
+            if (const char* dir = std::getenv("ECRAS")) {  // a pergunta, para se ver
+                std::vector<uint8_t> px(1640 * 720 * 4);
+                a.h().draw(px.data(), 1640 * 4);
+                if (FILE* f = std::fopen((std::string(dir) + "/sair-com-nuvem.ppm").c_str(), "wb")) { std::fprintf(f, "P6 1640 720 255\n"); for (size_t i = 0; i < px.size(); i += 4) std::fwrite(&px[i], 1, 3, f); std::fclose(f); }
+            }
+            a.press(a.h().options().boxOf(settings::Btn::Keep));
+            CHECK(a.D->account().signedIn() && a.h().options().boxOf(settings::Btn::Leave).w <= 0);
+            a.part(settings::Part::Cloud);
+        }
         const int was = cloudy.puts;
         for (int i = 0; i < 100; ++i) { a.tick(); ::usleep(2000); ++gTime; }
         CHECK(cloudy.puts == was);
