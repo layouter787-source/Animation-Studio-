@@ -781,7 +781,7 @@ private:
     void buyKey(Painter& g, Box b) const {
         b = pushed(b, Act::Buy);
         const float r = b.h * 0.5f, breath = calm ? 0.5f : 0.5f + 0.5f * std::sin(static_cast<float>(last_ % 2600) / 2600.f * 6.2831853f);
-        g.rrect(Box{b.x + dp(18), b.y + dp(9), b.w - dp(36), b.h}, r, faded(theme::kBlue, 0.08f + 0.10f * breath));  // o halo
+        keyShadow(g, b, Act::Buy, breath);  // a sombra, suave, que respira
         g.rrect(b, r, pressed(Act::Buy) ? theme::kActive : theme::kBlue);
         if (!calm) glow(g, b);  // a luz que atravessa o botão, e volta
         const float cx = b.x + b.w * 0.5f;
@@ -1154,11 +1154,18 @@ private:
         if (width < 0.3f || (argb >> 24) == 0) return;
         g.border(Box{x - r, y - r, 2 * r, 2 * r}, r, width, argb);
     }
+    /** A sombra dos botões principais do Pro: esbatida até nada (sem a pílula de borda dura que parecia um segundo botão), mais leve e mais
+     *  perto quando o botão afunda ao toque, e a respirar devagar com o halo. */
+    void keyShadow(Painter& g, const Box& b, Act a, float breath) const {
+        const bool down = pressed(a);
+        const float dy = dp(down ? 2.f : 6.f), blur = dp(down ? 10.f : 20.f), alpha = (down ? 0.16f : 0.26f) + 0.06f * breath;
+        g.softShadow(b, b.h * 0.5f, dy, blur, faded(theme::kBlue, alpha));
+    }
     /** Um botão principal vivo: o halo respira por baixo, uma luz suave atravessa-o, e afunda ao toque. */
     void liveKey(Painter& g, Box b, Act a, const std::string& word) const {
         b = pushed(b, a);
         const float r = b.h * 0.5f, breath = calm ? 0.5f : 0.5f + 0.5f * std::sin(static_cast<float>(last_ % 2600) / 2600.f * 6.2831853f);
-        g.rrect(Box{b.x + dp(18), b.y + dp(9), b.w - dp(36), b.h}, r, faded(theme::kBlue, 0.08f + 0.10f * breath));
+        keyShadow(g, b, a, breath);
         g.rrect(b, r, pressed(a) ? theme::kActive : theme::kBlue);
         if (!calm) glow(g, b);
         middle(g, word, b, fits(word, dp(16), b.w - dp(32)), theme::kWhite);

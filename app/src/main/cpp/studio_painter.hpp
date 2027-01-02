@@ -205,6 +205,32 @@ public:
             }
         }
     }
+    /** Sombra suave por baixo de um retângulo de cantos redondos [b] (raio [r]), descida [dy] e esbatida em [blur] até nada, sem borda nem degraus:
+     *  cada píxel leva a força pela distância à forma (uma curva lisa), e dentro da forma não se pinta (o botão tapa-a, mesmo que seja meio transparente). */
+    void softShadow(const Box& b, float r, float dy, float blur, uint32_t argb) {
+        if (blur <= 0.f || (argb >> 24) == 0) return;
+        r = std::min(r, std::min(b.w, b.h) * 0.5f);
+        const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f + dy, hx = b.w * 0.5f - r, hy = b.h * 0.5f - r;
+        const auto sd = [&](float x, float y, float ox, float oy) {  // distância com sinal à forma posta em (ox, oy)
+            const float qx = std::fabs(x - ox) - hx, qy = std::fabs(y - oy) - hy;
+            return std::hypot(std::max(qx, 0.f), std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - r;
+        };
+        const int x0 = std::max(cx0_, static_cast<int>(std::floor(b.x - blur))), x1 = std::min(cx1_, static_cast<int>(std::ceil(b.x + b.w + blur)));
+        const int y0 = std::max(cy0_, static_cast<int>(std::floor(b.y + dy - blur))), y1 = std::min(cy1_, static_cast<int>(std::ceil(b.y + b.h + dy + blur)));
+        const float bx = b.x + b.w * 0.5f, by = b.y + b.h * 0.5f;
+        for (int y = y0; y < y1; ++y) {
+            const float py = static_cast<float>(y) + 0.5f;
+            for (int x = x0; x < x1; ++x) {
+                const float px = static_cast<float>(x) + 0.5f;
+                const float inside = -sd(px, py, bx, by);  // > 0 dentro do próprio botão
+                if (inside > 0.5f) continue;
+                const float d = sd(px, py, cx, cy);
+                const float u = std::max(0.f, std::min(1.f, (d + blur * 0.35f) / blur));  // começa um pouco por dentro da forma descida
+                const float k = (1.f - u) * (1.f - u) * (1.f + 2.f * u) * std::min(1.f, 0.5f - inside);  // curva lisa até zero
+                if (k > 0.002f) blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, argb, static_cast<int>(k * 255.f + 0.5f));
+            }
+        }
+    }
     /** Texto com o peso médio (o contorno repetido um nada ao lado). */
     void text(const font::Font& f, const std::string& s, float x, float baseline, float size, uint32_t argb) {
         std::vector<float> p;
