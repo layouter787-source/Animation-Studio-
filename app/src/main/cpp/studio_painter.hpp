@@ -207,7 +207,7 @@ public:
     }
     /** Sombra suave por baixo de um retângulo de cantos redondos [b] (raio [r]), descida [dy] e esbatida em [blur] até nada, sem borda nem degraus:
      *  cada píxel leva a força pela distância à forma (uma curva lisa), e dentro da forma não se pinta (o botão tapa-a, mesmo que seja meio transparente). */
-    void softShadow(const Box& b, float r, float dy, float blur, uint32_t argb) {
+    void softShadow(const Box& b, float r, float dy, float blur, uint32_t argb, float squash = 1.f) {  // [squash] > 1: espalha-se menos para cima e para baixo
         if (blur <= 0.f || (argb >> 24) == 0) return;
         r = std::min(r, std::min(b.w, b.h) * 0.5f);
         const float cx = b.x + b.w * 0.5f, cy = b.y + b.h * 0.5f + dy, hx = b.w * 0.5f - r, hy = b.h * 0.5f - r;
@@ -216,7 +216,8 @@ public:
             return std::hypot(std::max(qx, 0.f), std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - r;
         };
         const int x0 = std::max(cx0_, static_cast<int>(std::floor(b.x - blur))), x1 = std::min(cx1_, static_cast<int>(std::ceil(b.x + b.w + blur)));
-        const int y0 = std::max(cy0_, static_cast<int>(std::floor(b.y + dy - blur))), y1 = std::min(cy1_, static_cast<int>(std::ceil(b.y + b.h + dy + blur)));
+        const float tall = blur / std::max(1.f, squash);
+        const int y0 = std::max(cy0_, static_cast<int>(std::floor(b.y + dy - tall))), y1 = std::min(cy1_, static_cast<int>(std::ceil(b.y + b.h + dy + tall)));
         const float bx = b.x + b.w * 0.5f, by = b.y + b.h * 0.5f;
         for (int y = y0; y < y1; ++y) {
             const float py = static_cast<float>(y) + 0.5f;
@@ -224,10 +225,29 @@ public:
                 const float px = static_cast<float>(x) + 0.5f;
                 const float inside = -sd(px, py, bx, by);  // > 0 dentro do próprio botão
                 if (inside > 0.5f) continue;
-                const float d = sd(px, py, cx, cy);
+                const float qy = py < cy - hy ? cy - hy + (py - (cy - hy)) * squash : py > cy + hy ? cy + hy + (py - (cy + hy)) * squash : py;
+                const float d = sd(px, qy, cx, cy);
                 const float u = std::max(0.f, std::min(1.f, (d + blur * 0.35f) / blur));  // começa um pouco por dentro da forma descida
                 const float k = (1.f - u) * (1.f - u) * (1.f + 2.f * u) * std::min(1.f, 0.5f - inside);  // curva lisa até zero
                 if (k > 0.002f) blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, argb, static_cast<int>(k * 255.f + 0.5f));
+            }
+        }
+    }
+    /** Uma luz dentro de uma pílula [b]: mais forte em [at] e a apagar-se para os lados numa curva em sino de largura [spread], píxel a píxel
+     *  (sem tiras, por isso sem faixas nem riscas), e nunca fora da pílula (a beira leva a cobertura de cada píxel). */
+    void sheen(const Box& b, float at, float spread, float peak, uint32_t rgb) {
+        if (peak <= 0.f || spread <= 0.f) return;
+        const float r = b.h * 0.5f, cy = b.y + r, hx = b.w * 0.5f - r, mx = b.x + b.w * 0.5f;
+        const int x0 = std::max({cx0_, static_cast<int>(std::floor(b.x)), static_cast<int>(std::floor(at - spread * 3.f))});
+        const int x1 = std::min({cx1_, static_cast<int>(std::ceil(b.x + b.w)), static_cast<int>(std::ceil(at + spread * 3.f))});
+        const int y0 = std::max(cy0_, static_cast<int>(std::floor(b.y))), y1 = std::min(cy1_, static_cast<int>(std::ceil(b.y + b.h)));
+        for (int x = x0; x < x1; ++x) {
+            const float px = static_cast<float>(x) + 0.5f, d = (px - at) / spread, k = peak * std::exp(-d * d);
+            if (k < 0.002f) continue;
+            const float qx = std::max(0.f, std::fabs(px - mx) - hx);
+            for (int y = y0; y < y1; ++y) {
+                const float py = static_cast<float>(y) + 0.5f, cov = std::min(1.f, std::max(0.f, r + 0.5f - std::hypot(qx, py - cy)));
+                if (cov > 0.f) blend(p_ + static_cast<size_t>(y) * stride_ + static_cast<size_t>(x) * 4, 0xFF000000u | rgb, static_cast<int>(k * cov * 255.f + 0.5f));
             }
         }
     }
