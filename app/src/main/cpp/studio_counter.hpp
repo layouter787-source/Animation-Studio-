@@ -776,12 +776,12 @@ private:
         const float dx = b.w * 0.018f * k, dy = b.h * 0.05f * k;
         return Box{b.x + dx, b.y + dy, b.w - 2 * dx, b.h - 2 * dy};
     }
-    /** O botão principal do Pro: uma luz que corre devagar por dentro dele sem parar, um halo que respira por baixo, e o total do plano escolhido,
+    /** O botão principal do Pro: uma luz que corre devagar por dentro dele sem parar, uma sombra escura e suave por baixo, e o total do plano escolhido,
      *  que rola para cima quando se muda de plano. */
     void buyKey(Painter& g, Box b) const {
         b = pushed(b, Act::Buy);
         const float r = b.h * 0.5f, breath = calm ? 0.5f : 0.5f + 0.5f * std::sin(static_cast<float>(last_ % 2600) / 2600.f * 6.2831853f);
-        g.rrect(Box{b.x + dp(18), b.y + dp(9), b.w - dp(36), b.h}, r, faded(theme::kBlue, 0.08f + 0.10f * breath));  // o halo
+        keyShadow(g, b, Act::Buy, breath);  // a sombra, suave, que respira
         g.rrect(b, r, pressed(Act::Buy) ? theme::kActive : theme::kBlue);
         if (!calm) glow(g, b);  // a luz que atravessa o botão, e volta
         const float cx = b.x + b.w * 0.5f;
@@ -1154,27 +1154,27 @@ private:
         if (width < 0.3f || (argb >> 24) == 0) return;
         g.border(Box{x - r, y - r, 2 * r, 2 * r}, r, width, argb);
     }
-    /** Um botão principal vivo: o halo respira por baixo, uma luz suave atravessa-o, e afunda ao toque. */
+    /** A sombra dos botões principais do Pro: esbatida até nada (sem a pílula de borda dura que parecia um segundo botão), mais leve e mais
+     *  perto quando o botão afunda ao toque. */
+    void keyShadow(Painter& g, const Box& b, Act a, float) const {
+        // escura e neutra (não brilha), só por baixo e quase nada aos lados, muito esbatida; mais perto e mais leve ao toque; não chega ao texto por baixo
+        const bool down = pressed(a);
+        const Box under{b.x + dp(16), b.y, b.w - dp(32), b.h};
+        g.softShadow(under, under.h * 0.5f, dp(down ? 1.5f : 4.f), dp(down ? 6.f : 11.f), down ? 0x30000000u : 0x55000000u);
+    }
+    /** Um botão principal vivo: uma sombra escura e suave por baixo, uma luz que o atravessa, e afunda ao toque. */
     void liveKey(Painter& g, Box b, Act a, const std::string& word) const {
         b = pushed(b, a);
         const float r = b.h * 0.5f, breath = calm ? 0.5f : 0.5f + 0.5f * std::sin(static_cast<float>(last_ % 2600) / 2600.f * 6.2831853f);
-        g.rrect(Box{b.x + dp(18), b.y + dp(9), b.w - dp(36), b.h}, r, faded(theme::kBlue, 0.08f + 0.10f * breath));
+        keyShadow(g, b, a, breath);
         g.rrect(b, r, pressed(a) ? theme::kActive : theme::kBlue);
         if (!calm) glow(g, b);
         middle(g, word, b, fits(word, dp(16), b.w - dp(32)), theme::kWhite);
     }
-    /** A luz que atravessa um botão em 3,2 s: tiras finas, cada uma com a sua força (uma curva em sino), para não se verem degraus. */
+    /** A luz que atravessa um botão em 3,2 s: uma curva em sino que se apaga para os lados. */
     void glow(Painter& g, const Box& b) const {
         const float u = static_cast<float>(last_ % 3200) / 3200.f, x = b.x - b.w * 0.5f + b.w * 2.f * u, w = b.w * 0.42f;
-        constexpr int kStrips = 48;
-        g.clip(b);
-        for (int k = 0; k < kStrips; ++k) {
-            const float u0 = static_cast<float>(k) / kStrips, d = (u0 + 0.5f / kStrips - 0.5f) / 0.2f, a = 44.f * std::exp(-d * d);
-            if (a < 1.f) continue;
-            const float x0 = x - w * 0.5f + w * u0, x1 = x0 + w / kStrips + 0.6f;
-            g.fresh({4, x0, b.y + b.h, x0 + b.h * 0.6f, b.y, x1 + b.h * 0.6f, b.y, x1, b.y + b.h}, static_cast<uint32_t>(a) << 24 | 0xFFFFFFu);
-        }
-        g.unclip();
+        g.sheen(b, x, w * 0.2f, 44.f / 255.f, 0xFFFFFFu);  // píxel a píxel: sem tiras, sem faixas, e só dentro da pílula
     }
     void drawWeb(Painter& g) const {
         const Box bar{0, 0, w_, dp(kBar)}, web = webBox();
