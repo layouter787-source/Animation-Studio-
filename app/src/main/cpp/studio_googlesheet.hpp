@@ -27,9 +27,9 @@ inline std::mutex& lock() { static std::mutex m; return m; }
 inline Said& said() { static Said s = Said::None; return s; }
 inline std::string& token() { static std::string t; return t; }
 inline jclass& folha() { static jclass c = nullptr; return c; }
-inline void JNICALL arrived(JNIEnv* e, jclass, jstring token, jint erro) {
+inline void JNICALL arrived(JNIEnv* e, jclass, jstring got, jint erro) {
     std::string t;
-    if (token) { const char* s = e->GetStringUTFChars(token, nullptr); if (s) { t = s; e->ReleaseStringUTFChars(token, s); } }
+    if (got) { const char* s = e->GetStringUTFChars(got, nullptr); if (s) { t = s; e->ReleaseStringUTFChars(got, s); } }
     std::lock_guard<std::mutex> g(lock());
     said() = erro == 0 && !t.empty() ? Said::Token : erro == 1 ? Said::Quit : erro == 2 ? Said::NoAccount : Said::Failed;
     token() = std::move(t);
