@@ -38,11 +38,19 @@ struct Server {
     std::map<std::string, std::string> passwords, codes, links;  // email → senha; email → código; link → email
     std::set<std::string> confirmed;
     int sessions = 0, looks = 0;
+    std::map<std::string, std::string> meta;  // user_metadata (nome, foto, picture)
+    std::string face;                          // perfis/<id>/foto.jpg
+    int faceGets = 0, googleGets = 0;
+    std::string data() const {
+        std::string o = "{";
+        for (const auto& [k, v] : meta) o += std::string(o.size() > 1 ? "," : "") + "\"" + k + "\":" + pro::quoted(v);
+        return o + "}";
+    }
     std::string session(const std::string& email) {
         ++sessions;
         mail = email;
         access = "A" + std::to_string(sessions); refresh = "R" + std::to_string(sessions);
-        return "{\"access_token\":\"" + access + "\",\"refresh_token\":\"" + refresh + "\",\"expires_in\":3600,\"user\":{\"id\":\"" + cases::kUser + "\",\"email\":\"" + email + "\"}}";
+        return "{\"access_token\":\"" + access + "\",\"refresh_token\":\"" + refresh + "\",\"expires_in\":3600,\"user\":{\"id\":\"" + cases::kUser + "\",\"email\":\"" + email + "\",\"user_metadata\":" + data() + "}}";
     }
     pro::Reply operator()(const std::string& url, const std::string* body, const pro::Heads& heads) {
         std::lock_guard<std::mutex> g(m);
@@ -71,6 +79,25 @@ struct Server {
             if (!codes.count(e) || v["token"].str() != codes[e]) return {403, "{\"error_code\":\"otp_expired\"}", ""};
             codes.erase(e); confirmed.insert(e);
             return {200, session(e), ""};
+        }
+        std::string method = body ? "POST" : "GET", type;
+        for (const auto& [n, x] : heads) { if (n == ":method") method = x; if (n == "Content-Type") type = x; }
+        // a foto do perfil, como o balde "perfis": só a própria pessoa, só JPEG, até 256 KB
+        const std::string mine = std::string(cases::kUser) + "/foto.jpg";
+        if (url == kBase + "/storage/v1/object/perfis/" + mine && method == "POST") {
+            if (bearer != access) return {400, "{\"statusCode\":\"403\"}", ""};
+            if (type != "image/jpeg") return {415, "{}", ""};
+            if (body->size() > 262144) return {413, "{}", ""};
+            face = *body;
+            return {200, "{\"Key\":\"perfis/" + mine + "\"}", ""};
+        }
+        if (url == kBase + "/storage/v1/object/authenticated/perfis/" + mine) { ++faceGets; if (bearer != access || face.empty()) return {400, "{}", ""}; return {200, face, ""}; }
+        if (url == kBase + "/storage/v1/object/perfis" && method == "DELETE") { if (bearer != access) return {400, "{}", ""}; face.clear(); return {200, "[]", ""}; }
+        if (url.rfind("https://lh3.googleusercontent.com/", 0) == 0) { ++googleGets; return {200, std::string("\xFF\xD8google"), ""}; }
+        if (url == kBase + "/auth/v1/user" && body && v["data"].kind == json::Value::Object) {
+            if (method != "PUT" || bearer != access) return {401, "{}", ""};
+            for (const char* k : {"nome", "foto"}) if (const std::string x = v["data"][k].str(); !x.empty()) meta[k] = x;
+            return {200, "{\"id\":\"" + std::string(cases::kUser) + "\",\"user_metadata\":" + data() + "}", ""};
         }
         if (url == kBase + "/auth/v1/user") {
             bool put = false;
@@ -361,6 +388,53 @@ int main(int argc, char** argv) {
     // sair, na Conta das Definições: o Pro fecha-se logo, e volta ao entrar outra vez (agora com o Google, também a partir da Conta)
     OK(toAccount() && h.options().boxOf(settings::Btn::SignOut).w > 0 && h.options().boxOf(settings::Btn::Erase).w > 0);
     ppm(h, W, H, "till_conta");
+    {   // o nome e a foto do perfil (no telemóvel o JPEG abre-o o Android; aqui basta ver que é um JPEG)
+        photo::others() = [](const uint8_t* d, size_t n, png::Image* img) {
+            if (n < 2 || d[0] != 0xFF || d[1] != 0xD8) return false;
+            img->w = img->h = 16; img->rgba.assign(16 * 16 * 4, 200);
+            return true;
+        };
+        OK(k.rename("Ana Sousa")); run(300);
+        OK(k.person() == "Ana Sousa" && s.meta["nome"] == "Ana Sousa");
+        // sem foto, tocar na roda vai à galeria; aqui entrega-se a imagem ao recorte, como a galeria faria
+        OK(!k.hasFace() && h.options().boxOf(settings::Btn::Face).w > 0);
+        png::Image img;
+        img.w = 600; img.h = 400; img.rgba.resize(600 * 400 * 4);
+        for (int y = 0; y < 400; ++y) for (int x = 0; x < 600; ++x) { uint8_t* q = &img.rgba[(static_cast<size_t>(y) * 600 + x) * 4]; q[0] = static_cast<uint8_t>(x * 255 / 600); q[1] = static_cast<uint8_t>(y * 255 / 400); q[2] = 180; q[3] = 255; }
+        h.options().crop(img);
+        OK(h.options().cropping() && h.options().cropper().side() == 400.f);
+        // dois dedos aproximam: a roda fica sempre cheia de imagem
+        const ui::Box cb = h.options().boxOf(settings::Btn::UseFace);
+        h.touch(app::Down, 1, W * 0.4f, H * 0.45f, t); h.touch(app::Down, 2, W * 0.6f, H * 0.45f, t += 20);
+        h.touch(app::Move, 2, W * 0.7f, H * 0.45f, t += 20); h.touch(app::Up, 2, W * 0.7f, H * 0.45f, t += 20); h.touch(app::Up, 1, W * 0.4f, H * 0.45f, t += 20);
+        OK(h.options().cropper().side() < 400.f);
+        ppm(h, W, H, "till_recortar");
+        const std::string jpeg = h.options().cropper().jpeg();
+        OK(jpeg.size() > 100 && jpeg.size() <= pro::kFaceBytes && static_cast<uint8_t>(jpeg[0]) == 0xFF && static_cast<uint8_t>(jpeg[1]) == 0xD8);
+        OK(cb.w > 0 && option(settings::Btn::UseFace)); run(500);
+        OK(!h.options().cropping() && s.face == jpeg && s.meta["foto"].rfind("v", 0) == 0 && k.hasFace() && k.face() == jpeg);
+        ppm(h, W, H, "till_com_foto");
+        // com foto, a roda abre o menu: tirá-la
+        OK(option(settings::Btn::Face) && h.options().boxOf(settings::Btn::Unface).w > 0);
+        ppm(h, W, H, "till_foto_menu");
+        OK(option(settings::Btn::Unface)); run(500);
+        OK(s.face.empty() && s.meta["foto"] == "nenhuma" && !k.hasFace());
+        // uma foto grande de mais nem sai do telemóvel
+        OK(!k.setFace(std::string(pro::kFaceBytes + 1, 'x')) && k.take() == pro::News::BigPicture);
+        // quem entrou com o Google começa com a foto do Google; a que a pessoa tirou não volta sozinha
+        s.meta.erase("foto"); s.meta["picture"] = "https://lh3.googleusercontent.com/a/foto=s96-c";
+        const auto was = k.clock;
+        k.clock = [] { return static_cast<int64_t>(std::time(nullptr)) + 4000; };  // a sessão passou: renova-se, e traz os dados novos
+        OK(k.check(true)); run(600);
+        for (int i = 0; i < 3 && !k.hasFace(); ++i) run(300);
+        k.clock = was;
+        OK(s.googleGets >= 1 && k.hasFace() && k.face() == "\xFF\xD8google");
+        // a foto fica guardada: abrir outra vez mostra-a logo, sem perguntar
+        pro::Account again;
+        again.open(root + "/conta.txt");
+        OK(again.face() == k.face());
+        photo::others() = nullptr;
+    }
     OK(option(settings::Btn::SignOut)); run(700);
     OK(!pro::on() && !k.signedIn() && h.page() == home::Page::Settings && h.options().boxOf(settings::Btn::Google).w > 0);
     ppm(h, W, H, "till_conta_fora");

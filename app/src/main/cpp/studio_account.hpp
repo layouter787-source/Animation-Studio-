@@ -95,10 +95,13 @@ inline bool goodPassword(const std::string& p) {
 }
 
 enum class News : int { None, On, Off, In, Sent, Wrong, BadEmail, NoNet, Later, Slow, Shared, Out, Ended, Gone, Google, Nothing,
-                        Denied, Unconfirmed, Confirmed, Taken, Weak, Same, Changed, Recover, Link, Refunded, Named };
+                        Denied, Unconfirmed, Confirmed, Taken, Weak, Same, Changed, Recover, Link, Refunded, Named, Pictured, Unpictured, BigPicture };
 
 /** Quantas letras pode ter o nome da pessoa. */
 inline constexpr int kNameLetters = 40;
+/** A foto do perfil: um JPEG quadrado deste lado, no máximo deste peso (o servidor recusa acima de 256 KB). */
+inline constexpr int kFaceSide = 256;
+inline constexpr size_t kFaceBytes = 256 * 1024;
 /** O nome tal como se mostra: sem letras de controlo nem espaços a mais, e no máximo kNameLetters letras (UTF-8 inteiro). */
 inline std::string cleanName(const std::string& s) {
     std::string o;
@@ -177,6 +180,7 @@ public:
                 else if (n == "until") me_.until = std::atoll(v.c_str()); else if (n == "seen") me_.seen = std::atoll(v.c_str());
                 else if (n == "checked") me_.checked = std::atoll(v.c_str()); else if (n == "ends") me_.ends = std::atoll(v.c_str());
                 else if (n == "nome") me_.name = unhexName(v);
+                else if (n == "foto") me_.photo = v; else if (n == "google") me_.picture = v; else if (n == "retrato") me_.faceTag = v;
             }
             std::fclose(f);
         }
@@ -191,10 +195,21 @@ public:
                 const std::string n = l.substr(0, sp), v = l.substr(sp + 1);
                 if (n == "user") s.user = v; else if (n == "email") s.email = v; else if (n == "access") s.access = v; else if (n == "refresh") s.refresh = v;
                 else if (n == "until") s.until = std::atoll(v.c_str()); else if (n == "nome") s.name = unhexName(v);
+                else if (n == "foto") s.photo = v; else if (n == "google") s.picture = v;
             }
             std::fclose(f);
-            if (!s.refresh.empty() && !s.user.empty()) { me_.user = s.user; me_.email = s.email.empty() ? me_.email : s.email; me_.access = s.access; me_.refresh = s.refresh; me_.until = s.until; if (!s.name.empty()) me_.name = s.name; }
+            if (!s.refresh.empty() && !s.user.empty()) { me_.user = s.user; me_.email = s.email.empty() ? me_.email : s.email; me_.access = s.access; me_.refresh = s.refresh; me_.until = s.until; if (!s.name.empty()) me_.name = s.name; me_.photo = s.photo; me_.picture = s.picture; }
         }
+        face_.clear();  // a foto guardada da última vez
+        if (!me_.faceTag.empty()) if (std::FILE* f = std::fopen((path + ".foto").c_str(), "rb")) {
+            char buf[8192];
+            size_t n;
+            while ((n = std::fread(buf, 1, sizeof buf, f)) > 0 && face_.size() <= 4 * kFaceBytes) face_.append(buf, n);
+            std::fclose(f);
+            if (face_.size() > 4 * kFaceBytes) face_.clear();
+        }
+        if (face_.empty()) me_.faceTag.clear();
+        ++faceSerial_;
         reread();
         judge();
     }
@@ -427,6 +442,44 @@ public:
             return o;
         });
     }
+    /** A foto que se mostra: a que a pessoa pôs, ou a do Google; vazia = a inicial. Os bytes são o ficheiro (JPEG ou PNG); [serial] muda quando ela muda. */
+    const std::string& face() const { return face_; }
+    int faceSerial() const { return faceSerial_; }
+    /** Há uma foto à vista que se possa tirar. */
+    bool hasFace() const { return !face_.empty(); }
+    /** Põe ou troca a foto: um JPEG de kFaceSide, já recortado. Fica em perfis/<id>/foto.jpg, onde só a própria pessoa chega, e o nome dela em user_metadata.foto. */
+    bool setFace(const std::string& jpeg) {
+        if (!signedIn()) return false;
+        if (jpeg.empty() || jpeg.size() > kFaceBytes) { news_ = News::BigPicture; return false; }
+        return start(Kind::Photo, [jpeg](Ctx& c) {
+            Out o;
+            if (c.me.until - c.now < 60 && c.renew(&o) <= 0) return o;
+            const Heads up{{"apikey", c.apikey}, {"Authorization", "Bearer " + c.me.access}, {"Content-Type", "image/jpeg"}, {"x-upsert", "true"}, {"Cache-Control", "no-cache"}};
+            const Reply r = c.send(c.base + "/storage/v1/object/perfis/" + c.me.user + "/foto.jpg", &jpeg, up);
+            if (r.code != 200 && r.code != 201) { o.news = r.code == 413 || r.code == 415 ? News::BigPicture : r.code == 429 ? News::Slow : lost(r); return o; }
+            const std::string tag = "v" + std::to_string(static_cast<long long>(c.now));
+            if (!meta(c, &o, "{\"data\":{\"foto\":\"" + tag + "\"}}")) return o;
+            c.me.photo = tag; c.keep();
+            o.bytes = jpeg; o.news = News::Pictured;
+            return o;
+        });
+    }
+    /** Tira a foto: apaga-a do servidor e deixa a inicial (mesmo para quem entrou com o Google: a do Google não volta sozinha). */
+    bool dropFace() {
+        if (!signedIn()) return false;
+        return start(Kind::Photo, [](Ctx& c) {
+            Out o;
+            if (c.me.until - c.now < 60 && c.renew(&o) <= 0) return o;
+            const Heads h{{":method", "DELETE"}, {"apikey", c.apikey}, {"Authorization", "Bearer " + c.me.access}};
+            const std::string body = "{\"prefixes\":[\"" + c.me.user + "/foto.jpg\"]}";
+            const Reply r = c.send(c.base + "/storage/v1/object/perfis", &body, h);
+            if (r.code != 200 && r.code != 404 && r.code != 400) { o.news = r.code == 429 ? News::Slow : lost(r); return o; }
+            if (!meta(c, &o, "{\"data\":{\"foto\":\"nenhuma\"}}")) return o;
+            c.me.photo = "nenhuma"; c.keep();
+            o.news = News::Unpictured;
+            return o;
+        });
+    }
     /** Sai da conta aqui. O Pro fecha-se logo; volta ao entrar outra vez. */
     void signOut() {
         const std::string access = me_.access;
@@ -464,6 +517,10 @@ public:
             settle(job_.get());
             return true;
         }
+        if (send && signedIn() && !job_.valid() && wantedFace() != me_.faceTag && now >= faceNext_) {  // a foto mudou (aqui, no site ou no Google): vai buscá-la
+            faceNext_ = now + 60;
+            if (fetchFace()) return was != on();
+        }
         if (send && signedIn() && now >= next_) {
             const bool old = now - me_.checked >= kRenew || now < me_.checked - kSlack || (!pass_.user.empty() && pass_.e - now < 2 * 86400) || (!on() && !me_.pass.empty());
             if (old) { next_ = now + kAgain; asked_ = false; check(false); asked_ = false; }
@@ -472,10 +529,13 @@ public:
     }
 
 private:
-    enum class Kind : int { None, Enter, Join, Again, Forgot, Verify, Change, Plan, Buy, Receipts, Erase, Logout, Name };
+    enum class Kind : int { None, Enter, Join, Again, Forgot, Verify, Change, Plan, Buy, Receipts, Erase, Logout, Name, Face, Photo };
     struct Me {
         std::string user, email, access, refresh, pass, asked, waiting;
         std::string name;  // o nome da pessoa (user_metadata.nome, ou o do Google)
+        std::string photo;    // user_metadata.foto: "" (usa-se a do Google), "nenhuma", ou "v<segundos>" (a nossa, em perfis/<id>/foto.jpg)
+        std::string picture;  // a foto que o Google dá (só se usa quando photo está vazio)
+        std::string faceTag;  // de que foto são os bytes guardados em <conta>.foto
         std::vector<std::pair<std::string, std::string>> keys;  // os segredos dos links pedidos (para quê, segredo), o mais novo no fim
         bool recover = false;
         int64_t until = 0, seen = 0, checked = 0, ends = 0;
@@ -489,6 +549,7 @@ private:
         Me me;
         bool planned = false, pro = false;  // a resposta do plano
         std::string pass, text;
+        std::string bytes;  // a foto que chegou ou que se mandou
         int64_t ends = 0;
         Checkout checkout;
         Reply reply;
@@ -606,6 +667,7 @@ private:
         const auto put = [&](const char* n, const std::string& v) { if (!v.empty() && plain(v)) ok = std::fprintf(f, "%s %s\n", n, v.c_str()) > 0 && ok; };
         put("user", me.user); put("email", me.email); put("access", me.access); put("refresh", me.refresh);
         put("until", std::to_string(static_cast<long long>(me.until))); put("nome", hexName(me.name));
+        put("foto", me.photo); put("google", me.picture);
         ok = std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0 && ok;
         if (std::fclose(f) == 0 && ok) std::rename(part.c_str(), path.c_str()); else std::remove(part.c_str());
     }
@@ -644,6 +706,10 @@ private:
         m->email = plain(low) ? low : std::string();
         const json::Value& data = v["user"]["user_metadata"];  // o que a pessoa escolheu; sem isso, o nome que o Google deu
         for (const char* k : {"nome", "full_name", "name"}) if (const std::string n = cleanName(data[k].str()); !n.empty()) { m->name = n; break; }
+        const std::string foto = data["foto"].str();
+        m->photo = foto == "nenhuma" || (foto.size() > 1 && foto.size() < 20 && foto[0] == 'v' && foto.find_first_not_of("0123456789", 1) == std::string::npos) ? foto : std::string();
+        m->picture.clear();
+        for (const char* k : {"picture", "avatar_url"}) if (const std::string u = data[k].str(); googlePicture(u)) { m->picture = u; break; }
         return true;
     }
     static News lost(const Reply& r) { return r.code == 0 ? News::NoNet : News::Later; }
@@ -684,9 +750,61 @@ private:
         for (const char c : name) if (std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '.' || c == '-' || c == '_') s += c;
         return s.substr(0, 60);
     }
+    /** De que foto devia ser a que se mostra ("" = nenhuma). */
+    std::string wantedFace() const {
+        if (me_.photo == "nenhuma") return {};
+        if (!me_.photo.empty()) return me_.photo;
+        return me_.picture.empty() ? std::string() : "g" + std::to_string(std::hash<std::string>{}(me_.picture));
+    }
+    bool fetchFace() {
+        const std::string tag = wantedFace();
+        if (tag.empty()) { keepFace({}, {}); return false; }
+        const std::string pic = me_.picture;
+        return start(Kind::Face, [tag, pic](Ctx& c) {
+            Out o;
+            Reply r;
+            if (tag[0] == 'v') {
+                if (c.me.until - c.now < 60 && c.renew(&o) <= 0) return o;
+                r = c.send(c.base + "/storage/v1/object/authenticated/perfis/" + c.me.user + "/foto.jpg", nullptr, Heads{{"apikey", c.apikey}, {"Authorization", "Bearer " + c.me.access}});
+            } else r = c.send(pic, nullptr, Heads{});
+            if (r.code == 200 && !r.body.empty() && r.body.size() <= 4 * kFaceBytes) { o.text = tag; o.bytes = r.body; }
+            return o;
+        });
+    }
+    /** Guarda a foto que se mostra ao lado do ficheiro da conta, para aparecer logo ao abrir, sem internet. */
+    void keepFace(const std::string& tag, const std::string& bytes) {
+        me_.faceTag = bytes.empty() ? std::string() : tag;
+        face_ = bytes;
+        ++faceSerial_;
+        if (!path_.empty()) {
+            if (face_.empty()) std::remove((path_ + ".foto").c_str());
+            else if (std::FILE* f = std::fopen((path_ + ".foto.novo").c_str(), "wb")) {
+                const bool ok = std::fwrite(face_.data(), 1, face_.size(), f) == face_.size();
+                if (std::fclose(f) == 0 && ok) std::rename((path_ + ".foto.novo").c_str(), (path_ + ".foto").c_str());
+            }
+        }
+        save();
+    }
+    /** Muda os dados da pessoa no servidor de contas (user_metadata); com uma sessão que passou, renova e tenta outra vez. */
+    static bool meta(Ctx& c, Out* o, const std::string& body) {
+        Heads h{{":method", "PUT"}, {"apikey", c.apikey}, {"Authorization", "Bearer " + c.me.access}};
+        Reply r = c.send(c.base + "/auth/v1/user", &body, h);
+        if ((r.code == 401 || r.code == 403) && c.renew(o) > 0) { h[2].second = "Bearer " + c.me.access; r = c.send(c.base + "/auth/v1/user", &body, h); }
+        if (r.code == 200) return true;
+        if (o->news == News::None) o->news = r.code == 429 ? News::Slow : lost(r);
+        return false;
+    }
+    static bool googlePicture(const std::string& u) {  // só fotos do próprio Google, por https
+        if (u.compare(0, 8, "https://") != 0 || !plain(u) || u.size() > 600) return false;
+        const std::string host = u.substr(8, u.find_first_of("/?#", 8) - 8);
+        const std::string end = ".googleusercontent.com";
+        return host.size() > end.size() && host.compare(host.size() - end.size(), end.size(), end) == 0 && host.find_first_of("@:") == std::string::npos;
+    }
     void forget() {
         const int64_t seen = me_.seen;  // o relógio mais adiantado que já se viu fica: sair e entrar não o atrasa
         me_ = {};
+        face_.clear(); ++faceSerial_;
+        if (!path_.empty()) std::remove((path_ + ".foto").c_str());
         me_.seen = seen;
         ++epoch_;
         {
@@ -706,11 +824,14 @@ private:
             const int64_t seen = me_.seen;
             me_.user = o.me.user; me_.email = o.me.email; me_.access = o.me.access; me_.refresh = o.me.refresh; me_.until = o.me.until; me_.seen = seen;
             if (!o.me.name.empty()) me_.name = o.me.name;
+            me_.photo = o.me.photo; me_.picture = o.me.picture;
             me_.asked.clear(); me_.waiting.clear(); me_.keys.clear();  // entrou: os links que ainda andem por aí já não servem para nada
             me_.recover = o.recover;
         }
         if (o.changed) me_.recover = false;
         if (o.news == News::Named) me_.name = o.me.name;
+        if (o.kind == Kind::Face && !o.text.empty()) keepFace(o.text, o.bytes);  // a foto chegou: guarda-se para a próxima vez
+        if (o.kind == Kind::Photo && (o.news == News::Pictured || o.news == News::Unpictured)) { me_.photo = o.me.photo; keepFace(me_.photo, o.bytes); }
         if (o.news == News::Sent) { me_.asked = o.text; me_.waiting = o.kind == Kind::Forgot ? "recovery" : "signup"; }
         if (o.news == News::Unconfirmed && !o.text.empty()) { me_.asked = o.text; me_.waiting = "signup"; }
         if (o.kind == Kind::Receipts && !o.text.empty()) link_ = o.text;
@@ -759,6 +880,7 @@ private:
         const auto put = [&](const char* n, const std::string& v) { if (!v.empty() && plain(v)) ok = std::fprintf(f, "%s %s\n", n, v.c_str()) > 0 && ok; };
         put("user", me_.user); put("email", me_.email); put("access", me_.access); put("refresh", me_.refresh); put("pass", me_.pass);
         put("asked", me_.asked); put("waiting", me_.waiting); put("nome", hexName(me_.name));
+        put("foto", me_.photo); put("google", me_.picture); put("retrato", me_.faceTag);
         if (me_.recover) put("recover", "1");
         for (const auto& [why, v] : me_.keys) put("key", why + ":" + v);
         for (const auto& [n, v] : {std::pair<const char*, int64_t>{"until", me_.until}, {"seen", me_.seen}, {"checked", me_.checked}, {"ends", me_.ends}})
@@ -767,6 +889,9 @@ private:
     }
 
     std::string path_;
+    std::string face_;  // a foto que se mostra (o ficheiro)
+    int faceSerial_ = 0;
+    int64_t faceNext_ = 0;
     Me me_;
     Pass pass_;
     News news_ = News::None;

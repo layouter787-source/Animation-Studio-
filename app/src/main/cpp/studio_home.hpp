@@ -306,6 +306,14 @@ public:
                 const settings::Want w = settings_.takeWant();
                 if (w == settings::Want::Pro) offer(0);
                 else if (w == settings::Want::Name && pro_.account) { write(Btn::Settings, pro_.account->person()); field_.limit = pro::kNameLetters; }
+                else if (w == settings::Want::Photo && !photos) say(tr("Só no telemóvel"), t);
+                else if (w == settings::Want::Photo) {  // a foto do perfil: a galeria do telemóvel, só imagens, e depois o recorte
+                    facing_ = true;
+                    const album::Step st = album_.open(photos, true);
+                    if (st == album::Step::Show) sheet_ = Sheet::Album;
+                    else if (st == album::Step::Chosen) taken();
+                    else if (st == album::Step::None && !album_.waiting()) facing_ = false;
+                }
                 else if (w != settings::Want::None) {
                     behind_ = Page::Settings; then_ = {};
                     pro_.openAccount(w == settings::Want::Google ? counter::Act::Google : w == settings::Want::Join ? counter::Act::Join : counter::Act::Mail);
@@ -876,6 +884,12 @@ private:
     /** Já se escolheu na galeria: vai para um projeto novo. */
     void taken() {
         sheet_ = Sheet::None;
+        if (std::exchange(facing_, false)) {  // era para a foto do perfil: a primeira que se escolheu vai para o recorte
+            media::Loaded l;
+            if (!album_.chosen.empty() && photos && photos->read(album_.chosen[0].id, &l.file) && l.open()) settings_.crop(std::move(l.img));
+            else say(tr("Não foi possível abrir a imagem"), last_);
+            return;
+        }
         if (std::exchange(filming_, false)) {
             haul_ = {album_.films, album_.chosen, sector_ == Sector::Photo};
             if (haul_.empty()) return;
@@ -1366,6 +1380,7 @@ private:
     Haul haul_;
     typing::Field field_;
     Btn writing_ = Btn::None;
+    bool facing_ = false;  // a galeria abriu-se para a foto do perfil
     // dedo
     int ptr_ = -1;
     Hit down_;

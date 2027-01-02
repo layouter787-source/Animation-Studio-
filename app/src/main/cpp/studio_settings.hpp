@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "studio_account.hpp"
+#include "studio_avatar.hpp"
+#include "studio_photo.hpp"
 #include "studio_glyphs.hpp"
 #include "studio_lang.hpp"
 #include "studio_organize.hpp"
@@ -31,13 +33,13 @@ struct Choice {
     bool operator==(const Choice& o) const { return look == o.look && tone == o.tone && tongue == o.tongue; }
 };
 
-enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back, Speak, Part, Google, Mail, Join, Pro, SignOut, Erase, Sure, Keep, Name };
+enum class Btn : int { None, Board, Side, Opacity, Tone, Hue, Accent, AccentHue, Reset, Done, Back, Speak, Part, Google, Mail, Join, Pro, SignOut, Erase, Sure, Keep, Name, Face, Gallery, Unface, Shut, UseFace };
 /** Open: fica; Kept: confirmou; Left: saiu sem guardar; Asked: pede à app o que want() diz (entrar, criar conta, ver o Pro). */
 enum class End : int { Open, Kept, Left, Asked };
 /** Os grupos da coluna da esquerda, por esta ordem. */
 enum class Part : int { Account, Interface, Tongue, Cloud, kParts };
 /** O que a Conta pede à app. */
-enum class Want : int { None, Google, Mail, Join, Pro, Name };
+enum class Want : int { None, Google, Mail, Join, Pro, Name, Photo };
 
 class Settings {
 public:
@@ -48,7 +50,12 @@ public:
     bool google = true;               // há como entrar com o Google
 
     Part part() const { return part_; }
-    void show(Part p) { part_ = p; sure_ = false; }
+    void show(Part p) { part_ = p; sure_ = false; faceMenu_ = false; crop_.stop(); }
+    /** A imagem que se escolheu na galeria para a foto do perfil: abre o recorte em círculo. */
+    void crop(png::Image img) { faceMenu_ = false; if (img.w > 0 && img.h > 0) crop_.start(std::move(img)); }
+    bool cropping() const { return crop_.on(); }
+    /** Para os testes e a gravação: o recorte aberto. */
+    avatar::Cropper& cropper() { return crop_; }
     /** O que a Conta pediu; lê-se uma vez. */
     Want takeWant() { return std::exchange(want_, Want::None); }
     void layout(int w, int h) { w_ = static_cast<float>(w); h_ = static_cast<float>(h); }
@@ -62,7 +69,7 @@ public:
         tones::wear(tone_);
     }
     /** Sai sem guardar: volta a cor que estava. */
-    void leave() { tones::wear(was_.tone); lang::state().chosen = was_.tongue; ptr_ = -1; sure_ = false; }
+    void leave() { tones::wear(was_.tone); lang::state().chosen = was_.tongue; ptr_ = -1; sure_ = false; faceMenu_ = false; crop_.stop(); }
     Choice choice() const { return Choice{board_.look, tone_, lang::state().chosen}; }
     const organize::Board& board() const { return board_; }
     /** O nome do desenho que se está a segurar; lê-se uma vez. */
@@ -89,6 +96,25 @@ public:
 
     /** Um toque; diz como ficou. [action]: 0 desce, 1 move, 2 sobe, 3 cancela. */
     End touch(int action, int id, float x, float y, int64_t t) {
+        if (crop_.on()) {
+            if (action == 0 && ptr_ < 0) for (const Zone& z : zones()) if (z.box.has(x, y) && z.b != Btn::None) { ptr_ = id; down_ = z; return End::Open; }
+            if (id == ptr_ && down_.b != Btn::None) {
+                if (action < 2) return End::Open;
+                const Zone d = down_;
+                ptr_ = -1; down_ = Zone{};
+                if (action == 2 && d.box.has(x, y)) {
+                    if (d.b == Btn::Shut) crop_.stop();
+                    else if (d.b == Btn::UseFace && account && !account->working()) {
+                        const std::string jpeg = crop_.jpeg();
+                        if (!jpeg.empty() && account->setFace(jpeg)) { crop_.stop(); told_ = tr("A guardar a foto…"); }
+                        else told_ = tr("Não foi possível guardar a foto");
+                    }
+                }
+                return End::Open;
+            }
+            crop_.touch(action, id, x, y, cropBox(), density_);
+            return End::Open;
+        }
         if (action == 0) {
             if (ptr_ >= 0) return End::Open;
             ptr_ = id; downT_ = t; held_ = false; x0_ = x; y0_ = y;
@@ -111,6 +137,12 @@ public:
         ptr_ = -1; down_ = Zone{}; dragged_ = false;
         if (!same) return End::Open;
         if (sure_ && d.b != Btn::Sure && d.b != Btn::Keep) return End::Open;  // com a pergunta aberta só ela responde
+        if (faceMenu_) {  // a foto: escolher outra, tirá-la, ou nada
+            faceMenu_ = false;
+            if (d.b == Btn::Gallery) { want_ = Want::Photo; return End::Asked; }
+            if (d.b == Btn::Unface && account && !account->working()) { account->dropFace(); told_ = tr("A tirar a foto…"); }
+            return End::Open;
+        }
         if (d.b == Btn::Part) {
             part_ = static_cast<Part>(d.i); sure_ = false;
         } else if (d.b == Btn::Speak) {
@@ -118,6 +150,9 @@ public:
         } else if (d.b == Btn::Google || d.b == Btn::Mail || d.b == Btn::Join || d.b == Btn::Pro || d.b == Btn::Name) {
             want_ = d.b == Btn::Google ? Want::Google : d.b == Btn::Mail ? Want::Mail : d.b == Btn::Join ? Want::Join : d.b == Btn::Name ? Want::Name : Want::Pro;
             return End::Asked;
+        } else if (d.b == Btn::Face) {
+            if (account && account->hasFace()) faceMenu_ = true;
+            else { want_ = Want::Photo; return End::Asked; }  // sem foto, vai logo à galeria
         } else if (d.b == Btn::SignOut) {
             if (account && !account->working()) account->signOut();
         } else if (d.b == Btn::Erase) {
@@ -174,6 +209,48 @@ public:
             default: drawCloud(g); break;
         }
         if (sure_) drawSure(g);
+        if (faceMenu_) drawFaceMenu(g);
+        if (crop_.on()) drawCrop(g);
+    }
+    /** A foto da conta numa roda; false se não há (ou não abre). Refaz-se só quando muda. */
+    bool drawFace(Painter& g, const Box& b) const {
+        if (!account || !account->hasFace()) return false;
+        const int side = std::max(8, static_cast<int>(std::lround(b.w)));
+        if (faceSerial_ != account->faceSerial() || faceSide_ != side) {
+            faceSerial_ = account->faceSerial(); faceSide_ = side; facePx_.clear();
+            png::Image img;
+            const std::string& f = account->face();
+            if (photo::open(reinterpret_cast<const uint8_t*>(f.data()), f.size(), &img) && img.w > 0 && img.h > 0) {
+                const float s = static_cast<float>(std::min(img.w, img.h));
+                facePx_ = avatar::square(img, (img.w - s) * 0.5f, (img.h - s) * 0.5f, s, side);
+            }
+        }
+        if (facePx_.empty()) return false;
+        g.image(facePx_, side, side, Box{std::round(b.x), std::round(b.y), static_cast<float>(side), static_cast<float>(side)}, side * 0.5f);
+        return true;
+    }
+    Box faceBox() const { const float w = std::min(dp(360), w_ - dp(48)), h = dp(account && account->hasFace() ? 196 : 136); return Box{std::round((w_ - w) * 0.5f), std::round((h_ - h) * 0.5f), w, h}; }
+    Box faceRow(int i) const { const Box p = faceBox(); return Box{p.x + dp(16), p.y + dp(64) + dp(60) * static_cast<float>(i), p.w - dp(32), dp(50)}; }
+    void drawFaceMenu(Painter& g) const {
+        g.rrect(Box{0, 0, w_, h_}, 0, 0xB0000000u);
+        const Box p = faceBox();
+        g.rrect(p, dp(theme::kPanel), theme::kBar);
+        g.text(font_, tr("Foto do perfil"), p.x + dp(24), p.y + dp(40), dp(19), theme::kStrong);
+        pill(g, faceRow(0), Btn::Gallery, theme::kCell, theme::kActive, tr("Escolher na galeria"), theme::kStrong, false, 0, kPhotos);
+        if (account && account->hasFace()) pill(g, faceRow(1), Btn::Unface, theme::kCell, theme::kActive, tr("Tirar a foto"), theme::kDanger, false, 0, kTrash);
+    }
+    Box cropBox() const { return Box{0, dp(64), w_, h_ - dp(64) - dp(84)}; }
+    Box cropShut() const { const float w = std::min(dp(180), (w_ - dp(60)) * 0.5f); return Box{w_ * 0.5f - w - dp(6), h_ - dp(68), w, dp(50)}; }
+    Box cropUse() const { const Box k = cropShut(); return Box{w_ * 0.5f + dp(6), k.y, k.w, k.h}; }
+    void drawCrop(Painter& g) {
+        g.rrect(Box{0, 0, w_, h_}, 0, 0xFF000000u);
+        const std::string head = tr("Recorta a foto");
+        g.text(font_, head, (w_ - font_.width(head, dp(18))) * 0.5f, dp(32), dp(18), 0xFFFFFFFFu);
+        const std::string note = tr("Arrasta para mover, dois dedos para aproximar");
+        g.text(font_, note, (w_ - font_.width(note, dp(12.5f))) * 0.5f, dp(52), dp(12.5f), 0xB3FFFFFFu);
+        crop_.draw(g, cropBox(), density_);
+        pill(g, cropShut(), Btn::Shut, 0xFF2A2C31u, 0xFF3A3D44u, tr("Cancelar"), 0xFFFFFFFFu, false);
+        pill(g, cropUse(), Btn::UseFace, theme::kBlue, theme::kActive, tr("Usar esta foto"), theme::kWhite, false);
     }
     void drawInterface(Painter& g) {
         title(g, tr("Posição"), {}, dp(62));
@@ -256,11 +333,19 @@ public:
             const Box c = whoBox();
             g.rrect(c, dp(theme::kPanel), down_.b == Btn::Name ? theme::kActive : theme::kCell);
             const float r = dp(24), cx = c.x + dp(18) + r, cy = c.y + c.h * 0.5f;
-            g.circle(cx, cy, r, theme::kBlue);
-            const std::string& who = account->person().empty() ? account->email() : account->person();
-            std::string first = who.empty() ? std::string("?") : who.substr(0, (static_cast<unsigned char>(who[0]) >> 5) == 6 ? 2 : (static_cast<unsigned char>(who[0]) >> 4) == 14 ? 3 : 1);
-            if (first.size() == 1) first[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(first[0])));
-            g.text(font_, first, cx - font_.width(first, dp(21)) * 0.5f, cy + dp(7.5f), dp(21), theme::kWhite);
+            if (!drawFace(g, Box{cx - r, cy - r, 2 * r, 2 * r})) {  // sem foto, a inicial
+                g.circle(cx, cy, r, theme::kBlue);
+                const std::string& who = account->person().empty() ? account->email() : account->person();
+                std::string first = who.empty() ? std::string("?") : who.substr(0, (static_cast<unsigned char>(who[0]) >> 5) == 6 ? 2 : (static_cast<unsigned char>(who[0]) >> 4) == 14 ? 3 : 1);
+                if (first.size() == 1) first[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(first[0])));
+                g.text(font_, first, cx - font_.width(first, dp(21)) * 0.5f, cy + dp(7.5f), dp(21), theme::kWhite);
+            }
+            {  // a máquina pequena no canto: a foto muda-se aqui
+                const float kx = cx + r * 0.72f, ky = cy + r * 0.72f;
+                g.circle(kx, ky, dp(10), theme::kCell);
+                g.circle(kx, ky, dp(8.5f), down_.b == Btn::Face ? theme::kAccent : theme::kBlue);
+                g.icon(kCamera, Box{kx - dp(6), ky - dp(6), dp(12), dp(12)}, dp(11), theme::kWhite);
+            }
             const float tx = cx + r + dp(14), room = c.x + c.w - tx - dp(40);
             if (account->person().empty()) g.text(font_, tr("Pôr o teu nome"), tx, cy - dp(12), dp(15), theme::kBlue);
             else g.text(font_, account->person(), tx, cy - dp(12), fits(account->person(), dp(16), room), theme::kStrong);
@@ -336,6 +421,9 @@ private:
     Box accentBox(int i) const { const float w = dp(kSide) / (tones::kAccentCount + 1); return Box{column() + static_cast<float>(i) * w, dp(294), w, dp(28)}; }
     Box accentHueBox() const { return Box{column(), dp(324), dp(kSide), dp(28)}; }
     Box room() const { const float w = column() - left() - dp(16); return Box{left(), dp(66), w, std::min(h_ - dp(66 + 14), w * h_ / std::max(1.f, w_))}; }
+    static constexpr const char* kCamera = "M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4zM9 2 7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z";
+    static constexpr const char* kPhotos = "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z";
+    static constexpr const char* kTrash = "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
     static constexpr const char* kPencil = "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z";
     static constexpr const char* kMail = "M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z";
     static constexpr float kRail = 156.f;
@@ -355,6 +443,7 @@ private:
     Box mailBox() const { return Box{mid() - wide() * 0.5f, dp(194), wide(), dp(50)}; }
     Box joinBox() const { return Box{mid() - wide() * 0.5f, dp(254), wide(), dp(36)}; }
     Box whoBox() const { return Box{left(), dp(104), wide(), dp(84)}; }
+    Box avatarBox() const { const Box c = whoBox(); return Box{c.x + dp(8), c.y + dp(8), dp(68), c.h - dp(16)}; }
     Box proBox() const { return Box{left(), dp(198), (wide() - dp(12)) * 0.5f, dp(46)}; }
     Box outBox() const { const Box p = proBox(); return Box{p.x + p.w + dp(12), p.y, p.w, p.h}; }
     Box eraseBox() const { return Box{left() + (wide() - dp(200)) * 0.5f, dp(284), dp(200), dp(38)}; }
@@ -395,6 +484,12 @@ private:
 
     std::vector<Zone> zones() const {
         if (sure_) return {{Box{0, 0, w_, h_}, Btn::None}, {keepBox(), Btn::Keep}, {sureKey(), Btn::Sure}};  // o último que acerta ganha
+        if (crop_.on()) return {{cropShut(), Btn::Shut}, {cropUse(), Btn::UseFace}};
+        if (faceMenu_) {
+            std::vector<Zone> f{{Box{0, 0, w_, h_}, Btn::Keep}, {faceBox(), Btn::None}, {faceRow(0), Btn::Gallery}};
+            if (account && account->hasFace()) f.push_back({faceRow(1), Btn::Unface});
+            return f;
+        }
         std::vector<Zone> z{{backBox(), Btn::Back}};
         if (staged()) { if (part_ == Part::Interface || part_ == Part::Tongue) z.push_back({resetBox(), Btn::Reset}); z.push_back({doneBox(), Btn::Done}); }
         for (int i = 0; i < static_cast<int>(Part::kParts); ++i) z.push_back({partBox(i), Btn::Part, i});
@@ -412,6 +507,7 @@ private:
                 z.push_back({joinBox(), Btn::Join});
             } else {
                 z.push_back({whoBox(), Btn::Name});
+                z.push_back({avatarBox(), Btn::Face});
                 z.push_back({proBox(), Btn::Pro});
                 z.push_back({outBox(), Btn::SignOut});
                 z.push_back({eraseBox(), Btn::Erase});
@@ -510,6 +606,10 @@ private:
     Part part_ = Part::Interface;
     Want want_ = Want::None;
     bool sure_ = false;    // a pergunta antes de apagar a conta
+    bool faceMenu_ = false;  // a foto: escolher outra ou tirá-la
+    avatar::Cropper crop_;   // a foto escolhida, a recortar
+    mutable int faceSerial_ = -1, faceSide_ = 0;  // a foto pronta para a roda (só se refaz quando muda)
+    mutable std::vector<uint8_t> facePx_;
     bool erasing_ = false; // segurou até encher: apaga logo que a conta esteja livre
     bool held_ = false, dragged_ = false, tried_ = false, moving_ = false;
     std::string told_;
