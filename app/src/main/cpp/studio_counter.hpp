@@ -1171,8 +1171,14 @@ private:
         for (int k = 0; k < kStrips; ++k) {
             const float u0 = static_cast<float>(k) / kStrips, d = (u0 + 0.5f / kStrips - 0.5f) / 0.2f, a = 44.f * std::exp(-d * d);
             if (a < 1.f) continue;
-            const float x0 = x - w * 0.5f + w * u0, x1 = x0 + w / kStrips + 0.6f;
-            g.fresh({4, x0, b.y + b.h, x0 + b.h * 0.6f, b.y, x1 + b.h * 0.6f, b.y, x1, b.y + b.h}, static_cast<uint32_t>(a) << 24 | 0xFFFFFFu);
+            const float x0 = std::max(b.x, x - w * 0.5f + w * u0), x1 = std::min(b.x + b.w, x - w * 0.5f + w * (u0 + 1.f / kStrips));  // tiras encostadas, sem sobrepor
+            if (x1 <= x0) continue;
+            // só dentro da pílula: nas pontas redondas cada lado da tira segue o arco, para a luz nunca passar do botão
+            const float r = b.h * 0.5f, cy = b.y + r;
+            const auto half = [&](float at) { const float past = std::max(0.f, std::max(b.x + r - at, at - (b.x + b.w - r))); return past >= r ? 0.f : std::sqrt(r * r - past * past); };
+            const float h0 = half(x0), h1 = half(x1);
+            if (h0 <= 0.f && h1 <= 0.f) continue;
+            g.fresh({4, x0, cy + h0, x0, cy - h0, x1, cy - h1, x1, cy + h1}, static_cast<uint32_t>(a) << 24 | 0xFFFFFFu);
         }
         g.unclip();
     }
